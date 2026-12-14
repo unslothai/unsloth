@@ -571,7 +571,11 @@ async def export_merged_model(
                     detail = "This checkpoint was not trained with QAT in Studio, so it has no "
                     "trained QAT scheme to export in.",
                 )
-            qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_run[1]}
+            qat_distill = qat_run[1]
+            if qat_distill is not None:
+                # As the trainer sends it: 0 means off (False); Core reads a numeric 0 as a QAD config.
+                qat_distill = float(qat_distill) if qat_distill else False
+            qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_distill}
             # Exported only while the looked-up checkpoint is still the loaded one.
             expected_checkpoint = checkpoint
         success, message, output_path = await asyncio.to_thread(

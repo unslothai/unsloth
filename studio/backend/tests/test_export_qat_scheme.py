@@ -86,6 +86,20 @@ def test_qat_export_route_passes_the_runs_trained_scheme(tmp_path, monkeypatch, 
     assert call["expected_checkpoint"] == str(loaded)
 
 
+@pytest.mark.parametrize(
+    ("stored", "sent"), [(0, False), (0.0, False), (None, None), ("0.25", 0.25)]
+)
+def test_qat_export_passes_distill_as_training_did(tmp_path, monkeypatch, stored, sent):
+    run_dir = _run(tmp_path, "qat_run", qat_scheme = "int8-int4", qat_distill = stored)
+    backend = _Backend(run_dir)
+
+    response = _post_merged(monkeypatch, backend, compressed_method = "qat")
+
+    assert response.status_code == 200, response.text
+    sent_value = backend.calls[0]["qat_distill"]
+    assert sent_value == sent and type(sent_value) is type(sent)
+
+
 def test_qat_export_of_a_run_without_qat_is_refused(tmp_path, monkeypatch):
     run_dir = _run(tmp_path, "plain_run", qat_scheme = None)
     backend = _Backend(run_dir)
