@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+test("preset persona persistence and UI wiring are present across chat settings files", () => {
+  const apiSource = readFileSync(
+    new URL("../src/features/chat/api/chat-settings-api.ts", import.meta.url),
+    "utf8",
+  );
+  const policySource = readFileSync(
+    new URL("../src/features/chat/presets/preset-policy.ts", import.meta.url),
+    "utf8",
+  );
+  const storageSource = readFileSync(
+    new URL("../src/features/chat/utils/chat-settings-storage.ts", import.meta.url),
+    "utf8",
+  );
+  const sheetSource = readFileSync(
+    new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url),
+    "utf8",
+  );
+  const badgeSource = readFileSync(
+    new URL("../src/components/assistant-ui/message-response-details-sheet.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(apiSource, /avatarDataUrl\?:\s*string/);
+  assert.match(apiSource, /displayName\?:\s*string/);
+  assert.match(policySource, /avatarDataUrl/);
+  assert.match(policySource, /displayName/);
+  assert.match(storageSource, /avatarDataUrl/);
+  assert.match(storageSource, /displayName/);
+  assert.match(sheetSource, /label="Persona"/);
+  assert.match(badgeSource, /activePersonaAvatarDataUrl/);
+  assert.match(badgeSource, /activePersonaDisplayName/);
+});
