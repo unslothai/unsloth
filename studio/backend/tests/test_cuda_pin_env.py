@@ -603,6 +603,7 @@ def test_is_inkling2_model_helper():
 
 
 def _pin_log_prefixes():
+    """The prefixes the "CUDA pins:" log line keeps, read from the launch code."""
     src = Path(lc.__file__).read_text(encoding = "utf-8")
     i = src.index('"CUDA pins: %s."')
     start = src.index("k.startswith(", i) + len("k.startswith(")
