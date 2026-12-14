@@ -9,6 +9,7 @@ import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
 import { resolvePersona } from "./persona";
 import {
   buildCharacterPrompt,
+  cleanupFor,
   replyNameOf,
   resumedPrefill,
   shapeReplayMessage,
@@ -40,6 +41,7 @@ export interface CharacterRun {
   stop: string[];
   /** A resumed reply's partial as the model should see it: named like the rest of a group's replies. */
   prefill: (partial: string) => string;
+  assistant: boolean;
   /** Stamped on the reply as `metadata.custom.roleplay`. */
   replyMeta: CharacterReplyMeta;
   built: BuiltPrompt;
@@ -57,6 +59,9 @@ export function toPromptCharacter(character: Character): PromptCharacter {
     postHistoryInstructions: character.postHistoryInstructions,
     depthPrompt: character.depthPrompt,
     characterBook: character.characterBook,
+    assistant: Boolean(character.assistant),
+    contextMessages: character.assistant?.contextMessages,
+    replyLanguage: character.assistant?.replyLanguage,
   };
 }
 
@@ -140,13 +145,21 @@ export function promptHistoryOf(threadId: string, messages: readonly ThreadMessa
   };
 }
 
-/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
-export async function prepareCharacterRun(args: {
+export interface CharacterTurn {
+  scene: ChatScene;
+  cast: Character[];
+  persona: ResolvedPersona;
+  speaker: { speakerId: string; plan?: string[] };
+}
+
+type CharacterTurnArgs = {
   threadId: string | undefined;
   messages: readonly ThreadMessage[];
   runConfig?: { custom?: Record<string, unknown> } | null;
   revalidate?: boolean;
-}): Promise<CharacterRun | null> {
+};
+
+export async function resolveCharacterTurn(args: CharacterTurnArgs): Promise<CharacterTurn | null> {
   const { threadId, messages } = args;
   if (!threadId) return null;
   const store = useCharactersStore.getState();
@@ -179,7 +192,21 @@ export async function prepareCharacterRun(args: {
     requested: typeof requested === "string" ? requested : null,
     defaults: { replyOrder: prefs.replyOrder, allowSelfReplies: prefs.allowSelfReplies },
   });
-  if (!speaker) return null;
+  return speaker ? { scene, cast, persona, speaker } : null;
+}
+
+/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
+export async function prepareCharacterRun(
+  args: CharacterTurnArgs & {
+    /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
+    turn?: CharacterTurn | null;
+    model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
+  },
+): Promise<CharacterRun | null> {
+  const { threadId, messages } = args;
+  const turn = args.turn === undefined ? await resolveCharacterTurn(args) : args.turn;
+  if (!threadId || !turn) return null;
+  const { scene, cast, persona, speaker } = turn;
   const { chat, input } = promptHistoryOf(threadId, messages);
   const options = characterPromptOptions();
   const built = buildCharacterPrompt({
@@ -199,7 +226,8 @@ export async function prepareCharacterRun(args: {
     const meta = roleplayMetaOf(thread);
     const name = replyNameOf(meta, cast, cast[0].name);
     const recorded = meta?.kind === "reply" ? meta.speakerName || name : name;
-    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, options) as unknown as M;
+    const cleanup = cleanupFor(built.assistant, options);
+    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, cleanup) as unknown as M;
   };
   return {
     system: built.system,
@@ -209,11 +237,14 @@ export async function prepareCharacterRun(args: {
     notedIds: new Set(chat.filter((_m, index) => built.noted[index] && built.sent[index]).map((m) => m.id)),
     stop: built.stop,
     prefill: (partial) => resumedPrefill(partial, built.speaker.name, built.namesTurns),
+    assistant: built.assistant,
     replyMeta: {
       kind: "reply",
       speakerId: built.speaker.id,
       speakerName: built.speaker.name,
       ...(speaker.plan && cast.length > 1 ? { plan: speaker.plan } : {}),
+      ...(args.model?.model ? { model: args.model.model } : {}),
+      ...(args.model?.model && args.model.modelFallback ? { modelFallback: true } : {}),
     },
     built,
   };

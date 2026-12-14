@@ -462,6 +462,20 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 tl.store(qrow + k + offs, p.to(tl.int8), mask = m)
 
     @triton.jit
+    def h3_fp16_store(C, XS, WS, Out, N, left, right, BLOCK: tl.constexpr):
+        # N is a multiple of BLOCK, so the tile never wraps.
+        row = tl.program_id(1).to(tl.int64)
+        cols = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        offsets = row * N + cols
+        acc = tl.load(C + offsets).to(tl.float32)
+        x = tl.load(XS + row)
+        w = tl.load(WS + cols)
+        # Single rounding: the only fp16 cast comes after every scale.
+        y = (acc * x) * w
+        y = y * tl.where(cols < N // 2, left, right)
+        tl.store(Out + offsets, y.to(tl.float16))
+
+    @triton.jit
     def h3_fp16_rows(
         X,
         Q,
@@ -545,6 +559,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         dq_swiglu_quant = dq_swiglu_quant,
         act_quant_rows = act_quant_rows,
         h3_fp16_rows = h3_fp16_rows,
+        h3_fp16_store = h3_fp16_store,
         gelu_bf16 = gelu_bf16,
         dq_bf16 = dq_bf16,
         triton = triton,
@@ -778,6 +793,105 @@ def _launch_act_quant(x2d: Any) -> tuple:
     return q, s
 
 
+def _h3_fp16_store(acc: Any, xs: Any, ws: Any, left: float, right: float) -> Any:
+    import torch
+
+    m, n = acc.shape
+    if (
+        n % 256
+        or acc.dtype != torch.int32
+        or xs.dtype != torch.float32
+        or ws.dtype != torch.float32
+        or xs.numel() != m
+        or ws.numel() != n
+        or xs.device != acc.device
+        or ws.device != acc.device
+        or not (acc.is_contiguous() and xs.is_contiguous() and ws.is_contiguous())
+    ):
+        raise ValueError("unexpected H3 INT8 accumulator or scales")
+    out = acc.new_empty((m, n), dtype = torch.float16)
+    with torch.cuda.device(acc.device):
+        _kernels().h3_fp16_store[(n // 256, m)](
+            acc,
+            xs,
+            ws,
+            out,
+            n,
+            left,
+            right,
+            BLOCK = 256,
+            num_warps = 4,
+            enable_fp_fusion = False,
+        )
+    return out
+
+
+@lru_cache(maxsize = 8)
+def _h3_fp16_store_ok(index: int) -> bool:
+    import torch
+    try:
+        dev = torch.device("cuda", index)
+        acc = torch.arange(-1024, 1024, dtype = torch.int32, device = dev).view(4, 512) * 32769
+        xs = torch.tensor([0.25, 1.0, 0.0, 0.125], device = dev, dtype = torch.float32)
+        ws = torch.linspace(1e-5, 1e-3, 512, device = dev, dtype = torch.float32)
+        ref = (acc * xs[:, None]) * ws
+        ref[:, :256] *= 1.0 / 256
+        return torch.equal(_h3_fp16_store(acc, xs, ws, 1.0 / 256, 1.0), ref.half())
+    except Exception as exc:
+        from .diffusion_batched import is_oom_error
+        if is_oom_error(exc):
+            raise
+        return False
+
+
+def _h3_fp16_project(layer: Any, codes: Any, xs: Any, scaled_matmul: Any) -> Any:
+    """Attached only by our probed sm75 quantizer; its zero points are zero by construction."""
+    import torch
+
+    weight = layer.weight
+    m, k = codes.shape
+    n = weight.qdata.shape[0]
+    if (
+        layer.bias is not None
+        or (k, n) not in ((5376, 7168), (7168, 5376), (5376, 28672), (14336, 5376))
+        or not 1024 <= m <= 65535
+        or not _plain_int8_weight(weight)
+        or not codes.is_cuda
+        or weight.qdata.shape[1] != k
+        or weight.qdata.device != codes.device
+        or weight.scale.device != codes.device
+    ):
+        return None
+    from .diffusion_fp8_row_quant import _modes
+
+    if _modes() or torch.jit.is_tracing() or torch.jit.is_scripting():
+        return None
+    module = ensure_intmm_module()
+    if getattr(module, "int_scaled_matmul", None) is not scaled_matmul or getattr(
+        module, "AUTOTUNER_ENABLE", False
+    ):
+        return None
+    right = getattr(layer, "_unsloth_out_scale", 1.0)
+    value = getattr(layer, "_unsloth_value_half_scale", 1.0)
+    if not isinstance(right, float) or not isinstance(value, float):
+        return None
+    if (right, value) not in ((1.0, 1.0), (1.0 / 4096, 1.0), (1.0 / 16, 1.0), (1.0, 1.0 / 256)):
+        return None
+    if not _h3_fp16_store_ok(codes.device.index):
+        return None
+    # Keep the installed torchao safe_int_mm and Studio's layout selection.
+    acc = _int_mm(codes, weight)
+    try:
+        return _h3_fp16_store(
+            acc, xs, weight.scale.flatten().float().contiguous(), right * value, right
+        )
+    except Exception as exc:
+        from .diffusion_batched import is_oom_error
+        if is_oom_error(exc):
+            raise
+    return None
+
+
 def _h3_fp16_launch(x: Any, dtype: Any, with_zero: bool) -> Any:
     import torch
 
@@ -795,9 +909,17 @@ def _h3_fp16_launch(x: Any, dtype: Any, with_zero: bool) -> Any:
             num_warps = 8,
             enable_fp_fusion = False,
         )
-    # Leave the caller's correction and GEMM untouched on versions returning zero points.
+    # Keep the optional zero tensor for the stock path and the parity probe.
     zero = torch.zeros_like(s, dtype = torch.int8) if with_zero else None
-    return types.SimpleNamespace(qdata = q, scale = s, zero_point = zero)
+    result = types.SimpleNamespace(qdata = q, scale = s, zero_point = zero)
+    if os.environ.get("UNSLOTH_H3_IMAGE_FP16_STORE", "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        result._h3_fp16_project = _h3_fp16_project
+    return result
 
 
 _H3_WIDTHS = (5376, 7168, 14336)

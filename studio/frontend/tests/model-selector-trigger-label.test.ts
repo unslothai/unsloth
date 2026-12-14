@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -90,7 +91,14 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
     picker,
     /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
-  assert.match(picker, /successMessage: `Deleted \$\{rowName\(row\)\}`,/);
+  assert.equal(
+    enText("composerModelPicker.dialogs.deleted", { model: "Run · Q4_K_M" }),
+    "Deleted Run · Q4_K_M",
+  );
+  assert.match(
+    picker,
+    /successMessage: t\("composerModelPicker\.dialogs\.deleted", \{ model: rowName\(row\) \}\),/,
+  );
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );

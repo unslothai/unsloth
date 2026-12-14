@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   installLocalStorageFake,
@@ -544,7 +545,8 @@ test("while a set is pinned, picking or loading another uses it once", () => {
     page,
     /const setAlwaysLoad = [\s\S]*?const name = selectedSet \?\? customName;[\s\S]*?setPinnedRunSettings\(configId, target\.ggufVariant, name\)[\s\S]*?if \(selectedSet === null \|\| setUnsaved\) \{\s*if \(!handleSave\(name, message, name\)\)[\s\S]*?pickSet\(selectedSet, selectedSet\);/,
   );
-  assert.match(page, /Always load with these settings/);
+  assert.match(page, /t\("modelConfigPage\.alwaysLoad\.full"\)/);
+  assert.equal(enText("modelConfigPage.alwaysLoad.full"), "Always load with these settings");
   assert.match(
     page,
     /<Checkbox\s+id=\{alwaysLoadId\}[\s\S]{0,1600}<\/label>\s*<p\s+id=\{saveStatusId\}[\s\S]{0,500}\{saveStatus\}\s*<\/p>\s*<\/div>/,

@@ -647,3 +647,79 @@ def test_own_mask_exemption_is_narrow(kind):
         config.attention_chunk_size = None
         config.layer_types = ["chunked_attention"] * config.num_hidden_layers
         assert cp._unsupported_attention(config, "ulysses", generic = generic) is not None
+
+
+class _SyntheticIndexer(torch.nn.Module):
+    def __init__(
+        self,
+        hidden = 32,
+        q_rank = 24,
+        heads = 2,
+        head_dim = 64,
+        rope = 16,
+        topk = 12,
+    ):
+        super().__init__()
+        self.n_heads, self.head_dim, self.qk_rope_head_dim, self.index_topk = (
+            heads,
+            head_dim,
+            rope,
+            topk,
+        )
+        self.wq_b = torch.nn.Linear(q_rank, heads * head_dim, bias = False)
+        self.wk = torch.nn.Linear(hidden, head_dim, bias = False)
+        self.k_norm = torch.nn.LayerNorm(head_dim)
+        self.weights_proj = torch.nn.Linear(hidden, heads, bias = False)
+        self.softmax_scale = head_dim**-0.5
+
+
+def _key_copy_worker(rank, world):
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from torch.utils._pytree import tree_leaves
+
+    class Largest(TorchDispatchMode):
+        numel = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in tree_leaves(out):
+                if isinstance(t, torch.Tensor) and t.is_floating_point():
+                    self.numel = max(self.numel, t.numel())
+            return out
+
+    torch.manual_seed(0)
+    B, S, chunk = 2, 96, 16
+    idx = _SyntheticIndexer()
+    module = types.SimpleNamespace(
+        apply_rotary_pos_emb = lambda q, k, cos, sin, unsqueeze_dim = 2: (
+            q * cos.unsqueeze(2),
+            k * sin.unsqueeze(2),
+        )
+    )
+    hidden, q_resid = torch.randn(B, S, 32), torch.randn(B, S, 24)
+    pe = (torch.ones(1, S, 16), torch.ones(1, S, 16))
+    os.environ["UNSLOTH_CP_ATTN_CHUNK"] = str(4 * chunk)
+    with Largest() as mode:
+        got = ud._v32_global_topk(idx, hidden, q_resid, pe, dist.group.WORLD, module)
+    q = idx.wq_b(q_resid).view(B, S, idx.n_heads, idx.head_dim)
+    k = idx.k_norm(idx.wk(hidden))
+    scores = F.relu(torch.einsum("bshd,btd->bsht", q, k) * idx.softmax_scale)
+    s = (idx.weights_proj(hidden) * idx.n_heads**-0.5).unsqueeze(-1).mul(scores).sum(-2)
+    s = s.masked_fill(~torch.ones(S, S, dtype = torch.bool).tril(), float("-inf"))
+    want = s.topk(idx.index_topk, dim = -1).indices
+    # Rows with fewer causal keys than top-k pick among -inf ties; compare the rest.
+    rows = slice(idx.index_topk, None)
+    assert torch.equal(got.long()[:, rows].sort(-1).values, want[:, rows].sort(-1).values)
+    assert mode.numel <= max(
+        B * chunk * idx.n_heads * S, B * S * idx.n_heads * idx.head_dim
+    ), mode.numel
+
+
+def test_v32_global_topk_does_not_copy_keys_per_row():
+    _spawn(_key_copy_worker, 1)

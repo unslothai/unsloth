@@ -23,7 +23,8 @@ export type PlusMenuItemId =
   | "compareChat"
   | "exportChat"
   | "projects"
-  | "characters";
+  | "characters"
+  | "assistants";
 
 /** A section heading's slot in the menu; the built-in ones are below, the user can add more. */
 export type PlusMenuHeadingId = `heading:${string}`;
@@ -48,7 +49,7 @@ export function plusHeadingLabel(id: PlusMenuHeadingId, labels: Record<string, s
 // The order before headings joined it, which held the movable items only.
 const LEGACY_ORDER: PlusMenuItemId[] = [
   "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
-  "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters",
+  "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
 // Rows that only existed outside the saved order before headings joined it.
@@ -76,6 +77,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "compareChat",
   "exportChat",
   "characters",
+  "assistants",
 ];
 
 export const PLUS_MENU_ITEMS = PLUS_MENU_ORDER.filter((entry): entry is PlusMenuItemId => !isPlusMenuHeading(entry));
@@ -99,6 +101,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   compareChat: true,
   exportChat: true,
   characters: true,
+  assistants: true,
 };
 
 export function plusMenuAtDefaults(

@@ -170,6 +170,7 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   exportChat: "Export chat",
   projects: "Projects",
   characters: "Characters",
+  assistants: "Assistants",
 };
 
 export const PLUS_ITEM_DESCRIPTIONS = {
@@ -191,6 +192,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   exportChat: "JSONL, CSV, Markdown, HTML or PDF",
   projects: "Start a chat in a project",
   characters: "One persona or a whole group",
+  assistants: "Chat with a task helper",
   permissions: "Sandbox and approval mode",
 } as const;
 
@@ -204,6 +206,7 @@ const SEARCH_LABELS: Record<string, string> = {
   uploadAudio: "Upload audio",
   images: "Images",
   characters: "Chat with a character",
+  assistants: "Assistant chat",
   permissions: "Tool permissions",
 };
 
@@ -227,6 +230,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   exportChat: "download jsonl csv markdown html pdf sharegpt",
   projects: "folder workspace",
   characters: "persona roleplay character",
+  assistants: "assistant helper template task",
   permissions: "sandbox approve access",
 };
 
