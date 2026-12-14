@@ -1130,6 +1130,9 @@ def _record_xet_success(logger) -> None:
         logger.debug("could not record Xet outcome: %s", exc)
 
 
+_XET_DATA_PATIENCE = 300.0
+
+
 def _stall_window() -> float:
     import importlib
 
@@ -1185,28 +1188,43 @@ def _start_stall_watchdog(
     cache_dir = getattr(metadata, "hub_cache", None) if metadata is not None else None
     heartbeat = _worker_arg(proc, "--heartbeat")
     handle = _WatchdogHandle()
-    window = _stall_window()
+    # A kill restarts the in-flight Xet file from byte zero, so once bytes flowed give hf_xet its own read timeout (300s; retries back off 3s, 9s, 27s, 81s) to ride out a network blip.
+    patience = max(_stall_window(), _XET_DATA_PATIENCE)
     last_beat = download_heartbeat.read(heartbeat) or 0
 
-    def _transfer_advanced() -> bool:
+    def _last_data() -> "Optional[tuple[bool, float]]":
+        """(bytes arrived since the last check, seconds since the last byte), or None once silent past ``patience``."""
         nonlocal last_beat
         beat = download_heartbeat.read(heartbeat)
         age = download_heartbeat.age(heartbeat)
-        if beat is None or age is None or beat <= last_beat or age > window:
-            return False
+        if not beat or age is None or age > patience:
+            return None
+        advanced = beat > last_beat
         last_beat = beat
-        return True
+        return advanced, age
 
     def _on_stall(message: str) -> None:
-        if _transfer_advanced():
+        last_data = _last_data()
+        if last_data is not None:
             rearmed = _arm()
             if rearmed is not None:
-                logger.info(
-                    "%s %s for %s, but the worker is still receiving data; re-arming the watchdog",
-                    log_prefix,
-                    message,
-                    label,
-                )
+                advanced, age = last_data
+                if advanced:
+                    logger.info(
+                        "%s %s for %s, but the worker is still receiving data; re-arming the watchdog",
+                        log_prefix,
+                        message,
+                        label,
+                    )
+                else:
+                    logger.info(
+                        "%s %s for %s; last data %.0fs ago, waiting up to %.0fs for the transfer to recover",
+                        log_prefix,
+                        message,
+                        label,
+                        age,
+                        patience,
+                    )
                 handle.bind(rearmed)
                 return
             logger.warning(

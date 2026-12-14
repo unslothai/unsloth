@@ -23,6 +23,7 @@ const {
   stagingBytes,
   splitDownloaded,
   withCreateImageToolChoice,
+  withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
 const { UNSLOTH_STUDIO_TOOLS_MCP_URL } = await import(
   "../src/features/chat/mcp-server-url.ts"
@@ -423,7 +424,7 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
     picker,
-    /if \(same\) \{\s+useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setEnabled\(true\);/,
+    /if \(same\) \{\s+useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\([^;]+\);\s*useCreateImageStore\.getState\(\)\.setEnabled\(true\);/,
   );
   assert.match(picker, /known\.rows\.length === 1/);
   assert.match(
@@ -512,7 +513,50 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   assert.match(dialog, /if \(useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\) return;\s*void loadPick\(done\.pick\);/);
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
-  assert.match(ready, /const loading = !status\?\.loaded && Boolean\(status\?\.load_id\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
+  assert.match(ready, /const loading = !status\?\.loaded && \(Boolean\(status\?\.load_id\) \|\| preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
+});
+
+test("Eject during a load POST cancels the load once the backend registers it", () => {
+  const ready = readSrc("features/chat/create-image-ready.ts");
+  assert.match(ready, /ejects \+= 1;/);
+  assert.match(
+    ready,
+    /if \(ejects !== ejectsAtStart && !useCreateImageStore\.getState\(\)\.enabled\) \{\s*await unloadDiffusionModel\(\)/,
+  );
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /await trackCreateImageLoad\(\(\) =>\s*loadDiffusionModel\(/);
+  assert.match(dialog, /\} catch \(error\) \{\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) return;/);
+});
+
+test("a local Create image turn forces the swap-aware native tool with the picked generator", () => {
+  const base = { enable_tools: true, enabled_tools: ["web_search", "generate_image"] };
+  assert.deepEqual(withLocalCreateImage(base, "org/flux:flux-Q4_K.gguf"), {
+    ...base,
+    image_generator: "org/flux:flux-Q4_K.gguf",
+    tool_choice: { type: "function", function: { name: "generate_image" } },
+  });
+  for (const off of [
+    { enable_tools: false, enabled_tools: ["generate_image"] },
+    { enable_tools: true, enabled_tools: ["web_search"] },
+  ]) {
+    assert.equal(withLocalCreateImage(off, "org/flux"), off);
+  }
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(
+    adapter,
+    /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);/,
+  );
+  assert.match(adapter, /createImageGenerator && !pillMediaTools\.includes\("generate_image"\)/);
+  assert.match(adapter, /\} else if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
+  const ready = readSrc("features/chat/create-image-ready.ts");
+  assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
+  assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\)\);/);
+  assert.match(
+    readSrc("features/chat/create-image-model-picker.tsx"),
+    /useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(loaded\.repoId, pick\.filename \?\? loaded\.filename\)\);/,
+  );
 });
 
 test("a Create image load sends the Hub token and reports a failure that arrives after the POST", () => {
