@@ -98,6 +98,21 @@ def _write(path: Path, data: dict) -> None:
         raise
 
 
+def _library(path: Path) -> dict:
+    # A profile list that is there but unreadable is never written over.
+    try:
+        text = _retry(path.read_text, "utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise OSError(f"Claude Desktop's profile list at {path} couldn't be read.")
+    return data
+
+
 def _others(meta: dict) -> list:
     entries = meta.get("entries")
     return [
@@ -118,7 +133,7 @@ def connected() -> bool:
 def connect(base: str, key: str, label: str, **record) -> None:
     """Write while Claude Desktop is closed: it saves its settings when it quits."""
     profile, meta_path, state_path = _paths()
-    meta = _read(meta_path)
+    meta = _library(meta_path)
     previous = meta.get("appliedId")
     if previous == PROFILE_ID:
         previous = state().get("previous")
@@ -143,19 +158,24 @@ def connect(base: str, key: str, label: str, **record) -> None:
 
 def disconnect() -> dict:
     profile, meta_path, state_path = _paths()
-    record, meta = state(), _read(meta_path)
-    entries = _others(meta)
-    if meta.get("appliedId") == PROFILE_ID:
-        previous = record.get("previous")
-        if any(isinstance(e, dict) and e.get("id") == previous for e in entries):
-            meta["appliedId"] = previous
+    record = state()
+    try:
+        meta = _library(meta_path)
+    except OSError:
+        meta = None
+    if meta is not None:
+        entries = _others(meta)
+        if meta.get("appliedId") == PROFILE_ID:
+            previous = record.get("previous")
+            if any(isinstance(e, dict) and e.get("id") == previous for e in entries):
+                meta["appliedId"] = previous
+            else:
+                meta.pop("appliedId")
+        if entries or "appliedId" in meta:
+            _write(meta_path, {**meta, "entries": entries})
         else:
-            meta.pop("appliedId")
-    if entries or "appliedId" in meta:
-        _write(meta_path, {**meta, "entries": entries})
-    else:
-        with contextlib.suppress(FileNotFoundError):
-            _retry(meta_path.unlink)
+            with contextlib.suppress(FileNotFoundError):
+                _retry(meta_path.unlink)
     for path in (profile, state_path):
         with contextlib.suppress(FileNotFoundError):
             _retry(path.unlink)

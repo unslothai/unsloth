@@ -1313,6 +1313,18 @@ def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_
     assert not start._claude_desktop.connected()
 
 
+def test_claude_app_stops_at_a_profile_list_it_cannot_read(studio, claude_desktop):
+    claude_desktop.mkdir(parents = True)
+    (claude_desktop / "_meta.json").write_text("{ not json", encoding = "utf-8")
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert result.exit_code != 0
+    assert "couldn't be read" in result.output
+    assert (claude_desktop / "_meta.json").read_text(encoding = "utf-8") == "{ not json"
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
+
+
 def test_claude_app_needs_a_large_context(studio, claude_desktop, monkeypatch):
     monkeypatch.setitem(MODEL, "context_length", 32768)
 

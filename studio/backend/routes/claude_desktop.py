@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import contextlib
 import os
 import threading
 from typing import Optional
@@ -114,8 +115,8 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def _switch_back(timeout: float, force: bool = False) -> bool:
-    if not desktop.quit_app(timeout, force):
+def _switch_back(timeout: float) -> bool:
+    if not desktop.quit_app(timeout):
         return False
     _revoke(desktop.disconnect())
     return True
@@ -137,15 +138,17 @@ def shutdown() -> None:
         holder = record.get("studio")
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
+        # First, so the key never outlives this Studio even when Claude Desktop will not close.
+        _revoke(record)
         # The desktop shell kills a backend still quitting after 5 seconds; Claude takes longer.
         if os.name == "nt":
             # A child process dies with this one there, and only a forced close quits Claude.
-            _switch_back(10, force = True)
+            if desktop.quit_app(10, force = True):
+                desktop.disconnect()
         elif desktop.pids():
-            _revoke(record)
             desktop.switch_back_later(os.getpid())
         else:
-            _switch_back(30)
+            desktop.disconnect()
 
 
 def _connect(base: str, username: str, quit: bool) -> None:
@@ -178,7 +181,10 @@ def _connect(base: str, username: str, quit: bool) -> None:
         )
         desktop.open_app()
     except OSError as exc:
-        _revoke(desktop.disconnect(), username)
+        # The record may not have been written yet, so the new key is revoked by its own id.
+        storage.revoke_api_key(username, int(row["id"]))
+        with contextlib.suppress(OSError):
+            desktop.disconnect()
         _fail(f"Couldn't switch Claude Desktop: {exc}")
 
 

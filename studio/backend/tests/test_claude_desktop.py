@@ -42,6 +42,27 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}
 
 
+@pytest.mark.parametrize("content", ["{ not json", "[]", ""])
+def test_a_profile_list_that_cannot_be_read_is_never_written_over(library, content):
+    library.mkdir(parents = True)
+    (library / "_meta.json").write_text(content, encoding = "utf-8")
+
+    with pytest.raises(OSError):
+        desktop.connect(BASE, "key", "model")
+    assert (library / "_meta.json").read_text(encoding = "utf-8") == content
+    assert not (library / f"{desktop.PROFILE_ID}.json").exists()
+    assert desktop.state() == {}
+
+
+def test_disconnect_keeps_a_profile_list_that_became_unreadable(library):
+    desktop.connect(BASE, "key", "model", key_id = 7)
+    (library / "_meta.json").write_text("{ not json", encoding = "utf-8")
+
+    assert desktop.disconnect()["key_id"] == 7
+    assert (library / "_meta.json").read_text(encoding = "utf-8") == "{ not json"
+    assert not (library / f"{desktop.PROFILE_ID}.json").exists()
+
+
 def test_disconnect_leaves_no_files_when_claude_had_no_profiles(library):
     desktop.connect(BASE, "key", "model", key_id = 7)
 
@@ -367,3 +388,36 @@ def test_a_reused_pid_does_not_keep_a_dead_session_alive(client):
     route.recover()
 
     assert not desktop.connected()
+
+
+def test_a_switch_that_fails_before_it_is_recorded_revokes_the_new_key(client, library):
+    http, calls = client
+    library.mkdir(parents = True)
+    (library / "_meta.json").write_text("{ not json", encoding = "utf-8")
+
+    response = http.post("/claude-desktop/connect")
+
+    assert response.status_code == 409
+    assert "couldn't be read" in response.json()["detail"]
+    assert calls["revoked"] == [9]
+    assert calls["opened"] == 0
+
+
+def test_studio_quitting_revokes_the_key_even_when_claude_will_not_close(client, monkeypatch):
+    http, calls = client
+    http.post("/claude-desktop/connect")
+    calls["running"] = [4242]
+    monkeypatch.setattr(route, "os", SimpleNamespace(name = "nt", getpid = os.getpid))
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout, force: False)
+
+    route.shutdown()
+
+    assert desktop.connected()
+    assert calls["revoked"] == [9]
+
+
+def test_only_this_computer_may_switch_the_app(client, monkeypatch):
+    http, _ = client
+    monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: False)
+    assert http.post("/claude-desktop/connect").status_code == 403
+    assert http.post("/claude-desktop/disconnect").status_code == 403

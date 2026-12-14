@@ -8280,10 +8280,12 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         if record.get("key_id") is not None:
             _revoke_app_key(record.get("base", ""), record["key_id"])
         _claude_desktop.connect(base, key, entry["id"], key_id = key_id, owner = _codex_app_owner())
-    except BaseException:
+    except BaseException as exc:
         if key_id is not None:
             _revoke_app_key(base, key_id)
         _shutdown_auto_served()
+        if isinstance(exc, OSError):
+            _fail(f"Couldn't switch Claude Desktop: {exc}")
         raise
     try:
         with contextlib.suppress(OSError):
