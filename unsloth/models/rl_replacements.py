@@ -1087,10 +1087,13 @@ def dpo_trainer_reference_snapshot(function_name, function):
         return function
     # TRL reloads the checkpoint, dropping in-memory training: copy the policy's weights into it.
     # Not deepcopy: instance forward patches (block-compiled experts, packing) close over the policy's modules.
+    # GRPO 0.26+ / RLOO 0.27+ reload get_config_model_id, older architecture.from_pretrained; GRPO < 0.20 deep-copies.
     function, count = re.subn(
-        r"(?m)^(?P<indent>[ \t]*)ref_model_init_kwargs = [^\n]+\n"
+        r"(?m)^(?P<indent>[ \t]*)(?:ref_model_init_kwargs = [^\n]+\n"
         r"(?:(?P=indent)[^\n]*\n)*?"
-        r"(?P=indent)self\.ref_model = create_model_from_path\(ref_model_path, \*\*ref_model_init_kwargs\)\n",
+        r"(?P=indent)self\.ref_model = create_model_from_path\(ref_model_path, \*\*ref_model_init_kwargs\)"
+        r"|self\.ref_model = create_model_from_path\(get_config_model_id\(self\.model\.config\), \*\*model_init_kwargs\)"
+        r"|self\.ref_model = architecture\.from_pretrained\(model_id, \*\*model_init_kwargs\))\n",
         lambda m: m[0]
         + textwrap.indent(
             "from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled\n"
@@ -1105,7 +1108,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
             "        import warnings as _unsloth_warnings\n"
             "        _unsloth_warnings.warn(\n"
             '            "Unsloth: the in-memory policy\'s parameters do not match its checkpoint (resized, untied or "\n'
-            '            "sharded), so the reference uses the checkpoint weights. Pass ref_model= to choose it."\n'
+            '            "sharded), so the reference uses the checkpoint weights."\n'
             "        )\n"
             "    del _unsloth_policy_sd\n",
             m["indent"],
@@ -1120,7 +1123,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
     return function
 
 
-for _preference_trainer in ("dpo_trainer", "kto_trainer"):
+for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(dpo_trainer_reference_snapshot)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_dpo_reference_loadable))
     RL_PRE_ITEMS[_preference_trainer].append(
@@ -3588,6 +3591,16 @@ def grpo_trainer__generate(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate)
+
+
+def rloo_trainer_truncation_check(function_name, function):
+    # Stock check marks stop-string endings truncated: mask_truncated_completions drops their gradient.
+    if function_name not in ("_generate", "_generate_and_score_completions"):
+        return function
+    return _unsloth_patch_grpo_truncation_check(function)
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_truncation_check)
 
 
 def _unsloth_wrap_vllm_generate_with_sleep(function):
@@ -9148,6 +9161,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_hidden_state
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_get_mm_token_id))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_fix_mm_token_type_ids))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_tail_cut_scope))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_accumulation_steps))

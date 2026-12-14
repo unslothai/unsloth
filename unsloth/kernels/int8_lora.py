@@ -648,8 +648,8 @@ if triton is not None:
         alpha,  # runtime fp32 LoRA scale: one binary for every scale
         inv_alpha,
         HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
-        HAS_L: tl.constexpr,
-        BLOCK_LR: tl.constexpr,
+        HAS_L: tl.constexpr,  # add alpha * (la @ lb), the LoRA input gradient, in the epilogue
+        BLOCK_LR: tl.constexpr,  # LoRA rank step: 16 when R <= 16, else 32
         INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
         G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
         BLOCK_M: tl.constexpr,  # rows of c per program
@@ -1691,7 +1691,8 @@ def _int8_base_forward(self, x):
             if weight.requires_grad:
                 state.restore(self)
             else:
-                weight = state._dense(weight)
+                # The dequantized codes must follow a tracked edit of the host master, as the int8 path does.
+                weight = state.refresh(weight)._dense(weight)
         return torch.nn.functional.linear(x, weight.to(x.dtype), self.bias)
     state.refresh(weight)
     y = _Int8FrozenLinear.apply(x, weight, state.wq, state.ws, state.wqt)

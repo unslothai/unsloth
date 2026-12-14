@@ -443,6 +443,44 @@ def _dense_4bit(entry, eps):
 
 _ADAMW_4BIT_KEYS = ("m_codes", "m_scale", "v_codes", "v_scale", "v_col")
 
+# The 8-bit index is the parameter's position in the saving optimizer: the receiver assigns its own.
+_MUON_8BIT_KEYS = ("momentum_q", "momentum_absmax", "momentum_8bit_index")
+
+
+def _dense_muon_8bit(entry):
+    """Unsloth Muon's 8-bit momentum (momentum_q codes, momentum_absmax block scales) of a whole or pipeline /
+    expert parallel local parameter as its float32 momentum_buffer: a float momentum receiver steps it as is, an
+    8-bit one repacks it, except eligible whole parameters keep their codes. Sharded (DTensor) codes are left to native
+    FSDP2's own loader; tensor parallel refuses Muon."""
+    from ..optimizers.muon_8bit import q8_dequantize, q8_row_absmax
+
+    codes, absmax = entry["momentum_q"], entry["momentum_absmax"]
+    if _is_dtensor(codes) or _is_dtensor(absmax):
+        return entry
+    if codes.numel():
+        # Saved before row-blocked absmax: q8_row_absmax lays the same blocks out one row per weight row.
+        value = q8_dequantize(codes, q8_row_absmax(codes, absmax).to(codes.device), torch.float32)
+    else:
+        value = torch.zeros(codes.shape, dtype = torch.float32, device = codes.device)
+    out = {k: v for k, v in entry.items() if k not in _MUON_8BIT_KEYS}
+    out["momentum_buffer"] = value
+    return out
+
+
+def _keeps_muon_codes(inner, group, p, entry):
+    """Whether to keep the codes: a decode and repack moves a block scale by an ulp, which drifts later steps."""
+    if not inner.__dict__.get("momentum_8bit", False) or not group.get("use_muon", False):
+        return False
+    codes, absmax = entry.get("momentum_q"), entry.get("momentum_absmax")
+    if not (torch.is_tensor(codes) and torch.is_tensor(absmax)) or _is_dtensor(p):
+        return False
+    if _is_dtensor(codes) or _is_dtensor(absmax) or tuple(codes.shape) != tuple(p.shape):
+        return False
+    from ..optimizers import muon as _muon
+
+    sr = inner.__dict__.get("_unsloth_sr_muon")
+    return _muon._q8_eligible(p, _muon._muon_8bit_min_numel(), sr)
+
 
 def _like(value, shape):
     """A flat dense moment (from 4-bit codes) in the parameter's shape; anything else as is."""
@@ -465,11 +503,13 @@ def _normalize_entry(
     eps = 1e-8,
     adam = True,
     stepped_on = None,
+    muon_8bit = True,
 ):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
     exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state).
     adam = False (bitsandbytes Lion / AdEMAMix resumed as such): float32 state1 / state2 under their own keys.
-    stepped_on: the device the 8-bit codes were stepped on (AdEMAMix's absmax1 layout), default their own."""
+    stepped_on: the device the 8-bit codes were stepped on (AdEMAMix's absmax1 layout), default their own.
+    muon_8bit: Unsloth Muon's 8-bit momentum as a float32 momentum_buffer (False keeps the codes)."""
     from .fsdp2_bnb_optim import _dequantize
 
     wrapped = entry.get(_BNB_WRAPPED)
@@ -484,6 +524,8 @@ def _normalize_entry(
         entry = float_moments(entry)
     if "m_codes" in entry and "v_codes" in entry:
         entry = _dense_4bit(entry, eps)
+    if muon_8bit and "momentum_q" in entry and "momentum_absmax" in entry:
+        entry = _dense_muon_8bit(entry)
     out = {}
     for key, value in entry.items():
         if key in _BNB_AUX:
@@ -1029,7 +1071,10 @@ def as_named_state(
             }
             if whole:
                 packed_out[name] = whole
-        entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
+        # Muon 8-bit codes stay: native FSDP2 lays them out per shard itself (_q8_full_momentum_for_targets).
+        entry = _normalize_entry(
+            entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on, muon_8bit = False
+        )
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
         if name in shapes:
@@ -1123,6 +1168,7 @@ def _adapt_torchao_adam(inner, saved):
         (
             isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
             or isinstance(inner, _adamw_4bit().AdamW4bit)
+            or _is_bnb_adam(inner)
         )
         and (
             any(
@@ -1286,7 +1332,16 @@ def _load_named(
         for p, n in zip(group["params"], group_names):
             entry = named["state"].get(n)
             if entry is not None:
-                entry = _normalize_entry(entry, (saved or {}).get("eps", 1e-8))
+                keep_q8 = (
+                    not host
+                    and (maps is None or maps.get(n) is None)
+                    and _keeps_muon_codes(inner, group, p, entry)
+                )
+                entry = _normalize_entry(
+                    entry, (saved or {}).get("eps", 1e-8), muon_8bit = not keep_q8
+                )
+                if keep_q8 and entry is not None:
+                    entry.pop("momentum_8bit_index", None)
                 if entry is None:
                     raise RuntimeError(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
@@ -1297,7 +1352,10 @@ def _load_named(
                 entry = {k: _like(v, full_shape) for k, v in entry.items()}
                 out = {}
                 for key, value in entry.items():
-                    if torch.is_tensor(value) and value.ndim > 0:
+                    if keep_q8 and key in ("momentum_q", "momentum_absmax"):
+                        # Whole parameter, not sliced; the block scales have their own shape.
+                        value = value.to(local.device)
+                    elif torch.is_tensor(value) and value.ndim > 0:
                         value = _to_local(f"{n} ({key})", value, smap, local)
                         if quantized:
                             value = _requantize(inner, key, value, local)
@@ -1586,13 +1644,16 @@ def _written_by_adamw_4bit(saved):
 
 
 def _prepare_packed_adam(trainer, inner, saved):
-    if saved.get("dtensor") or not _written_by_adamw_4bit(saved):
-        return saved
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+    # TP rank files: torch Adam decodes AdamW4bit codes per shard in _load_optimizer_local_state;
+    # bitsandbytes / torchao would load the replicated embedding / lm_head codes as moments.
+    if (torch_adam and saved.get("dtensor")) or not _written_by_adamw_4bit(saved):
+        return saved
     if not torch_adam and not _is_bnb_adam(inner) and not _torchao_low_bit(inner):
         return saved
-    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order first.
-    if trainer is not None:
+    # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
+    # first. TP rank files were regrouped by mesh already (_tp_load_optimizer_and_scheduler).
+    if trainer is not None and not saved.get("dtensor"):
         saved = _remap_embedding_bits(
             trainer, inner, saved, numels = _adamw_4bit().embedding_numels(trainer.model)
         )

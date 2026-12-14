@@ -7068,11 +7068,53 @@ exit 0
             if ($tried.ContainsKey($version)) { continue }
             $tried[$version] = $true
             $key = "cpython-$version-windows-$uvArch-none"
-            $null = Invoke-InstallCommand -Label "install uv-managed Python $key" {
+            $installed = (Invoke-InstallCommand -Label "install uv-managed Python $key" {
                 & $script:UvExe python install --no-bin --no-registry $key
-            }
+            }) -eq 0
             # Asked even when the install failed: a runtime installed earlier serves an offline machine.
             $find = Invoke-PythonSelectionProbe -Executable $script:UvExe -Arguments @('python', 'find', '--system', '--managed-python', $key)
+            # uv counts a build without python.exe as installed. Reinstall each one: a minor-version --reinstall replaces every patch.
+            if ($installed -and -not $find.Success -and -not $find.Blocked) {
+                $store = ""
+                try { $store = "$(& $script:UvExe python dir 2>$null | Select-Object -Last 1)".Trim() } catch {}
+                if ($store -and -not [System.IO.Path]::IsPathRooted($store)) {
+                    $base = if ($env:UV_WORKING_DIR) { $env:UV_WORKING_DIR }
+                        elseif ($env:UV_WORKING_DIRECTORY) { $env:UV_WORKING_DIRECTORY }
+                        else { (Get-Location -PSProvider FileSystem).ProviderPath }
+                    $store = Join-Path $base $store
+                }
+                $pattern = if ($version -match '^\d+\.\d+$') { "cpython-$version.*-windows-$uvArch-none" } else { $key }
+                $broken = @(if ($store -and (Test-Path -LiteralPath $store -PathType Container)) {
+                    Get-ChildItem -LiteralPath $store -Directory -ErrorAction SilentlyContinue | Where-Object {
+                        # uv runs the interpreter from install\ when a build has one.
+                        $exeDir = Join-Path $_.FullName 'install'
+                        if (-not (Test-Path -LiteralPath $exeDir -PathType Container)) { $exeDir = $_.FullName }
+                        # +freethreaded and +debug builds name their interpreter differently.
+                        $_.Name -like $pattern -and $_.Name -notlike '*+*' -and
+                        -not (Test-Path -LiteralPath (Join-Path $exeDir 'python.exe') -PathType Leaf)
+                    } | ForEach-Object { $_.Name }
+                })
+                # One build per call: uv refuses a whole batch over one it cannot resolve.
+                $mirrorEnv = @{ _UNSLOTH_MIRROR_SPARE = $env:_UNSLOTH_MIRROR_SPARE }
+                foreach ($pair in @(-split $env:_UNSLOTH_MIRROR_SPARE | ForEach-Object { $_.Split('|') | Select-Object -Skip 1 })) {
+                    $name = $pair.Split('=', 2)[0]
+                    $mirrorEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+                }
+                foreach ($build in $broken) {
+                    substep "uv's Python $build is incomplete; reinstalling it." "Yellow"
+                    $null = Invoke-InstallCommand -Label "reinstall uv-managed Python $build" {
+                        & $script:UvExe python install --reinstall --no-bin --no-registry $build
+                    }
+                    # Remove-Item, not SetEnvironmentVariable($null): PowerShell 7.5+ keeps that as an empty value.
+                    foreach ($name in $mirrorEnv.Keys) {
+                        if ($null -eq $mirrorEnv[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+                        else { Set-Item "Env:$name" $mirrorEnv[$name] }
+                    }
+                }
+                if ($broken.Count) {
+                    $find = Invoke-PythonSelectionProbe -Executable $script:UvExe -Arguments @('python', 'find', '--system', '--managed-python', $key)
+                }
+            }
             if ($find.Blocked) { $script:PythonPolicyBlocked = $true }
             if (-not $find.Success) {
                 if ($find.Diagnostic) { Write-StudioLine "        Python discovery failed: $(Redact-InstallOutput $find.Diagnostic)" -ForegroundColor Yellow }
@@ -7165,12 +7207,11 @@ exit 0
             Write-StudioLine "        Your existing environment was not changed." -ForegroundColor Yellow
             return (Exit-InstallFailure "Windows Application Control blocked Python $PythonRequestLabel ($PythonArch); no compatible signed Python was found")
         }
-        $_uvArchKey = if ($PythonArch -eq "arm64") { "aarch64" } else { "x86_64" }
         Write-StudioLine "[ERROR] uv could not provide Python $PythonRequestLabel ($PythonArch)." -ForegroundColor Red
         Write-StudioLine "        Unsloth uses its own managed Python; a system Python installation is not used." -ForegroundColor Yellow
         Write-StudioLine "        Offline, or downloads blocked: point UV_PYTHON_INSTALL_MIRROR at a python-build-standalone" -ForegroundColor Yellow
-        Write-StudioLine "        mirror, or run 'uv python install cpython-$PythonRequestLabel-windows-$_uvArchKey-none' once while online," -ForegroundColor Yellow
-        Write-StudioLine "        then re-run this installer. Your existing environment was not changed." -ForegroundColor Yellow
+        Write-StudioLine "        mirror, or re-run this installer once while online; it also repairs an incomplete" -ForegroundColor Yellow
+        Write-StudioLine "        uv-managed Python. Your existing environment was not changed." -ForegroundColor Yellow
         return (Exit-InstallFailure "uv could not provide Python $PythonRequestLabel ($PythonArch)")
     }
     if ($DetectedPython.Source -eq 'signed-managed') {

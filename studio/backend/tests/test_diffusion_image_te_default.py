@@ -54,6 +54,7 @@ EXPECTED = {
 }
 # Measured and deliberately left on the bf16 encoder by default: a small encoder (about 5B or less) stays bf16 unless
 # ComfyUI's template quantizes it (FLUX.1's T5, Z-Image, Lumina-2, klein), and HiDream / Ideogram 4 missed the bar.
+# Ideogram 4.6 is not measured yet (its official recipe runs the bf16 Qwen3-VL-8B), so it keeps bf16 until it is.
 KEEP_BF16 = (
     "flux.1",
     "z-image",
@@ -61,6 +62,7 @@ KEEP_BF16 = (
     "flux.2-klein",
     "hidream-i1",
     "ideogram-4",
+    "ideogram-4.6",
     "sdxl",
     "chroma",
     "anima",
