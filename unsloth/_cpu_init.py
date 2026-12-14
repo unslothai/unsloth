@@ -933,8 +933,7 @@ def _install_cpu_parallel_resume_guard():
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
 
-    # The stock CPU trainers keep a full reference on every rank. Reuse the
-    # native checkpoint format without changing TRL's live weight updates.
+    # Stock CPU trainers hold a full reference per rank; checkpoint it in the native TP / FSDP2 format.
     add = Trainer.add_callback
 
     @functools.wraps(add)

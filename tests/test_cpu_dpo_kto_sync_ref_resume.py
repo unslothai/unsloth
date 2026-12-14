@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: stock TRL DPO / KTO with sync_ref_model mixes the policy into the reference during training, and
-a plain Trainer checkpoint held only the policy and optimizer, so a resume restarted from the initial reference.
-The checkpoint now carries unsloth_synced_ref.pt (the TP / FSDP2 format) and the resume loads it; without
-sync_ref_model nothing extra is written."""
+"""Resume must restore the reference that sync_ref_model mixed during training, not the initial one."""
 
 from __future__ import annotations
 
@@ -135,9 +132,7 @@ def test_cpu_resume_restores_the_synced_reference(tmp_path, kind):
     result = json.loads(lines[-1][6:])
     if "skip" in result:
         pytest.skip(reason = result["skip"])
-    assert result[
-        "mixed"
-    ], result  # the reference moved before the checkpoint, so a stale one is visible
+    assert result["mixed"], result
     assert result["present"] and result["saved_matches_live"], result
     assert result["resumed_matches_uninterrupted"], result
     assert not result["fixed_file"] and result["fixed_ref_untouched"], result
