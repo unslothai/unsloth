@@ -266,3 +266,22 @@ def test_qat_hub_upload_replaces_stale_remote_weights(monkeypatch):
     (upload,) = uploads
     # The QAT folder holds pytorch_model.bin; old safetensors weights in the repo would shadow it.
     assert "model.safetensors" in upload["delete_patterns"]
+
+
+def test_qat_export_is_refused_with_reap_before_any_work():
+    from pydantic import ValidationError
+    from models.export import ExportMergedModelRequest
+
+    reap = {"sparsity": 0.25}
+    with pytest.raises(ValidationError, match = "REAP"):
+        ExportMergedModelRequest(save_directory = "out", compressed_method = "qat", reap = reap)
+    with pytest.raises(ValidationError, match = "REAP"):
+        ExportRunRequest(
+            op_id = "op",
+            load = {"checkpoint_path": "/runs/qat_run"},
+            merged = [{"save_directory": "out", "compressed_method": "qat"}],
+            gguf = {"save_directory": "out-gguf", "reap": reap},
+        )
+    # REAP alone, and QAT alone, stay valid.
+    ExportMergedModelRequest(save_directory = "out", reap = reap)
+    ExportMergedModelRequest(save_directory = "out", compressed_method = "qat")

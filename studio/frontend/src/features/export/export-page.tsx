@@ -898,7 +898,11 @@ export function ExportPage() {
     !isMacHost;
 
   // REAP prunes the full model before a merged or full-model GGUF export (torch backends only).
+  // REAP merges the adapter, which the trained QAT scheme export needs kept.
+  const qatSelected =
+    exportMethod === "merged" && selectedFormats.includes("qat");
   const reapMethodApplies =
+    !qatSelected &&
     !isMacHost &&
     !isDecision &&
     !exportUnsupported &&
