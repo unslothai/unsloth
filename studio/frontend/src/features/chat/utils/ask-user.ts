@@ -66,3 +66,12 @@ export function askUserChosen(
   const said = answer.trim().split(/\s+/).join(" ").toLocaleLowerCase();
   return options.findIndex((option) => option.toLocaleLowerCase() === said);
 }
+
+/** Skip means "you decide": the next turn answers and cannot ask again. */
+export function askUserSkipped(
+  lastUserText: string | undefined,
+  skipMessage: string,
+): boolean {
+  const said = (lastUserText ?? "").trim();
+  return said === skipMessage || said.startsWith(`${skipMessage}\n`);
+}

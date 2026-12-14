@@ -9,6 +9,7 @@ import {
   askUserChosen,
   askUserOptions,
   askUserShown,
+  askUserSkipped,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "../src/features/chat/utils/ask-user.ts";
@@ -62,14 +63,19 @@ test("the Settings switch decides whether the chat asks for ask_user", () => {
     new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
     "utf8",
   );
-  assert.equal(adapter.match(/\.\.\.askUserTool\(\),/g)?.length, 1);
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(options\.pairId\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(userTexts\(messages\)\),/g)?.length,
+    1,
+  );
+  assert.equal(
+    adapter.match(
+      /\.\.\.askUserTool\(userTexts\(outboundMessages\), options\.pairId\),/g,
+    )?.length,
     2,
   );
   assert.match(
     adapter,
-    /!pairId && useChatPreferencesStore\.getState\(\)\.followUpQuestions\s+\? \[ASK_USER_TOOL_NAME\]\s+: \[\]/,
+    /!pairId &&\s+useChatPreferencesStore\.getState\(\)\.followUpQuestions &&\s+!askUserSkipped\(/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
 });
@@ -122,4 +128,13 @@ test("retrying a parked choice replaces it instead of sending both", () => {
   );
   assert.match(card, /draft = draft\.slice\(previous\.length\)\.trim\(\)/);
   assert.match(card, /markAskUserLiteralReply\(\);\s+form\.requestSubmit\(\);/);
+});
+
+test("Skip is recognised so the next turn cannot ask again", () => {
+  const skip = "Skip, you decide";
+  assert.equal(askUserSkipped(skip, skip), true);
+  assert.equal(askUserSkipped(` ${skip}\n\nkeep it cheap`, skip), true);
+  assert.equal(askUserSkipped("Gaming", skip), false);
+  assert.equal(askUserSkipped(`${skip}ing is fine`, skip), false);
+  assert.equal(askUserSkipped(undefined, skip), false);
 });
