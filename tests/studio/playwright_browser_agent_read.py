@@ -327,6 +327,27 @@ def test_spanned_cells_keep_their_columns(page):
     assert page(grid).splitlines()[2] == "Pro | $25 | $250"
 
 
+@pytest.mark.parametrize(
+    "between",
+    ["<tr><td><pre>pip install</pre></td></tr>", '<tr style="display: none"><td>$25</td></tr>'],
+)
+def test_rowspan_ends_across_a_layout_or_hidden_row(page, between):
+    html = (
+        "<table><tr><th>Plan</th><th>Example</th></tr>"
+        f'<tr><td rowspan="2">Pro</td><td>$20</td></tr>{between}'
+        "<tr><td>Team</td><td>$900</td></tr></table>"
+    )
+    assert page(html).splitlines()[-1] == "Team | $900"
+
+
+def test_multiline_cell_stays_on_its_row(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Notes</th><th>Yearly</th></tr>"
+        '<tr><td>Team</td><td style="white-space: pre-line">first\nsecond</td><td>$900</td></tr></table>'
+    )
+    assert page(html).splitlines() == ["Plan | Notes | Yearly", "Team | first second | $900"]
+
+
 def test_pipe_inside_a_cell_is_escaped(page):
     html = (
         "<table><tr><th>Input</th><th>Volts</th></tr><tr><td>AC | DC</td><td>12</td></tr></table>"

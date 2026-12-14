@@ -439,6 +439,13 @@ export function installPageAgent(): PageAgent {
     let carried: Carry[] = [];
     let fresh: Carry[] = [];
     let span = { cols: 1, rows: 1 };
+    const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
+    // A row read line by line or hidden still uses up a row of each rowspan over it.
+    const skipRow = (el: Element) => {
+      const group = el.parentElement;
+      const pending = group && carries.get(group);
+      if (pending) carries.set(group, age(pending));
+    };
     const fillCarried = () => {
       for (let hit = carried.find((c) => c.col === row?.length); row && hit; hit = carried.find((c) => c.col === row?.length))
         row.push(hit.text);
@@ -492,12 +499,12 @@ export function installPageAgent(): PageAgent {
       flush();
       if (cell) addCell(cell.join(" "));
       fillCarried();
-      if (group) carries.set(group, [...carried.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0), ...fresh]);
+      if (group) carries.set(group, [...age(carried), ...fresh]);
       const cells = row;
       row = cell = null;
       carried = fresh = [];
       if (!cells?.some(Boolean)) return;
-      const line = cells.map((text) => (text ? ` ${text.replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
+      const line = cells.map((text) => (text ? ` ${text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
       const room = budget - used - 1;
       if (line.length <= room) push(line);
       else {
@@ -510,7 +517,10 @@ export function installPageAgent(): PageAgent {
       const tag = el.tagName.toLowerCase();
       if (SKIP.has(tag)) return;
       const style = getComputedStyle(el);
-      if (hidden(el, style)) return;
+      if (hidden(el, style)) {
+        if (!row && (el.tagName === "TR" || el.getAttribute("role")?.trim().split(/\s+/)[0] === "row")) skipRow(el);
+        return;
+      }
       const rect = el.getBoundingClientRect();
       const shown = wholePage || onScreen(rect);
       const role = roleOf(el);
@@ -564,7 +574,8 @@ export function installPageAgent(): PageAgent {
         row = [];
         carried = (el.parentElement && carries.get(el.parentElement)) ?? [];
         fresh = [];
-      } else if (opensCell) {
+      } else if (!row && (tag === "tr" || ariaRole === "row")) skipRow(el);
+      else if (opensCell) {
         flush();
         cell = [];
         const native = tag === "td" || tag === "th";
