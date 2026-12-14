@@ -122,6 +122,57 @@ def _mig_cards() -> set[int] | None:
         return None
 
 
+def _windows_amd_adapter_names() -> list[str] | None:
+    """AMD display adapters in Win32_VideoController order, None off Windows or when it could not say."""
+    if sys.platform != "win32":
+        return None
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "(Get-CimInstance Win32_VideoController"
+        " | Where-Object { $_.PNPDeviceID -match 'VEN_1002&DEV_' }"
+        ' | Select-Object -ExpandProperty Name) -join "`n"'
+    )
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def _windows_rows_matching_hip() -> set[int] | None:
+    """GPU ids a self-masking engine can take on native Windows ROCm, None when every id can.
+
+    Strata checks --gpu N against Windows's adapter list but runs HIP device N. With an integrated
+    Radeon the two orders differ, so N is safe only where both name the same card."""
+    names = _windows_amd_adapter_names()
+    if not names or len(names) < 2:
+        return None
+    from utils.hardware import hardware
+
+    try:
+        devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+    except Exception:
+        return None
+    same = {
+        int(device["index"])
+        for device in devices
+        if 0 <= int(device["index"]) < len(names)
+        and hardware._adapter_name_is_live(device.get("name"), [names[int(device["index"])]])
+    }
+    # No agreeing id means the names could not be compared; the engine's own check then decides.
+    return same if same and len(same) < len(devices) else None
+
+
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
     """Studio's GPU ids as the card numbers an engine that masks itself puts in its own mask."""
     from utils.hardware import hardware
@@ -195,6 +246,20 @@ def validate_load(engine: str, request) -> list[int]:
             raise ValueError(f"GPU {gpu_id}: {reason}")
     server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask:
+        if profile(engine)["platform"] == "rocm" and not wsl_host.active():
+            usable = _windows_rows_matching_hip()
+            if usable and not request.gpu_ids:
+                # The first GPU can be one the engine reads as the integrated Radeon.
+                gpu_ids = [
+                    gpu_id for gpu_id in resolve_requested_gpu_ids(None) if gpu_id in usable
+                ][:1] or gpu_ids
+            elif usable and not usable.issuperset(gpu_ids):
+                refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
+                raise ValueError(
+                    f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
+                    f"GPUs in a different order than ROCm, and {server.name} would start on "
+                    f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
+                )
         # Refused here, before the resident model is unloaded.
         _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
     info = installed(engine)

@@ -1562,6 +1562,62 @@ def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
     assert managed_engine._card_numbers("Strata", "cuda", [1]) == [1]
 
 
+def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypatch):
+    from core.inference import managed_engine, wsl_host
+    from utils.hardware import hardware
+
+    r9700, igpu = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+    # ROCm order as Studio numbers it; Windows lists the integrated Radeon first.
+    devices = [
+        {"index": 0, "name": r9700},
+        {"index": 1, "name": r9700},
+        {"index": 2, "name": igpu, "unified_memory": True},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700, r9700])
+    assert managed_engine._windows_rows_matching_hip() == {1}
+
+    class Reached(Exception):
+        pass
+
+    seen = []
+
+    def card_numbers(name, platform, ids):
+        seen.append(list(ids))
+        raise Reached
+
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *a: None)
+    monkeypatch.setattr(wsl_host, "active", lambda: False)
+    monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
+    monkeypatch.delenv("GPU_DEVICE_ORDINAL", raising = False)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1, 2]
+    )
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", card_numbers)
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [1]))
+    assert seen == [[1], [1]]
+    for refused in (0, 2):
+        with pytest.raises(
+            ValueError, match = f"cannot run on GPU {refused} on this PC.*Select GPU 1"
+        ):
+            managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [refused]))
+
+    # Same order on both sides, one adapter, or no answer from Windows: every id stays usable.
+    for names in ([r9700, r9700, igpu], [r9700], None):
+        monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
+        assert managed_engine._windows_rows_matching_hip() is None
+    # Names that cannot be compared leave the choice to the engine's own check.
+    monkeypatch.setattr(
+        managed_engine, "_windows_amd_adapter_names", lambda: ["Radeon A", "Radeon B"]
+    )
+    assert managed_engine._windows_rows_matching_hip() is None
+
+
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
 def test_strata_keeps_the_saved_root_after_the_models_location_moves(tmp_path, monkeypatch, system):
     from core.inference import engine_strata
