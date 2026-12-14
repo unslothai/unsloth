@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import {
+  discoverDetailSelectionId,
   resolveDiscoverSelection,
   resolveDownloadedSelection,
 } from "../lib/selection-resolution";
@@ -180,8 +181,15 @@ export function useModelsSelection({
   const selectionHiddenByFilters = isDiscoverTab
     ? discoverResolution.hiddenByFilters
     : downloadedResolution.hiddenByFilters;
-  const deferredSelectedId = useDeferredValue(selectedId);
-  const detailSelectedId = isDiscoverTab ? deferredSelectedId : selectedId;
+  const deferredDiscoverDetailId = useDeferredValue(
+    discoverDetailSelectionId(
+      discoverSelectedId,
+      discoverResolution.selectedId,
+    ),
+  );
+  const detailSelectedId = isDiscoverTab
+    ? deferredDiscoverDetailId
+    : selectedId;
   const setSelected = useCallback(
     (id: string | null) => {
       if (isDiscoverTab) {
