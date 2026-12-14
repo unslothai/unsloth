@@ -361,3 +361,26 @@ test("an image preset with no provider and no model passes Check when the first 
   const { built } = rebuild(JSON.stringify(recipe));
   assert.deepEqual(built.errors, []);
 });
+
+test("an unused preset with no provider does not pull in the first connection's checks", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  recipe.recipe.model_providers.unshift({
+    name: "Remote",
+    endpoint: "",
+    provider_type: "openai",
+    extra_headers: {},
+    extra_body: {},
+    is_local: false,
+  });
+  recipe.recipe.model_configs.push({
+    alias: "spare",
+    model: "some/model",
+    inference_parameters: {},
+  });
+
+  const { built } = rebuild(JSON.stringify(recipe));
+  assert.deepEqual(
+    built.errors.filter((error: string) => error.includes("Remote")),
+    [],
+  );
+});

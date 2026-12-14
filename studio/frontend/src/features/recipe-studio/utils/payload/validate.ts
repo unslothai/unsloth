@@ -154,11 +154,17 @@ export function validateUsedProviders(
   modelProviderConfigs: ModelProviderConfig[],
   modelConfigConfigs: ModelConfig[],
   errors: string[],
+  modelAliases: Set<string> = new Set(),
 ): void {
   const defaultProvider = modelProviderConfigs[0]?.name ?? "";
+  // Data Designer sends a preset with no provider to the first connection, but only a used one goes out.
   const usedProviders = new Set(
     modelConfigConfigs
-      .map((config) => config.provider.trim() || defaultProvider)
+      .map(
+        (config) =>
+          config.provider.trim() ||
+          (modelAliases.has(config.name) ? defaultProvider : ""),
+      )
       .filter(Boolean),
   );
   for (const provider of modelProviderConfigs) {
