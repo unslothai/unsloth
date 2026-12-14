@@ -410,8 +410,7 @@ def test_matmul_compiles_without_graph_breaks(monkeypatch, dynamic):
 
 
 def test_h3_image_place_text_encoder_installs_patch_embed_linear_on_rocm(monkeypatch):
-    """MiniMax-H3-Image's standalone _place_text_encoder wires install_patch_embed_linear(rocm_only=True) on its
-    Qwen3-VL vision tower so ROCm cold-cache MIOpen Conv3d failures at 16384+ patches are avoided."""
+    """H3-Image places its Qwen3-VL encoder outside the pipe load, so _place_text_encoder installs it (ROCm only)."""
     import types
     from core.inference import diffusion_minimax_h3_image as h3i
 
