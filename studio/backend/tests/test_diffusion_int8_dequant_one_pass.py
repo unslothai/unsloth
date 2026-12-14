@@ -109,8 +109,7 @@ def test_dequant_rows_routes_int8_through_one_pass_when_the_gate_opens(monkeypat
     )
     calls = []
 
-    # Forward every argument: dequant_rows also passes the row pitch (#23481), and a spy that drops or
-    # rejects a new argument would test the spy, not the routing.
+    # Forward every argument: dequant_rows also passes the row pitch (#23481).
     def one_pass(c, *args, **kwargs):
         calls.append(c.shape)
         return fd.__dict__["_orig_one_pass"](c, *args, **kwargs)
