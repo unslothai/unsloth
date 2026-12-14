@@ -3450,12 +3450,12 @@ def unsloth_fast_generate(self, *args, **kwargs):
     fp8_lora_was_attached = (
         not restore_training_mode and eval_modes is None and fp8_lora_attached(self)
     )
-    with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
-        FastLlamaModel.for_inference(self)
-    if fp8_lora_was_attached and not fp8_lora_attached(self):
-        reattach_fp8_lora_on_train(self)
-
     try:
+        with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
+            FastLlamaModel.for_inference(self)
+        if fp8_lora_was_attached and not fp8_lora_attached(self):
+            reattach_fp8_lora_on_train(self)
+
         # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
         _maybe_encoding = kwargs.get("input_ids", None)
         if (
@@ -3605,18 +3605,27 @@ def unsloth_fast_generate(self, *args, **kwargs):
             self.__dict__[_decode_graphs.HELD] = True
 
         return output
+    except BaseException:
+        if restore_training_mode and locals().get("graphs"):
+            _decode_graphs.release_for_training(self)
+        raise
     finally:
-        if eval_state is not None:
-            # Graphs kept above (HELD) stay for the eval loop's next generate; the next training forward frees them.
-            restore_eval_generate_state(self, eval_state, release_decode = False)
-        if restore_training_mode or eval_modes is not None:
-            FastLlamaModel.for_training(
-                self,
-                use_gradient_checkpointing = use_gradient_checkpointing,
-            )
-        if eval_modes is not None:
-            for m, mode in eval_modes:
-                m.training = mode
+        try:
+            if eval_state is not None:
+                # Graphs kept above (HELD) stay for the eval loop's next generate;
+                # the next training forward frees them.
+                restore_eval_generate_state(self, eval_state, release_decode = False)
+        finally:
+            try:
+                if restore_training_mode or eval_modes is not None:
+                    FastLlamaModel.for_training(
+                        self,
+                        use_gradient_checkpointing = use_gradient_checkpointing,
+                    )
+            finally:
+                if eval_modes is not None:
+                    for m, mode in eval_modes:
+                        m.training = mode
 
 
 def _vllm_will_load_weights(fast_inference, num_labels = None):
