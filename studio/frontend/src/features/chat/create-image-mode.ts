@@ -91,12 +91,15 @@ export function deferImageLoadToTurn(
   replacingImage: boolean,
   swapAllowed: boolean,
   swapAvailable: boolean | undefined,
+  plan: { plan_failed?: boolean },
 ): boolean {
   return (
     !!checkpoint &&
     !isExternalModelId(checkpoint) &&
     !replacingImage &&
     swapAllowed &&
+    // Only the immediate loader can fetch files missing from the plan.
+    !plan.plan_failed &&
     swapAvailable === true
   );
 }

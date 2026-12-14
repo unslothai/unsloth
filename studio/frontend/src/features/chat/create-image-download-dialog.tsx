@@ -60,21 +60,19 @@ function loadRequest(pick: CreateImagePick) {
 const LOAD_POLL_MS = 1500;
 const LOAD_WATCH_MS = 30 * 60 * 1000;
 
-function loadOnSend(pick: CreateImagePick, available: boolean | undefined): boolean {
-  return deferImageLoadToTurn(
-    useChatRuntimeStore.getState().params.checkpoint,
-    !!pick.replacingImage,
-    localCreateImageSwapAllowed(),
-    available,
-  );
-}
-
-async function loadPick(pick: CreateImagePick): Promise<void> {
+async function loadPick(pick: CreateImagePick, plan: DiffusionDownloadPlan): Promise<void> {
   // Recheck at download completion: the user may have switched chats or providers.
   const status = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
   if (!useCreateImageStore.getState().enabled) return;
   if (useCreateImageConfirmStore.getState().latest !== pick) return;
-  if (loadOnSend(pick, status?.chat_swap_available)) {
+  const loadOnSend = deferImageLoadToTurn(
+    useChatRuntimeStore.getState().params.checkpoint,
+    !!pick.replacingImage,
+    localCreateImageSwapAllowed(),
+    status?.chat_swap_available,
+    plan,
+  );
+  if (loadOnSend) {
     useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
     return;
   }
@@ -123,6 +121,7 @@ export function CreateImageDownloads() {
   const pickToast = useDiffusionPickToast();
   const staged = useRef<{
     pick: CreateImagePick;
+    plan: DiffusionDownloadPlan;
     toastId: string | undefined;
   } | null>(null);
 
@@ -136,7 +135,7 @@ export function CreateImageDownloads() {
       // Ejected, or another model picked, while it downloaded.
       if (!useCreateImageStore.getState().enabled) return;
       if (useCreateImageConfirmStore.getState().latest !== done.pick) return;
-      void loadPick(done.pick);
+      void loadPick(done.pick, done.plan);
     },
     onCancelled: () => {
       const done = staged.current;
@@ -200,20 +199,20 @@ export function CreateImageDownloads() {
     if (!loadsNow || !pending) return;
     setPending(null);
     useCreateImageStore.getState().setEnabled(true);
-    void loadPick(pending);
-  }, [loadsNow, pending, setPending]);
+    void loadPick(pending, plan.plan);
+  }, [loadsNow, pending, plan, setPending]);
 
   const confirm = () => {
     if (!pending || plan.status !== "ready" || refusal) return;
     setPending(null);
     useCreateImageStore.getState().setEnabled(true);
     if (entries.length === 0) {
-      void loadPick(pending);
+      void loadPick(pending, plan.plan);
       return;
     }
     const name = stagedDownloadRepoId(entries, pending.repoId);
     const toastId = pickToast.show(name);
-    staged.current = { pick: pending, toastId };
+    staged.current = { pick: pending, plan: plan.plan, toastId };
     pickToast.setPhase(toastId, "downloading", stage(entries), name);
   };
 
