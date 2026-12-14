@@ -382,7 +382,7 @@ class _Studio:
                 )
         return self._token
 
-    def open(
+    def request(
         self,
         method: str,
         path: str,
@@ -416,7 +416,7 @@ class _Studio:
         payload = None,
         timeout: float = 30.0,
     ) -> dict:
-        with self.open(method, path, payload, timeout) as response:
+        with self.request(method, path, payload, timeout) as response:
             body = json.loads(response.read().decode() or "{}")
         return body if isinstance(body, dict) else {}
 
@@ -784,7 +784,7 @@ def _follow_events(
         if last_seq:
             path += f"&after={last_seq}"
         try:
-            response = studio.open(
+            response = studio.request(
                 "GET", path, timeout = _EVENTS_READ_TIMEOUT_S, accept = "text/event-stream"
             )
         except urllib.error.HTTPError as exc:
@@ -981,7 +981,7 @@ def _stop_claw(studio: _Studio, lease_id: str, server, keep_studio: bool) -> Non
         pass
     try:
         try:
-            with studio.open(
+            with studio.request(
                 "POST", "/api/claw/stop", {"lease_id": lease_id}, timeout = _STOP_TIMEOUT_S
             ):
                 pass
