@@ -113,6 +113,21 @@ def _parts(message: dict) -> list[dict]:
     return images + parts
 
 
+def _result(message: dict) -> str | dict:
+    blocks = [b for b in message.get("content") or [] if isinstance(b, dict)]
+    text = clean_text(
+        "\n\n".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")
+    )
+    images = [
+        {"data": str(b["data"]), "mimeType": b["mimeType"]}
+        for b in blocks
+        if b.get("type") == "image"
+        and b.get("data")
+        and str(b.get("mimeType") or "").startswith("image/")
+    ]
+    return {"text": text, "images": images} if images else text
+
+
 def _bash_parts(message: dict) -> list[dict]:
     text = f"Ran `{message.get('command') or ''}`\n"
     output = message.get("output")
@@ -161,13 +176,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if role == "toolResult":
             call = calls.get(str(message.get("toolCallId")))
             if call is not None:
-                call["result"] = clean_text(
-                    "\n\n".join(
-                        str(b.get("text") or "")
-                        for b in message.get("content") or []
-                        if isinstance(b, dict) and b.get("type") == "text"
-                    )
-                )
+                call["result"] = _result(message)
             continue
         if role == "bashExecution":
             # v1 entries have no ids: keep the positional ids the old reader gave the other turns.
