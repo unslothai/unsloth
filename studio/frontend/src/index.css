@@ -4081,10 +4081,10 @@ html[data-chat-font] .aui-root {
 		background-color: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1))) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"])[data-plus-active] {
-		background-color: rgb(255 255 255 / calc(0.078 * var(--contrast-wash-gain, 1))) !important;
+		background-color: rgb(255 255 255 / calc(0.095 * var(--contrast-wash-gain, 1))) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) {
-		background-color: rgb(255 255 255 / calc(0.078 * var(--contrast-wash-gain, 1))) !important;
+		background-color: rgb(255 255 255 / calc(0.095 * var(--contrast-wash-gain, 1))) !important;
 	}
 	/* The leading icon only; ticks and chevrons keep their own size. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) > svg:first-child:not(.unsloth-tick):not(.permission-mode-icon) {
