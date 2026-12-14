@@ -3724,6 +3724,7 @@ _TEMPLATE_OFF_EFFORT_ALIASES = ("off", "no_think")
 
 # Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
 _QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
+_QWEN38_NAME_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.8(?:$|[-_/\\\s])", re.IGNORECASE)
 
 
 def _extract_reasoning_effort_levels(chat_template: str, levels = _REASONING_EFFORT_SCALE) -> list:
@@ -9979,7 +9980,6 @@ def _moe_short_cpu_env(
     return {**env, _OP_OFFLOAD_MIN_BATCH_ENV: _MOE_SHORT_CPU_MIN_BATCH}
 
 
-# Opt-in CUDA pins in the unslothai/llama.cpp prebuilt; a build without them ignores the variables.
 # #642 runs one-row D=512 Q8_0 decode attention on the quantized cache (one CUDA device, one non-unified
 # sequence, > 16384 cells); #657 shrinks that path's compute reserve (Gemma-4 26B-A4B MTP assistant: 685 -> 64
 # MiB) so --fit gives the room back. Gemma-4 26B-A4B UD-Q4_K_XL + MTP, Q8_0 K/V, one slot, RTX 5070 / 3060 12 GB:
@@ -9996,6 +9996,9 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 # unslothai/llama.cpp#662: the scheduler places the FA mask with the split inputs, freeing VRAM for the MoE cache.
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
+# unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; needs >= 8192 cells.
+_QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
+_CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -10017,6 +10020,7 @@ def _cuda_pin_env(
     single_gpu: bool,
     gemma4: bool,
     qwen4: bool,
+    qwen38_gqa6: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
@@ -10056,6 +10060,16 @@ def _cuda_pin_env(
         and _argv_moe_cache_auto(cmd)
     ):
         added[_MOE_CACHE_GEMMA_DMA_ENV] = "1"
+    if (
+        qwen38_gqa6
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _moe_switch(_QWEN38_VERIFY6_ENV, switch_env) != "off"
+        and _CUDA_FA_Q8_VERIFY6_ENV not in env
+    ):
+        added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
     return {**env, **added} if added else None
 
 
@@ -23759,6 +23773,23 @@ class LlamaCppBackend:
                 *(getattr(self, "_gguf_general_names", None) or ()),
             ),
         )
+
+    def _is_qwen38_gqa6_model(self, model_path: Optional[str]) -> bool:
+        """Qwen3.8 by name with the qwen35 GQA-6 geometry that unslothai/llama.cpp#648 was measured on."""
+        if (
+            getattr(self, "_architecture", None) != "qwen35"
+            or getattr(self, "_n_heads", None) != 24
+            or getattr(self, "_n_kv_heads", None) != 4
+            or getattr(self, "_kv_key_length", None) != 256
+        ):
+            return False
+        names = (
+            getattr(self, "_model_identifier", None),
+            model_path,
+            getattr(self, "_gguf_general_name", None),
+            *(getattr(self, "_gguf_general_names", None) or ()),
+        )
+        return any(n and _QWEN38_NAME_RE.search(str(n)) for n in names)
 
     def _flashnext_cache_kv_applies(self, model_path: Optional[str]) -> bool:
         if _moe_switch(_FLASHNEXT_CACHE_KV_ENV) == "off" or _moe_switch(_MOE_CACHE_ENV) == "off":
@@ -42997,6 +43028,7 @@ class LlamaCppBackend:
                                 single_gpu = _fit_devices == 1,
                                 gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
                                 qwen4 = self._is_qwen4_model(model_path),
+                                qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
                             )
                         )
                         if _pin_env is not None:
