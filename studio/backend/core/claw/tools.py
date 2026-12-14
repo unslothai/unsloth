@@ -387,4 +387,4 @@ def _heartbeat(context: ClawContext, args: dict) -> str:
     tasks = workspace.heartbeat_tasks()
     if not tasks:
         return "No active heartbeat tasks."
-    return "\n".join(f"{i + 1}. {t}" for i, t in enumerate(tasks))
+    return "\n".join(f"- {t}" for t in tasks)

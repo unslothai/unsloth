@@ -337,7 +337,7 @@ def test_heartbeat_add_and_fuzzy_done():
     assert workspace.heartbeat_done("training run").startswith("Marked done")
     assert workspace.heartbeat_tasks() == ["Watch disk space"]
     assert "no active task matches" in workspace.heartbeat_done("quarterly report")
-    assert workspace.heartbeat_done("1").startswith("Marked done")
+    assert workspace.heartbeat_done("disk space").startswith("Marked done")
     text = (Path(workspace.workspace_dir()) / "HEARTBEAT.md").read_text()
     assert "- [x] Check the training run" in text.split("## Done", 1)[1]
 
@@ -837,6 +837,16 @@ def test_notify_false_creates_a_job_that_never_delivers():
     assert store.get_job("quiet")["deliver"] == "never"
     jobs.manage({"action": "add", "name": "default", "schedule": "every 1h", "goal": "g"}, "UTC")
     assert store.get_job("default")["deliver"] == "on_finding"
+
+
+def test_heartbeat_tasks_are_marked_done_by_text_not_position():
+    """Positions shift once a task is done, so a second numbered done would hit the wrong task."""
+    for task in ("Check the render", "Watch the GPU price", "Tell me when the upload ends"):
+        workspace.heartbeat_add(task)
+    assert workspace.heartbeat_done("2").startswith("Error: name the task by its text")
+    workspace.heartbeat_done("render")
+    workspace.heartbeat_done("GPU price")
+    assert workspace.heartbeat_tasks() == ["Tell me when the upload ends"]
 
 
 def test_only_a_word_for_word_repeat_is_held_back():

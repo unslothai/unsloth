@@ -371,7 +371,7 @@ def run_user_message(job: dict, now_ms: int, previous: Optional[dict]) -> str:
 def heartbeat_user_message(
     tasks: list[str], now_ms: int, tz: str, last_delivered: Optional[str]
 ) -> str:
-    listing = "\n".join(f"{i + 1}. {task}" for i, task in enumerate(tasks))
+    listing = "\n".join(f"- {task}" for task in tasks)
     last = (
         f"\n\nLast heartbeat message the owner received: {last_delivered}" if last_delivered else ""
     )

@@ -217,21 +217,21 @@ def heartbeat_done(task: str, now: Optional[datetime] = None) -> str:
     if not tasks:
         return "Error: there are no active heartbeat tasks."
     wanted = " ".join((task or "").split()).lower()
-    if wanted.isdigit() and 1 <= int(wanted) <= len(tasks):
-        chosen = tasks[int(wanted) - 1]
-    else:
-        scored = [
-            (
-                difflib.SequenceMatcher(None, wanted, item.lower()).ratio()
-                + (0.5 if wanted and wanted in item.lower() else 0),
-                item,
-            )
-            for item in tasks
-        ]
-        score, chosen = max(scored)
-        if score < 0.45:
-            listing = "; ".join(f"{i + 1}. {t}" for i, t in enumerate(tasks))
-            return f"Error: no active task matches '{task}'. Active tasks: {listing}"
+    listing = "; ".join(tasks)
+    # By text only: a position shifts as soon as one task is done.
+    if wanted.isdigit():
+        return f"Error: name the task by its text, not a number. Active tasks: {listing}"
+    scored = [
+        (
+            difflib.SequenceMatcher(None, wanted, item.lower()).ratio()
+            + (0.5 if wanted and wanted in item.lower() else 0),
+            item,
+        )
+        for item in tasks
+    ]
+    score, chosen = max(scored)
+    if score < 0.45:
+        return f"Error: no active task matches '{task}'. Active tasks: {listing}"
     lines = _read(HEARTBEAT_FILE).splitlines()
     for index, line in enumerate(lines):
         match = _TASK_RE.match(line)

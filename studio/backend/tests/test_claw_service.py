@@ -633,7 +633,7 @@ async def test_heartbeat_without_tasks_never_calls_the_model(claw):
     workspace.heartbeat_add("Check the render")
 
     def reply(messages, context, thread):
-        assert context.kind == "heartbeat" and "1. Check the render" in messages[-1]["content"]
+        assert context.kind == "heartbeat" and "- Check the render" in messages[-1]["content"]
         tools.execute("heartbeat", {"action": "done", "task": "render"})
         tools.execute("job_done", {"notify": True, "message": "The render finished."})
         return "ok"
