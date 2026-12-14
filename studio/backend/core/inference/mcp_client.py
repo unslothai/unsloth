@@ -354,8 +354,7 @@ class McpAccessRefused(Exception):
         super().__init__(f"The server refused {_REFUSED[status]}. {fix}")
 
 
-# Only discovery reports rate limits. Calls and Data Designer use the same
-# hook for credential refusal and must never treat a 429 as a bad token.
+# Only discovery reports rate limits; elsewhere a 429 is never a bad token.
 _PROBING = contextvars.ContextVar("mcp_probing", default = False)
 
 # The SDK reports a 401/403 as "Server returned an error response", so each call keeps the status itself.
@@ -804,8 +803,7 @@ def _send_issued_secret(auth) -> None:
     adapter = getattr(auth, "token_storage_adapter", None)
     if adapter is None:
         return
-    # Persist the negotiated method once. During restore the SDK reads client
-    # info before server metadata, so guessing again can override a valid "none".
+    # Persist once: restore reads client info before metadata, so re-guessing can override "none".
     set_info = adapter.set_client_info
 
     async def _set(info):
@@ -954,8 +952,7 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
                 except StopAsyncIteration:
                     return
                 response = yield sent
-                # A scope denial is not a revoked login. Do not let the SDK
-                # start a broader grant or erase a working read-only token.
+                # A scope denial is not a revoked login; never broaden the grant or erase the token.
                 if response.status_code == 403:
                     return
 
@@ -2267,7 +2264,6 @@ async def list_tools_async(
             await _list_resources(client, tools)
         return tools
 
-    # Keep probe results scoped to this request, including nested discovery.
     refused: list[int] = []
     token = _REFUSALS.set(refused)
     probe = _PROBING.set(True)

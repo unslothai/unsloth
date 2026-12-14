@@ -261,8 +261,7 @@ export function tokenHeaders(
   return { [header]: value.startsWith(prefix.trim()) && prefix ? value : `${prefix}${value}` };
 }
 
-// The simple editor represents one credential. Preserve advanced headers and callback settings
-// on unrelated edits. Cross-origin changes deliberately leave header cleanup to the server.
+// Preserve advanced headers and callback settings on unrelated edits; cross-origin header cleanup is server-side.
 export function connectorEdits(
   server: McpServerConfig,
   input: {

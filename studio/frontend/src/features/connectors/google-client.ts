@@ -6,8 +6,7 @@ export function googlePersonalSetup(desktop: boolean): string {
   return `https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=${type}&isAgent=true`;
 }
 
-// Only the credentials are imported. Issuer, token endpoint and callback are
-// selected by Studio, never by a downloaded file.
+// Import only credentials; Studio picks the issuer, token endpoint and callback.
 export function parseGoogleClient(text: string, desktop: boolean, callbackUrl: string) {
   try {
     const { installed, web } = JSON.parse(text);

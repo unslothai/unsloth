@@ -16,5 +16,4 @@ export const useMcpServersDialogStore = create<McpServersDialogState>(
   }),
 );
 
-// Published by the composer's MCP pill, which already loads the server list.
 export const useEnabledMcpServersStore = create<{ count: number }>(() => ({ count: 0 }));

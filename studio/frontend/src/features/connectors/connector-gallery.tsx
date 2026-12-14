@@ -75,7 +75,6 @@ export function ConnectorGallery({
       </div>
     );
   }
-  // Workspace remains available after setup so users can add another Google app.
   if (showGoogle && !groups.some((group) => group.id === "popular")) {
     groups.unshift({ id: "popular", items: [] });
   }

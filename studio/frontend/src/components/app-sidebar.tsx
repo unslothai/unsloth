@@ -381,7 +381,6 @@ import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
-// The calendar and date library are only needed when choosing a custom wake time.
 const SleepUntilDialog = lazy(() =>
   import("@/features/chat/components/sleep-until-dialog").then((m) => ({ default: m.SleepUntilDialog })),
 );

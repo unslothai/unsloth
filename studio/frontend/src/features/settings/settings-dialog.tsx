@@ -854,7 +854,6 @@ export function SettingsDialog() {
         <DialogContent
           data-settings-dialog
           onEscapeKeyDown={(event) => {
-            // Let the focused search clear its filter before dismissing Settings.
             const input = event.target;
             if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
               event.preventDefault();

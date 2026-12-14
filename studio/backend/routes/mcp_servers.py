@@ -710,8 +710,7 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
 
 async def _retire_oauth_grant(server: dict) -> None:
     storage = oauth_storage_kwargs(server)
-    # Legacy FastMCP credentials are shared by all legacy rows at the same
-    # URL (trailing slashes ignored) within this Studio account.
+    # Legacy FastMCP credentials are shared per URL (trailing slash ignored) per account.
     if not storage and any(
         row["id"] != server["id"]
         and row.get("use_oauth")

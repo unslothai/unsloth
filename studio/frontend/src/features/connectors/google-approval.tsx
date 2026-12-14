@@ -52,8 +52,7 @@ function renderApproval(preview: GooglePreview, answer: (decision: Decision) => 
   );
 }
 
-// Only opaque IDs pass through the stream. Replayed events cannot supply their own
-// preview or request a remembered decision. A stopped call unmounts immediately.
+// Only opaque IDs pass through the stream, so replays cannot supply a preview or remembered decision.
 export async function reviewGoogleAction(
   id: string,
   sessionId: string,

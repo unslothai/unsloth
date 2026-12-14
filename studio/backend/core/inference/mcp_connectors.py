@@ -39,8 +39,7 @@ class Connector:
     client_hint: Optional[str] = None
     client_env: Optional[tuple[str, str]] = None
     scopes: tuple[str, ...] = ()
-    # Google lists write operations even for read-only grants. Expose only
-    # operations covered by the requested permissions, including on direct calls.
+    # Google lists write ops even for read-only grants; expose only granted ones, including on direct calls.
     allowed_tools: Optional[frozenset[str]] = None
 
 
@@ -786,8 +785,7 @@ async def start_sign_in(
     cancel_server_flows(server["id"])
     oauth = {k: v for k, v in oauth_client_kwargs(server).items() if k != "oauth_flow"}
     oauth.pop("oauth_callback_host", None)
-    # Stage a new login separately. A cancelled account switch must leave the
-    # current login usable, and a late callback must never replace a newer login.
+    # Stage new logins separately so a cancelled switch or late callback keeps the current one.
     oauth["oauth_session"] = secrets.token_hex(16)
 
     flow = SignInFlow(
@@ -867,8 +865,7 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     )
 
     async def authorize(authorization_url: str):
-        # Personal mode only accepts the Google account that created the client.
-        # Let the user choose it even if the browser has a different default.
+        # Personal mode accepts only the client creator's account; let the user pick it.
         await flow.authorize(
             auth, authorization_url + "&access_type=offline&prompt=select_account%20consent"
         )

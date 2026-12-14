@@ -1257,7 +1257,6 @@ def test_switch_then_delete_retires_the_only_legacy_grant(studio, oauth_server):
         row = await routes.create_mcp_server(config, current_subject = "u")
         assert row.oauth_flow is None
 
-        # Use the local consent page instead of launching a system browser.
         # Omitting oauth_session writes to the pre-connectors URL-keyed store.
         flow = mcp_connectors.SignInFlow(row.id, CALLBACK, row.display_name)
         listing = asyncio.create_task(
@@ -1322,7 +1321,6 @@ def test_refresh_preserves_negotiated_registration(studio, web, public):
         )
         expected = "none" if public else "client_secret_basic"
         assert info.token_endpoint_auth_method == expected
-        # Construct the refresh request without sending it.
         restored = mcp_client._oauth(url, **options)
         await restored._initialize()
         request = await restored._refresh_token()
