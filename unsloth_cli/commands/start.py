@@ -2471,6 +2471,16 @@ def _without_spec_flags(extras: list, payload: dict) -> list:
     return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
 
 
+def _mlx_spec_mode(mode: Optional[str]) -> Optional[str]:
+    """``mode`` in the canonical form an MLX resident records (mlx_spec_mode), so an alias is no change."""
+    try:
+        ensure_studio_backend_path(seed_cache_env = False)
+        from core.inference.mlx_speculative import mlx_spec_mode
+    except ImportError:
+        return mode
+    return mlx_spec_mode(mode)
+
+
 def _selects_device(extras) -> bool:
     if not extras:
         return False
@@ -2637,7 +2647,10 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if status.get("requested_parallel_slots") != load.parallel:
                 return True
         elif name == "speculative_type":
-            if status.get(name) != load.speculative_type:
+            wanted = load.speculative_type
+            if status.get("is_mlx"):
+                wanted = _mlx_spec_mode(wanted)
+            if status.get(name) != wanted:
                 return True
         elif name == "spec_draft_n_max":
             # As the server checks: the cap counts only beside an MTP, DSpark or DFlash drafter, and the mode decides first because the drafter kind outlives a switch.

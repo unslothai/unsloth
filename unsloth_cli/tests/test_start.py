@@ -6441,6 +6441,8 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
             dict(spec_draft_n_max = 8),
             True,
         ),
+        ({"is_mlx": True, "speculative_type": "mtp"}, dict(speculative_type = "mtp+ngram"), False),
+        ({"is_mlx": True, "speculative_type": "ngram"}, dict(speculative_type = "mtp+ngram"), True),
         (
             {"is_mlx": True, "speculative_type": "off", "spec_draft_n_max": 8},
             dict(spec_draft_n_max = 8),
