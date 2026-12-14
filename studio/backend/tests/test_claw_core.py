@@ -16,10 +16,12 @@ from core.claw import config as claw_config
 from core.claw import jobs, memory, prompt, store, tools, workspace
 
 
-@pytest.fixture()
-def ws(tmp_path):
+@pytest.fixture(autouse = True)
+def ws(tmp_path, monkeypatch):
+    """The claw's workspace: the agent's working directory and the home of its own files."""
     directory = tmp_path / "workspace"
     (directory / "out").mkdir(parents = True)
+    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(directory))
     return directory
 
 
@@ -201,11 +203,11 @@ def test_repeat_check_compares_with_the_last_message_queued_for_the_owner():
 
 def test_claw_tools_offered_only_inside_a_claw_request(ws):
     assert tools.offered() is None
-    assert tools.execute("remember", {"fact": "x"}) is None
+    assert tools.execute("job", {"action": "list"}) is None
     token = tools.activate(_context(ws))
     try:
         names = [t["function"]["name"] for t in tools.offered()]
-        assert names == ["send_file", "remember", "job", "heartbeat", "claw_status"]
+        assert names == ["send_file", "job", "heartbeat", "claw_status"]
         assert "not available" in tools.execute("job_done", {"notify": True, "message": "x"})
     finally:
         tools.deactivate(token)
@@ -271,55 +273,36 @@ def test_send_file_full_access_sends_outside_files(ws, tmp_path):
         tools.deactivate(token)
 
 
-def test_remember_appends_under_inbox_and_dedupes(ws):
-    workspace.seed_templates()
-    token = tools.activate(_context(ws))
-    try:
-        assert tools.execute("remember", {"fact": "Prefers English, no emoji."}).startswith("Saved")
-        # Dated as the memory file shows facts, which the model may copy.
-        assert (
-            tools.execute("remember", {"text": "Prefers English, no emoji. (2026-01-02)"})
-            == "Already in memory."
-        )
-        assert tools.execute("remember", {"fact": "Lives near the coast. (2026-01-02)"})
-        # A correction replaces the line it names; an empty fact removes one.
-        assert (
-            tools.execute(
-                "remember", {"fact": "Lives in the mountains.", "replaces": "near the coast"}
-            )
-            == "Replaced in memory."
-        )
-        assert tools.execute("remember", {"fact": "x", "replaces": "nowhere"}).startswith("Error")
-        assert (
-            tools.execute("remember", {"fact": "", "replaces": "no emoji"})
-            == "Removed from memory."
-        )
-    finally:
-        tools.deactivate(token)
-    text = (workspace.home() / "MEMORY.md").read_text()
-    inbox = text.split("## Inbox", 1)[1]
-    assert "(2026-01-02)" not in inbox and "coast" not in inbox and "emoji" not in inbox
-    assert inbox.count("Lives in the mountains.") == 1
+def test_the_agents_files_are_in_its_workspace_and_its_edits_reach_the_prompts(ws):
+    """The agent keeps its persona and memory files in its workspace and edits them with its
+    file tools; the prompts show what it wrote. USER.md reaches jobs, MEMORY.md only chats."""
+    created = workspace.seed_templates()
+    assert {"SOUL.md", "USER.md", "MEMORY.md", "HEARTBEAT.md"} <= set(created)
+    assert workspace.seed_templates() == []  # never overwritten
+    (ws / "USER.md").write_text("# User\n\n- Language: French\n")  # as edit_file writes it
+    (ws / "MEMORY.md").write_text("# Memory\n\n- The Heron project ships in March.\n")
+    chat = prompt.system_prompt("chat", "sandbox", "UTC", str(ws))
+    job = prompt.system_prompt("job", "sandbox", "UTC", str(ws))
+    assert "Language: French" in chat and "Language: French" in job
+    assert "Heron" in chat and "Heron" not in job
+    (ws / "TOOLS.md").write_text("# Environment\n\n" + "- a note\n" * 2000)
+    shown = dict(workspace.persona_sections(include_memory = False))["TOOLS.md"]
+    assert shown.endswith("[TOOLS.md truncated at 4 KB; the rest is not shown]")
 
 
-def test_a_fact_that_would_not_fit_in_the_prompt_is_refused(ws):
-    """Every chat prompt shows MEMORY.md up to its cap: a fact past it would be saved but never
-    seen, so it is refused, and the model is told how to make room."""
+def test_a_link_in_place_of_a_file_is_never_followed(ws):
+    """The workspace is writable from the sandbox: a file swapped for a link to a secret must not
+    bring the secret into the prompt, nor take a write elsewhere."""
     workspace.seed_templates()
-    token = tools.activate(_context(ws))
-    try:
-        for n in range(200):
-            reply = tools.execute("remember", {"fact": f"Fact number {n} " + "x" * 60})
-            if not reply.startswith("Saved"):
-                break
-        assert reply.startswith("Not saved: MEMORY.md is full") and "replaces" in reply
-        shown = dict(workspace.persona_sections(include_memory = True))["MEMORY.md"]
-        assert f"Fact number {n - 1} " in shown and "truncated" not in shown
-        # The model makes room itself.
-        tools.execute("remember", {"fact": "", "replaces": "Fact number 0 "})
-        assert tools.execute("remember", {"fact": "Fact number 0 is back"}).startswith("Saved")
-    finally:
-        tools.deactivate(token)
+    secret = ws.parent / "secret.txt"
+    secret.write_text("TOKEN-123")
+    (ws / "SOUL.md").unlink()
+    (ws / "SOUL.md").symlink_to(secret)
+    assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))
+    (ws / workspace.HISTORY_FILE).symlink_to(ws.parent / "elsewhere.md")
+    workspace.append_history("[2026-12-12 10:00] Talked about the cluster.")
+    assert not (ws.parent / "elsewhere.md").exists()
+    assert "cluster" in (ws / workspace.HISTORY_FILE).read_text()
 
 
 def test_job_done_writes_state_once(ws):
@@ -355,7 +338,7 @@ def test_heartbeat_add_and_fuzzy_done():
     assert workspace.heartbeat_tasks() == ["Watch disk space"]
     assert "no active task matches" in workspace.heartbeat_done("quarterly report")
     assert workspace.heartbeat_done("1").startswith("Marked done")
-    text = (workspace.home() / "HEARTBEAT.md").read_text()
+    text = (Path(workspace.workspace_dir()) / "HEARTBEAT.md").read_text()
     assert "- [x] Check the training run" in text.split("## Done", 1)[1]
 
 
@@ -604,7 +587,7 @@ def test_claw_tools_need_the_claw_request_context(ws):
     """A request naming a claw thread id gets nothing: only the claw's own request has the context."""
     assert tools.offered() is None
     assert tools.execute("send_file", {"path": "out/x.png"}) is None
-    assert tools.execute("remember", {"fact": "x"}) is None
+    assert tools.execute("job", {"action": "list"}) is None
 
 
 def test_job_names_must_match_exactly():
@@ -677,14 +660,6 @@ def test_backend_workspace_writes_and_reads_do_not_follow_links(ws, tmp_path, mo
         "look", [{"path": "pics/photo.png", "mime": "image/png"}], str(ws)
     )
     assert parts == [{"type": "text", "text": "look"}]
-
-
-def test_history_stays_out_of_the_workspace(ws, monkeypatch):
-    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
-    (ws / workspace.HISTORY_FILE).symlink_to(ws.parent / "elsewhere.md")
-    workspace.append_history("- 2026-12-12: talked about the GPU cluster")
-    assert not (ws.parent / "elsewhere.md").exists()
-    assert "GPU cluster" in (workspace.home() / workspace.HISTORY_FILE).read_text()
 
 
 def test_workspace_read_checks_the_opened_file_without_nofollow(ws, tmp_path, monkeypatch):

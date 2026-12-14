@@ -20,7 +20,8 @@ from core.claw.config import _write_private, claw_home
 PROJECT_STATE_KEY = "project_id"
 PROJECT_NAME = "Claw"
 
-# (file, byte cap in the prompt). Order is the prompt order.
+# The agent's own files, kept in its workspace where it reads and edits them with its file tools,
+# as OpenClaw does. (file, byte cap in the prompt), in prompt order.
 PERSONA_FILES: tuple[tuple[str, int], ...] = (
     ("IDENTITY.md", 1024),
     ("SOUL.md", 4096),
@@ -75,7 +76,7 @@ Notes about this computer: GPUs, installed programs, folders, anything the assis
 """,
     MEMORY_FILE: """# Memory
 
-Facts the assistant learned about the owner and their projects. Edit freely.
+Facts worth keeping about projects, people and decisions. Facts about the owner go in USER.md.
 
 ## Inbox
 """,
@@ -101,111 +102,69 @@ def home() -> Path:
 
 
 def seed_templates() -> list[str]:
-    """Write any missing persona/memory file; never overwrite one the owner may have edited."""
+    """Write any missing file of the agent into its workspace; never overwrite one."""
     created = []
-    root = home()
+    (home() / "jobs").mkdir(exist_ok = True)
+    directory = workspace_dir()
+    if not directory:
+        return created
     for name, text in TEMPLATES.items():
-        path = root / name
-        if not path.exists():
-            _write_private(path, text)
+        if not os.path.lexists(os.path.join(directory, name)):
+            _write(name, text)
             created.append(name)
-    (root / "jobs").mkdir(exist_ok = True)
     return created
 
 
-def read_capped(path: Path, cap: int) -> str:
+def _read(name: str) -> str:
+    """One of the agent's files, read without following links; "" when absent."""
     try:
-        raw = path.read_bytes()
+        data = read_file(name, 1 << 20)
     except OSError:
         return ""
+    return (data or b"").decode("utf-8", "replace")
+
+
+def _write(name: str, text: str) -> None:
+    """Studio's confined write, as edit_file's: atomic, and a planted link is replaced, not
+    followed."""
+    from core.inference import file_history
+
+    root = workspace_dir()
+    if not root:
+        raise OSError("no workspace")
+    file_history._safe_write(os.path.realpath(root), name, text.encode("utf-8"), None)
+
+
+def _capped(name: str, raw: bytes, cap: int) -> str:
     if len(raw) <= cap:
         return raw.decode("utf-8", "replace").strip()
     cut = raw[:cap].decode("utf-8", "ignore")
     cut = cut.rsplit("\n", 1)[0] if "\n" in cut else cut
-    return f"{cut.strip()}\n[{path.name} truncated at {cap // 1024} KB; the rest is not shown]"
+    return f"{cut.strip()}\n[{name} truncated at {cap // 1024} KB; the rest is not shown]"
+
+
+def read_capped(path: Path, cap: int) -> str:
+    try:
+        return _capped(path.name, path.read_bytes(), cap)
+    except OSError:
+        return ""
 
 
 def persona_sections(include_memory: bool) -> list[tuple[str, str]]:
-    root = home()
+    files = [*PERSONA_FILES, *([(MEMORY_FILE, MEMORY_CAP)] if include_memory else [])]
     sections = []
-    for name, cap in PERSONA_FILES:
-        text = read_capped(root / name, cap)
+    for name, cap in files:
+        text = _capped(name, _read(name).encode("utf-8"), cap)
         if text:
             sections.append((name, text))
-    if include_memory:
-        text = read_capped(root / MEMORY_FILE, MEMORY_CAP)
-        if text:
-            sections.append((MEMORY_FILE, text))
     return sections
 
 
 # --- memory ------------------------------------------------------------------------------------
 
 
-def _append_under(path: Path, heading: str, lines: list[str]) -> None:
-    """Append lines at the end of a `## heading` section, creating it at the end if missing."""
-    try:
-        text = path.read_text(encoding = "utf-8")
-    except FileNotFoundError:
-        text = TEMPLATES.get(path.name, "")
-    marker = f"## {heading}"
-    block = "\n".join(lines)
-    if marker not in text:
-        text = text.rstrip("\n") + f"\n\n{marker}\n{block}\n"
-    else:
-        start = text.index(marker) + len(marker)
-        following = re.search(r"\n## ", text[start:])
-        end = start + following.start() if following else len(text)
-        section = text[start:end].rstrip("\n")
-        tail = "\n" + text[end:].lstrip("\n") if following else ""
-        text = text[:start] + section + "\n" + block + "\n" + tail
-    _write_private(path, text)
-
-
-def remember(
-    fact: str,
-    replaces: str = "",
-    now: Optional[datetime] = None,
-) -> str:
-    """Add a fact under MEMORY.md `## Inbox`; with `replaces` (text from one line of the file),
-    put it in that line's place, or delete the line when `fact` is empty. Returns 'added',
-    'known', 'replaced', 'removed', 'missing' (not exactly one line contains `replaces`) or 'full'.
-
-    Every chat prompt shows the whole file, up to MEMORY_CAP. A fact that would not fit is refused
-    rather than hidden past the cap, and the model makes room by replacing or removing a line."""
-    # A model copying the file's format adds the date this line adds.
-    fact = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\)$", "", " ".join((fact or "").split()))
-    path = home() / MEMORY_FILE
-    existing = path.read_text(encoding = "utf-8") if path.exists() else TEMPLATES[MEMORY_FILE]
-    line = f"- {fact} ({(now or datetime.now()).strftime('%Y-%m-%d')})" if fact else ""
-    if replaces.strip():
-        lines = existing.splitlines()
-        found = [
-            n
-            for n, text in enumerate(lines)
-            if replaces.strip() in text and not text.lstrip().startswith("#")
-        ]
-        if len(found) != 1:
-            return "missing"
-        lines[found[0] : found[0] + 1] = [line] if line else []
-        text = "\n".join(lines) + "\n"
-        if len(text.encode("utf-8")) > MEMORY_CAP:
-            return "full"
-        _write_private(path, text)
-        return "replaced" if line else "removed"
-    if f"- {fact}" in existing:
-        return "known"
-    if len(existing.encode("utf-8")) + len(line.encode("utf-8")) + 2 > MEMORY_CAP:
-        return "full"
-    _append_under(path, "Inbox", [line])
-    return "added"
-
-
 def history_entries() -> list[str]:
-    try:
-        text = (home() / HISTORY_FILE).read_text(encoding = "utf-8")
-    except OSError:
-        return []
+    text = _read(HISTORY_FILE)
     return [
         block.strip() for block in re.split(r"\n\s*\n", text) if block.strip()[:1] not in ("", "#")
     ]
@@ -216,7 +175,7 @@ def append_history(entry: str) -> None:
     entry = entry.strip()
     if entry:
         kept = [*history_entries(), entry][-HISTORY_KEEP:]
-        _write_private(home() / HISTORY_FILE, "# History\n\n" + "\n\n".join(kept) + "\n")
+        _write(HISTORY_FILE, "# History\n\n" + "\n\n".join(kept) + "\n")
 
 
 # --- heartbeat ---------------------------------------------------------------------------------
@@ -227,12 +186,7 @@ _TASK_RE = re.compile(r"^\s*[-*]\s*\[( |x|X)\]\s*(.+?)\s*$")
 
 def heartbeat_tasks() -> list[str]:
     """Unchecked items under `## Active`."""
-    path = home() / HEARTBEAT_FILE
-    try:
-        text = path.read_text(encoding = "utf-8")
-    except OSError:
-        return []
-    active = _section(text, "Active")
+    active = _section(_read(HEARTBEAT_FILE), "Active")
     tasks = []
     for line in active.splitlines():
         match = _TASK_RE.match(line)
@@ -254,12 +208,10 @@ def heartbeat_add(task: str) -> str:
     task = " ".join((task or "").split())
     if not task:
         return "Error: task is empty."
-    path = home() / HEARTBEAT_FILE
-    if not path.exists():
-        _write_private(path, TEMPLATES[HEARTBEAT_FILE])
     if task in heartbeat_tasks():
         return f"Already active: {task}"
-    _insert_in_section(path, "Active", f"- [ ] {task}")
+    text = _read(HEARTBEAT_FILE) or TEMPLATES[HEARTBEAT_FILE]
+    _write(HEARTBEAT_FILE, _insert_in_section(text, "Active", f"- [ ] {task}"))
     return f"Added heartbeat task: {task}"
 
 
@@ -286,22 +238,21 @@ def heartbeat_done(task: str, now: Optional[datetime] = None) -> str:
         if score < 0.45:
             listing = "; ".join(f"{i + 1}. {t}" for i, t in enumerate(tasks))
             return f"Error: no active task matches '{task}'. Active tasks: {listing}"
-    path = home() / HEARTBEAT_FILE
-    text = path.read_text(encoding = "utf-8")
-    lines = text.splitlines()
+    lines = _read(HEARTBEAT_FILE).splitlines()
     for index, line in enumerate(lines):
         match = _TASK_RE.match(line)
         if match and match.group(1) == " " and match.group(2) == chosen:
             del lines[index]
             break
-    _write_private(path, "\n".join(lines) + "\n")
     stamp = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
-    _insert_in_section(path, "Done", f"- [x] {chosen} (done {stamp})")
+    _write(
+        HEARTBEAT_FILE,
+        _insert_in_section("\n".join(lines) + "\n", "Done", f"- [x] {chosen} (done {stamp})"),
+    )
     return f"Marked done: {chosen}"
 
 
-def _insert_in_section(path: Path, heading: str, line: str) -> None:
-    text = path.read_text(encoding = "utf-8")
+def _insert_in_section(text: str, heading: str, line: str) -> str:
     match = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, flags = re.MULTILINE)
     if not match:
         text = text.rstrip("\n") + f"\n\n## {heading}\n{line}\n"
@@ -312,7 +263,7 @@ def _insert_in_section(path: Path, heading: str, line: str) -> None:
         body = text[match.end() : end].rstrip("\n")
         tail = text[end:]
         text = text[: match.end()] + body + "\n" + line + "\n" + ("\n" + tail if tail else "")
-    _write_private(path, text)
+    return text
 
 
 # --- jobs --------------------------------------------------------------------------------------

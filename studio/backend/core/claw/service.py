@@ -302,8 +302,8 @@ class ClawService:
             }
 
     def _prepare(self) -> None:
-        workspace.seed_templates()
         workspace.ensure_project()
+        workspace.seed_templates()  # into the workspace, which the project provides
         self._ensure_thread()
         # Nothing runs yet: a message or job run cut short by the last stop is taken up again.
         messages, runs = store.requeue_running(), store.requeue_running_runs()
@@ -1666,9 +1666,9 @@ class ClawService:
         elif command == "/new":
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)
-            await self.notify("Started a fresh conversation. The old one stays in Studio.")
-            # All of it goes into memory: the new conversation shows none of the old one.
+            # Before the reply: a stop right after it still leaves the old conversation's note due.
             await asyncio.to_thread(self._set_pending, old, 0)
+            await self.notify("Started a fresh conversation. The old one stays in Studio.")
             self._spawn(self._fold_pending(), "claw-consolidate")
         elif command == "/heartbeat":
             settings = self.config.setdefault("heartbeat", {})

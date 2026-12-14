@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tools (send_file, remember, job, job_done, heartbeat, claw_status), offered only to the
+"""Claw tools (send_file, job, job_done, heartbeat, claw_status), offered only to the
 claw's own requests.
 
 Offered from `routes.inference._select_request_tools` and executed from
@@ -84,18 +84,6 @@ SEND_FILE = _fn(
     },
     ["path"],
 )
-REMEMBER = _fn(
-    "remember",
-    "Save one durable fact or standing preference about the owner or their projects to long-term "
-    "memory (MEMORY.md, shown in every chat), as one short sentence. Use it when the owner asks you "
-    "to remember something or states a lasting preference. To correct or drop an outdated line, "
-    "pass `replaces` with text from that line; an empty `fact` removes it.",
-    {
-        "fact": {"type": "string"},
-        "replaces": {"type": "string", "description": "Text from the one line this fact replaces"},
-    },
-    ["fact"],
-)
 JOB = _fn(
     "job",
     "Manage the owner's scheduled jobs: tasks that run on their own and report to the owner. Use "
@@ -161,7 +149,7 @@ CLAW_STATUS = _fn(
     [],
 )
 
-TOOL_NAMES = frozenset({"send_file", "remember", "job", "job_done", "heartbeat", "claw_status"})
+TOOL_NAMES = frozenset({"send_file", "job", "job_done", "heartbeat", "claw_status"})
 
 
 def offered() -> Optional[list[dict]]:
@@ -170,7 +158,7 @@ def offered() -> Optional[list[dict]]:
     if context is None:
         return None
     if context.kind == "chat":
-        return [SEND_FILE, REMEMBER, JOB, HEARTBEAT, CLAW_STATUS]
+        return [SEND_FILE, JOB, HEARTBEAT, CLAW_STATUS]
     if context.kind == "heartbeat":
         return [SEND_FILE, JOB_DONE, HEARTBEAT]
     return [SEND_FILE, JOB_DONE]
@@ -190,8 +178,6 @@ def execute(name: str, arguments: dict) -> Optional[str]:
     try:
         if name == "send_file":
             return _send_file(context, args)
-        if name == "remember":
-            return _remember(args)
         if name == "job":
             from core.claw import jobs
             return jobs.manage(
@@ -355,26 +341,6 @@ def _send_file(context: ClawContext, args: dict) -> str:
 
 
 # --- memory, job_done, heartbeat ---------------------------------------------------------------
-
-
-def _remember(args: dict) -> str:
-    from core.claw import workspace
-
-    fact = str(_first(args, "fact", "text", "memory", "content", "note") or "").strip()
-    replaces = str(args.get("replaces") or "").strip()
-    if not fact and not replaces:
-        return "Error: fact is required."
-    if len(fact) > 500:
-        return "Error: keep a memory under 500 characters; save one fact per call."
-    return {
-        "added": "Saved to memory.",
-        "known": "Already in memory.",
-        "replaced": "Replaced in memory.",
-        "removed": "Removed from memory.",
-        "missing": "Error: not exactly one line of MEMORY.md contains `replaces`; quote more of it.",
-        "full": f"Not saved: MEMORY.md is full ({workspace.MEMORY_CAP // 1024} KB). Replace or "
-        "remove an outdated line with `replaces`, or ask the owner what can go.",
-    }[workspace.remember(fact, replaces)]
 
 
 def _bool(value: Any) -> bool:

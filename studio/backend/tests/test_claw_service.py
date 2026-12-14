@@ -1209,7 +1209,7 @@ async def test_new_writes_one_handoff_note_and_a_compaction_writes_nothing(claw,
         return "ok"
 
     script.reply = reply
-    memory_file = workspace.home() / workspace.MEMORY_FILE
+    memory_file = Path(workspace.workspace_dir()) / workspace.MEMORY_FILE
     before = memory_file.read_text()
     # Every turn reports a compaction Studio started: nothing for the claw to write.
     script.replay = {"contextTruncation": {"fits": True, "checkpoint_started": True}}
@@ -1391,7 +1391,7 @@ async def test_new_without_a_ready_model_writes_the_note_later(claw, monkeypatch
     await asyncio.sleep(0.5)
     assert summaries == [] and store.get_state(claw_service.PENDING_KEY)
     ready["now"] = True
-    history = workspace.home() / workspace.HISTORY_FILE
+    history = Path(workspace.workspace_dir()) / workspace.HISTORY_FILE
     for question in ("first", "second"):
         seq = len(fake.sent)
         fake.inject_text(question)

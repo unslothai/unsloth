@@ -3,8 +3,8 @@
 
 """Handoff notes: a conversation left with /new gets one short note in HISTORY.md, so the next
 conversation knows what was going on. Within a conversation Studio compacts the context, as in
-Chat, and the conversation itself stays in Studio. Durable facts reach MEMORY.md only through the
-`remember` tool or the owner's own edits, never from a summary.
+Chat, and the conversation itself stays in Studio. Durable facts reach USER.md and MEMORY.md only
+through the agent's own edits or the owner's, never from a summary.
 
 The note is a separate request, never a chat message, so the owner never sees it.
 """
