@@ -234,12 +234,14 @@ test("both + menus are the composer-wide panel with Add and Tools sections", () 
 test("typing in the + panel searches it, and a pick takes the query back out of the draft", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
   assert.match(parts, /onOpenAutoFocus: \(event: Event\) => \{\s*event\.preventDefault\(\);/);
-  assert.match(parts, /const query = open \? text\.slice\(base\.current\?\.length \?\? 0\)\.trim\(\) : "";/);
   assert.match(parts, /window\.addEventListener\("keydown", onKey, true\)/);
   assert.match(parts, /event\.key === "Escape"[\s\S]{0,140}onCloseRef\.current\(\)/);
   assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
   assert.match(parts, /const onPick = restoreDraft;/);
+  // Restoring the draft must not empty the query before the picked row's onSelect reads it.
+  assert.match(parts, /picked\.current = textRef\.current\.slice\(before\.length\)\.trim\(\);\s*flushSync/);
+  assert.match(parts, /\? \(picked\.current \?\? text\.slice\(base\.current\?\.length \?\? 0\)\.trim\(\)\)/);
   // Enhance's own field runs without a menu pick, so it restores the draft before rewriting it.
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /onClose=\{\(\) => \{[\s\S]{0,140}search\.restoreDraft\(\);\s*setPlusMenuOpen\(false\);/);
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
