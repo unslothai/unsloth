@@ -302,6 +302,12 @@ test("without an image model, Create image swaps the panel for the model picker"
       /\{imagePickerOpen \? null : <PlusMenuFooter \/>\}/,
       file,
     );
+    // The pill and a send without a model open the panel from the foreground composer, compare included.
+    assert.match(
+      src,
+      /if \(imagePickerOpen && !plusOpen && chatActive\) setPlusMenuOpen\(true\);/,
+      file,
+    );
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /Pick a model to create images:/);
@@ -320,6 +326,11 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.match(picker, /listCachedModels\(token\),\s+listCachedGguf\(token\)/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /\(await createImageModelReady\(\)\) === false/);
+  // The forced MCP call cannot swap the chat model out, so a swap alone is not ready.
+  assert.match(
+    readSrc("features/chat/create-image-ready.ts"),
+    /localMediaReadyFromStatus\(\{ \.\.\.status, chat_swap_available: false \}, null\)\.image/,
+  );
 });
 
 test("a GGUF row expands to every quantization, the repo default marked", () => {

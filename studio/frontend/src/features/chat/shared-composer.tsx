@@ -2569,6 +2569,12 @@ export function SharedComposer({
     if (open) void refreshRecentPrompts();
     else search.reset();
   };
+  // Same as ComposerToolsMenu: here the single-chat composer is backgrounded and never opens.
+  const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
+  useEffect(() => {
+    if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the request only
+  }, [imagePickerOpen]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -2651,7 +2657,6 @@ export function SharedComposer({
     [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, setCurrentText],
   );
 
-  const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
     // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,

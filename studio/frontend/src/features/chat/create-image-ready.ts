@@ -12,7 +12,9 @@ import { useCreateImageStore } from "./stores/create-image-store";
 
 export async function createImageModelReady(): Promise<boolean | null> {
   try {
-    return localMediaReadyFromStatus(await getDiffusionStatus(), null).image;
+    // The MCP tool calls /images/generate, which never swaps the chat model out: only a loaded model counts.
+    const status = await getDiffusionStatus();
+    return localMediaReadyFromStatus({ ...status, chat_swap_available: false }, null).image;
   } catch {
     return null;
   }
