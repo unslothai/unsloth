@@ -25,6 +25,9 @@ DEVICE_STRIPS_ENV = "UNSLOTH_LTX_VAE_DEVICE_STRIPS"
 # Budgeted one-row decode without host bands: columns wait in decoder precision, fp32 only after the last. "0" = off.
 DEFER_COLUMNS_ENV = "UNSLOTH_LTX_VAE_DEFER_COLUMNS"
 _HOST_RESERVE_BYTES = 4 * 2**30
+# Banded pricing keeps this much reserved-memory headroom: L4 / A100 peaks reserved ran up to 82 MiB over the priced
+# band peak (1920x1088x241 at 6 GiB free), so never plan the band within 2x of that (floor 256 MiB) of free memory.
+_BANDED_RESERVE_MARGIN_BYTES = 256 * 2**20
 
 # Stock tile side: the smallest tile, so the tightest tier never needs more per tile than stock.
 MIN_TILE_LATENTS = 16
@@ -378,7 +381,7 @@ def _plan_shape(
             band, handoff = _band_accum_and_handoff(
                 batch, frames, height, width, th, tw, ratio, itemsize
             )
-            return max(need + band, handoff) <= free
+            return max(need + band, handoff) + _BANDED_RESERVE_MARGIN_BYTES <= free
         return need + accum <= free
 
     tile = choose_tiles(height, width, fits, allow_single)
@@ -442,7 +445,9 @@ def admission_decode_mib(
                 band, handoff = _band_accum_and_handoff(
                     batch, out_frames, lat_h, lat_w, th, tw, ratio, itemsize
                 )
-                peak = max(work + band / 2**20, handoff / 2**20)
+                peak = (
+                    max(work + band / 2**20, handoff / 2**20) + _BANDED_RESERVE_MARGIN_BYTES / 2**20
+                )
             else:
                 # the tile path's clip buffer: fp32 when the planner budgeted it, else the decoder dtype
                 clip = (

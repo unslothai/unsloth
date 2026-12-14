@@ -508,3 +508,40 @@ def test_band_pricing_counts_last_band_beside_full_clip_output():
     full = 2 * 3 * 241 * 34 * 32 * 60 * 32
     assert band == 4 * 3 * 241 * 34 * 32 * 19 * 32
     assert peak >= band + full
+
+
+def test_banded_pricing_keeps_a_reserved_memory_margin(monkeypatch):
+    import core.inference.diffusion_memory as dm
+    import core.inference.host_pinning as hp
+
+    vae = _ltx_vae()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    vae._unsloth_vae_fused_installed = 1
+    monkeypatch.setattr(vt, "_itemsize", lambda _vae: 2)
+    monkeypatch.setattr(vt, "frame_chunked", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "_final_stage_chunks", lambda *a, **k: True)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: True)
+    for env in (vt.BANDED_OUTPUT_ENV, vt.BANDED_PRICE_ENV, U.UNTILED_ENV):
+        monkeypatch.delenv(env, raising = False)
+
+    class _Z:
+        shape = (1, 128, 31, 22, 40)
+        device = torch.device("cuda", 0)
+
+    assert vt._BANDED_RESERVE_MARGIN_BYTES >= 256 * 2**20
+    # 1280x704x241 at 6 GiB: the 22x19 band peak sits within the margin of free memory, so one more column.
+    tile = vt.plan_tiles(vae, _Z(), free = 6 * GIB)
+    th, tw = tile
+    band, handoff = vt._band_accum_and_handoff(1, 241, 22, 40, th, tw, 32, 2)
+    need = vt.tile_bytes(241, th, tw, 1, 2, True, True) * vt._MARGIN + vt._MARGIN_BYTES
+    assert max(need + band, handoff) + vt._BANDED_RESERVE_MARGIN_BYTES <= 6 * GIB
+    assert tile == (22, 16)
+    monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 0)
+    assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (22, 19)
+    # the full-clip pricing (kill switch) carries no band margin: main's tiles exactly
+    monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 256 * 2**20)
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (16, 19)
