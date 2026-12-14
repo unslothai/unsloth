@@ -3808,22 +3808,37 @@ def _h3_explicit_audio_pairing(runtime: Any) -> bool:
     return sd_cpp_supports_ref_video_audio_index(binary)
 
 
+def _h3_native_reference_prefix_enabled() -> bool:
+    return os.environ.get("UNSLOTH_H3_NATIVE_REF_PREFIX", "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
     """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
-    clip queues and renders. Soundtracks keep their full duration; sd.cpp gets the whole list."""
-    if state.engine != "diffusers" or state.family.name != "minimax-h3" or not references.videos:
+    clip queues and renders. sd.cpp reads only the first ``count`` frames of each 24 fps reference."""
+    if state.family.name != "minimax-h3" or not references.videos:
         return references
-    from .video_minimax_h3 import H3_FPS
-
     count = snap_num_frames(state.family, requested or state.family.default_num_frames)
-    pipe = state.pipe
-    # Unknown timing, resampling or a further round-up by Diffusers needs the original list.
-    if (
-        getattr(pipe, "fps", None) != H3_FPS
-        or getattr(pipe, "vae_frames_per_chunk", None) != 17
-        or getattr(pipe, "vae_latents_per_chunk", None) != 5
-        or count % 17 != 5
-    ):
+    if count % 17 != 5:
+        return references
+    if state.engine == "sd_cpp":
+        if not _h3_native_reference_prefix_enabled():
+            return references
+    elif state.engine == "diffusers":
+        from .video_minimax_h3 import H3_FPS
+        pipe = state.pipe
+        # Unknown timing, resampling or a further round-up by Diffusers needs the original list.
+        if (
+            getattr(pipe, "fps", None) != H3_FPS
+            or getattr(pipe, "vae_frames_per_chunk", None) != 17
+            or getattr(pipe, "vae_latents_per_chunk", None) != 5
+        ):
+            return references
+    else:
         return references
     return dataclasses.replace(
         references,
@@ -6950,6 +6965,7 @@ def _video_tiled_decode_mib(
             height = int(height),
             frames = int(frames),
             free_mib = room,
+            device = device,
         )
         if price is None:
             return None

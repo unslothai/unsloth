@@ -2001,6 +2001,32 @@ def _vote_pgs(group):
     return [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
 
 
+def _take_unused_pending(params):
+    """Pop unused-grad votes of `params`: flags (0.0 = unused here, else 1.0), local_unused; (None, False) if none."""
+    if not _UNUSED_PENDING or not _unused_vote_enabled():
+        return None, False
+    by_param = {}
+    for key, entry in _UNUSED_PENDING.items():
+        sharded = getattr(entry[1], "sharded_param", None)
+        if sharded is not None:
+            by_param[id(sharded)] = key
+    matched = [by_param.get(id(p)) for p in params]
+    if not any(k is not None for k in matched):
+        return None, False
+    flags = []
+    local_unused = False
+    for key in matched:
+        if key is None:
+            flags.append(1.0)
+            continue
+        _, _, used, filled, was_none = _UNUSED_PENDING.pop(key)
+        keep = bool(used or not filled or not was_none)
+        flags.append(1.0 if keep else 0.0)
+        if not keep:
+            local_unused = True
+    return flags, local_unused
+
+
 def _finish_unused_vote():
     """Drop the zero-filled grad of params no data-parallel rank used; a grad accumulated before backward stays."""
     if not _UNUSED_PENDING:
@@ -2544,6 +2570,22 @@ def _wrap_generate(model):
         functools.update_wrapper(wrapped, generate)
         setattr(wrapped, _PATCHED, True)
         module.generate = wrapped
+
+
+def _fsdp2_export_active():
+    from . import tp_replica
+    from .fsdp2_save import fsdp2_gather_active
+    return fsdp2_gather_active() or bool(tp_replica._ACTIVE)
+
+
+def _refuse_peft_unload(model):
+    from .peft_unload_guard import refuse_peft_unload
+    refuse_peft_unload(
+        model,
+        "native FSDP2",
+        _fsdp2_export_active,
+        advice = ", or gather the full weights with `native_full_state_dict(model)` (every rank)",
+    )
 
 
 def _all_trainable_float32(model):
@@ -3386,6 +3428,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         _wrap_generate(model)
     model._unsloth_fsdp2_mp_policy = mp_policy
     _wrap_zero_grad(model)
+    _refuse_peft_unload(model)
     model._unsloth_fsdp2_replicated = sum(1 for p in model.parameters() if p in replicated)
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
@@ -5190,7 +5233,11 @@ def _mixed_device_optimizer_state(root, optimizer):
     return local if len(_tensor_devices(values)) > 1 else None
 
 
-def _local_slice_of(value, like):
+def _local_slice_of(
+    value,
+    like,
+    dtype = None,
+):
     try:
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
     except ImportError:
@@ -5204,30 +5251,66 @@ def _local_slice_of(value, like):
     if tuple(shape) != tuple(local.shape):
         return None
     index = tuple(slice(o, o + n) for o, n in zip(offset, shape))
-    piece = value[index].to(device = local.device, dtype = like.dtype).contiguous()
+    piece = (
+        value[index]
+        .to(device = local.device, dtype = like.dtype if dtype is None else dtype)
+        .contiguous()
+    )
     return _muon._dtensor_from_local(
         piece, like.device_mesh, like.placements, like.shape, like.stride()
     )
 
 
-def _place_full_momentum(inner):
+def _place_full_momentum(
+    inner,
+    root = None,
+    state = None,
+):
     """Drop the zero 8-bit codes torch's full-state load keeps beside the momentum, or the step restarts at zero."""
     if not hasattr(inner, "momentum_8bit"):
         return
     from ..optimizers import muon as _muon
 
+    eight = bool(inner.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel() if eight else 0
+    sr = inner.__dict__.get("_unsloth_sr_muon") if eight else None
+    muon_ids = (
+        {
+            id(p)
+            for group in inner.param_groups
+            if group.get("use_muon", False)
+            for p in group["params"]
+        }
+        if eight
+        else ()
+    )
+    saved_steps = set()
+    if eight and root is not None and isinstance(state, dict):
+        saved_state = state.get("state") or {}
+        for name, param in root.named_parameters():
+            saved_entry = saved_state.get(_clean_fqn(name))
+            if isinstance(saved_entry, dict) and "momentum_8bit_step" in saved_entry:
+                saved_steps.add(id(param))
     for param, entry in inner.state.items():
         full = entry.get("momentum_buffer") if isinstance(entry, dict) else None
         if full is None:
             continue
-        for key in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index"):
+        for key in ("momentum_q", "momentum_absmax", "momentum_8bit_index"):
             entry.pop(key, None)
+        if id(param) not in saved_steps:
+            entry.pop("momentum_8bit_step", None)
         if (
             type(full) is torch.Tensor
             and _muon._is_dtensor(param)
             and tuple(full.shape) == tuple(param.shape)
         ):
-            placed = _local_slice_of(full, param)
+            keep_fp32 = (
+                eight
+                and id(param) in muon_ids
+                and full.dtype == torch.float32
+                and _muon._q8_eligible(param, floor, sr)
+            )
+            placed = _local_slice_of(full, param, dtype = torch.float32 if keep_fp32 else None)
             if placed is not None:
                 entry["momentum_buffer"] = placed
 
@@ -5585,7 +5668,7 @@ def native_load_optimizer(
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
-    _place_full_momentum(inner)
+    _place_full_momentum(inner, root = root, state = load)
 
     if _torchao_low_bit(inner):
         # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
@@ -6060,7 +6143,10 @@ def _q8_sharded_load_targets(root, optimizer, state, directory):
                 continue
         entry["momentum_q"] = torch.empty_like(param, dtype = torch.int8)
         entry["momentum_absmax"] = torch.empty(absmax_shape, dtype = torch.float32)
-        decode.append((entry, param))
+        decode_dtype = (
+            torch.float32 if (eight and _muon._q8_eligible(param, floor, sr)) else param.dtype
+        )
+        decode.append((entry, param, decode_dtype))
     return decode
 
 
@@ -6120,11 +6206,17 @@ def _q8_sharded_decode(state, decode):
     if not decode:
         return
     from ..optimizers import muon as _muon
-    for entry, param in decode:
+    for item in decode:
+        if len(item) == 3:
+            entry, param, dtype = item
+        else:
+            entry, param = item
+            dtype = param.dtype
         codes, absmax = entry.pop("momentum_q"), entry.pop("momentum_absmax")
-        for key in ("momentum_8bit_step", "momentum_8bit_index"):
-            entry.pop(key, None)
-        values = _q8_local_dequantize(codes, absmax, param.dtype)
+        entry.pop("momentum_8bit_index", None)
+        if dtype != torch.float32:
+            entry.pop("momentum_8bit_step", None)
+        values = _q8_local_dequantize(codes, absmax, dtype)
         entry["momentum_buffer"] = _muon._dtensor_from_local(
             values, param.device_mesh, param.placements, param.shape, param.stride()
         )

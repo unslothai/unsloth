@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readSrc } from "./helpers/kit.ts";
+
 // The section pulls in router, motion and hugeicons, so only its pure helpers are tested.
 import {
   type ApiRemoteAccessStatus,
@@ -364,6 +366,18 @@ test("every connector error the backend reports gets a next step", () => {
   assert.equal(
     remoteAccessErrorMessage("Cloudflare tunnel failed"),
     "Cloudflare tunnel failed",
+  );
+});
+
+test("the Remote section offers Restart and labels the URL it returns", () => {
+  const section = readSrc(
+    "features/settings/components/remote-access-section.tsx",
+  );
+  assert.match(section, /restartRemoteAccess/);
+  assert.match(section, /New remote URL/);
+  assert.match(
+    readSrc("features/settings/api/remote-access.ts"),
+    /requestRemoteAccess\("\/restart"/,
   );
 });
 

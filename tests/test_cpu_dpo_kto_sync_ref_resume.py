@@ -38,7 +38,9 @@ if kind == "DPO":
 else:
     rows = [{"prompt": words(6 + i) + " ", "completion": words(5 + i), "label": i % 2 == 0} for i in range(4)]
 Config, Trainer = getattr(trl, kind + "Config"), getattr(trl, kind + "Trainer")
-if "SyncRefModelCallback" not in Trainer.__init__.__code__.co_names:
+# TRL's source file, not Trainer.__init__: a generated or wrapped __init__ hides the callback from co_names.
+source = __import__("trl.trainer." + kind.lower() + "_trainer", fromlist = ["_"]).__file__
+if "SyncRefModelCallback(" not in open(source, encoding = "utf-8").read():
     print("PROBE " + json.dumps({"skip": "this TRL has no SyncRefModelCallback in " + kind + "Trainer"}))
     raise SystemExit(0)
 
