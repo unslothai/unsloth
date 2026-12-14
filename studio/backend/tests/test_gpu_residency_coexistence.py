@@ -877,7 +877,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
 
     def test_a_flux3_partial_folder_shard_does_not_widen_the_root_encoder_price(self):
         # A stray incomplete text_encoder/ shard beside the cached root checkpoint prices at the
-        # root file own size, not through the declared-size factors that would double it (the
+        # root file's own size, not through the declared-size factors that would double it (the
         # ideogram-4 fp8 base halves companion bytes, so a declared root file counts twice).
         fam = self._flux3_snapshot(text_encoder_weights = False)
         root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
@@ -1185,8 +1185,8 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "auto"))
 
     def test_a_flux3_fp8_only_root_cache_does_not_price_an_int8_source(self):
-        # An automatic int8 pick resolves to the int8 file alone (the fp8 fallbacks are dropped), so a
-        # cache holding only the fp8 root checkpoint is not the encoder this request loads.
+        # An automatic int8 pick resolves to the int8 file alone (the fp8 fallbacks are dropped),
+        # so a cache holding only the fp8 root checkpoint is not the encoder this request loads.
         fam = self._flux3_snapshot(text_encoder_weights = False)
         root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
         (root / "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors").rename(
@@ -1219,7 +1219,8 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 return_value = object(),
             ),
             patch(
-                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base", return_value = {}
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {},
             ),
         ):
             self.assertIsNone(self._need(text_encoder_quant = "int8"))
