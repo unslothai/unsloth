@@ -910,7 +910,6 @@ def test_the_fallback_reason_names_the_missing_rocm_libraries(monkeypatch):
 
 
 def test_the_fallback_reason_does_not_send_a_rocm_10_host_to_rocm_7(monkeypatch):
-    # ROCm 10.x ships the same sonames and amdhip64_7.dll, so the advice must name it too.
     monkeypatch.setattr(sd_cpp_backend, "_rocm_missing_memo", (["libhipblas.so.3"],))
     monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
     monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")

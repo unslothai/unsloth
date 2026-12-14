@@ -1183,7 +1183,7 @@ def _rocm_version_key(name: str) -> tuple:
 
 
 def windows_hip_sdk_bin_dirs() -> list[str]:
-    """HIP SDK bin dirs with hipblas.dll and the HIP 7 runtime (ROCm 7.x and 10.x): HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
+    """HIP SDK bin dirs with hipblas.dll and amdhip64_7.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
     roots = [os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH")]
     base = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "AMD" / "ROCm"
     try:
@@ -1199,8 +1199,7 @@ def windows_hip_sdk_bin_dirs() -> list[str]:
         if not root:
             continue
         bindir = os.path.join(root, "bin")
-        # amdhip64_7.dll is the HIP runtime ABI, not the ROCm release: 7.x and 10.x SDKs both ship it, and a
-        # 6.x hipblas.dll binds amdhip64_6.dll instead.
+        # amdhip64_7.dll is the HIP runtime ABI, not the ROCm release; a 6.x hipblas.dll binds amdhip64_6.dll.
         if bindir not in dirs and all(
             os.path.isfile(os.path.join(bindir, dll)) for dll in ("hipblas.dll", "amdhip64_7.dll")
         ):
