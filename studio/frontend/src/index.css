@@ -4091,6 +4091,11 @@ html[data-chat-font] .aui-root {
 		width: calc(18px * var(--plus-s)) !important;
 		height: calc(18px * var(--plus-s)) !important;
 	}
+	/* Light labels and icons a step off black (full black read too heavy); hover still goes full. */
+	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary):not(:hover, :focus, [data-highlighted], [data-state="open"]),
+	html:not(.dark) .unsloth-plus-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]):not(.text-primary):not([data-disabled]):not(:hover, :focus, [data-highlighted], [data-state="open"]) {
+		color: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
+	}
 	/* Dark inks off ChatGPT's panel: label and icon at 74%, full on hover; description 37%, 53% on hover. */
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
 		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
@@ -4195,16 +4200,16 @@ html[data-chat-font] .aui-root {
 	/* A tight contact shadow plus a wider falloff, so the submenu lifts clearly off the panel. */
 	.unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
 		box-shadow:
-			0 1px 3px rgb(0 0 0 / 0.08),
-			0 10px 30px -4px rgb(0 0 0 / 0.22) !important;
+			0 1px 2px rgb(0 0 0 / 0.05),
+			0 8px 24px -6px rgb(0 0 0 / 0.14) !important;
 	}
 	.dark .unsloth-plus-menu.sidebar-row-menu.plus-sub[data-slot] {
 		/* The composer's colour, lifted: one layer up from the panel (53 stood out, 45 blended in). */
 		background-color: color-mix(in srgb, var(--card) 95%, white) !important;
 		/* The panel's colour taken darker: a tight contact shadow plus a wider, deeper falloff. */
 		box-shadow:
-			0 2px 6px color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 45%, black),
-			0 10px 32px color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 35%, black) !important;
+			0 1px 4px color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 70%, black),
+			0 8px 24px color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 65%, black) !important;
 	}
 	/* A green (on) row keeps a neutral chevron. */
 	.unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-sub-trigger"].text-primary > svg:last-child,
