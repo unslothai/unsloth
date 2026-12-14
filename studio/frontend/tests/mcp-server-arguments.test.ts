@@ -809,6 +809,8 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     .sort();
 
   assert.deepEqual(listOccurrences, [
+    // Create image's send-time lookup of the Unsloth row, on the default barrier.
+    "api/chat-adapter.ts",
     "api/mcp-servers-api.ts",
     "chat-mcp-servers-dialog.tsx",
     "components/edit-project-dialog.tsx",

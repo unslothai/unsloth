@@ -60,6 +60,10 @@ const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
+import { CreateImageMenuItem, CreateImagePill } from "./create-image-toggle";
+import { CreateImageModelPicker } from "./create-image-model-picker";
+import { CreateImageDownloads } from "./create-image-download-dialog";
+import { useCreateImagePickerStore } from "./stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
 import { useSurfaceRef } from "@/lib/surface-registry";
@@ -2629,6 +2633,7 @@ export function SharedComposer({
     [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, setCurrentText],
   );
 
+  const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
     // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,
@@ -2636,6 +2641,7 @@ export function SharedComposer({
     characters: null,
     // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
+    createImage: <CreateImageMenuItem />,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
@@ -3047,6 +3053,7 @@ export function SharedComposer({
             />
             {mcpMenu.dialogs}
             <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
+            <CreateImageDownloads />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
@@ -3086,6 +3093,7 @@ export function SharedComposer({
                 }}
               >
                 {/* No MenuDismissGuard: a click outside the panel also lands where it was aimed. */}
+                {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
                 {noResults ? <PlusMenuNoResults query={query} /> : null}
                 {groups.map((group, index) => (
@@ -3101,7 +3109,8 @@ export function SharedComposer({
                   </Fragment>
                 ))}
                 </PlusMenuQueryContext.Provider>
-                <PlusMenuFooter />
+                )}
+                {imagePickerOpen ? null : <PlusMenuFooter />}
               </DropdownMenuContent>
             </DropdownMenu>
             {/* Active in compare mode; sits first. Click to exit back to single chat. */}
@@ -3169,6 +3178,7 @@ export function SharedComposer({
               </PillGlyph>
               <span>Tools</span>
             </button>
+            <CreateImagePill />
             <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             {showImagePill && (

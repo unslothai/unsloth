@@ -32,10 +32,10 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: files, skills, browser, MCP, research, computer, memory", () => {
+test("the default Tools order: search, tools, create image, files, skills, browser, MCP, research, computer, memory", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+    "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   // An older save without memory gains it after its default neighbour.

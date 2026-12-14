@@ -32,6 +32,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   Brain03Icon,
+  ImageIcon,
   Cursor02Icon,
   Download01Icon,
   LayoutTwoColumnIcon,
@@ -91,7 +92,17 @@ const PLUS_MENU_SETTINGS: {
   labelKey: TranslationKey;
   icon: ReactNode;
 }[] = [
-
+  {
+    id: "createImage",
+    labelKey: "settings.chat.menu.createImage",
+    icon: (
+      <HugeiconsIcon
+        icon={ImageIcon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
   {
     id: "deepResearch",
     labelKey: "settings.chat.menu.deepResearch",

@@ -7,6 +7,7 @@ import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 import { forcePending } from "../../settings/lib/client-prefs-pending.ts";
 
 export type PlusMenuItemId =
+  | "createImage"
   | "addFiles"
   | "library"
   | "webSearch"
@@ -63,6 +64,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "heading:tools",
   "webSearch",
   "tools",
+  "createImage",
   "chatWithFiles",
   "skills",
   "browserUse",
@@ -86,6 +88,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   library: true,
   webSearch: true,
   tools: true,
+  createImage: true,
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,

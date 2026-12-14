@@ -3594,6 +3594,7 @@ export const en = {
       menu: {
         title: "Chat menu",
         description: "Show, hide and reorder items in chat's + menu.",
+        createImage: "Create image",
         deepResearch: "Deep research",
         browserUse: "Browser use",
         computerUse: "Computer use",

@@ -723,7 +723,10 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
-  tool_choice?: "auto" | "none";
+  tool_choice?:
+    | "auto"
+    | "none"
+    | { type: "function"; function: { name: string } };
   mcp_enabled?: boolean;
   mcp_image?: string;
   studio_tool_history?: boolean;

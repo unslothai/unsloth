@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  installLocalStorageFake,
+  readSrc,
+  registerBundlerResolver,
+} from "./helpers/kit.ts";
+
+registerBundlerResolver();
+installLocalStorageFake();
+const {
+  CREATE_IMAGE_MCP_TOOL,
+  createImageToolName,
+  ensureUnslothToolsServer,
+  findUnslothToolsServer,
+  imageModelChoices,
+  imageQuantRows,
+  stagingBytes,
+  splitDownloaded,
+  withCreateImageToolChoice,
+} = await import("../src/features/chat/create-image-mode.ts");
+const { UNSLOTH_STUDIO_TOOLS_MCP_URL } = await import(
+  "../src/features/chat/mcp-server-url.ts"
+);
+const { PLUS_MENU_ORDER, plusMenuGroups, usePlusMenuPrefsStore } = await import(
+  "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+
+type Row = Parameters<typeof findUnslothToolsServer>[0][number];
+
+function row(id: string, url: string, is_enabled: boolean): Row {
+  return {
+    id,
+    builtin_id: null,
+    display_name: id,
+    url,
+    headers: {},
+    is_enabled,
+    use_oauth: false,
+    created_at: "",
+    updated_at: "",
+  };
+}
+
+test("the tool name is the backend's mcp__<row id>__generate_image", () => {
+  assert.equal(CREATE_IMAGE_MCP_TOOL, "generate_image");
+  assert.equal(
+    createImageToolName("0123456789abcdef"),
+    "mcp__0123456789abcdef__generate_image",
+  );
+});
+
+test("the Unsloth row is found under any loopback port, an enabled duplicate first", () => {
+  const rows = [
+    row("other", "https://example.test/mcp", true),
+    row("stale", "http://127.0.0.1:8888/mcp/studio-tools", false),
+    row("live", "http://localhost:9000/mcp/studio-tools/", true),
+  ];
+  assert.equal(findUnslothToolsServer(rows)?.id, "live");
+  assert.equal(findUnslothToolsServer(rows.slice(0, 2))?.id, "stale");
+  assert.equal(findUnslothToolsServer(rows.slice(0, 1)), undefined);
+});
+
+test("ensure adds the row when missing, enables a disabled one, leaves an enabled one", async () => {
+  const calls: string[] = [];
+  const api = (rows: Row[]) => ({
+    list: async () => rows,
+    create: async (payload: {
+      displayName: string;
+      url: string;
+      isEnabled: boolean;
+    }) => {
+      calls.push(
+        `create ${payload.displayName} ${payload.url} ${payload.isEnabled}`,
+      );
+      return row("new", payload.url, true);
+    },
+    enable: async (id: string) => {
+      calls.push(`enable ${id}`);
+      return row(id, UNSLOTH_STUDIO_TOOLS_MCP_URL, true);
+    },
+  });
+  assert.equal(await ensureUnslothToolsServer(api([])), "new");
+  assert.equal(
+    await ensureUnslothToolsServer(
+      api([row("off", UNSLOTH_STUDIO_TOOLS_MCP_URL, false)]),
+    ),
+    "off",
+  );
+  assert.equal(
+    await ensureUnslothToolsServer(
+      api([row("on", UNSLOTH_STUDIO_TOOLS_MCP_URL, true)]),
+    ),
+    "on",
+  );
+  assert.deepEqual(calls, [
+    `create Unsloth ${UNSLOTH_STUDIO_TOOLS_MCP_URL} true`,
+    "enable off",
+  ]);
+});
+
+test("two sends at once share one ensure, so the row is added once", async () => {
+  let creates = 0;
+  const api = {
+    list: async () => [],
+    create: async () => {
+      creates += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return row("one", UNSLOTH_STUDIO_TOOLS_MCP_URL, true);
+    },
+    enable: async () => row("one", UNSLOTH_STUDIO_TOOLS_MCP_URL, true),
+  };
+  const ids = await Promise.all([
+    ensureUnslothToolsServer(api),
+    ensureUnslothToolsServer(api),
+  ]);
+  assert.deepEqual(ids, ["one", "one"]);
+  assert.equal(creates, 1);
+});
+
+test("the image tool is forced only on a payload that runs MCP tools", () => {
+  const forced = withCreateImageToolChoice(
+    { enable_tools: true, mcp_enabled: true },
+    "abc",
+  );
+  assert.deepEqual((forced as { tool_choice?: unknown }).tool_choice, {
+    type: "function",
+    function: { name: "mcp__abc__generate_image" },
+  });
+  const noLoop = { enable_tools: false };
+  assert.equal(withCreateImageToolChoice(noLoop, "abc"), noLoop);
+  const noMcp = { enable_tools: true, mcp_enabled: false };
+  assert.equal(withCreateImageToolChoice(noMcp, "abc"), noMcp);
+});
+
+test("Create image is a Tools item, shown by default", () => {
+  assert.ok(PLUS_MENU_ORDER.includes("createImage"));
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.createImage, true);
+  const tools =
+    plusMenuGroups(order).find((group) => group.heading === "heading:tools")
+      ?.items ?? [];
+  assert.equal(tools[tools.indexOf("tools") + 1], "createImage");
+});
+
+test("the row, pill and Settings entry are wired in both composers", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.match(parts, /createImage: "Create image"/);
+  assert.match(parts, /createImage: "Visualize anything"/);
+  for (const file of [
+    "components/assistant-ui/thread.tsx",
+    "features/chat/shared-composer.tsx",
+  ]) {
+    const src = readSrc(file);
+    assert.match(src, /createImage: <CreateImageMenuItem \/>/, file);
+    assert.match(src, /<CreateImagePill \/>/, file);
+  }
+  const toggle = readSrc("features/chat/create-image-toggle.tsx");
+  assert.match(toggle, /data-pill-label="Create image"/);
+  assert.match(
+    readSrc("features/settings/tabs/chat-tab.tsx"),
+    /id: "createImage",/,
+  );
+  assert.match(readSrc("i18n/locales/en.ts"), /createImage: "Create image"/);
+});
+
+test("a send with the mode on turns MCP on and forces the image tool", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(
+    adapter,
+    /useCreateImageStore\.getState\(\)\.enabled && supportsStudioToolsForThisTurn/,
+  );
+  assert.match(
+    adapter,
+    /const mcpEnabledForChat = mcpPillOn \|\| createImageServerId !== null;/,
+  );
+  assert.match(
+    adapter,
+    /withCreateImageToolChoice\(requestPayload, createImageServerId\)/,
+  );
+});
+
+test("the Unsloth MCP server still offers generate_image to chats", () => {
+  const read = (path: string) =>
+    readFileSync(new URL(`../../backend/${path}`, import.meta.url), "utf8");
+  const images = read("studio_mcp/tools/images.py");
+  assert.match(images, /^async def generate_image\(/m);
+  assert.match(images, /^TOOLS = \(\(generate_image,/m);
+  // A FACTS entry could withhold it from the CHAT profile the chat's MCP row serves.
+  assert.doesNotMatch(images, /^FACTS = /m);
+  assert.match(
+    read("core/inference/studio_tools_mcp.py"),
+    /create_studio_mcp\(CHAT\)/,
+  );
+});
+
+test("the picker lists every offerable text-to-image artifact, pinned first, with chips and params", () => {
+  const art = (
+    repoId: string,
+    loadKind: "gguf" | "pipeline",
+    totalParams?: number,
+  ) => ({
+    repoId,
+    format: loadKind === "gguf" ? ("gguf" as const) : ("bf16" as const),
+    loadKind,
+    label: loadKind === "gguf" ? "GGUF" : "BF16",
+    ...(totalParams ? { totalParams } : {}),
+  });
+  const group = (
+    id: string,
+    description: string,
+    artifacts: ReturnType<typeof art>[],
+    extra = {},
+  ) => ({
+    canonicalId: id,
+    displayName: id.toUpperCase(),
+    description,
+    scope: "image" as const,
+    artifacts,
+    ...extra,
+  });
+  const catalog = [
+    group("a", "Text-to-image", [
+      art("a/A", "pipeline", 6_150_000_000),
+      art("a/A-GGUF", "gguf"),
+    ]),
+    group("e", "Image editing", [art("e/E-GGUF", "gguf")]),
+    group(
+      "p",
+      "Text-to-image and image editing",
+      [art("p/P", "pipeline", 20_100_000_000)],
+      {
+        pinToTop: true,
+      },
+    ),
+    {
+      ...group("v", "Text-to-image", [art("v/V", "pipeline")]),
+      scope: "video" as const,
+    },
+  ];
+  const label = (id: string) =>
+    id === "a/A"
+      ? { name: "A", tags: ["BF16"] }
+      : { name: `${id.split("/")[1]}-row`, tags: [] };
+  const rows = imageModelChoices(
+    catalog,
+    new Set(["a/A", "a/A-GGUF", "e/E-GGUF", "p/P", "v/V"]),
+    label,
+  );
+  assert.deepEqual(
+    rows.map((r) => [
+      r.repoId,
+      r.name,
+      r.tags.join(","),
+      r.format,
+      r.totalParams,
+    ]),
+    [
+      ["p/P", "P-row", "", "checkpoint", 20_100_000_000],
+      ["a/A", "A", "BF16", "checkpoint", 6_150_000_000],
+      // A GGUF the catalog gives no count borrows its group's.
+      ["a/A-GGUF", "A-GGUF-row", "", "gguf", 6_150_000_000],
+    ],
+  );
+  const { onDevice, recommended } = splitDownloaded(
+    rows,
+    new Set(["a/a-gguf"]),
+  );
+  assert.deepEqual(
+    onDevice.map((r) => r.repoId),
+    ["a/A-GGUF"],
+  );
+  assert.deepEqual(
+    recommended.map((r) => r.repoId),
+    ["p/P", "a/A"],
+  );
+});
+
+test("without an image model, Create image swaps the panel for the model picker", () => {
+  const toggle = readSrc("features/chat/create-image-toggle.tsx");
+  assert.match(
+    toggle,
+    /useCreateImagePickerStore\.getState\(\)\.setOpen\(true\)/,
+  );
+  // The same glyph as the Images row and pill.
+  assert.match(toggle, /icon=\{ImageIcon\}/);
+  assert.doesNotMatch(toggle, /AiImageIcon/);
+  for (const file of [
+    "components/assistant-ui/thread.tsx",
+    "features/chat/shared-composer.tsx",
+  ]) {
+    const src = readSrc(file);
+    assert.match(
+      src,
+      /\{imagePickerOpen \? <CreateImageModelPicker onClose=\{\(\) => setPlusMenuOpen\(false\)\} \/> : \(/,
+      file,
+    );
+    assert.match(
+      src,
+      /\{imagePickerOpen \? null : <PlusMenuFooter \/>\}/,
+      file,
+    );
+  }
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(picker, /Pick a model to create images/);
+  // The loaded model gets its own heading, ahead of On device and Recommended.
+  assert.match(
+    picker,
+    /\{loadedChoice \? <PickerSection>Loaded<\/PickerSection> : null\}/,
+  );
+  assert.match(picker, /choices\.filter\(\(c\) => !isLoaded\(c\)\)/);
+  // Rendered straight into the panel: a wrapper left the sticky headings without a background.
+  assert.doesNotMatch(picker, /<div className="create-image-picker">/);
+  // Rows read like the Images picker's: its labeller, format dot, parameter chip, on-device mark.
+  assert.match(
+    picker,
+    /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes\)/,
+  );
+  assert.match(picker, /bg-format-gguf/);
+  assert.match(picker, /formatParamCount\(choice\.totalParams\)/);
+  assert.match(picker, /listCachedModels\(token\),\s+listCachedGguf\(token\)/);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /\(await createImageModelReady\(\)\) === false/);
+});
+
+test("a GGUF row expands to every quantization, the repo default marked", () => {
+  const v = (quant: string, size: number, downloaded = false) => ({
+    filename: `m-${quant}.gguf`,
+    quant,
+    size_bytes: size,
+    downloaded,
+  });
+  const rows = imageQuantRows(
+    [
+      v("BF16", 12),
+      v("Q4_K_M", 4, true),
+      { filename: "mmproj.bin", quant: "x" },
+      v("Q2_K", 2),
+    ],
+    "Q4_K_M",
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.quant, r.sizeBytes, r.downloaded, r.isDefault]),
+    [
+      ["BF16", 12, false, false],
+      ["Q4_K_M", 4, true, true],
+      ["Q2_K", 2, false, false],
+    ],
+  );
+  assert.deepEqual(imageQuantRows([], "Q4_K_M"), []);
+  assert.equal(stagingBytes([{ bytes: 5 }, { bytes: -1 }, { bytes: 7 }]), 12);
+});
+
+test("a pick asks first, with the size, then downloads with the Images toast and loads", () => {
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(
+    picker,
+    /useCreateImageConfirmStore\.getState\(\)\.setPending\(pick\)/,
+  );
+  // A GGUF row opens its quantizations; a quant row picks that file.
+  assert.match(picker, /if \(gguf && !loaded\) \{\s+onToggle\(\);/);
+  assert.match(picker, /filename: quant\.filename/);
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /getDiffusionDownloadPlan\(/);
+  assert.match(dialog, /useStagedDownload\(\{\s+scopeId: "diffusion"/);
+  assert.match(dialog, /useDiffusionPickToast\(\)/);
+  assert.match(
+    dialog,
+    /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
+  );
+  assert.match(dialog, /void loadPick\(done\.pick\)/);
+  for (const file of [
+    "components/assistant-ui/thread.tsx",
+    "features/chat/shared-composer.tsx",
+  ]) {
+    assert.match(readSrc(file), /<CreateImageDownloads \/>/, file);
+  }
+});
+
+test("clicking Create image or its pill while on reopens the picker; Eject turns it off and unloads", () => {
+  const toggle = readSrc("features/chat/create-image-toggle.tsx");
+  // The row only switches on directly when a model is ready and it is off.
+  assert.match(
+    toggle,
+    /if \(!enabled && useChatRuntimeStore\.getState\(\)\.localImageModelReady\)/,
+  );
+  assert.match(
+    toggle,
+    /onClick=\{\(\) => useCreateImagePickerStore\.getState\(\)\.setOpen\(true\)\}/,
+  );
+  assert.match(
+    toggle,
+    /\{on \? \(\s*<span className="ml-auto flex shrink-0">\s*<CreateImageEject \/>/,
+  );
+  assert.match(
+    readSrc("features/chat/create-image-model-picker.tsx"),
+    /\{loaded \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
+  );
+  const ready = readSrc("features/chat/create-image-ready.ts");
+  assert.match(ready, /setEnabled\(false\);/);
+  assert.match(ready, /await unloadDiffusionModel\(\);/);
+  assert.match(ready, /Unloaded \$\{name\} to free memory/);
+});
+
+test("nothing to download loads at once, the loaded model just turns on, one quant picks itself", () => {
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  // The dialog opens only for a download, a refusal or a failed check.
+  assert.match(dialog, /open=\{pending !== null && needsAnswer\}/);
+  assert.match(
+    dialog,
+    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+entries\.length === 0;/,
+  );
+  // A plan belongs to its pick, so a new pick never reads the previous one's.
+  assert.match(dialog, /planned && planned\.pick === pending/);
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(
+    picker,
+    /if \(same\) \{\s+useCreateImageStore\.getState\(\)\.setEnabled\(true\);/,
+  );
+  assert.match(picker, /known\.rows\.length === 1/);
+  assert.match(
+    picker,
+    /if \(listing\.rows\.length === 1\)\s+onPickRef\.current\(quantPick\(waiting, listing\.rows\[0\]\)\)/,
+  );
+  // The chevron is the panel's ">" and only shows when there is more than one quant to choose.
+  assert.match(picker, /gguf && quantCount !== null && quantCount > 1/);
+  assert.match(picker, /icon=\{ChevronRightStandardIcon\}/);
+  // Fixed status, parameter and chevron columns line every count up.
+  assert.match(picker, /w-\[calc\(42px\*var\(--ui-space-scale,1\)\)\]/);
+  const toggle = readSrc("features/chat/create-image-toggle.tsx");
+  // The model picker's eject: always "Eject", red, never a Loaded / On label.
+  assert.doesNotMatch(
+    toggle,
+    /<CreateImageEject label|"Loaded"|CheckmarkCircle/,
+  );
+  assert.match(toggle, /import "\.\/create-image\.css";/);
+  assert.match(
+    readSrc("features/chat/create-image.css"),
+    /\.create-image-eject svg \{\s+color: var\(--destructive\) !important;/,
+  );
+});
+
+test("the pill's glyph ejects like the MCP pill's, and stays visible when pills collapse to icons", () => {
+  const toggle = readSrc("features/chat/create-image-toggle.tsx");
+  // A composer-pill-glyph of its own: the compact rule hides every other span, which hid a wrapped glyph.
+  assert.match(toggle, /className="composer-pill-glyph cursor-pointer"/);
+  assert.match(
+    toggle,
+    /closest\('\[data-pill-compact="true"\]'\)\) return;\s+event\.stopPropagation\(\);\s+void ejectCreateImage\(\);/,
+  );
+  assert.match(
+    toggle,
+    /<HugeiconsIcon icon=\{Cancel01Icon\} className="composer-pill-x" \/>/,
+  );
+});
