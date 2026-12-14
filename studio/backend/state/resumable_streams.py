@@ -158,7 +158,14 @@ def release(stream_id: Optional[str]) -> None:
         stream.finish()
 
 
-async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) -> None:
+async def _pump(
+    stream: _Stream,
+    body: AsyncIterator,
+    cleanup,
+    activity,
+    scope,
+    admitted = False,
+) -> None:
     stream.started = True
     completed = False
     interrupted = False
@@ -221,6 +228,9 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, scope) 
             elif not completed:
                 # Stopped or crashed: the POST still attached then sees a clean end, which must not claim.
                 llama_keepwarm.mark_response_failed(scope)
+            # Released only after the claim, as the middleware does, or a preview could swap it out.
+            if admitted:
+                llama_keepwarm._note_admitted_end()
             activity.finish()
         stream.finish()
 
@@ -272,13 +282,16 @@ def wrap(
     # request's count over, so the generation is counted once. A remote-provider request opted out
     # of local tracking, so its producer stays out too.
     activity = None
+    admitted = False
     if not (isinstance(scope, dict) and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)):
         activity = llama_keepwarm.InferenceActivityReservation()
         activity.reserve()
         activity.start_admitted()
         llama_keepwarm.transfer_request_count(scope)
+        # The preview busy guard counts admitted turns: a dropped POST must not end this one's.
+        admitted = llama_keepwarm.take_admitted_inference(scope)
     stream.task = asyncio.create_task(
-        _pump(stream, response.body_iterator, cleanup, activity, scope)
+        _pump(stream, response.body_iterator, cleanup, activity, scope, admitted)
     )
     stream.task.add_done_callback(_drain)
     response.body_iterator = _follow(stream, 0)

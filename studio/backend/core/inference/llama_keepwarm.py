@@ -473,6 +473,11 @@ def _note_admitted_end() -> None:
         _admitted_inference = max(0, _admitted_inference - 1)
 
 
+def take_admitted_inference(scope) -> bool:
+    """Move a request's admitted mark to a background producer, which ends it with _note_admitted_end."""
+    return isinstance(scope, dict) and bool(scope.pop(_ADMITTED_SCOPE_KEY, False))
+
+
 def untrack_admitted_inference(scope) -> None:
     """Drops it from the busy guard; the marker is popped so the finally cannot decrement twice."""
     if not isinstance(scope, dict) or not scope.pop(_ADMITTED_SCOPE_KEY, False):

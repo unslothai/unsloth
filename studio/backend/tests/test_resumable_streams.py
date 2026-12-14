@@ -422,6 +422,40 @@ def test_a_stopped_reply_does_not_let_its_attached_post_claim_the_slot(monkeypat
     assert claims == []
 
 
+def test_a_dropped_post_keeps_its_generation_admitted_until_the_reply_ends(monkeypatch):
+    from core.inference import llama_keepwarm
+
+    monkeypatch.setattr(llama_keepwarm, "_admitted_inference", 0)
+    monkeypatch.setattr(llama_keepwarm, "_claim_non_preview_slot", lambda: None)
+    gate = asyncio.Event()
+    seen = {}
+
+    async def app(scope, receive, send):
+        llama_keepwarm.note_admitted_inference(scope)  # the model check admitted this turn
+        sid = _id("a")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(_reply(["data: a\n\n"], [], gate)), scope)
+        seen["stream"] = resumable_streams._STREAMS[sid]
+        # The phone drops the POST before reading anything.
+
+    async def _receive():
+        await asyncio.Event().wait()
+
+    async def _send(message):
+        pass
+
+    async def run():
+        scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions"}
+        await llama_keepwarm.LlamaKeepWarmMiddleware(app)(scope, _receive, _send)
+        # A public preview of the same checkpoint must still see a Studio turn generating.
+        during = llama_keepwarm.other_admitted_inference_count()
+        gate.set()
+        await seen["stream"].task
+        return during, llama_keepwarm.other_admitted_inference_count()
+
+    assert asyncio.run(run()) == (1, 0)
+
+
 def test_a_failed_reply_marks_the_request_scope_the_middleware_reads(monkeypatch):
     from core.inference import llama_keepwarm
 
