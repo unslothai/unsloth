@@ -7,6 +7,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 . "$SCRIPT_DIR/_harness.sh"
+# A mirror set in the caller's shell would change every W= below.
+unset UNSLOTH_AMD_WHL_NEXT_MIRROR
 
 lift_fn() {
     awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{" {p=1} p {print} p && /^\}/ {exit}' "$INSTALL_SH"
@@ -86,9 +88,10 @@ run_switch() {
         $FN_EXTRA
         SKIP_TORCH=false; _PREV_TORCH_VER=\"$2\"; _torch_index_pinned=$3; UNSLOTH_TORCH_INDEX_URL=
         $SWITCH_BLOCK
-        echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"" 2>"$_SW_ERR"
+        echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"
+        echo \"\$_TORCH_LEAVING_WHL_NEXT\" >\"$_SW_LEAVE\"" 2>"$_SW_ERR"
 }
-_SW_ERR=$(mktemp); trap 'rm -f "$_SW_ERR"' EXIT
+_SW_ERR=$(mktemp); _SW_LEAVE=$(mktemp); trap 'rm -f "$_SW_ERR" "$_SW_LEAVE"' EXIT
 W='https://stable.repo.amd.com/rocm/whl-next/'
 assert_eq "rocm10.1 pins the ROCm 10 index"              "true|$W"  "$(run_switch rocm10.1 '' false 1 0)"
 assert_eq "rocm10.1.0 is the same set"                   "true|$W"  "$(run_switch ' ROCm10.1.0 ' '' false 1 0)"
@@ -114,6 +117,18 @@ assert_not_contains "mirror credentials stay out of the log" "$(cat "$_SW_ERR")"
 assert_not_contains "mirror query token stays out of the log" "$(cat "$_SW_ERR")" "abc"
 run_switch '' 2.14.0+rocm10.1.0 false 1 0 gfx906 >/dev/null
 assert_eq "sticky keep that cannot apply stays quiet"    ""         "$(cat "$_SW_ERR")"
+
+echo ""
+echo "=== leaving the 10.1 set reinstalls torchaudio (2.11.0.3 fits the default window) ==="
+leave() { run_switch "$@" >/dev/null; cat "$_SW_LEAVE"; }
+assert_eq "default over +rocm10.1.0"               "true"  "$(leave default 2.14.0+rocm10.1.0 false 1 0)"
+assert_eq "gfx1033 drops a kept +rocm10.1.0"       "true"  "$(leave '' 2.14.0+rocm10.1.0 false 1 0 gfx1033)"
+assert_eq "another pinned index over +rocm10.1.0"  "true"  "$(leave rocm10.1 2.14.0+rocm10.1.0 true 1 0)"
+assert_eq "kept +rocm10.1.0"                       "false" "$(leave '' 2.14.0+rocm10.1.0 false 1 0)"
+assert_eq "fresh opt-in"                           "false" "$(leave rocm10.1 '' false 1 0)"
+assert_eq "7.2 install"                            "false" "$(leave default 2.11.0+rocm7.2 false 1 0)"
+FN_ITDI=$(lift_fn _install_torch_default_index)
+assert_contains "_install_torch_default_index acts on it" "$FN_ITDI" '_TORCH_LEAVING_WHL_NEXT:-false}" = false ] || set -- "$@" --reinstall-package torchaudio'
 
 echo ""
 echo "=== a mirror of the whl-next index keeps the whl-next leaf ==="

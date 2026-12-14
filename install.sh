@@ -6210,6 +6210,7 @@ _torch_spec_with_extra() {
 }
 
 _install_torch_default_index() {
+    [ "${_TORCH_LEAVING_WHL_NEXT:-false}" = false ] || set -- "$@" --reinstall-package torchaudio
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"
@@ -6665,6 +6666,11 @@ if [ "$_rocm_torch_whl_next" = true ]; then
         echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req ignored: $_rtw_skip." >&2
     fi
 fi
+# whl-next's torchaudio 2.11.0.3 also fits the default <2.12 window, so uv would keep it beside torch 2.11.
+_TORCH_LEAVING_WHL_NEXT=false
+case "${_PREV_TORCH_VER:-}" in
+    *+rocm10.1.0) [ "${UNSLOTH_TORCH_INDEX_URL:-}" = "$_AMD_WHL_NEXT_URL" ] || _TORCH_LEAVING_WHL_NEXT=true ;;
+esac
 
 # A file outlives the command substitution. mktemp -d, never $$: a predictable /tmp path can be
 # pre-created as a symlink.

@@ -5899,15 +5899,21 @@ def _rocm_fused_sdpa_works() -> "bool | None":
         def rel(a, b):
             return float((a.float() - b).norm() / b.norm().clamp_min(1e-6))
         ref = run(torch.float32, [SDPBackend.MATH])
-        bad = []
+        bad, ran = [], 0
         for b in (SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION):
             try:
                 got = run(torch.bfloat16, [b])
+                ran += 1
                 if not all(bool(torch.isfinite(t).all()) and rel(t, r) < 0.05 for t, r in zip(got, ref)):
                     bad.append(b.name)
-            except Exception:
-                bad.append(b.name)
-        print('__MARKER__' + ('ok' if not bad else 'fail:' + ','.join(bad)), flush=True)
+            except Exception as e:
+                # No kernel for this arch in any torch set (RDNA 1/2): SDPA falls back, nothing is broken.
+                if 'No available kernel' not in str(e):
+                    bad.append(b.name)
+        if bad:
+            print('__MARKER__fail:' + ','.join(bad), flush=True)
+        else:
+            print('__MARKER__' + ('ok' if ran else 'none'), flush=True)
         """
     ).replace("__MARKER__", _FUSED_SDPA_PROBE_MARKER)
     try:
@@ -5927,7 +5933,7 @@ def _rocm_fused_sdpa_works() -> "bool | None":
         for l in out.splitlines()
         if l.strip().startswith(_FUSED_SDPA_PROBE_MARKER)
     ]
-    if not marks:
+    if not marks or marks[-1] == "none":
         return None
     # A process that reached the GPU and then died inside a fused kernel is a failure, not silence.
     return marks[-1] == "ok"
@@ -5985,6 +5991,11 @@ def _linux_keeps_rocm10_torch() -> bool:
         "rocm10.1",
         "rocm10.1.0",
     ):
+        if _installed_torch_local_tag() == "rocm10.1.0":
+            _safe_print(
+                "   UNSLOTH_ROCM_TORCH is applied by install.sh on Linux; "
+                "re-run it with that variable set to switch back.\n"
+            )
         return False
     if _installed_torch_local_tag() != "rocm10.1.0":
         if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip():

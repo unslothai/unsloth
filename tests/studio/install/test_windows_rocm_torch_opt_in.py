@@ -243,6 +243,8 @@ class TestFusedAttentionProbe:
             ("UNSLOTH_FUSED_SDPA=start\n", False),
             # No GPU, or torch never imported: no answer.
             ("", None),
+            # Neither fused backend has a kernel for this arch (RDNA 1/2): nothing to judge.
+            ("UNSLOTH_FUSED_SDPA=start\nUNSLOTH_FUSED_SDPA=none\n", None),
         ],
     )
     def test_reads_the_probe(self, monkeypatch, stdout, expected):
@@ -264,6 +266,8 @@ class TestFusedAttentionProbe:
         assert "t.grad" in seen["code"] and "SDPBackend.MATH" in seen["code"]
         # .to(float32) on an fp32 tensor is the same tensor: without the clone the bf16 leaves have no .grad.
         assert "t.detach().clone().to(dtype).requires_grad_()" in seen["code"]
+        # A backend with no kernel for the arch is not a broken one.
+        assert "'No available kernel' not in str(e)" in seen["code"]
 
     def test_a_timeout_is_no_answer(self, monkeypatch):
         def boom(*a, **k):
@@ -333,6 +337,14 @@ def test_linux_rocm10_request_without_it_installed_points_at_install_sh(monkeypa
     monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: "rocm7.2")
     assert stack_mod._linux_keeps_rocm10_torch() is False
     assert "applied by install.sh" in capsys.readouterr().out
+
+
+def test_linux_default_over_rocm10_points_at_install_sh(monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_ROCM_TORCH", "default")
+    monkeypatch.setattr(stack_mod, "_explicit_torch_index_family", lambda: None)
+    monkeypatch.setattr(stack_mod, "_installed_torch_local_tag", lambda: "rocm10.1.0")
+    assert stack_mod._linux_keeps_rocm10_torch() is False
+    assert "switch back" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("gfx906", [False, True])
