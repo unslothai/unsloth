@@ -312,7 +312,7 @@ def test_early_fa_mask_needs_q8_kv_mtp_and_one_slot(edit):
 
 
 def test_pin_log_line_reports_early_fa_mask():
-    src = Path(lc.__file__).read_text()
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
     i = src.index('"CUDA pins: %s."')
     assert "_SCHED_EARLY_FA_MASK_ENV" in src[i : i + 800]
     assert lc._SCHED_EARLY_FA_MASK_ENV == "GGML_SCHED_EARLY_FA_MASK"

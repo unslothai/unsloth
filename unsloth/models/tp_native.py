@@ -73,7 +73,13 @@ def _resume_torch_load(path, **kwargs):
     return torch.load(path, weights_only = True, **kwargs)
 
 
-def _load_portable_optimizer(model, optimizer, checkpoint):
+def _load_portable_optimizer(
+    model,
+    optimizer,
+    checkpoint,
+    *,
+    trainer = None,
+):
     """Reshards the 1-GPU optimizer.pt into this rank's optimizer, read memory-mapped (an eager read costs
     ranks x file size of host RAM). Host-resident state is copied out of the mapping after: a later save
     rewrites the file, and Windows refuses to replace a mapped one."""
@@ -85,6 +91,12 @@ def _load_portable_optimizer(model, optimizer, checkpoint):
     state = _load_full_optimizer_state(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
     read = _storage_spans(state)
     try:
+        inner = _inner_optimizer(optimizer)
+        if trainer is not None and getattr(inner, "_embedding_numels", ()):
+            from .portable_resume import _is_named, _remap_embedding_bits
+            from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+            if isinstance(inner, AdamW4bitFromTrainer) and not _is_named(state):
+                state = _remap_embedding_bits(trainer, inner, state, portable = True)
         portable_load_optimizer(model, optimizer, state)
     finally:
         del state
@@ -9554,7 +9566,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     _release_inference_replica(self.model)
     payload = _tp_resume_payload(self, checkpoint)
     if payload is _PORTABLE:
-        _load_portable_optimizer(self.model, self.optimizer, checkpoint)
+        _load_portable_optimizer(self.model, self.optimizer, checkpoint, trainer = self)
     elif payload.get("optimizer") is not None:
         from .fsdp2_native import _inner_optimizer, split_param_groups
 
@@ -9562,7 +9574,11 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         inner = _inner_optimizer(self.optimizer)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        if type(inner) in (torch.optim.Adam, torch.optim.AdamW) and (
+        from .portable_resume import _torchao_low_bit
+
+        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        dense_reader = torch_adam or _torchao_low_bit(inner)
+        if dense_reader and (
             any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
         ):
             from .portable_resume import _adamw_4bit, _remap_embedding_bits
