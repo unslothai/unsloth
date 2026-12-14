@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA pin switches: Q8_0 split-D attention for Gemma-4 MTP, MoE down-bank overlap for Qwen4,
-the Gemma-4 DMA and FA-mask pins, the Inkling down DMA and the Qwen4 prompt down / up DMA pins."""
 
 from __future__ import annotations
 
@@ -350,7 +348,6 @@ def test_spawn_survives_gpu_selection_failure(tmp_path):
     assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]
 
 
-# unslothai/llama.cpp#666 (Inkling down DMA), #667 / #668 (Qwen4 prompt down / up DMA): default on.
 SP12_OFF = {
     "UNSLOTH_INKLING_DOWN_DMA": "0",
     "UNSLOTH_MOE_PROMPT_DOWN_DMA": "0",
@@ -361,7 +358,6 @@ SP12_OFF = {
 @pytest.mark.parametrize(
     "cmd, kw, expected",
     [
-        # Engaged: CUDA, one fitted GPU, the measured family, --moe-cache-mib auto.
         (INKLING_CACHE_CMD, {"inkling2": True}, IDMA),
         ([*INKLING_CACHE_CMD[:-2], "--moe-cache-mib=auto"], {"inkling2": True}, IDMA),
         (QWEN4_CMD, {"qwen4": True}, QWEN4),
@@ -373,14 +369,12 @@ SP12_OFF = {
         (QWEN4_CMD, {"inkling2": True}, IDMA),
         (QWEN4_CMD, {}, None),
         (GEMMA_CACHE_CMD, {}, None),
-        # Not engaged: no MoE cache, a fixed size, or auto overridden by a later value.
         (INKLING_CACHE_CMD[:-2], {"inkling2": True}, None),
         ([*INKLING_CACHE_CMD[:-1], "4096"], {"inkling2": True}, None),
         ([*INKLING_CACHE_CMD, "--moe-cache-mib", "0"], {"inkling2": True}, None),
         (QWEN4_CMD[:-2], {"qwen4": True}, None),
         ([*QWEN4_CMD[:-1], "4096"], {"qwen4": True}, None),
         ([*QWEN4_CMD, "--moe-cache-mib", "0"], {"qwen4": True}, None),
-        # Not engaged: more than one fitted GPU, or not plain CUDA.
         (INKLING_CACHE_CMD, {"inkling2": True, "single": False}, None),
         (QWEN4_CMD, {"qwen4": True, "single": False}, None),
         (INKLING_CACHE_CMD, {"inkling2": True, "backend": "rocm"}, None),
@@ -406,7 +400,6 @@ def test_sp12_dma_pins_default_on():
 def test_inkling_down_dma_kill_switch(value):
     switch = {"UNSLOTH_INKLING_DOWN_DMA": value}
     assert _pin(INKLING_CACHE_CMD, inkling2 = True, switch = switch) is None
-    # It only covers its own pin.
     assert _pin(QWEN4_CMD, qwen4 = True, switch = switch) == QWEN4
     assert _pin(GEMMA_CACHE_CMD, gemma4 = True, switch = switch) == GDMA
 
@@ -418,7 +411,6 @@ def test_qwen4_prompt_dma_kill_switches(value):
     assert _pin(QWEN4_CMD, qwen4 = True, switch = down) == {**DOWN, **PUP}
     assert _pin(QWEN4_CMD, qwen4 = True, switch = up) == {**DOWN, **PDOWN}
     assert _pin(QWEN4_CMD, qwen4 = True, switch = {**down, **up}) == DOWN
-    # Independent of UNSLOTH_MOE_DOWN_OVERLAP, and of the Inkling pin.
     all_off = {**down, **up, "UNSLOTH_MOE_DOWN_OVERLAP": value}
     assert _pin(QWEN4_CMD, qwen4 = True, switch = all_off) is None
     assert _pin(INKLING_CACHE_CMD, inkling2 = True, switch = {**down, **up}) == IDMA
@@ -531,7 +523,6 @@ def test_pin_log_line_reports_sp12_dma_pins():
         "GGML_CUDA_MOE_DOWN_OVERLAP",
     ):
         assert name.startswith(prefixes), name
-    # Every pin the launch adds is logged; inherited values and other child env are not.
     env = {"LLAMA_MOE_PROMPT_UP_DMA": "0", "GGML_OP_OFFLOAD_MIN_BATCH": "48"}
     for cmd, kw in ((QWEN4_CMD, {"qwen4": True}), (INKLING_CACHE_CMD, {"inkling2": True})):
         out = _pin(cmd, dict(env), **kw)

@@ -9997,14 +9997,9 @@ _MOE_CACHE_GEMMA_DMA_ENV = "LLAMA_MOE_CACHE_GEMMA_DMA"
 _GEMMA_EARLY_FA_MASK_ENV = "UNSLOTH_GEMMA_EARLY_FA_MASK"
 _SCHED_EARLY_FA_MASK_ENV = "GGML_SCHED_EARLY_FA_MASK"
 # unslothai/llama.cpp#666: Inkling MoE cache sends missed down banks on the shared copy queue; it gates itself.
-# Inkling-2-Mini, --moe-cache-mib auto, RTX 5070 / 3060 12 GB: decode +3.6-5.7%, same text. Kill switch:
-# UNSLOTH_INKLING_DOWN_DMA=0.
 _INKLING_DOWN_DMA_ENV = "UNSLOTH_INKLING_DOWN_DMA"
 _MOE_CACHE_INKLING_DMA_ENV = "LLAMA_MOE_CACHE_INKLING_DMA"
 # unslothai/llama.cpp#667/#668: Qwen4 layer-major prompts overlap down and up expert DMA with compute.
-# Spilled Qwen4-35B-A3B UD-Q4_K_XL, --moe-cache-mib auto, RTX 5070 / 3060 12 GB: pp +4.1-4.8% (#667),
-# +2.6-3.9% (#668, +26 MiB VRAM), +6.7-8.9% together, same text. Kill switches: UNSLOTH_MOE_PROMPT_DOWN_DMA=0,
-# UNSLOTH_MOE_PROMPT_UP_DMA=0.
 _MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
 _LLAMA_MOE_PROMPT_DOWN_DMA_ENV = "LLAMA_MOE_PROMPT_DOWN_DMA"
 _MOE_PROMPT_UP_DMA_ENV = "UNSLOTH_MOE_PROMPT_UP_DMA"
@@ -23796,7 +23791,6 @@ class LlamaCppBackend:
         )
 
     def _is_inkling2_model(self, model_path: Optional[str]) -> bool:
-        """Whether the GGUF architecture is in ``_INKLING2_ARCHS``."""
         arch = getattr(self, "_architecture", None)
         if arch is None:
             try:
