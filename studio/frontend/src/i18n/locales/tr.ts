@@ -7511,7 +7511,7 @@ export const tr = {
       titleName: "Her şey hazır, {name}",
       startChat: "Şimdi indirmek için bir model seçin ve sohbete başlayın.",
       more: "Keşfedilecek daha fazlası",
-      moreBody: "İsteğe bağlı. Bir hesap bağlayın, turu izleyin veya görsel oluşturun.",
+      moreBody: "Başlamak için birkaç yer. İçeride çok daha fazlası var.",
       tour: "Bana etrafı göster",
       createImage: "Görsel oluştur",
       createImageAction: "Oluştur",

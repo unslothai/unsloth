@@ -7354,7 +7354,7 @@ export const sv = {
       titleName: "Allt är klart, {name}",
       startChat: "Välj nu en modell att ladda ned och börja chatta.",
       more: "Mer att utforska",
-      moreBody: "Valfritt. Anslut ett konto, ta rundturen eller skapa en bild.",
+      moreBody: "Några ställen att börja på. Det finns mycket mer.",
       tour: "Visa mig runt",
       createImage: "Skapa en bild",
       createImageAction: "Skapa",

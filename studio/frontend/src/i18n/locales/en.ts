@@ -6933,7 +6933,7 @@ export const en = {
       titleName: "You’re all set, {name}",
       startChat: "Next, pick a model to download and start chatting.",
       more: "More to explore",
-      moreBody: "Optional. Connect an account, take the tour or create an image.",
+      moreBody: "A few places to start. There's lots more inside.",
       tour: "Show me around",
       createImage: "Create an image",
       createImageAction: "Create",
