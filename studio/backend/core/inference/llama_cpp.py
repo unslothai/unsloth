@@ -13553,7 +13553,7 @@ class LlamaCppBackend:
         try:
             from utils.llama_cpp_path_settings import host_gpu_vendors
             return host_gpu_vendors() == {"amd"}
-        except Exception as exc:  # noqa: BLE001 -- unknown keeps the q8_0 step
+        except Exception as exc:  # noqa: BLE001
             logger.debug("GPU vendor probe failed: %s", exc)
             return False
 
@@ -34224,11 +34224,9 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and not _kv_step_cuda_q8
                                 and _moe_switch(_QWEN4_KV_ROCM_F16_ENV) != "off"
-                                # Experts / tensors pinned to CPU keep weights in host RAM: not a resident plan.
                                 and not _args_place_tensors_on_cpu(extra_args)
                                 and not _env_places_tensors_on_cpu(os.environ)
                                 and not _device_selection_is_cpu(extra_args, os.environ)
-                                # A user device pick (argv or LLAMA_ARG_DEVICE) may land on an APU the plan never classified.
                                 and not self._cache_tuning_target_unknown(
                                     extra_args, _gpu_ids_own_device_flags, os.environ
                                 )

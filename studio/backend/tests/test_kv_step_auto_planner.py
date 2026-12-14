@@ -810,7 +810,6 @@ def _qwen4_rocm_plan(
     llama, gguf = _dense_backend(
         tmp_path, weights_gib = 8, native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB
     )
-    # The real check: with no indices any visible APU counts, as the host-wide backend probe asks.
     del llama._amd_apu_wants_unified_memory
     return placement._launch(llama, gguf, n_ctx = 0, extra_args = extra_args)["cmd"]
 
@@ -874,7 +873,6 @@ def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendor
 
 
 def test_the_rocm_f16_floor_follows_the_planned_card_beside_an_igpu(tmp_path, monkeypatch):
-    # A Ryzen iGPU (total 0, host RAM) beside the card: Auto plans on the card alone.
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [*_ROCM_32GB, (1, 8_000, 0)], apu_ids = (1,))
 
     assert _kv(cmd) == (None, None), cmd
@@ -888,7 +886,6 @@ def test_the_rocm_f16_floor_skips_a_plan_on_an_apu(tmp_path, monkeypatch):
 
 
 def test_the_rocm_f16_floor_needs_the_planned_gpu_classified(tmp_path, monkeypatch):
-    # No ROCm torch, or a device it can't read: an empty APU set is no evidence the card is discrete.
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, classified = False)
 
     assert _kv(cmd) == ("q8_0", "q8_0"), cmd
@@ -917,7 +914,6 @@ def test_the_rocm_f16_floor_skips_weights_pinned_to_cpu(tmp_path, monkeypatch, e
     ids = ["argv", "env"],
 )
 def test_the_rocm_f16_floor_skips_a_user_device_pick(tmp_path, monkeypatch, extra_args, env):
-    # The pick may name the APU beside the planned card: the floor cannot tell, so the step stays.
     cmd = _qwen4_rocm_plan(
         tmp_path,
         monkeypatch,
