@@ -5401,6 +5401,41 @@ def _image_cast_candidates(
         return []
 
 
+def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
+    """A pipeline load that will build its denoiser as ROCm RDNA W8A8 from the dense shards: an explicit int8 pick with
+    a measured ``rdna_explicit_w8a8`` row, or AUTO with an ``rdna_auto_w8a8`` row; resident (no forced offload) and a
+    compiling speed tier. Only starts the parity probe early, so a miss costs nothing but that. Never raises."""
+    try:
+        if fam is None or _has_active_lora(kwargs.get("loras")):
+            return False
+        if _memory_request_forces_offload(
+            kwargs.get("memory_mode"), bool(kwargs.get("cpu_offload"))
+        ):
+            return False
+        speed = kwargs.get("speed_mode")
+        if speed is not None and normalize_speed_mode(speed) not in (SPEED_DEFAULT, SPEED_MAX):
+            return False
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not is_rocm_torch(torch):
+            return False
+        with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+            target = target_fn()
+            if getattr(target, "device", None) != "cuda" or dense_transformer_supported(target):
+                return False
+            name = getattr(fam, "name", None)
+            raw = kwargs.get("transformer_quant")
+            if raw is None or str(raw).strip().lower() in ("", "auto"):
+                return rdna_auto_w8a8_reason(target, name) is not None
+            if normalize_transformer_quant(raw) != TQ_INT8:
+                return False
+            return rdna_explicit_w8a8_reason(target, name) is not None
+    except Exception:  # noqa: BLE001 - an early start only
+        return False
+
+
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
     """Compile the int8 probe kernels beside the weight reads, not after them. Never raises."""
     try:
@@ -8260,11 +8295,18 @@ class DiffusionBackend:
                     shortfall,
                 )
                 raise UnifiedMemoryShortfallError(shortfall)
-            if kind == "pipeline" and kwargs.get("_pipeline_prequant_planned") == "int8":
+            if kind == "pipeline" and (
+                kwargs.get("_pipeline_prequant_planned") == "int8"
+                or _rdna_w8a8_quantise_planned(
+                    fam, kwargs, lambda: self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                )
+            ):
                 # The probe compiles need only the card and the family: start them beside the downloads and the
                 # encoder read, once every pre-download refusal passed. load_pipeline's own kick (at the denoiser
                 # read) then finds them running. Only on an idle engine and a live load: a resident model may still
                 # render or race until load_pipeline unloads it, so a model switch keeps the kick at the denoiser read.
+                # A ROCm RDNA W8A8 build quantised at load (no hosted file: Krea-2) starts the RDNA parity probe here
+                # too, instead of at its first quantised Linear after the encoder read.
                 try:
                     target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
                     # The slow cold imports first, outside the lock the cancel path takes.
