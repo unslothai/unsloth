@@ -706,6 +706,7 @@ def reclaim_replaced_mlx_copies(
     fetches (never a GGUF, ONNX or other ignored format, nor a precision folder), and in a
     subdirectory only a path the published snapshot holds again. Runs under the publication lock; a
     blob goes once no snapshot links it. Returns bytes freed."""
+    from core.inference.diffusion_prequant_cache import _plain_link_target
     from hub.utils.mlx_variants import PRECISION_FOLDER_RE, is_complete_precision_checkpoint
     from hub.utils.precision_ledger import read_ledger
     from hub.utils.snapshot_filters import (
@@ -767,9 +768,9 @@ def reclaim_replaced_mlx_copies(
             if not entry.is_symlink():
                 continue
             # The first hop: a shared-store blob is linked again from blobs/ (see _unlink_variant_blob).
-            blob = _own_blob_link(
-                Path(os.path.normpath(entry.parent / os.readlink(entry))), repo_dir
-            )
+            # Plain form: resolve() keeps Windows' \\?\ prefix, which would miss the reference counts.
+            target = _plain_link_target(os.readlink(entry))
+            blob = _own_blob_link(Path(os.path.normpath(entry.parent / target)), repo_dir)
             if _unlink_snapshot_entry(entry, repo_dir) and blob is not None:
                 blobs.add(blob)
         except OSError as exc:
