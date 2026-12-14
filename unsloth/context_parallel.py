@@ -3619,6 +3619,10 @@ def _check_rl_config(self, kind: str) -> None:
         )
 
 
+# Read by the compiled GRPO trainer (models/rl_replacements.py _unsloth_rollout_copies).
+_ROLLOUT_COPIES = "_unsloth_tp_rollout_copies"
+
+
 def patch_rl_trainer(trainer_cls, kind: str) -> None:
     """Context parallelism for DPOTrainer / GRPOTrainer training forwards (Ulysses backend)."""
     if trainer_cls.__dict__.get("__unsloth_context_parallel__"):
@@ -3653,6 +3657,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             "_get_per_token_logps_and_entropies",
             "_get_train_sampler",
             "get_train_dataloader",
+            "get_total_train_batch_size",
         )
     }
     # GRPO generates (and scores rewards) inside training_step, so it switches CP on only for the
@@ -3745,6 +3750,9 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             _bind_instance_methods(self, cp_methods)
         attach_rl_hooks(manager, self.model)
         if kind == "grpo_trainer":
+            # CP peers are contiguous ranks holding the same rollouts, so TRL's world gathers see each row
+            # size times: count it once and score it with the group root's rewards, as tensor parallel does.
+            self.accelerator.__dict__.setdefault(_ROLLOUT_COPIES, size)
             # Under CP every peer runs the same forwards, so GRPO keeps the padded path.
             unwrap = getattr(getattr(self, "accelerator", None), "unwrap_model", None)
             for module in (self.model, unwrap(self.model) if unwrap else self.model):
@@ -3813,8 +3821,14 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             share = None
         if share is not None:
             snapshot = _metrics_snapshot(self)
-            with _manager_scope(None):
-                result = originals["_generate"](self, prompts[share], *args, **kwargs)
+            # Each peer generates its own share, so the gathers inside _generate see every row once.
+            copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
+            self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            try:
+                with _manager_scope(None):
+                    result = originals["_generate"](self, prompts[share], *args, **kwargs)
+            finally:
+                self.accelerator.__dict__[_ROLLOUT_COPIES] = copies
             sizes = [share.stop - share.start] * manager.size
             merged = _gather_generation_shares(result, manager, device, sizes)
             if _all_processes_agree(merged is not _UNMERGEABLE, device):
@@ -3890,6 +3904,12 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         loader = originals["get_train_dataloader"](self, *args, **kwargs)
         return _seed_workers_by_data_rank(self, loader)
 
+    def patched_get_total_train_batch_size(self, *args, **kwargs):
+        total = originals["get_total_train_batch_size"](self, *args, **kwargs)
+        manager = getattr(self, "_context_parallel_manager", None)
+        # CP peers share one batch, as for SFT: transformers counts every rank as data parallel.
+        return total // manager.size if manager is not None else total
+
     # Bound per CP-enabling trainer, as for SFT; trainers without CP keep the class's methods.
     cp_methods = {
         "training_step": _step_wrapper("training_step"),
@@ -3904,6 +3924,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         cp_methods["get_train_dataloader"] = functools.wraps(originals["get_train_dataloader"])(
             patched_get_train_dataloader
         )
+    if originals["get_total_train_batch_size"] is not None:
+        cp_methods["get_total_train_batch_size"] = functools.wraps(
+            originals["get_total_train_batch_size"]
+        )(patched_get_total_train_batch_size)
     if kind == "grpo_trainer":
         cp_methods["compute_loss"] = _scoped("compute_loss", sticky = True)
         for name in ("_get_per_token_logps", "_get_per_token_logps_and_entropies"):
