@@ -335,6 +335,30 @@ _TINY = dict(
 )
 
 
+_REQUIRE_ENV = "UNSLOTH_IDEOGRAM46_REQUIRE"
+
+
+def _require(module: str = "diffusers"):
+    """The vendored transformer and pipeline import diffusers, which Backend CI does not install;
+    studio-vae-seam-guard.yml runs this file with the pinned diffusers, transformers and accelerate and requires them
+    there, so these tests cannot pass by skipping."""
+    import importlib
+    import os
+
+    try:
+        return importlib.import_module(module)
+    except ImportError as exc:
+        if os.environ.get(_REQUIRE_ENV) == "1":
+            pytest.fail(f"{_REQUIRE_ENV}=1 but {module} does not import: {exc}")
+        pytest.skip(
+            f"needs {module} ({exc}); studio-vae-seam-guard.yml runs it with {_REQUIRE_ENV}=1"
+        )
+
+
+def _require_diffusers() -> None:
+    _require("diffusers")
+
+
 def _vendored():
     from core.inference import diffusion_ideogram4_6 as m
     return m._load_vendored("transformer_ideogram4_6"), m._load_vendored("pipeline_ideogram4_6")
@@ -367,6 +391,7 @@ def _vendor_layout(state: dict, hidden: int, quant) -> dict:
 
 
 def test_fp8_checkpoint_converts_onto_the_46_transformer(tmp_path):
+    _require_diffusers()
     from safetensors.torch import save_file
 
     from core.inference import diffusion_ideogram4 as ide4
@@ -409,6 +434,7 @@ def test_fp8_checkpoint_converts_onto_the_46_transformer(tmp_path):
 def test_46_fp8_load_keeps_the_rope_inv_freq_in_fp32(tmp_path):
     """The fp8 path casts the module to the compute dtype; RoPE ``inv_freq`` (fp32, non persistent) must survive it,
     since image positions sit past 65536 where a bf16 table is far off."""
+    _require_diffusers()
     from safetensors.torch import save_file
 
     from core.inference import diffusion_ideogram4_6 as m
@@ -600,8 +626,8 @@ def _qwen_tokenizer():
 
 
 def test_vendored_pipeline_runs_t2i_and_edits_at_the_first_reference_size():
-    pytest.importorskip("diffusers")
-    transformers = pytest.importorskip("transformers")
+    _require_diffusers()
+    transformers = _require("transformers")
     if not hasattr(transformers, "Qwen3VLModel"):
         pytest.skip("transformers without Qwen3-VL")
     from PIL import Image
@@ -649,7 +675,8 @@ def test_vendored_pipeline_runs_t2i_and_edits_at_the_first_reference_size():
 
 
 def test_layerwise_text_encoder_fallback_matches_the_upstream_taps():
-    transformers = pytest.importorskip("transformers")
+    _require_diffusers()
+    transformers = _require("transformers")
     from diffusers.utils import is_transformers_version
 
     if not hasattr(transformers, "Qwen3VLModel"):
@@ -672,8 +699,9 @@ def test_layerwise_text_encoder_fallback_matches_the_upstream_taps():
 
 
 def test_layerwise_fallback_runs_the_model_offload_hook_first():
-    transformers = pytest.importorskip("transformers")
-    hooks = pytest.importorskip("accelerate.hooks")
+    _require_diffusers()
+    transformers = _require("transformers")
+    hooks = _require("accelerate.hooks")
     if not hasattr(transformers, "Qwen3VLModel"):
         pytest.skip("transformers without Qwen3-VL")
     tmod, pmod = _vendored()
@@ -695,6 +723,7 @@ def test_layerwise_fallback_runs_the_model_offload_hook_first():
 
 
 def test_vendored_classes_are_used_only_without_the_diffusers_ones(monkeypatch):
+    _require_diffusers()
     import diffusers
 
     from core.inference import diffusion_ideogram4_6 as m

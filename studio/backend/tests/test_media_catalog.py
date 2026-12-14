@@ -111,7 +111,11 @@ def test_only_the_cuda_only_family_changes_off_cuda(selectable):
         models = media_catalog.media_catalog_payload(device).models
         return [r.id for r in models if r.kind == "image" and not r.low_vram]
 
-    assert set(base_rows("cuda")) - set(base_rows("mps")) == {"MiniMaxAI/MiniMax-H3-Image"}
+    # The pipeline_cuda_only families: MiniMax-H3-Image, and Ideogram 4.6 (#23504 measured its vendored pipeline and
+    # fp8 / nf4 assembly on CUDA only). Each family's one catalog row is its base repo.
+    cuda_only = {fam.base_repo for fam in diffusion_families._FAMILIES if fam.pipeline_cuda_only}
+    assert cuda_only == {"MiniMaxAI/MiniMax-H3-Image", "ideogram-ai/Ideogram-4.6-dev"}
+    assert set(base_rows("cuda")) - set(base_rows("mps")) == cuda_only
     image_ggufs = [
         (r.id, r.family)
         for r in media_catalog.media_catalog_payload("cuda").models
