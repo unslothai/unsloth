@@ -268,6 +268,8 @@ def _probe(tmp_path, kind, lora, trainer):
         and k not in ("RANK", "WORLD_SIZE", "LOCAL_RANK")
     }
     env.update(
+        UNSLOTH_FORCE_CPU = "1",
+        CUDA_VISIBLE_DEVICES = "",
         WANDB_DISABLED = "true",
         PYTHONPATH = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
     )
