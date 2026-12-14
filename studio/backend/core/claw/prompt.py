@@ -232,6 +232,7 @@ def _assistant_messages(
             pending_text.clear()
         calls, results = [], []
 
+    current_round = None
     for part in content if isinstance(content, list) else []:
         if not isinstance(part, dict):
             continue
@@ -243,6 +244,13 @@ def _assistant_messages(
             if text:
                 (pending_text if kind == "text" else reasoning).append(text)
         elif kind == "tool-call":
+            # A changed round id starts the next round, as Chat's serializer splits them: calls
+            # made one after the other are not replayed as parallel calls.
+            provenance = part.get("provenance") if isinstance(part.get("provenance"), dict) else {}
+            round_id = provenance.get("round_id") if provenance.get("source") == "local" else None
+            if calls and None not in (round_id, current_round) and round_id != current_round:
+                flush_round()
+            current_round = round_id
             counter[0] += 1
             # The stored id, as Studio's chat replays it; Studio maps it back for local models.
             call_id = str(part.get("toolCallId") or f"call_{counter[0]}")

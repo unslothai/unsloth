@@ -780,6 +780,36 @@ def test_provider_replay_data_goes_back_with_its_tool_round():
     assert "extra_content" not in prompt._assistant_messages(parts, [0])[0]
 
 
+def test_tool_rounds_stay_apart_when_nothing_separates_them():
+    """Two rounds in a row with no text between them replay as two assistant messages, each
+    with its own reasoning items; calls of one round stay together."""
+
+    def call(call_id, round_id):
+        return {
+            "type": "tool-call",
+            "toolCallId": call_id,
+            "toolName": "terminal",
+            "args": {},
+            "result": "ok",
+            "provenance": {"source": "local", "round_id": round_id},
+        }
+
+    metadata = {"openaiResponsesReasoning": {"byToolCall": {"a": ["ra"], "c": ["rc"]}}}
+    parts = [call("a", 0), call("b", 0), call("c", 1), {"type": "text", "text": "Done."}]
+    replay = prompt._assistant_messages(parts, [0], metadata)
+    rounds = [m for m in replay if m.get("tool_calls")]
+    assert [[c["id"] for c in m["tool_calls"]] for m in rounds] == [["a", "b"], ["c"]]
+    assert [m["extra_content"]["openai_responses_reasoning"] for m in rounds] == [["ra"], ["rc"]]
+    assert [m["role"] for m in replay] == [
+        "assistant",
+        "tool",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+
+
 def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
     """A passing UNSLOTH_CLAW_TELEGRAM_API_BASE applies to this run only, never to claw.json."""
     from core.claw import service
