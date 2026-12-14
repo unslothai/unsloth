@@ -1087,10 +1087,14 @@ def dpo_trainer_reference_snapshot(function_name, function):
         return function
     # TRL reloads the checkpoint, dropping in-memory training: copy the policy's weights into it.
     # Not deepcopy: instance forward patches (block-compiled experts, packing) close over the policy's modules.
+    # DPO / KTO reload ref_model_path. GRPO / RLOO reload get_config_model_id (GRPO 0.26+, RLOO 0.27+), before that
+    # architecture.from_pretrained(model_id); GRPO < 0.20 deep-copies the policy (create_reference_model) already.
     function, count = re.subn(
-        r"(?m)^(?P<indent>[ \t]*)ref_model_init_kwargs = [^\n]+\n"
+        r"(?m)^(?P<indent>[ \t]*)(?:ref_model_init_kwargs = [^\n]+\n"
         r"(?:(?P=indent)[^\n]*\n)*?"
-        r"(?P=indent)self\.ref_model = create_model_from_path\(ref_model_path, \*\*ref_model_init_kwargs\)\n",
+        r"(?P=indent)self\.ref_model = create_model_from_path\(ref_model_path, \*\*ref_model_init_kwargs\)"
+        r"|self\.ref_model = create_model_from_path\(get_config_model_id\(self\.model\.config\), \*\*model_init_kwargs\)"
+        r"|self\.ref_model = architecture\.from_pretrained\(model_id, \*\*model_init_kwargs\))\n",
         lambda m: m[0]
         + textwrap.indent(
             "from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled\n"
@@ -1105,7 +1109,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
             "        import warnings as _unsloth_warnings\n"
             "        _unsloth_warnings.warn(\n"
             '            "Unsloth: the in-memory policy\'s parameters do not match its checkpoint (resized, untied or "\n'
-            '            "sharded), so the reference uses the checkpoint weights. Pass ref_model= to choose it."\n'
+            '            "sharded), so the reference uses the checkpoint weights."\n'
             "        )\n"
             "    del _unsloth_policy_sd\n",
             m["indent"],
@@ -1120,7 +1124,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
     return function
 
 
-for _preference_trainer in ("dpo_trainer", "kto_trainer"):
+for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(dpo_trainer_reference_snapshot)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_dpo_reference_loadable))
     RL_PRE_ITEMS[_preference_trainer].append(
