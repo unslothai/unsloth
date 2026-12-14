@@ -9899,11 +9899,8 @@ def _thin_cache_takes_cpu_share(
 
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
-# A memory-mapped --moe-cache-mib auto leaves every routed expert on the host and pages it from
-# disk when RAM cannot hold them all. RX 9060 XT 16 GB, 15.4 GB RAM (ROCm), Gemma-4-26B-A4B
-# UD-Q4_K_XL / Qwen4-35B-A3B UD-IQ3_XXS decode: auto 6-17 tok/s with 4.3 M major faults in 15 min,
-# no cache 32-33, 512 MiB 22-41, 1024 MiB 28-48, 2048 MiB 37-53. Such a host gets the fixed 2048 MiB
-# cache where RAM holds the plain mapped load, else no cache; "0" restores --moe-cache-mib auto.
+# A memory-mapped --moe-cache-mib auto keeps every routed expert on the host, so RAM short of them pages
+# from disk (#23584: 2048 MiB beat auto, none, 512 and 1024 on a 9060 XT); "0" restores auto.
 _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 
@@ -39721,9 +39718,8 @@ class LlamaCppBackend:
                             and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
                             and _moe_map_for_cache
                             and _moe_prompt_cache_bytes is not None
-                            # Priced as the plain mapped load: the routed experts the cache's VRAM
-                            # moves off the card stay mapped and only its hot slots are read (9060 XT:
-                            # 2048 MiB faster than 1024, 512 and none on both models measured).
+                            # Priced as the plain mapped load: experts the cache's VRAM moves off the
+                            # card stay mapped and only its hot slots are read.
                             and self._fit_derived_load_mode(
                                 **{
                                     **_fit_load_mode_kwargs,
