@@ -196,7 +196,9 @@ def test_an_open_claude_is_only_quit_when_the_user_agreed(client, monkeypatch, a
         http.post("/claude-desktop/connect")
     calls["running"] = [4242]
     quits = []
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30, force = False: quits.append(1) or True)
+    monkeypatch.setattr(
+        desktop, "quit_app", lambda timeout = 30, force = False: quits.append(1) or True
+    )
 
     assert http.get("/claude-desktop").json()["running"] is True
     response = http.post(f"/claude-desktop/{action}")
@@ -239,7 +241,9 @@ def test_studio_quitting_hands_an_open_claude_to_a_process_that_outlives_it(clie
     calls["running"] = [4242]
     later = []
     monkeypatch.setattr(route, "os", SimpleNamespace(name = "posix", getpid = os.getpid))
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30, force = False: pytest.fail("waited for Claude"))
+    monkeypatch.setattr(
+        desktop, "quit_app", lambda timeout = 30, force = False: pytest.fail("waited for Claude")
+    )
     monkeypatch.setattr(desktop, "switch_back_later", later.append)
 
     route.shutdown()
@@ -264,10 +268,14 @@ def test_the_later_switch_back_waits_for_claude_then_disconnects(library, monkey
 @pytest.mark.parametrize("taken_over", ["before", "while_quitting"])
 def test_the_later_switch_back_leaves_a_switch_made_meanwhile(library, monkeypatch, taken_over):
     desktop.connect(BASE, "key", "model", studio = {"pid": 4242, "started": 1.0})
-    take_over = lambda: desktop.connect(BASE, "key-2", "model", studio = {"pid": 4343, "started": 2.0})
+    take_over = lambda: desktop.connect(
+        BASE, "key-2", "model", studio = {"pid": 4343, "started": 2.0}
+    )
     if taken_over == "before":
         take_over()
-        monkeypatch.setattr(desktop, "quit_app", lambda timeout, force = False: pytest.fail("quit the new session"))
+        monkeypatch.setattr(
+            desktop, "quit_app", lambda timeout, force = False: pytest.fail("quit the new session")
+        )
     else:
         monkeypatch.setattr(desktop, "quit_app", lambda timeout, force = False: take_over() or True)
 
@@ -283,7 +291,9 @@ def test_studio_quitting_on_windows_forces_claude_closed_itself(client, monkeypa
     quits = []
     monkeypatch.setattr(route, "os", SimpleNamespace(name = "nt", getpid = os.getpid))
     monkeypatch.setattr(desktop, "quit_app", lambda timeout, force: quits.append(force) or True)
-    monkeypatch.setattr(desktop, "switch_back_later", lambda pid: pytest.fail("a child dies with Studio"))
+    monkeypatch.setattr(
+        desktop, "switch_back_later", lambda pid: pytest.fail("a child dies with Studio")
+    )
 
     route.shutdown()
 

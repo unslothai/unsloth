@@ -1213,7 +1213,6 @@ async def lifespan(app: FastAPI):
     def _claude_desktop(step: str) -> None:
         try:
             from routes import claude_desktop
-
             getattr(claude_desktop, step)()
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
