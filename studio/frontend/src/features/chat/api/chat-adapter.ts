@@ -29,7 +29,7 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/features/auth";
 import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
@@ -552,12 +552,20 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
     id,
     stop: () => {
       // Plain fetch, not authFetch, as for the legacy cancel below: a 401 must not log the user out mid-stop.
-      const token = getAuthToken();
-      void fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
-        method: "DELETE",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        keepalive: true,
-      }).catch(() => {});
+      const send = () => {
+        const token = getAuthToken();
+        return fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
+          method: "DELETE",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          keepalive: true,
+        });
+      };
+      // An expired token must not turn Stop into a no-op now that a disconnect does not cancel.
+      void send()
+        .then(async (response) => {
+          if (response.status === 401 && (await refreshSession())) await send();
+        })
+        .catch(() => {});
     },
   };
 }

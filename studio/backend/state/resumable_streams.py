@@ -106,6 +106,11 @@ def release(stream_id: Optional[str]) -> None:
 
 async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None:
     stream.started = True
+    if activity is not None:
+        from core.inference import llama_keepwarm
+
+        # Code in the generation asks whether its chat is counted (tool calls discount exactly it).
+        llama_keepwarm.set_current_response_scope({llama_keepwarm._TRACKED_SCOPE_KEY: True})
     try:
         # A Stop or logout before the producer started: the finally still releases everything.
         if stream.cancelled:
@@ -165,13 +170,16 @@ def wrap(
     # The producer owns these now: a follower failing before its first byte must not tear them down.
     cleanup = getattr(response, "_unstarted_cleanup", None)
     response._unstarted_cleanup = None
-    # Idle unload counts requests and the producer outlives this one; a remote-provider request
-    # opted out of local tracking, so its producer stays out too.
+    # Idle unload and swap guards count requests, and the producer outlives this one: it takes the
+    # request's count over, so the generation is counted once. A remote-provider request opted out
+    # of local tracking, so its producer stays out too.
     activity = None
     if not (isinstance(scope, dict) and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)):
         activity = llama_keepwarm.InferenceActivityReservation()
         activity.reserve()
         activity.start_admitted()
+        if isinstance(scope, dict) and scope.get(llama_keepwarm._TRACKED_SCOPE_KEY):
+            llama_keepwarm.untrack_current_request(scope)
     stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
     response.body_iterator = _follow(stream, 0)
     return response

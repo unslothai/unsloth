@@ -273,3 +273,34 @@ def test_a_stop_before_the_first_scheduling_step_still_finishes():
     running, done, before, after = asyncio.run(run())
     # Counted as active (not just pending) while it runs, and fully released after a pre-start Stop.
     assert running == 1 and done and before == after
+
+
+def test_an_attached_generation_is_counted_once_and_stays_counted_for_its_tools():
+    from core.inference import llama_keepwarm
+
+    async def run():
+        seen = []
+
+        async def body():
+            seen.append(llama_keepwarm.current_request_counted())
+            yield "data: a\n\n"
+
+        before = llama_keepwarm._inflight
+        # The middleware has counted this request.
+        llama_keepwarm._note_pending()
+        llama_keepwarm._note_start()
+        scope = {llama_keepwarm._TRACKED_SCOPE_KEY: True, "path": "/v1/chat/completions"}
+        sid = _id("x")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams.wrap(sid, StreamingResponse(body()), scope)
+        during = llama_keepwarm._inflight - before
+        await resumable_streams._STREAMS[sid].task
+        return during, llama_keepwarm._inflight - before, scope, seen
+
+    during, after, scope, seen = asyncio.run(run())
+    from core.inference import llama_keepwarm
+
+    assert during == 1
+    # The request no longer counts it, so the middleware's end does not decrement again.
+    assert after == 0 and scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY)
+    assert seen == [True]
