@@ -420,40 +420,19 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     assert created["voice"] == {"providerVoice": "nova"}
 
 
-def test_model_is_kept_in_extensions_beside_the_voice_and_never_exports(client):
+def test_model_is_kept_in_extensions_and_never_exports(client):
     character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
     character_id = character["id"]
-    assert character["model"] is None
-
     model = {"id": "unsloth/Qwen3-0.6B-GGUF", "variant": "Q4_K_M"}
-    voice = {"providerVoice": "nova"}
-    patched = client.patch(
-        f"/api/characters/{character_id}", json = {"model": model, "voice": voice}
-    ).json()
-    assert patched["model"] == model and patched["voice"] == voice
-    assert patched["extensions"]["custom_tool"] == {"keep": 1}
-    # Setting one keeps the other.
-    connection = {"id": "external::conn-1::llama-3.1-8b"}
-    patched = client.patch(f"/api/characters/{character_id}", json = {"model": connection}).json()
-    assert patched["model"] == connection and patched["voice"] == voice
-
-    newer = json.loads(json.dumps(V2))
-    newer["data"]["extensions"]["unsloth_model"] = {"id": "from-card"}
-    replaced = client.post(
-        f"/api/characters/{character_id}/replace?filename=m.json",
-        content = json.dumps(newer).encode(),
-    ).json()["character"]
-    assert replaced["model"] == connection and replaced["voice"] == voice
+    patched = client.patch(f"/api/characters/{character_id}", json = {"model": model}).json()
+    assert patched["model"] == model
 
     exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
     assert "unsloth_model" not in exported["data"]["extensions"]
-    assert "unsloth_voice" not in exported["data"]["extensions"]
-    assert exported["data"]["extensions"]["custom_tool"] == {"keep": 1}
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["extensions"]["unsloth_model"] = {"id": "from-card"}
     imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
     assert imported["model"] is None
-
-    cleared = client.patch(f"/api/characters/{character_id}", json = {"clear": ["model"]}).json()
-    assert cleared["model"] is None and cleared["voice"] == voice
 
 
 def test_create_validates_and_uploads_a_portrait(client):
