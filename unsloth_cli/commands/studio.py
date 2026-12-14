@@ -2783,7 +2783,6 @@ def run(
         model = parsed_repo
         gguf_variant = gguf_variant or embedded_variant
     if engine == "strata":
-        # Strata sets its own precision, concurrency, drafting and GPU split; these never reach it.
         unused = [
             flag
             for flag, given in (
