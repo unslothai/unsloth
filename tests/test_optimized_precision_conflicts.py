@@ -275,6 +275,11 @@ def loader():
         # #22330: only a packed GGUF load picks offload_layers = "auto" here, and no case passes one.
         gguf_packed_offload_default = _no_packed_gguf_offload,
         resolve_inkling2_default_load = _not_inkling2_default_load,
+        resolve_inkling2_nf4_experts_only = _not_inkling2_default_load,
+        inkling2_resolver_target = lambda model_name, revision = None, **kwargs: (
+            model_name,
+            revision,
+        ),
         # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
         inkling2_default_load_device_map = lambda device_map: device_map,
     )

@@ -429,3 +429,67 @@ def test_real_torchao_int8_weight_counts_its_inner_tensors():
         pytest.skip("not a traceable subclass in this torchao")
     counted = sum(n for _dev, _key, n in U._device_storages(w))
     assert 1024 * 1024 <= counted < 1024 * 1024 * 2  # int8 codes plus scales, not the bf16 size
+
+
+def _fresh_decode(
+    monkeypatch,
+    z,
+    free_gib,
+    vae = None,
+):
+    vae = _gate(monkeypatch, [free_gib], vae)
+    vae.decode(z)
+    return vae.seen
+
+
+def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path):
+    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later
+    process, after the pressure was gone."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 11, 44, 80)
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
+    oom = _gate(monkeypatch, [10.0], _FakeVae(oom_wide = True))
+    oom.decode(z)
+    assert oom.seen == [(704, 704, True), (256, 256, True)]
+    oom.oom_wide = False
+    oom.decode(z)
+    assert oom.seen[2] == (256, 256, True)
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
+
+
+def test_the_latch_switch_does_not_seed_the_latched_plan(monkeypatch, tmp_path):
+    """Real bug: a decode with the latch off stored its free-memory plan under the latch's key."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
+    z = torch.zeros(1, 48, 31, 44, 80)
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
+    low = _fresh_decode(monkeypatch, z, 6.0)
+    assert low != [(704, 704, True)]
+    monkeypatch.delenv(U.TILE_LATCH_ENV)
+    assert _fresh_decode(monkeypatch, z, 12.0) == [(704, 704, True)]
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
+    assert _fresh_decode(monkeypatch, z, 6.0) == low
+
+
+def test_a_wide_tile_override_does_not_seed_the_default_plan(monkeypatch, tmp_path):
+    """Real bug: a load with wide tiles off stored stock tiles that the default load then kept."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 11, 44, 80)
+    monkeypatch.setenv(U.WIDE_TILES_ENV, "0")
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(256, 256, True)]
+    monkeypatch.delenv(U.WIDE_TILES_ENV)
+    assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
+
+
+def test_a_new_card_budget_gets_its_own_plan(monkeypatch, tmp_path):
+    """Real bug: a plan latched under one placement / VRAM Budget reserve was kept after the budget grew."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 31, 44, 80)
+    budget = [6 * GiB]
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: budget[0])
+    tight = _fresh_decode(monkeypatch, z, 12.0)
+    assert tight != [(704, 704, True)]
+    budget[0] = 12 * GiB
+    assert _fresh_decode(monkeypatch, z, 12.0) == [(704, 704, True)]
+    budget[0] = 6 * GiB
+    assert _fresh_decode(monkeypatch, z, 12.0) == tight

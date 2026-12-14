@@ -3633,6 +3633,22 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"inherited context unavailable: {e}")
                     n_ctx = be._context_length
+            if not _context_is_pinned and n_ctx:
+                # Auto launches a mean/CLS pooled model at the batch ceiling, not the header (#22358).
+                try:
+                    from core.inference.llama_cpp import _pooled_auto_ctx_cap
+                    n_ctx = (
+                        _pooled_auto_ctx_cap(
+                            getattr(be, "_pooling_type", None),
+                            n_ctx,
+                            n_batch if isinstance(n_batch, int) else None,
+                            n_ubatch if isinstance(n_ubatch, int) else None,
+                            None,
+                        )
+                        or n_ctx
+                    )
+                except Exception as e:
+                    logger.debug(f"pooled Auto context ceiling unavailable for '{repo_id}': {e}")
             if not n_ctx or n_ctx < 1:
                 return null
 
@@ -4134,6 +4150,7 @@ async def get_gguf_variants(
                 variants = [
                     GgufVariantDetail(
                         filename = v.filename,
+                        is_strata_ple = getattr(v, "is_strata_ple", False),
                         quant = v.quant,
                         cache_path = getattr(v, "cache_path", None),
                         context_length = context_lengths.get(
@@ -5186,6 +5203,7 @@ async def list_checkpoints(
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
                 gguf_base = metadata.get("gguf_base"),
+                qat_scheme = metadata.get("qat_scheme"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

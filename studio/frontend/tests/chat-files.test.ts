@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  type ChatFile,
+  arrangeChatFiles,
   collectChatFiles,
   groupChatFiles,
   scheduleChatFiles,
@@ -652,4 +654,62 @@ test("a streaming chat counts every turn but the one being written, whatever its
     return count;
   });
   assert.deepEqual(counts, [2, 2, 2]);
+});
+
+test("each edit_file receipt adds its diff to the file, oldest first", () => {
+  const receipt = (body: string) => ({
+    text: `Edited notes.md (1 replacement)\n${body}`,
+    sessionId: "s",
+    images: [],
+  });
+  const edit = (id: string, body: string) => ({
+    id,
+    role: "assistant",
+    content: [
+      { type: "tool-call", toolName: "edit_file", toolCallId: id, args: { path: "./notes.md" }, result: receipt(body) },
+    ],
+  });
+  const files = collectChatFiles(
+    [
+      user("u1", "write notes"),
+      python("a1", sandboxResult("s", ["notes.md"])),
+      user("u2", "fix them"),
+      edit("a2", "@@ -1 +1 @@\n-a\n+b"),
+      edit("a3", "@@ -2 +2 @@\n-c\n+d"),
+    ],
+    [folder("s", "notes.md")],
+  );
+  assert.equal(files.length, 1);
+  assert.deepEqual(files[0].edits, ["@@ -1 +1 @@\n-a\n+b", "@@ -2 +2 @@\n-c\n+d"]);
+  const bare = collectChatFiles(
+    [{ ...edit("a4", ""), content: [{ type: "tool-call", toolName: "edit_file", toolCallId: "x", args: { path: "./notes.md" }, result: { text: "Edited notes.md (1 replacement)", sessionId: "s", images: [] } }] }],
+    [folder("s", "notes.md")],
+  );
+  assert.equal(bare[0].edits, undefined);
+});
+
+test("name and size orders flatten the prompt groups; the filter runs first", () => {
+  const file = (id: string, name: string, sizeBytes?: number, prompt = "p1"): ChatFile => ({
+    id,
+    name,
+    kind: "file",
+    messageId: "m",
+    prompt: { id: prompt, text: prompt },
+    sizeBytes,
+  });
+  const files = [file("1", "b10.txt", 5), file("2", "b2.txt", 50, "p2"), file("3", "a.png", 20)];
+  const names = (sort: "name" | "size") =>
+    arrangeChatFiles(files, "", sort).flatMap((group) => {
+      assert.equal(group.flat, true);
+      return group.files.map((f) => f.name);
+    });
+  assert.deepEqual(names("name"), ["a.png", "b2.txt", "b10.txt"]);
+  assert.deepEqual(names("size"), ["b2.txt", "a.png", "b10.txt"]);
+  assert.equal(arrangeChatFiles(files, "", "newest").length, 2);
+  const onlyText = arrangeChatFiles(files, "", "name", (f) => f.name.endsWith(".txt"));
+  assert.deepEqual(onlyText[0].files.map((f) => f.id), ["2", "1"]);
+  assert.deepEqual(arrangeChatFiles(files, "zzz", "size"), []);
+  const snippet = (id: string, text: string): ChatFile => ({ ...file(id, `${id}.txt`), text });
+  const bySize = arrangeChatFiles([snippet("ascii", "abc"), snippet("cjk", "你好")], "", "size");
+  assert.deepEqual(bySize[0].files.map((f) => f.id), ["cjk", "ascii"]);
 });

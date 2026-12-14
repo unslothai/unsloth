@@ -36,7 +36,7 @@ import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsRow } from "./params-section-controls";
+import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
 import {
   int8FullFinetuningSupported,
@@ -44,6 +44,7 @@ import {
   loraPrecisionRefusal,
   offloadHardwareSupported,
   offloadSupported,
+  qatDistillAllowed,
 } from "@/features/training/api/mappers";
 import { useSystemInfo } from "@/hooks/use-system";
 
@@ -134,6 +135,7 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
   fp8_lora: "FP8 LoRA",
   fp8: "FP8",
   fp8_block: "FP8 block",
+  fp8_block_experts: "FP8 block + MoE",
   nvfp4: "NVFP4",
   mxfp4: "MXFP4",
   int4: "INT4",
@@ -166,6 +168,7 @@ export function TrainingMemoryParams(): ReactElement {
       ggufInt8Base: state.ggufInt8Base,
       loraBasePrecision: state.loraBasePrecision,
       qatScheme: state.qatScheme,
+      qatDistill: state.qatDistill,
       fullFinetuningPrecision: state.fullFinetuningPrecision,
       offloadOptimizerState: state.offloadOptimizerState,
       trainingGguf: state.trainingGguf,
@@ -183,6 +186,7 @@ export function TrainingMemoryParams(): ReactElement {
       setGgufInt8Base: state.setGgufInt8Base,
       setLoraBasePrecision: state.setLoraBasePrecision,
       setQatScheme: state.setQatScheme,
+      setQatDistill: state.setQatDistill,
       setFullFinetuningPrecision: state.setFullFinetuningPrecision,
       setOffloadOptimizerState: state.setOffloadOptimizerState,
     })),
@@ -367,7 +371,7 @@ export function TrainingMemoryParams(): ReactElement {
                 store.setLoraBasePrecision(value as LoraBasePrecision)
               }
             >
-              <SelectTrigger className="w-32" data-testid="lora-base-precision">
+              <SelectTrigger className="w-40" data-testid="lora-base-precision">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -430,28 +434,41 @@ export function TrainingMemoryParams(): ReactElement {
         </ParamsRow>
       )}
       {showLowPrecision && (
-        <ParamsRow
-          label={t("studio.params.qatScheme")}
-          tooltip={t("studio.params.qatSchemeTooltip")}
-        >
-          <Select
-            value={store.qatScheme}
-            onValueChange={(value) => store.setQatScheme(value as QatScheme)}
+        <>
+          <ParamsRow
+            label={t("studio.params.qatScheme")}
+            tooltip={t("studio.params.qatSchemeTooltip")}
           >
-            <SelectTrigger className="w-32" data-testid="qat-scheme">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {QAT_SCHEMES.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value === "none"
-                    ? t("studio.params.offloadOff")
-                    : LOW_PRECISION_LABELS[value]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </ParamsRow>
+            <Select
+              value={store.qatScheme}
+              onValueChange={(value) => store.setQatScheme(value as QatScheme)}
+            >
+              <SelectTrigger className="w-32" data-testid="qat-scheme">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {QAT_SCHEMES.map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {value === "none"
+                      ? t("studio.params.offloadOff")
+                      : LOW_PRECISION_LABELS[value]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          <ParamsSliderRow
+            label={t("studio.params.qatDistill")}
+            tooltip={t("studio.params.qatDistillTooltip")}
+            value={qatDistillAllowed(store) ? store.qatDistill : 0}
+            onChange={store.setQatDistill}
+            min={0}
+            max={1}
+            step={0.05}
+            disabled={!qatDistillAllowed(store)}
+            testId="qat-distill"
+          />
+        </>
       )}
       {!isMac &&
         offloadHardwareSupported(system) &&

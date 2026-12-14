@@ -55,6 +55,8 @@ class ServerEngine:
     fingerprint: tuple = ()
     # Request fields a strict server rejects.
     body_omit: tuple = ()
+    # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
+    sets_device_mask = False
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -78,6 +80,9 @@ class ServerEngine:
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
 
+    def check_config(self, config: dict) -> None:
+        """Raise ValueError when the installed engine cannot read this config.json; nothing is unloaded before this."""
+
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError
 
@@ -95,6 +100,10 @@ class ServerEngine:
         lowered = line.lower()
         if "loading" in lowered:
             return "loading_weights"
+        return None
+
+    def download(self, line: str) -> Optional[tuple]:
+        """(bytes done, bytes total) when the line reports a download the engine runs itself."""
         return None
 
 

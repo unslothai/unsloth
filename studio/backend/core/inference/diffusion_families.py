@@ -385,6 +385,16 @@ _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
     "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
 )
+# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), ROCm 7.13, 1024^2 edit, compiled,
+# AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
+# (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
+# Page-cache-dropped fresh-home Linux rerun (run 49176164120, 4 cells per arm): 85.4 vs 92.4 s cold, every int8 cell
+# faster than the fastest bf16 cell; peak VRAM 20.0 vs 24.1 GiB.
+# Krea-2 has no hosted file: its W8A8 build quantises at load and stays 3-8 s slower cold, so AUTO keeps bf16 there.
+_FLUX3_KLEIN_RDNA_AUTO_W8A8 = (
+    "compiled int8 W8A8 with one shared act quant per block measured 52.3 vs 57.5 s/image (Linux) and 52.3 vs 57.8 "
+    "(Windows) against compiled bf16 on gfx1151 (1024^2 edit, 16 steps)"
+)
 # FLUX.3 renders black in plain float16; UNSLOTH_STUDIO_FLUX3_FP16=1 keeps fp16.
 _FLUX3_FP16_INCOMPATIBLE = (
     os.environ.get("UNSLOTH_STUDIO_FLUX3_FP16") or ""
@@ -838,6 +848,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX3_KLEIN_TURING_AUTO_INT8,
             rdna_explicit_w8a8 = _FLUX3_KLEIN_RDNA_EXPLICIT_W8A8,
+            rdna_auto_w8a8 = _FLUX3_KLEIN_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(
                 group = 256,
                 suffixes = _FLUX3_CONVROT_SUFFIXES,
@@ -1545,7 +1556,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         pipeline_class = "Ideogram4Pipeline",
         uses_negative_prompt = False,
         prompt_hint = (
-            "Ideogram 4 follows long, descriptive prompts, and text in quotes renders as lettering."
+            "Ideogram 4 was trained on JSON captions; plain prompts often return a 'blocked by safety filter'"
+            " image. Put lettering in a caption element of type text."
         ),
         transformer_class = "Ideogram4Transformer2DModel",
         base_repo = "ideogram-ai/ideogram-4-fp8",

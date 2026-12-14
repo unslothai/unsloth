@@ -685,6 +685,8 @@ test("english titles are formatted in title case, other languages keep their cas
     ["Recette de tarte aux pommes", "Recette de tarte aux pommes"],
     ["Fragen und Antworten", "Fragen und Antworten"],
     ["guia de instalacion con fotos", "guia de instalacion con fotos"],
+    ["front door lock repair", "Front Door Lock Repair"],
+    ["why cells die under stress", "Why Cells Die Under Stress"],
     ["привет мир", "привет мир"],
     ["行列の逆行列の求め方", "行列の逆行列の求め方"],
   ] as const) {

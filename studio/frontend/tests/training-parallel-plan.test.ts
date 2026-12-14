@@ -414,3 +414,23 @@ test("Auto offload becomes Off beside a layout that cannot block swap, a typed c
     assert.equal(offloadForLayout("auto", fields), "auto", JSON.stringify(fields));
   }
 });
+
+test("row-sharded embedding is sent only when opted in under FSDP2", () => {
+  const four = normalizeParallelCapabilities(capabilitiesBody(4));
+  const on = { enabled: true, gpuIds: null, spec: "", rowShardedEmbedding: true };
+  assert.deepEqual(parallelRequestFields({ ...on, mode: "fsdp2" }, four), {
+    parallel_mode: "fsdp2",
+    fsdp2_row_sharded_embedding: true,
+  });
+  assert.deepEqual(parallelRequestFields({ ...on, mode: "ddp" }, four), {
+    parallel_mode: "ddp",
+  });
+  assert.deepEqual(
+    parallelRequestFields({ ...on, mode: "fsdp2", rowShardedEmbedding: false }, four),
+    { parallel_mode: "fsdp2" },
+  );
+  assert.deepEqual(
+    parallelRequestFields({ ...on, mode: "fsdp2", enabled: false }, four),
+    { parallel_mode: "auto" },
+  );
+});

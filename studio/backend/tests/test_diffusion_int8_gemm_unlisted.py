@@ -478,7 +478,7 @@ def test_unmeasured_families_keep_the_old_route_after_a_lost_check(monkeypatch, 
 
 def test_rotation_without_gemm_classes_are_the_measured_ones():
     """Widening needs an sm86 lost-check measurement: faster, and bytes equal to the passing-check route."""
-    assert g8.ROTQ_WITHOUT_GEMM_CLASSES == frozenset(_MEASURED)
+    assert g8.ROTQ_WITHOUT_GEMM_CLASSES == frozenset((*_MEASURED, _H3_VIDEO))
 
 
 @pytest.mark.parametrize("cls", _MEASURED)
@@ -823,3 +823,72 @@ def test_held_timing_skips_the_settle_window(monkeypatch):
 
     us = g8._held_us(_G(), 0.1, _Ev(clock), _Ev(clock))
     assert us == pytest.approx(2.0)
+
+
+_H3_VIDEO = "MiniMaxH3Transformer3DModel"
+
+
+def _h3_video_swap(
+    monkeypatch,
+    gemm,
+    exact = False,
+):
+    from core.inference import video_minimax_h3_attn as h3a
+
+    attn = torch.nn.Module()
+    for name in ("to_q", "to_k", "to_v"):
+        setattr(attn, name, torch.nn.Linear(256, 256, bias = False))
+    attn.processor = type("P", (), {"_unsloth_shared_qkv": True})()
+    model = type(_H3_VIDEO, (torch.nn.Module,), {})()
+    model.attn = attn
+    qkv = [attn.to_q, attn.to_k, attn.to_v]
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 6))
+    monkeypatch.setattr(
+        g8, "_eligible", lambda m: ("v2", 256, None, m.weight) if m in qkv else None
+    )
+    monkeypatch.setattr(g8, "_split_cards", lambda t: ())
+    monkeypatch.setattr(g8, "device_config", lambda index: g8._FALLBACK_CONFIG if gemm else None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: True)
+    monkeypatch.setattr(g8, "_op", lambda: "op")
+    monkeypatch.setattr(h3a, "_h3_attention_modules", lambda t: [attn])
+    g8._UNLISTED_CARDS.add(0)
+    if not gemm:
+        _lost_verdict()
+    count = g8._swap_on(model, None, 0, exact = exact)
+    recs = [m.__dict__.get(g8._REC) for m in qkv]
+    shared = h3a.shared_qkv_count(model)
+    g8.uninstall(model)
+    return count, recs, shared
+
+
+def test_h3_video_keeps_the_fused_rotation_and_shared_qkv_after_a_lost_gemm_check(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = False)
+    assert count == 3
+    assert [r[2] for r in recs] == [True, True, True]
+    assert not any(r[4] for r in recs)
+    assert shared == 1
+
+
+@pytest.mark.parametrize("raw", ["0", "off"])
+def test_h3_video_rotation_without_gemm_kill_switch(monkeypatch, raw):
+    monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = False)
+    assert count == 0 and recs == [None, None, None] and shared == 0
+
+
+def test_h3_video_eager_exact_install_adds_no_rotation_only_swap(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = False, exact = True)
+    assert count == 0 and recs == [None, None, None] and shared == 0
+
+
+def test_h3_video_passing_gemm_route_is_unchanged(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = True)
+    monkeypatch.setattr(g8, "ROTQ_WITHOUT_GEMM_CLASSES", frozenset())
+    old = _h3_video_swap(monkeypatch, gemm = True)
+    flags = lambda rs: [(r[0], r[1], r[2], r[4]) for r in rs]
+    assert (count, flags(recs), shared) == (old[0], flags(old[1]), old[2])
+    assert count == 3 and all(r[4] for r in recs) and shared == 1

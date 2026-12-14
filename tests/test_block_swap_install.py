@@ -22,6 +22,9 @@ NAMES = (
     "_optimizer_state_bytes_per_param",
     "_optimizer_state_bytes",
     "_wrapper_chain",
+    "_offload_device_caps",
+    "_capped_usable_bytes",
+    "_offload_free_bytes",
     "_replan_load_auto_offload_for_adapters",
 )
 

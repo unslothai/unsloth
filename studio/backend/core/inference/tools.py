@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
     MCP_TOOL_PREFIX,
@@ -14966,6 +14967,36 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
     return {**exchange, "names": names}
 
 
+def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
+    """MCP tools beyond the listing for a loop that sends each as a full schema: the latest matches and run
+    tools first, then the newest searched in ``messages``, while they fit the share one search may load."""
+    tool_names = {(t.get("function") or {}).get("name") for t in tools or [] if isinstance(t, dict)}
+    if MCP_TOOL_SEARCH_NAME not in tool_names or not messages:
+        return ()
+    box = _MCP_LISTING_MATCHES.get() or {}
+    # Unlike mcp_match_exchange, history counts without a thread or a match box.
+    order = [
+        name
+        for name in dict.fromkeys(
+            [*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))]
+        )
+        if name not in tool_names
+    ]
+    if not isinstance(ctx, int) or ctx <= 0:
+        return tuple(order)
+    specs = mcp_tool_specs(order)
+    left = ctx * _MCP_TOOL_LOAD_SHARE
+    kept = []
+    for name in order:
+        if name not in specs:
+            continue
+        cost = _text_token_cost(json.dumps(specs[name], separators = (",", ":")), ctx)
+        if cost <= left:
+            kept.append(name)
+            left -= cost
+    return tuple(kept)
+
+
 def _mcp_searched_names(messages: list[dict]) -> list[str]:
     """Names only: the tool loop checks each against the catalog once."""
     search_ids = {
@@ -15597,7 +15628,7 @@ async def get_enabled_mcp_tools(
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")))
+                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])
@@ -16133,6 +16164,10 @@ def execute_tool(
             editor = EDITORS.get(server.get("builtin_id") or "")
             if editor is not None:
                 result += f" {editor.not_ready}"
+        elif isinstance(result, str) and result.startswith(
+            f"Error: MCP tool '{tool_name}' did not run: {REFUSED_SERVER}"
+        ):
+            result = result.replace(REFUSED_SERVER, f"'{display}' refused", 1)
         if mcp_image is not None and isinstance(result, str):
             # Returned images may be resized copies of the user's; none of them reach the model on this call.
             result, returned_images, _ = result.partition(MCP_IMAGES_SENTINEL)
@@ -17862,6 +17897,145 @@ def _github_blob_raw_url(url: str) -> str | None:
     return f"https://raw.githubusercontent.com/{owner}/{repo}/" + "/".join(parts[3:])
 
 
+_YOUTUBE_TRANSCRIPT_TIMEOUT_S = 20.0
+
+
+# The default executor's workers are joined at exit, so a stalled lookup there would hold up Quit.
+async def _daemon_getaddrinfo(
+    loop,
+    host,
+    port,
+    family = 0,
+    type = 0,
+    proto = 0,
+    flags = 0,
+):
+    import socket
+
+    future = loop.create_future()
+
+    def _settle(value, error):
+        if future.done():
+            return
+        if error is None:
+            future.set_result(value)
+        else:
+            future.set_exception(error)
+
+    def _resolve():
+        try:
+            outcome = (socket.getaddrinfo(host, port, family, type, proto, flags), None)
+        except Exception as exc:
+            outcome = (None, exc)
+        try:
+            loop.call_soon_threadsafe(_settle, *outcome)
+        except RuntimeError:
+            pass
+
+    threading.Thread(target = _resolve, name = "web-fetch-youtube-dns", daemon = True).start()
+    return await future
+
+
+def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -> str | None:
+    from core.youtube_transcript import extract_video_id, fetch_transcript, watch_url
+    from .web_access_policy import check_url_access
+
+    video_id = extract_video_id(url)
+    if video_id is None or not check_url_access(watch_url(video_id), website_policy)[0]:
+        return None
+    # Half the read's deadline at most, so the watch page fallback still has time.
+    timeout = _YOUTUBE_TRANSCRIPT_TIMEOUT_S
+    if deadline is not None:
+        timeout = min(timeout, (deadline - time.monotonic()) / 2)
+    if timeout <= 0:
+        return None
+    result: "queue.Queue" = queue.Queue(maxsize = 1)
+
+    def _fetch():
+        loop = asyncio.new_event_loop()
+        loop.getaddrinfo = partial(_daemon_getaddrinfo, loop)
+        try:
+            result.put(
+                loop.run_until_complete(asyncio.wait_for(fetch_transcript(video_id), timeout))
+            )
+        except Exception:
+            result.put(None)
+        finally:
+            loop.close()
+
+    # A daemon thread, never joined: a stalled DNS lookup must not hold up Stop or the deadline.
+    threading.Thread(target = _fetch, name = "web-fetch-youtube", daemon = True).start()
+    give_up_at = time.monotonic() + timeout
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        try:
+            transcript = result.get(timeout = 0.05)
+            break
+        except queue.Empty:
+            if time.monotonic() >= give_up_at:
+                return None
+    if transcript is None:
+        return None
+    hours, rest = divmod(transcript.length_seconds, 3600)
+    duration = (
+        f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+    )
+    header = [
+        transcript.title and f"Title: {transcript.title}",
+        transcript.author and f"Channel: {transcript.author}",
+        transcript.length_seconds and f"Duration: {duration}",
+        f"URL: {watch_url(video_id)}",
+        transcript.language and f"Captions: {transcript.language}",
+        transcript.truncated
+        and "Note: this transcript was truncated and stops before the video ends.",
+    ]
+    return "\n".join(line for line in header if line) + "\n\n" + transcript.text
+
+
+class _PageSummaryParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs = True)
+        self.title = ""
+        self.description = ""
+        self._in_title = False
+        self._title_done = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title" and not self._title_done:
+            self._in_title = True
+        elif tag == "meta" and not self.description:
+            attrs = dict(attrs)
+            key = (attrs.get("name") or attrs.get("property") or "").lower()
+            if key in ("description", "og:description"):
+                self.description = " ".join((attrs.get("content") or "").split())
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self._in_title:
+            self._in_title = False
+            self._title_done = True
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+def _youtube_page_summary(url: str, html: str) -> str:
+    from core.youtube_transcript import extract_video_id
+
+    if extract_video_id(url) is None:
+        return ""
+    parser = _PageSummaryParser()
+    parser.feed(html)
+    title = " ".join(parser.title.split()).removesuffix("- YouTube").strip()
+    if not title:
+        return ""
+    lines = [f"Title: {title}"]
+    if parser.description:
+        lines.append(f"Description: {parser.description}")
+    return "\n".join(lines) + "\n\n(the page had no other readable text)"
+
+
 # A per-socket timeout bounds one step, not a fetch chaining README, HTML and redirect hops; nothing
 # aborts on client disconnect, so one deadline and cancel_event bound the whole fetch.
 def _fetch_budget_exceeded(deadline, cancel_event):
@@ -19232,6 +19406,10 @@ def _download_page(
         if err is None and body.strip():
             return ("text", url, body.strip())
 
+    transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+    if transcript:
+        return ("text", url, transcript)
+
     meta: dict = {}
     err, body, content_type = _fetch_url_raw(
         url,
@@ -19288,6 +19466,10 @@ def _render_page(
     text = html_to_markdown(
         body, main_content = True, site_links = site_links, max_span_chars = max_chars // 2
     )
+    if not text.strip():
+        summary = _youtube_page_summary(url, body)
+        if summary:
+            return _truncate_page_text(summary, max_chars, start)
     # a page that fits keeps same-site links so the model can follow them.
     if (
         not start

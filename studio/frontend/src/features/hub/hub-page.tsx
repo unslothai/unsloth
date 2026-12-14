@@ -120,7 +120,8 @@ import {
   isConfiguredHiddenModelId,
   isHiddenModelId,
 } from "./lib/hidden-models";
-import { inventoryRowMatches, tokenizeQuery } from "./lib/inventory-search";
+import { inventoryRowMatches } from "./lib/inventory-search";
+import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
 import { residentModelIdMatches } from "./lib/model-identity";
 import {
@@ -1391,8 +1392,20 @@ export function ModelsPage() {
   const selectionResults = isFeedMode ? feedResults : visibleResults;
 
   const inventoryTokens = useMemo(
-    () => (isDiscoverTab ? [] : tokenizeQuery(deferredDebouncedQuery)),
-    [isDiscoverTab, deferredDebouncedQuery],
+    () =>
+      isDiscoverTab
+        ? []
+        : modelSearchTerms(deferredDebouncedQuery, (typed) =>
+            [...effectiveCachedRows, ...effectiveLocalRows].some((row) =>
+              inventoryRowMatches(row, typed),
+            ),
+          ),
+    [
+      isDiscoverTab,
+      deferredDebouncedQuery,
+      effectiveCachedRows,
+      effectiveLocalRows,
+    ],
   );
   // Server rows already apply variant-aware infra hiding; optimistic rows are not confirmed.
   const isVisibleInventoryRow = useCallback(

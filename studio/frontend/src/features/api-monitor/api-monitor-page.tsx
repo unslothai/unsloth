@@ -8,6 +8,13 @@ import { useRequestLogSplit } from "./request-log-split";
 import { apiMonitorTourSteps } from "./tour";
 
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -65,6 +72,7 @@ import {
   CodeIcon,
   ComputerTerminal01Icon,
   FileSearchIcon,
+  MoreHorizontalIcon,
   PlusSignIcon,
   Refresh01Icon,
   RemoveCircleIcon,
@@ -81,6 +89,7 @@ import {
   type ReactElement,
   type ReactNode,
   memo,
+  useCallback,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -123,7 +132,7 @@ import {
   filterEntries,
   useApiMonitor,
 } from "./use-api-monitor";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useFreshApiKeyStore } from "@/features/settings/stores/fresh-api-key-store";
 import { useTranscriptionModels } from "./use-transcription-models";
 import {
@@ -520,23 +529,91 @@ function ContextUsageBar({ value }: { value?: number | null }): ReactElement {
   );
 }
 
+const ROW_HOVER =
+  "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]";
+const ROW_SELECTED =
+  "bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)]";
+
+function RequestRowMenu({
+  entry,
+  onDelete,
+  onOpenChange,
+}: {
+  entry: ApiMonitorEntry;
+  onDelete: (id: string) => void;
+  onOpenChange: (open: boolean) => void;
+}): ReactElement {
+  const running = entry.status === "running";
+  return (
+    <DropdownMenu onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label="Request options"
+          className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,color] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-hover/req:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
+        >
+          <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuItem onSelect={() => void copyToClipboard(entry.id)}>
+          <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-4" />
+          Copy request ID
+        </DropdownMenuItem>
+        {entry.model ? (
+          <DropdownMenuItem onSelect={() => void copyToClipboard(entry.model)}>
+            <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-4" />
+            Copy model name
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuSeparator />
+        {/* A running request keeps its row, as Clear does: dropping it loses the live count. */}
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={running}
+          onSelect={() => onDelete(entry.id)}
+        >
+          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
+          {running ? "Delete when finished" : "Delete"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 const RequestRow = memo(function RequestRow({
   entry,
   selected,
   onSelect,
+  onDelete,
   now,
 }: {
   entry: ApiMonitorEntry;
   selected: boolean;
   onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
   now: number;
 }): ReactElement {
   useTimeFormat();
   const model = useNpuDisplayNames(false)(entry.model) ?? entry.model;
-  const age = (
-    <span title={formatFullTime(entry.started_at)}>
-      {formatAgo(entry.started_at, now)}
-    </span>
+  // State, not group-has-*: a :has() rule restyles the whole list on every change.
+  const [menuOpen, setMenuOpen] = useState(false);
+  // The menu takes the age's place on hover, so the first line keeps its width.
+  const corner = (
+    <div className="absolute right-2 top-2 flex h-7 items-center">
+      <span
+        title={formatFullTime(entry.started_at)}
+        className={cn(
+          "pr-1.5 text-ui-11 tabular-nums text-muted-foreground transition-opacity group-hover/req:opacity-0 pointer-coarse:hidden",
+          menuOpen && "opacity-0",
+        )}
+      >
+        {formatAgo(entry.started_at, now)}
+      </span>
+      <div className="absolute right-0">
+        <RequestRowMenu entry={entry} onDelete={onDelete} onOpenChange={setMenuOpen} />
+      </div>
+    </div>
   );
   const preview =
     entry.error ||
@@ -545,108 +622,88 @@ const RequestRow = memo(function RequestRow({
     (entry.status === "running" ? "Waiting for output…" : "No preview");
   if (isLifecycleEntry(entry)) {
     return (
-      <div className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              statusDotClass(entry.status),
-            )}
-            aria-hidden={true}
-          />
-          <span className="truncate text-ui-12 text-muted-foreground">
-            {lifecycleLabel(entry)}
-          </span>
-          <span className="ml-auto shrink-0 text-ui-11 tabular-nums text-muted-foreground">
-            {age}
-          </span>
-        </div>
-        <div className="min-w-0 truncate pl-3.5 text-ui-11 text-muted-foreground/80">
-          {model}
-        </div>
-        {entry.error ? (
-          // Backend error text can quote the request, so keep it out too.
-          <div
-            data-reload-snapshot-sensitive
-            className="min-w-0 break-words pl-3.5 text-ui-11 text-red-600 dark:text-red-400"
-          >
-            {entry.error}
+      <div className={cn("group/req relative rounded-xl transition-colors", ROW_HOVER)}>
+        <div className="flex w-full min-w-0 flex-col gap-0.5 px-3.5 py-2.5 pr-16">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(entry.status))}
+              aria-hidden={true}
+            />
+            <span className="truncate text-ui-12 text-muted-foreground">{lifecycleLabel(entry)}</span>
           </div>
-        ) : null}
+          <div className="min-w-0 truncate pl-4 text-ui-11 text-muted-foreground/80">{model}</div>
+          {entry.error ? (
+            // Backend error text can quote the request, so keep it out too.
+            <div
+              data-reload-snapshot-sensitive
+              className="min-w-0 break-words pl-4 text-ui-11 text-red-600 dark:text-red-400"
+            >
+              {entry.error}
+            </div>
+          ) : null}
+        </div>
+        {corner}
       </div>
     );
   }
   const speed = formatTokPerSec(entry.tok_per_sec);
   return (
-    <button
-      type="button"
-      data-entry-id={entry.id}
-      onClick={() => onSelect(entry.id)}
-      aria-current={selected}
+    <div
       className={cn(
-        "flex w-full min-w-0 flex-col gap-1 rounded-md px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/70",
-        selected ? "bg-muted" : "hover:bg-muted/50",
+        "group/req relative rounded-xl transition-colors",
+        selected ? ROW_SELECTED : ROW_HOVER,
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            statusDotClass(entry.status),
-          )}
-          aria-hidden={true}
-        />
-        <span className="truncate font-mono text-ui-12 font-medium text-foreground">
-          {compactEndpoint(entry.endpoint)}
-        </span>
-        <span className="ml-auto shrink-0 text-ui-11 tabular-nums text-muted-foreground">
-          {age}
-        </span>
-      </div>
-      <div className="flex min-w-0 items-center gap-2 pl-4">
-        <span className="truncate text-ui-11 text-muted-foreground">
-          {model}
-        </span>
-        <span className="ml-auto flex shrink-0 items-center gap-2.5 text-ui-11 tabular-nums text-muted-foreground">
-          <span
-            className="flex items-center gap-1"
-            title={
-              entry.prompt_tokens != null || entry.completion_tokens != null
-                ? `Total time: queue wait, prompt processing and generation\nTokens: ${optionalCount(entry.prompt_tokens)} in, ${optionalCount(entry.completion_tokens)} out`
-                : "Total time: queue wait, prompt processing and generation"
-            }
-          >
-            <HugeiconsIcon
-              icon={Clock01Icon}
-              strokeWidth={1.75}
-              className="size-3"
-            />
-            {entryDuration(entry)}
-          </span>
-          {speed ? (
-            <span className="flex items-center gap-1" title="Generation speed">
-              <HugeiconsIcon
-                icon={SpeedMeterIcon}
-                strokeWidth={1.75}
-                className="size-3"
-              />
-              {speed}
-            </span>
-          ) : null}
-        </span>
-      </div>
-      <p
-        data-reload-snapshot-sensitive
-        className={cn(
-          "line-clamp-2 pl-4 text-ui-11 leading-[1.45]",
-          entry.error
-            ? "text-red-600 dark:text-red-400"
-            : "text-muted-foreground",
-        )}
+      <button
+        type="button"
+        data-entry-id={entry.id}
+        onClick={() => onSelect(entry.id)}
+        aria-current={selected}
+        className="flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-xl px-3.5 py-3 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring/70"
       >
-        {preview}
-      </p>
-    </button>
+        <div className="flex min-w-0 items-center gap-2.5 pr-14">
+          <span
+            className={cn("size-2 shrink-0 rounded-full", statusDotClass(entry.status))}
+            aria-hidden={true}
+          />
+          <span className="truncate text-ui-13 font-medium text-foreground">
+            {compactEndpoint(entry.endpoint)}
+          </span>
+        </div>
+        <div className="flex min-w-0 items-center gap-2 pl-4.5">
+          <span className="truncate text-ui-12 text-muted-foreground">{model}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-2.5 text-ui-11 tabular-nums text-muted-foreground">
+            <span
+              className="flex items-center gap-1"
+              title={
+                entry.prompt_tokens != null || entry.completion_tokens != null
+                  ? `Total time: queue wait, prompt processing and generation\nTokens: ${optionalCount(entry.prompt_tokens)} in, ${optionalCount(entry.completion_tokens)} out`
+                  : "Total time: queue wait, prompt processing and generation"
+              }
+            >
+              <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-3" />
+              {entryDuration(entry)}
+            </span>
+            {speed ? (
+              <span className="flex items-center gap-1" title="Generation speed">
+                <HugeiconsIcon icon={SpeedMeterIcon} strokeWidth={1.75} className="size-3" />
+                {speed}
+              </span>
+            ) : null}
+          </span>
+        </div>
+        <p
+          data-reload-snapshot-sensitive
+          className={cn(
+            "line-clamp-2 pl-4.5 text-ui-12 leading-[1.5]",
+            entry.error ? "text-red-600 dark:text-red-400" : "text-muted-foreground",
+          )}
+        >
+          {preview}
+        </p>
+      </button>
+      {corner}
+    </div>
   );
 });
 
@@ -1021,6 +1078,7 @@ export function ApiMonitorPage(): ReactElement {
     setPaused,
     refresh,
     clear,
+    remove,
     details,
     loadingDetails,
     requestDetail,
@@ -1148,6 +1206,13 @@ export function ApiMonitorPage(): ReactElement {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const deleteEntry = useCallback(
+    (id: string) => {
+      setSelectedId((current) => (current === id ? null : current));
+      void remove(id);
+    },
+    [remove],
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const split = useRequestLogSplit();
 
@@ -1794,17 +1859,17 @@ export function ApiMonitorPage(): ReactElement {
               </div>
             ) : null}
           </div>
-          <div className={cn("border-t px-5", DIVIDER)}>
+          <div className={cn("border-t px-6 py-1", DIVIDER)}>
             <MultiModelPanel />
           </div>
         </section>
 
         {isOwner ? (
           <section
-            aria-label="Cloudflare HTTPS"
+            aria-label="Global HTTPS"
             className={cn("flex flex-col px-5 py-1", SURFACE)}
           >
-            <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
+            <RemoteAccessSection title="Global HTTPS" inline={true} />
           </section>
         ) : null}
 
@@ -2088,6 +2153,7 @@ export function ApiMonitorPage(): ReactElement {
                       entry={entry}
                       selected={entry.id === selectedId}
                       onSelect={setSelectedId}
+                      onDelete={deleteEntry}
                       now={now}
                     />
                   ))

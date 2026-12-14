@@ -8415,6 +8415,7 @@ def _frame_index_video(
     width = 256,
     height = 64,
     bar = 4,
+    container = "mp4",
 ):
     """Frame index is a bar position, since grey levels collide under limited-range YUV."""
     av = pytest.importorskip("av")
@@ -8422,7 +8423,7 @@ def _frame_index_video(
     import io
 
     buf = io.BytesIO()
-    with av.open(buf, mode = "w", format = "mp4") as out:
+    with av.open(buf, mode = "w", format = container) as out:
         video = out.add_stream("libx264", rate = fps)
         video.width, video.height = width, height
         video.pix_fmt = "yuv420p"
@@ -8447,6 +8448,57 @@ def _decoded_frame_index(image, width = 256):
     lit = np.flatnonzero(columns > columns.max() / 2)
     assert lit.size, "no bar found in the decoded frame"
     return int(round(lit[0] * width / plane.shape[1]))
+
+
+@pytest.mark.parametrize("start", [0.0, 0.5])
+def test_h3_reference_video_trim_matches_whole_clip_on_a_millisecond_clock(start, monkeypatch):
+    import base64
+
+    import numpy as np
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", raising = False)
+    blob = base64.b64decode(_offset_audio_reference_video_data_url().split(",", 1)[1])
+    whole, audio, sr = decode_h3_reference_video(blob)
+    frames, trimmed, rate = decode_h3_reference_video(
+        blob, trim_start_seconds = start, trim_end_seconds = start + 2
+    )
+    offset = round(start * 24)
+    assert [_decoded_frame_index(frame, width = 128) for frame in frames] == list(
+        range(offset, offset + 48)
+    )
+    assert [frame.tobytes() for frame in frames] == [
+        frame.tobytes() for frame in whole[offset : offset + 48]
+    ]
+    assert sr == rate
+    np.testing.assert_array_equal(trimmed, audio[round(start * sr) : round((start + 2) * sr)])
+
+
+@pytest.mark.parametrize("start", [None, 0.5, 0.51])
+def test_h3_reference_video_matching_30_and_24_fps_boundaries(start, monkeypatch):
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", raising = False)
+    blob = _frame_index_video(seconds = 4, fps = 30, container = "matroska")
+    bounds = {} if start is None else dict(trim_start_seconds = start, trim_end_seconds = start + 2)
+    frames, _, _ = decode_h3_reference_video(blob, **bounds)
+    count = 96 if start is None else 48
+    expected = [int(((start or 0) + i / 24) * 30 + 1e-6) for i in range(count)]
+    assert [_decoded_frame_index(frame) for frame in frames] == expected
+
+
+def test_h3_reference_video_trim_just_before_a_frame_keeps_the_previous_picture(monkeypatch):
+    import base64
+
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", raising = False)
+    blob = base64.b64decode(_offset_audio_reference_video_data_url().split(",", 1)[1])
+    # A blanket half-tick tolerance would pick frame 12 at 0.500 s too soon.
+    frames, _, _ = decode_h3_reference_video(
+        blob, trim_start_seconds = 0.4999, trim_end_seconds = 2.4999
+    )
+    assert _decoded_frame_index(frames[0], width = 128) == 11
 
 
 def test_h3_reference_video_ordinal_fallback_selects_the_same_frames_as_timestamps():
@@ -8617,11 +8669,18 @@ def test_h3_replacement_audio_shorter_than_the_trim_start_is_kept():
     assert sample_rate == 32_000
 
 
+def _resolved_picture_references():
+    """What ``_resolve_references`` returns for one <Picture 1>: no video, so the Ref2VA prefix trim (#23449) keeps the
+    object as is. A bare ``object()`` has no ``videos`` and is never a real resolve result."""
+    from core.inference.video_minimax_h3 import MiniMaxH3References
+    return MiniMaxH3References(images = (object(),))
+
+
 def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
-    expected = object()
+    expected = _resolved_picture_references()
     resolve_calls = []
     captured = {}
 
@@ -8670,7 +8729,7 @@ def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatc
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
-    expected = object()
+    expected = _resolved_picture_references()
     captured = {}
 
     class _DeferredThread:
@@ -8711,6 +8770,47 @@ def test_h3_native_refuses_a_later_video_soundtrack_after_a_silent_video(monkeyp
                 {"video": _reference_video_data_url(with_audio = True)},
             ],
         )
+
+
+def test_h3_native_uses_the_loaded_builds_soundtrack_indices(monkeypatch, tmp_path):
+    pytest.importorskip("av")
+    from core.inference import sd_cpp_args
+
+    calls = []
+    backend = _h3_ref_backend(monkeypatch, calls)
+    binary = str(tmp_path / "sd-cli")
+    Path(binary).touch()
+    backend._state.pipe.engine.binary = binary
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_ref_video_audio_index", lambda b: b == binary)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_lossless_video", lambda b: False)
+    monkeypatch.delenv("UNSLOTH_H3_REF_AUDIO_INDICES", raising = False)
+    silent = _reference_video_data_url(with_audio = False)
+    voiced = _reference_video_data_url(with_audio = True)
+    request = dict(
+        prompt = "match <Video 1>, <Video 2> and <Video 3>",
+        reference_videos = [{"video": voiced}, {"video": silent}, {"video": voiced}],
+    )
+
+    class Accepted(Exception):
+        pass
+
+    def stop_before_launch():
+        raise Accepted()
+
+    # A queued job validates before reservation. A direct call resolves and stages on its own.
+    with pytest.raises(Accepted):
+        backend.begin_generate(**request, before_commit = stop_before_launch)
+    backend.generate(**request)
+    params = calls[0]["params"]
+    assert len(params.ref_videos) == 3
+    assert params.ref_video_audio_indices == (0, 2)
+    assert [Path(p).name for p in params.ref_video_audios] == [
+        "ref-video-audio-00.wav",
+        "ref-video-audio-02.wav",
+    ]
+    monkeypatch.setenv("UNSLOTH_H3_REF_AUDIO_INDICES", "0")
+    with pytest.raises(ValueError, match = "Video 3 has audio after a silent earlier video"):
+        backend.begin_generate(**request, before_commit = stop_before_launch)
 
 
 def test_h3_reference_images_are_fitted_to_the_requested_policy():
@@ -9121,6 +9221,43 @@ def test_h3_modular_generate_sets_both_schedule_shifts(fake_runtime, monkeypatch
     )
     assert shifts["video"] == 7.0 and shifts["audio"] == 4.0
     assert result["flow_shift"] == 12.0
+
+
+def test_h3_native_queued_audio_shift_uses_loaded_binary(monkeypatch, tmp_path):
+    from core.inference import sd_cpp_args, video
+
+    binary = str(tmp_path / "sd-cli")
+    Path(binary).touch()
+    calls = []
+    backend = _h3_native_backend(monkeypatch, calls, binary = binary)
+    monkeypatch.delenv("UNSLOTH_H3_NATIVE_AUDIO_SHIFT", raising = False)
+    monkeypatch.setattr(
+        sd_cpp_args,
+        "sd_cpp_supports_flag",
+        lambda path, flag: path == binary and flag == "--audio-flow-shift",
+    )
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_lossless_video", lambda b: False)
+    assert backend.status()["defaults"]["supports_audio_flow_shift"] is True
+    captured = {}
+
+    class DeferredWorker:
+        def __init__(self, *, target, kwargs, daemon):
+            captured.update(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(video, "account_thread", DeferredWorker)
+    backend.begin_generate(prompt = "p", audio_flow_shift = 4.5)
+    assert captured["_resolved_inputs"].audio_flow_shift == 4.5
+    result = backend.generate(**captured)
+    assert calls[-1]["params"].audio_flow_shift == result["audio_flow_shift"] == 4.5
+
+    monkeypatch.setenv("UNSLOTH_H3_NATIVE_AUDIO_SHIFT", "0")
+    other = _h3_native_backend(monkeypatch, [], binary = binary)
+    assert other.status()["defaults"]["supports_audio_flow_shift"] is False
+    with pytest.raises(ValueError, match = "Diffusers engine"):
+        other.begin_generate(prompt = "p", audio_flow_shift = 4.5)
 
 
 def test_h3_begin_generate_refuses_an_unhonourable_audio_shift(monkeypatch):

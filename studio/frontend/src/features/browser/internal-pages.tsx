@@ -41,6 +41,8 @@ import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
 import { type Bookmark, useBrowserBookmarksStore } from "./bookmarks-store";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
+import { threadOfChatKey } from "./editor-preview-tab";
+import { EditorPreviewPanel } from "@/features/chat/editor-preview/editor-preview-panel";
 import { type DownloadItem, type HistoryItem, useBrowserHistoryStore } from "./history-store";
 import { formatSize, revealLabelKey } from "./download-format";
 import { openTarget } from "./download-open";
@@ -941,8 +943,14 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   );
 }
 
+function EditorPage({ tabId }: { tabId: string }) {
+  const chat = useBrowserStore((state) => state.tabs.find((tab) => tab.id === tabId)?.chat ?? "");
+  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} />;
+}
+
 export function InternalPageView({ page, tabId }: { page: InternalPage; tabId: string }) {
   if (page === "history") return <HistoryPage tabId={tabId} />;
   if (page === "bookmarks") return <BookmarksPage tabId={tabId} />;
+  if (page === "editor") return <EditorPage tabId={tabId} />;
   return <DownloadsPage />;
 }

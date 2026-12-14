@@ -466,6 +466,14 @@ function isTitleWord(word: string): boolean {
   return word.length >= 3 && !TITLE_STOPWORDS.has(word.toLowerCase()) && !/^\d+$/.test(word);
 }
 
+const THANKS_WORDS = new Set("gracias merci danke dank obrigado obrigada grazie спасибо धन्यवाद शुक्रिया".split(" "));
+const THANKS_INTENSIFIERS = new Set("muchas muchísimas mil beaucoup vielen herzlichen muito mille большое огромное बहुत".split(" "));
+
+function isOnlyThanks(text: string): boolean {
+  const words = (text.match(TITLE_WORD) ?? []).map((w) => w.toLowerCase());
+  return words.some((w) => THANKS_WORDS.has(w)) && words.every((w) => THANKS_WORDS.has(w) || THANKS_INTENSIFIERS.has(w));
+}
+
 /** Title without a model: the newest real user message's phrase the latest turns keep repeating. Open WebUI
  *  uses the first message instead, the topic a drifted chat has left. */
 export function heuristicChatTitle(messages: readonly MessageRecord[]): string | null {
@@ -493,7 +501,8 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   });
   const users = turns.filter((t) => t.role === "user").reverse();
   const anchor =
-    users.find((t) => (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ?? users[0];
+    users.find((t) => !isOnlyThanks(t.text) && (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ??
+    users[0];
   if (!anchor) return null;
   let best: { score: number; words: string[] } | null = null;
   for (const clause of anchor.text.split(/[.?!;:,\n()"“”]+/)) {
@@ -512,7 +521,9 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   }
   if (!best) return fallbackTitleFromUserText(anchor.text);
   const title = best.words.join(" ");
-  return fallbackTitleFromUserText(toTitleCase(title));
+  return fallbackTitleFromUserText(
+    toTitleCase(title.charAt(0).toUpperCase() + title.slice(1)),
+  );
 }
 
 export function buildTitleRefreshRequest(
@@ -652,12 +663,12 @@ function titleCaseSegment(segment: string): string {
 
 // Words that give away a non-English title written in plain ASCII letters.
 const NON_ENGLISH_TITLE_WORDS = new Set([
-  "aux", "les", "des", "une", "est", "pour", "avec", "dans", "chez", "que", "qui", "sur", "entre", "cette", "sont", "leur", "leurs", "nous", "vous",
-  "und", "der", "die", "das", "den", "dem", "von", "zu", "ist", "ein", "eine", "nicht", "auch", "vom", "zum", "zur", "ans", "ins", "wird", "werden", "sein", "ihre", "ihren",
+  "aux", "les", "des", "une", "pour", "avec", "dans", "chez", "que", "qui", "sur", "entre", "cette", "sont", "leur", "leurs", "nous", "vous", "beaucoup",
+  "und", "der", "das", "dem", "von", "zu", "ist", "ein", "eine", "nicht", "auch", "vom", "zum", "zur", "ans", "ins", "wird", "werden", "sein", "ihre", "ihren",
   "los", "las", "una", "unos", "unas", "con", "para", "por", "del", "es", "como", "sobre", "hasta", "desde", "donde", "cuando", "este", "esta", "esto", "ese", "esa",
   "che", "gli", "delle", "degli", "uno", "sono", "anche", "tra", "fra", "sul", "nel", "nella", "questo", "questa", "dove", "quando",
-  "uma", "uns", "umas", "dos", "das", "onde",
-  "het", "een", "van", "naar", "ook", "zijn", "wordt", "worden", "heeft", "deze", "dit", "waar", "wanneer", "tussen", "door",
+  "uma", "uns", "umas", "onde",
+  "het", "een", "naar", "ook", "zijn", "wordt", "worden", "heeft", "deze", "dit", "waar", "wanneer", "tussen",
   "och", "att", "det", "som", "til", "med", "hvor", "denne", "dette",
 ]);
 

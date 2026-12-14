@@ -436,13 +436,35 @@ def quality_ok(state: Any, path: str) -> bool:
     return passes(_lookup_state(state, path))
 
 
-def seeded_quality_ok(state: Any, path: str) -> bool:
+def _covers_size(found: dict, size: Optional[int]) -> bool:
+    """No ``size``, or a verdict recording none, keeps the per-path answer."""
+    if size is None:
+        return True
+    recorded = found.get("sizes")
+    if recorded is None:
+        recorded = found.get("size")
+    if recorded is None:
+        return True
+    if not isinstance(recorded, (list, tuple, set, frozenset)):
+        recorded = (recorded,)
+    try:
+        return int(size) in {int(v) for v in recorded}
+    except (TypeError, ValueError):
+        return False
+
+
+def seeded_quality_ok(
+    state: Any,
+    path: str,
+    size: Optional[int] = None,
+) -> bool:
     found = _lookup_state(state, path)
     return (
         passes(found)
         and found.get("rule") != ON_DEVICE_RULE
         and found.get("seeded") is True
         and found.get("neighbour_exact") is True
+        and _covers_size(found, size)
     )
 
 

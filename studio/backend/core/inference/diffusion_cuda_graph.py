@@ -2038,6 +2038,12 @@ class GraphedForward:
         self._open_warmups.clear()
         self._real_warm.clear()  # new weights may compile a new variant: its first real steps warm it again
         self._real_warm_closed.clear()
+        identity = self.__dict__.get("_cv_identity")
+        if identity is not None:
+            fresh = (identity[0], _cverdict.module_signature(self.module))
+            if fresh != identity:
+                self._cv_identity = fresh
+                getattr(self, "_cverdict", {}).clear()
         for state in getattr(self, "_cverdict", {}).values():
             state["graph_keys"].clear()
             if state["verdict"] is None:
@@ -2475,11 +2481,18 @@ class GraphedForward:
         return self.orig(*args, **kwargs)
 
     def _verdict_says_eager(self, args: tuple, kwargs: dict) -> bool:
+        if _bg_eager_forced() or not self._verdict_applies():
+            return False
         table = self.__dict__.get("_cverdict")
-        if not table or _bg_eager_forced():
+        if not table and not _cverdict.cache_enabled():
             return False
         try:
-            state = table.get(graph_key((args, kwargs)))
+            key = graph_key((args, kwargs))
+            state = None if table is None else table.get(key)
+            if state is None and _cverdict.cache_enabled():
+                # A bypass before this shape's first recorded call: a verdict stored by an earlier load still applies.
+                state = self._verdict_state(args, kwargs)
+                table = self.__dict__.get("_cverdict") or {}
             if state is not None and (
                 state["verdict"] is not None or state["eager_seen"] or state["eager"]
             ):
@@ -4168,6 +4181,8 @@ def wrappers_over(model: Any) -> tuple:
 
 def _holds_graphs(handle: Any) -> bool:
     if getattr(handle, "cache", None):
+        return True
+    if any(getattr(seg, "cache", None) for seg in getattr(handle, "segments", None) or ()):
         return True
     fallback = getattr(handle, "fallback_handle", None)
     return fallback is not None and fallback is not handle and _holds_graphs(fallback)
