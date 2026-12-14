@@ -1696,7 +1696,6 @@ def stream_spread_enabled() -> bool:
 
 
 def group_vae_decode_enabled() -> bool:
-    """Place the VAE once for a lockstep group of decodes on sequential / parked-VAE tiers."""
     return not _env_off(GROUP_VAE_DECODE_ENV)
 
 

@@ -586,8 +586,7 @@ def test_the_sequential_tier_brings_the_dit_in_once_for_every_image(
 def test_the_sequential_tier_brings_the_vae_in_once_for_a_decode_group(
     h3i, pipe, sequential, monkeypatch
 ):
-    """In PLACE_SEQUENTIAL, a lockstep group of N images enters/leaves the VAE once for all N decodes instead of
-    moving the 2.34 GB VAE CPU->GPU->CPU per image, with bit-identical output and a kill switch."""
+    """A lockstep group of N images places the sequential-tier VAE once, not once per image."""
     import torch
 
     monkeypatch.delenv(h3i.GROUP_VAE_DECODE_ENV, raising = False)
@@ -601,7 +600,6 @@ def test_the_sequential_tier_brings_the_vae_in_once_for_a_decode_group(
 
     monkeypatch.setattr(pipe.vae, "to", counted_to)
 
-    # Kill switch off: per-image VAE placement (3 images -> 3 uploads + 3 offloads = 6 moves).
     def render_out(seeds, output_type):
         return pipe(
             prompt = "a cat",
@@ -617,7 +615,6 @@ def test_the_sequential_tier_brings_the_vae_in_once_for_a_decode_group(
     off_out = render_out([31, 32, 33], "pt")
     assert len(moves) == 6
 
-    # Default on: one VAE upload + one offload for the whole 3-image group (2 moves total), bit-identical pixels.
     monkeypatch.delenv(h3i.GROUP_VAE_DECODE_ENV)
     moves.clear()
     on_out = render_out([31, 32, 33], "pt")
@@ -625,12 +622,10 @@ def test_the_sequential_tier_brings_the_vae_in_once_for_a_decode_group(
     assert len(on_out) == len(off_out) == 3
     assert all(torch.equal(a, b) for a, b in zip(off_out, on_out))
 
-    # Latent output never moves the VAE.
     moves.clear()
     render_out([31, 32, 33], "latent")
     assert moves == []
 
-    # Exception mid-decode still unwinds the VAE back to CPU and resets depth cleanly.
     moves.clear()
     real_decode = pipe._decode
 
