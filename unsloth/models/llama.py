@@ -462,9 +462,7 @@ def _decode_default_position_ids(past_key_values, input_ids, attention_mask):
         out = pos.to(input_ids.device)
         out._unsloth_position_bound = max(int(attention_mask.shape[-1]), 2)
         return out
-    out = torch.full(
-        (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
-    )
+    out = torch.full((input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device)
     out._unsloth_position_bound = int(past_len) + 1
     return out
 
