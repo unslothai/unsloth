@@ -1704,10 +1704,11 @@ export const fr = {
       remove: "Supprimer le raccourci",
       sendMultilineDescription: "Entrée pour envoyer une seule ligne ou {mod} pour envoyer un message de plusieurs lignes",
       groups: {
-        composer: "Zone de saisie",
         chat: "Discussion",
+        voice: "Voix",
         navigation: "Navigation",
-        app: "Application",
+        browsers: "Navigateurs",
+        other: "Autres",
       },
       actions: {
         findInPage: {
@@ -5992,6 +5993,19 @@ export const fr = {
     plusMenuAssistant: "Discussion avec un assistant",
     importedWithWarnings: "{name} importé, avec une remarque",
     duplicateFailed: "Impossible de dupliquer le personnage",
+    speakerModel: {
+      section: "Modèle",
+      hint: "Le modèle qui répond en tant que ce personnage. Dans une discussion de groupe, chaque personnage peut utiliser le sien, et une même conversation peut ainsi mêler plusieurs modèles.",
+      chatDefault: "Modèle de la discussion",
+      loaded: "Modèles chargés",
+      connections: "Connexions",
+      empty: "Aucun modèle de discussion n'est chargé et aucune connexion n'est active. Chargez-en un depuis le sélecteur de modèle d'une discussion, puis choisissez-le ici.",
+      unavailable: "{model} (indisponible)",
+      notAvailable: "{model} n'est pas chargé ou sa connexion est désactivée, donc le modèle de la discussion répond pour l'instant. Il n'est jamais chargé automatiquement.",
+      fallbackTitle: "Le modèle de {name} n'est pas disponible",
+      fallbackBody: "Le modèle de la discussion a répondu à la place. Chargez {model} ou activez sa connexion pour l'utiliser.",
+      fallbackTip: "Le modèle de ce personnage n'était pas disponible, donc le modèle de la discussion a répondu.",
+    },
     voice: {
       section: "Voix",
       engine: "Moteur vocal",

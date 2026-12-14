@@ -1772,10 +1772,11 @@ export const sv = {
       remove: "Ta bort genväg",
       sendMultilineDescription: "Enter skickar en rad, {mod} skickar ett meddelande med flera rader",
       groups: {
-        composer: "Meddelandefält",
         chat: "Chatt",
+        voice: "Röst",
         navigation: "Navigering",
-        app: "App",
+        browsers: "Webbläsare",
+        other: "Övrigt",
       },
       actions: {
         findInPage: {
@@ -6118,6 +6119,19 @@ export const sv = {
     plusMenuAssistant: "Assistentchatt",
     importedWithWarnings: "{name} importerades, med en anmärkning",
     duplicateFailed: "Det gick inte att duplicera karaktären",
+    speakerModel: {
+      section: "Modell",
+      hint: "Modellen som svarar som den här karaktären. I en gruppchatt kan varje karaktär använda sin egen, så att ett samtal kan blanda modeller.",
+      chatDefault: "Chattens modell",
+      loaded: "Inlästa modeller",
+      connections: "Anslutningar",
+      empty: "Ingen chattmodell är inläst och ingen anslutning är på. Läs in en från en chatts modellväljare och välj den sedan här.",
+      unavailable: "{model} (inte tillgänglig)",
+      notAvailable: "{model} är inte inläst eller så är anslutningen avstängd, så chattens modell svarar tills vidare. Den läses aldrig in av sig själv.",
+      fallbackTitle: "{name}s modell är inte tillgänglig",
+      fallbackBody: "Chattens modell svarade i stället. Läs in {model} eller slå på dess anslutning för att använda den.",
+      fallbackTip: "Den här karaktärens modell var inte tillgänglig, så chattens modell svarade.",
+    },
     voice: {
       section: "Röst",
       engine: "Talmotor",

@@ -1682,10 +1682,11 @@ export const ja = {
       remove: "ショートカットを削除",
       sendMultilineDescription: "Enter で 1 行を送信、{mod} で複数行のメッセージを送信",
       groups: {
-        composer: "入力欄",
         chat: "チャット",
+        voice: "音声",
         navigation: "ナビゲーション",
-        app: "アプリ",
+        browsers: "ブラウザ",
+        other: "その他",
       },
       actions: {
         findInPage: {
@@ -5836,6 +5837,19 @@ export const ja = {
     plusMenuAssistant: "アシスタントチャット",
     importedWithWarnings: "{name}をインポートしました（注意事項あり）",
     duplicateFailed: "キャラクターを複製できませんでした",
+    speakerModel: {
+      section: "モデル",
+      hint: "このキャラクターとして返答するモデルです。グループチャットではキャラクターごとに別のモデルを使えるので、1つの会話で複数のモデルを組み合わせられます。",
+      chatDefault: "チャットのモデル",
+      loaded: "読み込み済みのモデル",
+      connections: "接続",
+      empty: "読み込まれたチャットモデルも有効な接続もありません。チャットのモデル選択から読み込んでから、ここで選んでください。",
+      unavailable: "{model}（利用できません）",
+      notAvailable: "{model} が読み込まれていないか接続がオフのため、今はチャットのモデルが返答します。自動で読み込まれることはありません。",
+      fallbackTitle: "{name} のモデルを利用できません",
+      fallbackBody: "代わりにチャットのモデルが返答しました。使うには {model} を読み込むか、その接続をオンにしてください。",
+      fallbackTip: "このキャラクターのモデルを利用できなかったため、チャットのモデルが返答しました。",
+    },
     voice: {
       section: "音声",
       engine: "音声エンジン",

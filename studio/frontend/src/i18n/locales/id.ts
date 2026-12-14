@@ -1824,10 +1824,11 @@ export const id = {
       remove: "Hapus pintasan",
       sendMultilineDescription: "Enter untuk mengirim satu baris atau {mod} untuk mengirim pesan multibaris",
       groups: {
-        composer: "Kolom pesan",
         chat: "Chat",
+        voice: "Suara",
         navigation: "Navigasi",
-        app: "Aplikasi",
+        browsers: "Browser",
+        other: "Lainnya",
       },
       actions: {
         findInPage: {
@@ -6242,6 +6243,19 @@ export const id = {
     plusMenuAssistant: "Chat Asisten",
     importedWithWarnings: "{name} diimpor, dengan catatan",
     duplicateFailed: "Tidak dapat menduplikasi karakter",
+    speakerModel: {
+      section: "Model",
+      hint: "Model yang menjawab sebagai karakter ini. Dalam chat grup, setiap karakter bisa memakai modelnya sendiri, jadi satu percakapan bisa mencampur beberapa model.",
+      chatDefault: "Model chat",
+      loaded: "Model yang dimuat",
+      connections: "Koneksi",
+      empty: "Tidak ada model chat yang dimuat dan tidak ada koneksi yang aktif. Muat satu dari pemilih model di chat, lalu pilih di sini.",
+      unavailable: "{model} (tidak tersedia)",
+      notAvailable: "{model} belum dimuat atau koneksinya mati, jadi untuk sementara model chat yang menjawab. Model ini tidak pernah dimuat dengan sendirinya.",
+      fallbackTitle: "Model {name} tidak tersedia",
+      fallbackBody: "Model chat menjawab sebagai gantinya. Muat {model} atau aktifkan koneksinya untuk memakainya.",
+      fallbackTip: "Model karakter ini tidak tersedia, jadi model chat yang menjawab.",
+    },
     voice: {
       section: "Suara",
       engine: "Mesin ucapan",

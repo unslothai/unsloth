@@ -229,6 +229,33 @@ def test_pi_imports_the_active_branch(monkeypatch, tmp_path):
     assert _chat(pi.SOURCE, "s1")[0]["title"] == "Greeting"
 
 
+def test_pi_preserves_multiple_image_attachment_order(monkeypatch, tmp_path):
+    first = {"type": "image", "mimeType": "image/png", "data": "AAA="}
+    second = {"type": "image", "mimeType": "image/jpeg", "data": "BBB="}
+    third = {"type": "image", "mimeType": "image/png", "data": "CCC="}
+    call = {"type": "toolCall", "name": "read", "arguments": {"path": "a"}}
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            _pi("e1", None, "user", [_txt("Compare these"), first, second, third]),
+            _pi("e2", "e1", "assistant", [first, call]),
+            _pi("e3", "e2", "toolResult", "ok", toolCallId = "1"),
+        ],
+    )
+    run_import(pi.SOURCE)
+    user_row, assistant_row = _chat(pi.SOURCE, "s1")[1]
+    assert user_row["content"] == [
+        {"type": "image", "image": "data:image/png;base64,AAA="},
+        {"type": "image", "image": "data:image/jpeg;base64,BBB="},
+        {"type": "image", "image": "data:image/png;base64,CCC="},
+        {"type": "text", "text": "Compare these"},
+    ]
+    assert assistant_row["content"][0] == {"type": "image", "image": "data:image/png;base64,AAA="}
+    assert assistant_row["content"][1]["toolCallId"] == "1"
+    assert assistant_row["content"][1]["result"] == "ok"
+
+
 def test_pi_imports_shell_executions(monkeypatch, tmp_path):
     def shell(eid, parent, command, output, **status):
         message = {

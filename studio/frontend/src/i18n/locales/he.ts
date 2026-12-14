@@ -1735,10 +1735,11 @@ export const he = {
       remove: "הסרת קיצור הדרך",
       sendMultilineDescription: "Enter לשליחת שורה אחת או {mod} לשליחת הודעה מרובת שורות",
       groups: {
-        composer: "תיבת הכתיבה",
         chat: "צ'אט",
+        voice: "קול",
         navigation: "ניווט",
-        app: "אפליקציה",
+        browsers: "דפדפנים",
+        other: "אחר",
       },
       actions: {
         findInPage: {
@@ -5975,6 +5976,19 @@ export const he = {
     plusMenuAssistant: "צ'אט עוזרים",
     importedWithWarnings: "{name} יובא, עם הערה",
     duplicateFailed: "לא ניתן היה לשכפל את הדמות",
+    speakerModel: {
+      section: "מודל",
+      hint: "המודל שעונה בתור הדמות הזו. בצ'אט קבוצתי כל דמות יכולה להשתמש במודל משלה, כך ששיחה אחת יכולה לשלב כמה מודלים.",
+      chatDefault: "המודל של הצ'אט",
+      loaded: "מודלים טעונים",
+      connections: "חיבורים",
+      empty: "אין מודל צ'אט טעון ואין חיבור פעיל. טענו מודל מבורר המודלים של צ'אט, ואז בחרו אותו כאן.",
+      unavailable: "{model} (לא זמין)",
+      notAvailable: "{model} לא טעון או שהחיבור שלו כבוי, ולכן בינתיים עונה המודל של הצ'אט. הוא אף פעם לא נטען מעצמו.",
+      fallbackTitle: "המודל של {name} לא זמין",
+      fallbackBody: "המודל של הצ'אט ענה במקומו. טענו את {model} או הפעילו את החיבור שלו כדי להשתמש בו.",
+      fallbackTip: "המודל של הדמות הזו לא היה זמין, ולכן ענה המודל של הצ'אט.",
+    },
     voice: {
       section: "קול",
       engine: "מנוע דיבור",

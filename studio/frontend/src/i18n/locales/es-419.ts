@@ -1836,10 +1836,11 @@ export const es419 = {
       remove: "Quitar atajo",
       sendMultilineDescription: "Enter para enviar una sola línea o {mod} para enviar un mensaje de varias líneas",
       groups: {
-        composer: "Redactor",
         chat: "Chat",
+        voice: "Voz",
         navigation: "Navegación",
-        app: "Aplicación",
+        browsers: "Navegadores",
+        other: "Otros",
       },
       actions: {
         findInPage: {
@@ -6330,6 +6331,19 @@ export const es419 = {
     plusMenuAssistant: "Chat con asistentes",
     importedWithWarnings: "Se importó {name}, con una nota",
     duplicateFailed: "No se pudo duplicar el personaje",
+    speakerModel: {
+      section: "Modelo",
+      hint: "El modelo que responde como este personaje. En un chat grupal cada personaje puede usar el suyo, así que una misma conversación puede mezclar modelos.",
+      chatDefault: "Modelo del chat",
+      loaded: "Modelos cargados",
+      connections: "Conexiones",
+      empty: "No hay ningún modelo de chat cargado ni ninguna conexión activa. Carga uno desde el selector de modelos de un chat y elígelo aquí.",
+      unavailable: "{model} (no disponible)",
+      notAvailable: "{model} no está cargado o su conexión está desactivada, así que por ahora responde el modelo del chat. Nunca se carga por sí solo.",
+      fallbackTitle: "El modelo de {name} no está disponible",
+      fallbackBody: "Respondió el modelo del chat en su lugar. Carga {model} o activa su conexión para usarlo.",
+      fallbackTip: "El modelo de este personaje no estaba disponible, así que respondió el modelo del chat.",
+    },
     voice: {
       section: "Voz",
       engine: "Motor de voz",

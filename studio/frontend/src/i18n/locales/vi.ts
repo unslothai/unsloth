@@ -1825,10 +1825,11 @@ export const vi = {
       remove: "Xóa phím tắt",
       sendMultilineDescription: "Enter để gửi một dòng hoặc {mod} để gửi tin nhắn nhiều dòng",
       groups: {
-        composer: "Khung soạn thảo",
         chat: "Trò chuyện",
+        voice: "Giọng nói",
         navigation: "Điều hướng",
-        app: "Ứng dụng",
+        browsers: "Trình duyệt",
+        other: "Khác",
       },
       actions: {
         findInPage: {
@@ -6237,6 +6238,19 @@ export const vi = {
     plusMenuAssistant: "Trò chuyện với trợ lý",
     importedWithWarnings: "Đã nhập {name}, kèm ghi chú",
     duplicateFailed: "Không thể nhân bản nhân vật",
+    speakerModel: {
+      section: "Mô hình",
+      hint: "Mô hình trả lời trong vai nhân vật này. Trong trò chuyện nhóm, mỗi nhân vật có thể dùng mô hình riêng, nên một cuộc trò chuyện có thể kết hợp nhiều mô hình.",
+      chatDefault: "Mô hình của cuộc trò chuyện",
+      loaded: "Mô hình đã tải",
+      connections: "Kết nối",
+      empty: "Chưa có mô hình trò chuyện nào được tải và không có kết nối nào bật. Hãy tải một mô hình từ bộ chọn mô hình của cuộc trò chuyện, rồi chọn nó ở đây.",
+      unavailable: "{model} (không khả dụng)",
+      notAvailable: "{model} chưa được tải hoặc kết nối của nó đang tắt, nên tạm thời mô hình của cuộc trò chuyện sẽ trả lời. Nó không bao giờ tự tải.",
+      fallbackTitle: "Mô hình của {name} không khả dụng",
+      fallbackBody: "Mô hình của cuộc trò chuyện đã trả lời thay. Hãy tải {model} hoặc bật kết nối của nó để sử dụng.",
+      fallbackTip: "Mô hình của nhân vật này không khả dụng, nên mô hình của cuộc trò chuyện đã trả lời.",
+    },
     voice: {
       section: "Giọng nói",
       engine: "Công cụ giọng nói",

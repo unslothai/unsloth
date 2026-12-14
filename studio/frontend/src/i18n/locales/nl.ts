@@ -1841,10 +1841,11 @@ export const nl = {
       remove: "Sneltoets verwijderen",
       sendMultilineDescription: "Enter om één regel te versturen of {mod} om een bericht met meerdere regels te versturen",
       groups: {
-        composer: "Invoerveld",
         chat: "Chat",
+        voice: "Spraak",
         navigation: "Navigatie",
-        app: "App",
+        browsers: "Browsers",
+        other: "Overig",
       },
       actions: {
         findInPage: {
@@ -6288,6 +6289,19 @@ export const nl = {
     plusMenuAssistant: "Assistentchat",
     importedWithWarnings: "{name} geïmporteerd, met een opmerking",
     duplicateFailed: "Kan het personage niet dupliceren",
+    speakerModel: {
+      section: "Model",
+      hint: "Het model dat als dit personage antwoordt. In een groepschat kan elk personage zijn eigen model gebruiken, zodat één gesprek modellen kan mengen.",
+      chatDefault: "Model van de chat",
+      loaded: "Geladen modellen",
+      connections: "Verbindingen",
+      empty: "Er is geen chatmodel geladen en geen verbinding ingeschakeld. Laad er een via de modelkiezer van een chat en kies het dan hier.",
+      unavailable: "{model} (niet beschikbaar)",
+      notAvailable: "{model} is niet geladen of de verbinding staat uit, dus voorlopig antwoordt het model van de chat. Het wordt nooit vanzelf geladen.",
+      fallbackTitle: "Het model van {name} is niet beschikbaar",
+      fallbackBody: "Het model van de chat heeft in plaats daarvan geantwoord. Laad {model} of schakel de verbinding in om het te gebruiken.",
+      fallbackTip: "Het model van dit personage was niet beschikbaar, dus het model van de chat heeft geantwoord.",
+    },
     voice: {
       section: "Stem",
       engine: "Spraakengine",

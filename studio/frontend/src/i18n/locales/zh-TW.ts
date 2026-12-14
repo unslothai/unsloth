@@ -1740,10 +1740,11 @@ export const zhTW = {
       remove: "移除快速鍵",
       sendMultilineDescription: "按 Enter 傳送單行，按 {mod} 傳送多行訊息",
       groups: {
-        composer: "輸入框",
         chat: "聊天",
+        voice: "語音",
         navigation: "導覽",
-        app: "應用程式",
+        browsers: "瀏覽器",
+        other: "其他",
       },
       actions: {
         findInPage: {
@@ -5953,6 +5954,19 @@ export const zhTW = {
     plusMenuAssistant: "助理聊天",
     importedWithWarnings: "已匯入 {name}，附有提示",
     duplicateFailed: "無法複製角色",
+    speakerModel: {
+      section: "模型",
+      hint: "以這個角色身分回覆的模型。在群組聊天中，每個角色都可以使用自己的模型，因此一段對話可以混用多個模型。",
+      chatDefault: "聊天的模型",
+      loaded: "已載入的模型",
+      connections: "連線",
+      empty: "沒有已載入的聊天模型，也沒有開啟的連線。請先在聊天的模型選擇器中載入一個模型，再到這裡選擇。",
+      unavailable: "{model}（無法使用）",
+      notAvailable: "{model} 尚未載入或其連線已關閉，所以暫時由聊天的模型回覆。它絕不會自動載入。",
+      fallbackTitle: "{name} 的模型無法使用",
+      fallbackBody: "已改由聊天的模型回覆。載入 {model} 或開啟其連線即可使用。",
+      fallbackTip: "這個角色的模型無法使用，所以由聊天的模型回覆。",
+    },
     voice: {
       section: "語音",
       engine: "語音引擎",

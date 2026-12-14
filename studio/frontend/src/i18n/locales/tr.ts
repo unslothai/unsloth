@@ -1822,10 +1822,11 @@ export const tr = {
       remove: "Kısayolu kaldır",
       sendMultilineDescription: "Tek satır göndermek için Enter, çok satırlı mesaj göndermek için {mod}",
       groups: {
-        composer: "Yazma alanı",
         chat: "Sohbet",
+        voice: "Ses",
         navigation: "Gezinme",
-        app: "Uygulama",
+        browsers: "Tarayıcılar",
+        other: "Diğer",
       },
       actions: {
         findInPage: {
@@ -6240,6 +6241,19 @@ export const tr = {
     plusMenuAssistant: "Asistan Sohbeti",
     importedWithWarnings: "{name} içe aktarıldı, bir notla",
     duplicateFailed: "Karakter çoğaltılamadı",
+    speakerModel: {
+      section: "Model",
+      hint: "Bu karakter olarak yanıt veren model. Grup sohbetinde her karakter kendi modelini kullanabilir, böylece tek bir sohbette farklı modeller bir arada olabilir.",
+      chatDefault: "Sohbetin modeli",
+      loaded: "Yüklü modeller",
+      connections: "Bağlantılar",
+      empty: "Yüklü bir sohbet modeli ve açık bir bağlantı yok. Bir sohbetin model seçicisinden bir model yükleyin, sonra burada seçin.",
+      unavailable: "{model} (kullanılamıyor)",
+      notAvailable: "{model} yüklü değil ya da bağlantısı kapalı, bu yüzden şimdilik sohbetin modeli yanıt veriyor. Kendi kendine asla yüklenmez.",
+      fallbackTitle: "{name} adlı karakterin modeli kullanılamıyor",
+      fallbackBody: "Bunun yerine sohbetin modeli yanıt verdi. Kullanmak için {model} modelini yükleyin veya bağlantısını açın.",
+      fallbackTip: "Bu karakterin modeli kullanılamadığı için sohbetin modeli yanıt verdi.",
+    },
     voice: {
       section: "Ses",
       engine: "Konuşma motoru",

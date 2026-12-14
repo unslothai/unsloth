@@ -1703,10 +1703,11 @@ export const de = {
       remove: "Kürzel entfernen",
       sendMultilineDescription: "Enter sendet eine einzelne Zeile, {mod} eine mehrzeilige Nachricht",
       groups: {
-        composer: "Eingabefeld",
         chat: "Chat",
+        voice: "Sprache",
         navigation: "Navigation",
-        app: "App",
+        browsers: "Browser",
+        other: "Sonstiges",
       },
       actions: {
         findInPage: {
@@ -5981,6 +5982,19 @@ export const de = {
     plusMenuAssistant: "Assistenten-Chat",
     importedWithWarnings: "{name} importiert, mit einem Hinweis",
     duplicateFailed: "Der Charakter konnte nicht dupliziert werden",
+    speakerModel: {
+      section: "Modell",
+      hint: "Das Modell, das als dieser Charakter antwortet. In einem Gruppenchat kann jeder Charakter sein eigenes verwenden, sodass ein Gespräch mehrere Modelle mischen kann.",
+      chatDefault: "Modell des Chats",
+      loaded: "Geladene Modelle",
+      connections: "Verbindungen",
+      empty: "Es ist kein Chatmodell geladen und keine Verbindung aktiv. Laden Sie eines über die Modellauswahl eines Chats und wählen Sie es dann hier.",
+      unavailable: "{model} (nicht verfügbar)",
+      notAvailable: "{model} ist nicht geladen oder seine Verbindung ist aus, daher antwortet vorerst das Modell des Chats. Es wird nie von selbst geladen.",
+      fallbackTitle: "Das Modell von {name} ist nicht verfügbar",
+      fallbackBody: "Stattdessen hat das Modell des Chats geantwortet. Laden Sie {model} oder schalten Sie seine Verbindung ein, um es zu verwenden.",
+      fallbackTip: "Das Modell dieses Charakters war nicht verfügbar, daher hat das Modell des Chats geantwortet.",
+    },
     voice: {
       section: "Stimme",
       engine: "Sprach-Engine",

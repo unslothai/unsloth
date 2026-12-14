@@ -1827,10 +1827,11 @@ export const cs = {
       remove: "Odebrat zkratku",
       sendMultilineDescription: "Enter odešle jeden řádek, {mod} odešle víceřádkovou zprávu",
       groups: {
-        composer: "Pole zprávy",
         chat: "Chat",
+        voice: "Hlas",
         navigation: "Navigace",
-        app: "Aplikace",
+        browsers: "Prohlížeče",
+        other: "Ostatní",
       },
       actions: {
         findInPage: {
@@ -6263,6 +6264,19 @@ export const cs = {
     plusMenuAssistant: "Chat s asistenty",
     importedWithWarnings: "{name} importováno, s poznámkou",
     duplicateFailed: "Postavu se nepodařilo duplikovat",
+    speakerModel: {
+      section: "Model",
+      hint: "Model, který odpovídá za tuto postavu. Ve skupinovém chatu může každá postava používat vlastní, takže jeden rozhovor může míchat modely.",
+      chatDefault: "Model chatu",
+      loaded: "Načtené modely",
+      connections: "Připojení",
+      empty: "Není načten žádný model chatu a žádné připojení není zapnuté. Načtěte některý ve výběru modelu v chatu a pak ho vyberte zde.",
+      unavailable: "{model} (nedostupný)",
+      notAvailable: "{model} není načten nebo je jeho připojení vypnuté, takže zatím odpovídá model chatu. Nikdy se nenačte sám.",
+      fallbackTitle: "Model postavy {name} není dostupný",
+      fallbackBody: "Místo něj odpověděl model chatu. Načtěte {model} nebo zapněte jeho připojení, abyste ho mohli použít.",
+      fallbackTip: "Model této postavy nebyl dostupný, takže odpověděl model chatu.",
+    },
     voice: {
       section: "Hlas",
       engine: "Řečový engine",

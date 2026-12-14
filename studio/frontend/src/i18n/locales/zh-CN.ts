@@ -1678,10 +1678,11 @@ export const zhCN = {
       remove: "移除快捷键",
       sendMultilineDescription: "按 Enter 发送单行，按 {mod} 发送多行消息",
       groups: {
-        composer: "输入框",
         chat: "聊天",
+        voice: "语音",
         navigation: "导航",
-        app: "应用",
+        browsers: "浏览器",
+        other: "其他",
       },
       actions: {
         findInPage: {
@@ -5784,6 +5785,19 @@ export const zhCN = {
     plusMenuAssistant: "助手聊天",
     importedWithWarnings: "已导入 {name}，附有提示",
     duplicateFailed: "无法复制角色",
+    speakerModel: {
+      section: "模型",
+      hint: "以这个角色身份回复的模型。在群聊中，每个角色都可以使用自己的模型，因此一段对话可以混用多个模型。",
+      chatDefault: "聊天的模型",
+      loaded: "已加载的模型",
+      connections: "连接",
+      empty: "没有已加载的聊天模型，也没有开启的连接。请先在聊天的模型选择器中加载一个模型，再在这里选择。",
+      unavailable: "{model}（不可用）",
+      notAvailable: "{model} 未加载或其连接已关闭，所以暂时由聊天的模型回复。它绝不会自动加载。",
+      fallbackTitle: "{name} 的模型不可用",
+      fallbackBody: "已改由聊天的模型回复。加载 {model} 或开启其连接即可使用。",
+      fallbackTip: "这个角色的模型不可用，所以由聊天的模型回复。",
+    },
     voice: {
       section: "语音",
       engine: "语音引擎",
