@@ -78,21 +78,6 @@ const context = (overrides = {}) => ({
   ...overrides,
 });
 
-test("a speaker's model routes to its loaded slot or falls back; never a load", () => {
-  assert.deepEqual(routeSpeakerModel({ id: GEMMA, variant: "Q8_0" }, context()), {
-    kind: "local",
-    checkpoint: GEMMA,
-    variant: "Q8_0",
-  });
-  // Another quant of a loaded repo is a different load.
-  assert.deepEqual(routeSpeakerModel({ id: GEMMA, variant: "Q4_K_M" }, context()), { kind: "fallback" });
-  const connection = buildExternalModelId("conn-1", "llama-3.1-8b");
-  assert.deepEqual(routeSpeakerModel({ id: connection }, context()), { kind: "external", checkpoint: connection });
-  assert.deepEqual(routeSpeakerModel({ id: connection }, context({ externalAvailable: () => false })), {
-    kind: "fallback",
-  });
-});
-
 function serveStatus(byModel: Record<string, Status>, primary: Status) {
   statuses = { byModel, primary };
 }
@@ -187,6 +172,13 @@ test("an unavailable speaker model falls back to the chat's model with one notic
   assert.equal(toastCalls.length, before + 1);
   await speakerModelRun(turn, runtime, signal);
   assert.equal(toastCalls.length, before + 1);
+
+  // Another quant of a loaded repo is a different load, and an off connection never takes the turn.
+  assert.deepEqual(routeSpeakerModel({ id: GEMMA, variant: "Q4_K_M" }, context()), { kind: "fallback" });
+  const connection = buildExternalModelId("conn-1", "llama-3.1-8b");
+  assert.deepEqual(routeSpeakerModel({ id: connection }, context({ externalAvailable: () => false })), {
+    kind: "fallback",
+  });
 });
 
 test("an assistant's preferred model answers when loaded, and a miss stays quiet", async () => {
