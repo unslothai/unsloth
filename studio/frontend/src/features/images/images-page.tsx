@@ -446,6 +446,14 @@ import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
 import {
+  JSON_CAPTION_GUIDE_URL,
+  JSON_CAPTION_HINT,
+  JSON_CAPTION_INVALID_HINT,
+  JSON_CAPTION_UNFILLED_HINT,
+  jsonCaptionNote,
+  jsonCaptionTemplate,
+} from "./lib/json-caption";
+import {
   AUTOMATIC_SCHEDULE,
   DEFAULT_SAMPLER,
   normalizeSamplerChoice,
@@ -2563,6 +2571,7 @@ export function ImagesPage({
   // An INT8 / FP8 build that did not bake this selection: Generate reloads with it first instead of a refused run.
   const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
+  const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
   const prevLoraFamilyRef = useRef<string | null | undefined>(undefined);
   const bakedLorasOnLoad = useRef(false);
   useEffect(() => {
@@ -7482,6 +7491,38 @@ export function ImagesPage({
                 }}
               />
             </Field>
+            {jsonNote && (
+              <div
+                data-testid="json-caption-note"
+                className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+              >
+                <p>
+                  {jsonNote === "invalid"
+                    ? JSON_CAPTION_INVALID_HINT
+                    : jsonNote === "unfilled"
+                      ? JSON_CAPTION_UNFILLED_HINT
+                      : JSON_CAPTION_HINT}{" "}
+                  <a
+                    href={JSON_CAPTION_GUIDE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    Prompting guide
+                  </a>
+                </p>
+                {jsonNote === "plain" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="text-xs"
+                    onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
+                  >
+                    Use JSON template
+                  </Button>
+                )}
+              </div>
+            )}
             {upsamplerCapability.supported && (
               <EnhancePromptControls
                 enabled={enhanceOn}

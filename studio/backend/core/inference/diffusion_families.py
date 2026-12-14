@@ -1556,7 +1556,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         pipeline_class = "Ideogram4Pipeline",
         uses_negative_prompt = False,
         prompt_hint = (
-            "Ideogram 4 follows long, descriptive prompts, and text in quotes renders as lettering."
+            "Ideogram 4 was trained on JSON captions; plain prompts often return a 'blocked by safety filter'"
+            " image. Put lettering in a caption element of type text."
         ),
         transformer_class = "Ideogram4Transformer2DModel",
         base_repo = "ideogram-ai/ideogram-4-fp8",
