@@ -95,20 +95,13 @@ RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
 # `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# These may not get worse while a new mode or area meets MAX_RATIO / LENGTH_RATIO. Glass: with
-# software compositing (the gate's headless Chromium; these ceilings assume it) every frame redraws
-# the window, so the sidebar's blur costs on any repaint: small areas up to 7.8x on GitHub runners.
-# glass-motion.ts swaps the blur for a plain fill while anything moves, so scrolling Settings reads
-# 1.4-4.5x (main 7.8-14.0x) and the thread 1.8-4.9x (main 4.6-8.3x); 7x leaves runner margin.
-# It also pauses through bursts of keys and presses: typing reads 1.3-1.7x locally (main 3.1-3.6x,
-# runners 4.1-4.9x before it); a message click 1.3-2.3x (main 2.9-3.7x) but noisy, so it keeps 10x.
+# Ceilings, not targets: these may not rise. message_click: its few frames each redraw every glass
+# surface, 2.2-4.0x locally. api_monitor: 2.5x, as Reduce motion cuts its 300 ms fade (1.2-1.8x
+# locally; with the fade back it reads 3.0-3.9x).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(
-    [f"{m}:*=10" for m in _GLASS_MODES]
-    + [f"{m}:thread_scroll=7" for m in _GLASS_MODES]
-    + [f"{m}:settings_scroll=7" for m in _GLASS_MODES]
-    + [f"{m}:type=6" for m in _GLASS_MODES]
+    [f"{m}:message_click=5" for m in _GLASS_MODES] + [f"{m}:api_monitor=2.5" for m in _GLASS_MODES]
 )
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
