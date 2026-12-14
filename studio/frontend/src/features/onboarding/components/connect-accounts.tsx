@@ -16,17 +16,14 @@ import { HugeiconsIcon } from "@hugeicons/react";
 const ACCOUNTS: {
   type: string;
   label: TranslationKey;
-  body: TranslationKey;
 }[] = [
   {
     type: "openai_codex",
     label: "onboarding.connect.chatgpt",
-    body: "onboarding.connect.chatgptBody",
   },
   {
     type: "anthropic",
     label: "onboarding.connect.claude",
-    body: "onboarding.connect.claudeBody",
   },
 ];
 
@@ -50,53 +47,48 @@ export function ConnectAccounts() {
           {t("onboarding.connect.body")}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
         {ACCOUNTS.map((account) => {
           const provider = providers.find(
             (p) => (p.backendProviderType ?? p.providerType) === account.type,
           );
           const connected = isConnected(provider);
           return (
-            <div key={account.type}>
-              <div className="flex items-center gap-3">
-                <span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-full">
-                  <ApiProviderLogo
-                    providerType={account.type}
-                    className="size-4"
+            <div key={account.type} className="flex items-center gap-3">
+              <span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-full">
+                <ApiProviderLogo
+                  providerType={account.type}
+                  className="size-4"
+                />
+              </span>
+              <div className="min-w-0 flex-1 truncate text-sm font-medium">
+                {t(account.label)}
+              </div>
+              {connected ? (
+                <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs font-medium">
+                  <HugeiconsIcon
+                    icon={Tick02Icon}
+                    className="size-3.5"
+                    strokeWidth={2.5}
                   />
+                  {t("onboarding.connect.connected")}
                 </span>
-                <div className="min-w-0 flex-1 truncate text-sm font-medium">
-                  {t(account.label)}
-                </div>
-                {connected ? (
-                  <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs font-medium">
-                    <HugeiconsIcon
-                      icon={Tick02Icon}
-                      className="size-3.5"
-                      strokeWidth={2.5}
-                    />
-                    {t("onboarding.connect.connected")}
-                  </span>
-                ) : (
-                  <Button
-                    variant="muted"
-                    size="sm"
-                    className="h-7 shrink-0 rounded-full px-3.5 text-xs font-medium"
-                    onClick={() =>
-                      useSettingsDialogStore
-                        .getState()
-                        .openConnectionSettings(
-                          provider?.id ?? newConnectionRequest(account.type),
-                        )
-                    }
-                  >
-                    {t("onboarding.connect.connect")}
-                  </Button>
-                )}
-              </div>
-              <div className="text-muted-foreground mt-2 text-xs leading-snug">
-                {t(account.body)}
-              </div>
+              ) : (
+                <Button
+                  variant="muted"
+                  size="sm"
+                  className="h-7 shrink-0 rounded-full px-3.5 text-xs font-medium"
+                  onClick={() =>
+                    useSettingsDialogStore
+                      .getState()
+                      .openConnectionSettings(
+                        provider?.id ?? newConnectionRequest(account.type),
+                      )
+                  }
+                >
+                  {t("onboarding.connect.connect")}
+                </Button>
+              )}
             </div>
           );
         })}

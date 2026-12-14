@@ -17,9 +17,9 @@ import { ChipIcon } from "@/lib/hugeicons-derived";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
+  AiChat02Icon,
   CpuIcon,
   CursorInfo02Icon,
-  DashboardCircleIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -407,10 +407,10 @@ export function DoneStep({
         <AcceleratorRow summary={device} />
       </div>
       {/* The step's main next move, so it reads as a card rather than one more row. */}
-      <div className="border-border bg-muted/40 mt-6 flex items-center gap-4 rounded-2xl border px-5 py-4">
+      <div className="bg-muted/40 mt-6 flex items-center gap-4 rounded-2xl px-5 py-4">
         <span className="bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-full">
           <HugeiconsIcon
-            icon={DashboardCircleIcon}
+            icon={AiChat02Icon}
             className="size-5"
             strokeWidth={1.75}
           />
