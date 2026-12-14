@@ -159,13 +159,17 @@ export function CreateImageDownloads() {
     ? `${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`
     : "";
 
+  // A failed plan may leave files out: the loader would fetch them unasked.
+  const unverified = plan.status === "ready" && plan.plan.plan_failed === true;
   const needsAnswer =
     plan.status === "error" ||
-    (plan.status === "ready" && (refusal !== null || entries.length > 0));
+    (plan.status === "ready" &&
+      (refusal !== null || entries.length > 0 || unverified));
   const loadsNow =
     pending !== null &&
     plan.status === "ready" &&
     !refusal &&
+    !unverified &&
     entries.length === 0;
   useEffect(() => {
     if (!loadsNow || !pending) return;
@@ -209,6 +213,8 @@ export function CreateImageDownloads() {
                 ? `Couldn't check the download: ${plan.message}`
                 : refusal
                   ? refusal
+                  : unverified
+                    ? `${entries.length > 0 ? `${formatBytes(bytes)} listed, but it` : "It"} couldn't list every file it needs, so more may download while it loads.`
                   : entries.length === 0
                     ? "Already on this device."
                     : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}. It loads once downloaded.`}

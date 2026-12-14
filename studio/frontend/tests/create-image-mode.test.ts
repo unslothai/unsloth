@@ -417,7 +417,7 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
   assert.match(dialog, /open=\{pending !== null && needsAnswer\}/);
   assert.match(
     dialog,
-    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+entries\.length === 0;/,
+    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+!unverified &&\s+entries\.length === 0;/,
   );
   assert.match(dialog, /planned && planned\.pick === pending/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
@@ -520,4 +520,11 @@ test("a Create image load sends the Hub token and reports a failure that arrives
   assert.match(dialog, /loadDiffusionModel\(\{ \.\.\.loadRequest\(pick\), hf_token: hfApiToken\(getHfToken\(\)\) \}\)/);
   assert.match(dialog, /progress = await getDiffusionLoadProgress\(\);/);
   assert.match(dialog, /if \(progress\.phase === "error"\) \{\s*fail\(progress\.error \?\? "The image model failed to load\."\);/);
+});
+
+test("a download plan that could not list every file always asks first", () => {
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /const unverified = plan\.status === "ready" && plan\.plan\.plan_failed === true;/);
+  assert.match(dialog, /refusal !== null \|\| entries\.length > 0 \|\| unverified/);
+  assert.match(dialog, /!refusal &&\s*!unverified &&\s*entries\.length === 0;/);
 });
