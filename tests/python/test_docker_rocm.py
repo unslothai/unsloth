@@ -1493,6 +1493,27 @@ class TestRocm10:
         assert rc == 0 and ran, err
         assert "ROCM_VERSION=10.1.0 ROCM_GFX=gfx1100 bash docker/build.sh --rocm" in err, err
 
+    @pytest.mark.parametrize(
+        "arch, hint",
+        [
+            ("gfx906", "ROCM_VERSION=6.3.4 bash docker/build.sh --rocm --gfx gfx906"),
+            ("gfx900", "Use the ROCm 7 image: bash docker/build.sh --rocm"),
+        ],
+    )
+    def test_an_arch_whl_next_lacks_is_not_told_to_rebuild_on_rocm10(self, tmp_path, arch, hint):
+        """The Dockerfile refuses ROCM_GFX=gfx906 on 10.1.0, so the rebuild line must not name it."""
+        rc, record, _ = _resolve_torch_source(tmp_path, "10.1.0")
+        assert rc == 0
+        (tmp_path / "e").mkdir()
+        rc, ran, err = _entrypoint(
+            tmp_path / "e",
+            python_body = self._fake_torch(tmp_path / "e", arch),
+            build_info_text = record,
+        )
+        assert rc == 0 and ran, err
+        assert f"no device kernels for {arch}" in err and hint in err, err
+        assert f"ROCM_GFX={arch} bash docker/build.sh" not in err, err
+
     def test_a_rocm7_image_keeps_its_advice(self, tmp_path):
         rc, ran, err = _entrypoint(tmp_path, python_body = self._fake_torch(tmp_path, "gfx1201"))
         assert rc == 0 and ran, err

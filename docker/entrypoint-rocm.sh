@@ -411,6 +411,9 @@ def rocm_tuple(v):
 here = rocm_tuple(image_rocm)
 # A ROCm 10 image carries AMD's device kernels for the arches named by its torch extras.
 rocm10_devices = set(re.findall(r"device-(gfx[0-9a-z]+)", os.environ.get("IMAGE_TORCH_SPEC", "")))
+# Every arch whl-next publishes a device extra for (Dockerfile.rocm's 10.1.0 check).
+ROCM10_ARCHES = {"gfx908", "gfx90a", "gfx942", "gfx950", "gfx1010", "gfx1011", "gfx1012", "gfx1200", "gfx1201", "gfx1250"}
+ROCM10_ARCHES |= {f"gfx103{i}" for i in range(7)} | {f"gfx110{i}" for i in range(4)} | {f"gfx115{i}" for i in range(4)}
 if here >= (10, 0):
     print(f"NOTE: ROCm {image_rocm} image: no bitsandbytes (it has no ROCm 10 library yet), so")
     print("      load_in_4bit is unavailable; train 16-bit LoRA (load_in_4bit=False).")
@@ -498,6 +501,12 @@ for i in range(torch.cuda.device_count()):
     if here >= (10, 0):
         if arch in rocm10_devices:
             print(f"  -> {fam or arch}: AMD device kernels for {arch} on ROCm {image_rocm}")
+        elif arch not in ROCM10_ARCHES:
+            print(f"  NOTE: AMD's ROCm 10 wheels have no device kernels for {arch}, so this image cannot run on it.")
+            if arch == "gfx906":
+                print("        Use the gfx906 image: ROCM_VERSION=6.3.4 bash docker/build.sh --rocm --gfx gfx906")
+            else:
+                print("        Use the ROCm 7 image: bash docker/build.sh --rocm")
         else:
             print(f"  NOTE: this ROCm {image_rocm} image carries device kernels for {' '.join(sorted(rocm10_devices))},")
             print(f"        not {arch}. Rebuild: ROCM_VERSION={image_rocm} ROCM_GFX={arch} bash docker/build.sh --rocm")
