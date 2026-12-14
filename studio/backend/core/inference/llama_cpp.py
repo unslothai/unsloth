@@ -10397,9 +10397,11 @@ def _kv_resident_flags(
 
 
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
-# beta/gate and #665 HC post-norm; #663 GDN pending rows for MTP2 (read by libllama's graph and the backend).
-# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201). Kill switch: UNSLOTH_QWEN4_VK_FUSIONS=0.
+# beta/gate and #665 HC post-norm; MTP2 adds #663 GDN pending rows and #673 conv replay.
+# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201).
+# Kill switches: UNSLOTH_QWEN4_VK_FUSIONS=0 (whole group), UNSLOTH_QWEN4_VK_CONV_REPLAY=0 (#673 only).
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
+_QWEN4_VK_CONV_REPLAY_ENV = "UNSLOTH_QWEN4_VK_CONV_REPLAY"
 _VK_QWEN4_FUSION_ENVS = (
     "GGML_VK_HC_DOWN_SILU",
     "GGML_VK_QK_RMS_PAIR",
@@ -10407,6 +10409,7 @@ _VK_QWEN4_FUSION_ENVS = (
     "GGML_VK_HC_POST_NORM",
 )
 _VK_GDN_PENDING_ENV = "GGML_VK_GDN_PENDING"
+_VK_CONV_REPLAY_ENV = "GGML_VK_CONV_REPLAY"
 
 
 def _vk_pin_env(
@@ -10419,7 +10422,7 @@ def _vk_pin_env(
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
     inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the switches gets none of them."""
+    build whose libraries lack any of the base switches gets none of them."""
     name = str((devices[0].get("name") if len(devices) == 1 else "") or "").upper()
     if (
         _moe_switch(_QWEN4_VK_FUSIONS_ENV, switch_env) == "off"
@@ -10449,7 +10452,6 @@ def _vk_pin_env(
         keys += (_VK_GDN_PENDING_ENV,)
     elif kinds and kinds != {"none"}:
         return None
-    # Every switch must be in the selected build's own libraries: an older prebuilt stays unchanged.
     # ggml dlopens libggml-vulkan.so by name; the libllama SONAME has shipped as both .so.0 and .so.1.
     checks = [(("libggml-vulkan.so",), key) for key in keys]
     if _VK_GDN_PENDING_ENV in keys:
@@ -10459,6 +10461,16 @@ def _vk_pin_env(
         for globs, key in checks
     ):
         return None
+    if (
+        _VK_GDN_PENDING_ENV in keys
+        and _moe_switch(_QWEN4_VK_CONV_REPLAY_ENV, switch_env) != "off"
+        and _lib_dir_matches(
+            lib_dir,
+            ("libggml-vulkan.so",),
+            re.compile(re.escape(_VK_CONV_REPLAY_ENV.encode()) + b"\0"),
+        )
+    ):
+        keys += (_VK_CONV_REPLAY_ENV,)
     return {**env, **dict.fromkeys(keys, "1")}
 
 
