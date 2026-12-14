@@ -13955,7 +13955,9 @@ class _AutoCheckpointSkip:
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
         if shortfall <= 0:
+            self._measure_loop_slack(limit - s["margin"] - peak)
             return
+        s["loop_slack"] = 0
         usable = s["usable"] - shortfall / self.FRACTION
         last = getattr(self, "last_forward", None)
         if last is not None:
@@ -13980,6 +13982,48 @@ class _AutoCheckpointSkip:
                     f'Unsloth: checkpoint_skip_layers = "auto": training peaked {shortfall / 2**30:.2f} GB inside the '
                     f"{s['margin'] / 2**30:.1f} GB margin, so it now keeps at most {planned} layers."
                 )
+
+    def _measure_loop_slack(self, room):
+        """A looped model's plan counts every call of a kept layer against an estimate of the free VRAM, which
+        runs high (Inkling 2 Mini: about 2 GB). A measured peak that left `room` above the margin replaces the
+        estimate's error at the forward that peaked, so later forwards can keep more layers, never more than
+        the call-blind count."""
+        s = self.sizing
+        last = getattr(self, "last_forward", None)
+        if s is None or last is None or not any(r > 1 for r in self._call_ratio().values()):
+            return
+        shape, kept = last
+        activation_peak, per_layer = self._terms(*shape)
+        if per_layer <= 0:
+            return
+        held = self._kept_calls(self._spaced(kept)) * per_layer
+        estimated = self._loop_free(activation_peak, slack = False) - held
+        s["loop_slack"] = max(0, int(room - estimated))
+        planned = self.count_for(*s["target"])
+        if planned > self.planned:
+            self.planned = planned
+            if not self.quiet:
+                print(
+                    f'Unsloth: checkpoint_skip_layers = "auto": training peaked {max(0, room) / 2**30:.2f} GB '
+                    f"above the {s['margin'] / 2**30:.1f} GB margin, so it now keeps up to {planned} layers."
+                )
+
+    def _loop_free(
+        self,
+        activation_peak,
+        slack = True,
+    ):
+        """Free VRAM a looped model's kept layers may hold: after the step, the optimizer and the margin."""
+        s = self.sizing
+        free = s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
+        return free + (s.get("loop_slack", 0) if slack else 0)
+
+    def _spaced(self, count):
+        """The eligible layers _mark_checkpoint_skips keeps for `count` (evenly spaced)."""
+        eligible = self._eligible()
+        n = len(eligible)
+        count = max(0, min(int(count), n))
+        return [eligible[(k + 1) * n // count - 1] for k in range(count)] if count else []
 
     def _apply(self, count):
         self.unmark()
@@ -14328,7 +14372,7 @@ class _AutoCheckpointSkip:
         if s.get("cap") is not None:
             budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        free = s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
+        free = self._loop_free(activation_peak)
         return min(self._loop_limited(count, per_layer, s.get("cap"), free), s["eligible"])
 
     def _call_ratio(self):
@@ -14360,11 +14404,8 @@ class _AutoCheckpointSkip:
         if not limits:
             return count
         limit = min(limits)
-        eligible = self._eligible()
-        n = len(eligible)
-        for fit in range(min(count, n), 0, -1):
-            chosen = [eligible[(k + 1) * n // fit - 1] for k in range(fit)]
-            if self._kept_calls(chosen) * per_layer <= limit:
+        for fit in range(min(count, len(self._eligible())), 0, -1):
+            if self._kept_calls(self._spaced(fit)) * per_layer <= limit:
                 return fit
         return 0
 

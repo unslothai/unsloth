@@ -1710,3 +1710,36 @@ def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch,
     margin = planner.sizing["margin"] if planner.sizing else gib
     assert step + kept_bytes + margin <= total - other_gib * gib, (len(planner.kept), other_gib)
     monkeypatch.undo()
+
+
+@pytest.mark.parametrize("peak_gib, kept", [(10, 6), (18.5, 5), (19.75, None)])
+def test_auto_looped_plan_grows_only_into_measured_room(monkeypatch, peak_gib, kept):
+    """A looped model (layers 2..4 called three times, Inkling 2 Loop) keeps 6 layers call-blind, holding 6 GB
+    against 5 GB of estimated free VRAM: the first planned step keeps the 5 whose calls fit (4.5 GB). The step's
+    measured peak then decides: with room above the margin it grows to the call-blind 6, with none it stays at 5,
+    and inside the margin the peak re-plan trims it."""
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    peak = [0]
+    _fake_card(monkeypatch, 20 * gib, peak)
+    model = _FakeModel([gib // 2] * 6, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_looped_step(monkeypatch, model, 16, [0, 1] + [2, 3, 4] * 3 + [5])
+    model(torch.zeros(1, 16, 4))
+    assert planner.kept == [0, 1, 2, 3, 5] and planner.planned == 5
+    # The first planned step peaks: margin 1 GB of the 20 GB card.
+    peak[0] = int(peak_gib * gib)
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    if kept is None:
+        assert planner.planned < 5 and len(planner.kept) < 5
+    else:
+        assert planner.planned == kept and len(planner.kept) == kept
+    # Never past the call-blind count, and a later step keeps the grown plan.
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == planner.planned <= 6
+    monkeypatch.undo()
