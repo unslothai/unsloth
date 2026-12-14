@@ -705,7 +705,6 @@ def _port_accepts(base_url: str, timeout: float = 2) -> bool:
 # Measures engine silence, not total startup: a first load can compile unlogged for tens of minutes.
 STARTUP_STALL_S = 3600
 STARTUP_LIMIT_S = 4 * 3600
-# How long an engine that picks its own window may report ready without naming it.
 UNSIZED_READY_S = 60
 
 # vLLM 0.30 on hybrid models when its default max_num_seqs outruns the KV budget (Qwen3.8 NVFP4 on 32 GB, #8861).
@@ -1216,7 +1215,6 @@ class ManagedEngine:
         if not self.server.ready(health, get):
             return False
         if not self.context:
-            # The reply caps and status need the window the engine picked before the load returns.
             self.context = self.server.served_context(health, get)
             if not self.context:
                 # Loaded but silent about its window: fail now, not at the hour-long stall limit.

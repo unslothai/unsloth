@@ -481,7 +481,6 @@ class Strata(ServerEngine):
                 "--feed",
                 f"{_RELEASES}/v{self.version}/strata-feed.json",
                 *model_args,
-                # Without --context, Strata starts at its own default (0.2.28: 128K for Qwen4 on any card).
                 *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,

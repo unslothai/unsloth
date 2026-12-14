@@ -237,7 +237,6 @@ def test_only_an_engine_that_picks_its_own_window_launches_auto_without_one(
     try:
         engine.start("m", requested, [0], launch_env, model_path = str(tmp_path))
         assert contexts == [launched] and engine.context == served
-        # An Auto launch is not ready until the engine names a window.
         assert len(polls) == (3 if launched == 0 else 0)
     finally:
         engine.stop()
