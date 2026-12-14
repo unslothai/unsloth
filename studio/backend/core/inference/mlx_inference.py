@@ -4496,7 +4496,7 @@ def _kv_quant_status(
 
 PROMPT_CACHE_MEMORY_FRACTION = 0.15
 PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
-# The prompt cache's share for a drafter's kept prompt features (~40 MB per prompt for a DFlash2 window).
+# Prompt-cache share for a drafter's kept prompt features (~40 MB per prompt, DFlash2 window).
 DRAFT_CONTEXT_FRACTION = 0.125
 DRAFT_CONTEXT_MAX_BYTES = 256 * 1024**2
 
@@ -6209,7 +6209,6 @@ class _VisionBatchRow:
 
 
 def _scope_draft_context(draft, prompt_cache_state):
-    # The prompt cache's own key: features serve only its hits, and its digest is not recomputed.
     if getattr(draft, "context_window", 0):
         draft.context_scope = getattr(prompt_cache_state, "_key", None)
 
@@ -6634,7 +6633,6 @@ class MLXInferenceBackend:
 
     def _clear_prompt_cache(self):
         if getattr(getattr(self, "_speculative_draft", None), "context_window", 0):
-            # Features serve only the snapshots' hits; the next budget gives the share back.
             self._speculative_draft.context_bytes = 0
         self._prompt_cache_history = None
         self._prompt_cache_unavailable = False

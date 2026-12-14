@@ -6317,7 +6317,7 @@ def test_a_drafters_kept_prompt_features_come_out_of_the_prompt_cache_budget():
         for keeps_none in (
             None,
             SimpleNamespace(context_bytes = 1, context_window = 0),
-        ):  # no drafter, or one keeping no features
+        ):
             backend._speculative_draft = keeps_none
             assert backend._prompt_cache_bytes() == mib * 1024**2
         backend._speculative_draft = draft
