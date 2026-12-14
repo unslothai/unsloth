@@ -973,11 +973,39 @@ def _define_kernels_against_triton_stub():
     except ImportError:
         return None
     import builtins
+    import functools
     import threading
     import types
 
     real_import = builtins.__import__
     lock = threading.Lock()
+
+    class _KernelWithoutTriton:
+        # The stub's jit returns a bare function, which `kernel[grid]` cannot subscript.
+        def __init__(self, fn):
+            functools.update_wrapper(self, fn)
+            self.fn = fn
+
+        def __call__(self, *args, **kwargs):
+            return self.fn(*args, **kwargs)
+
+        def __getitem__(self, grid):
+            package = "triton-windows" if sys.platform == "win32" else "triton"
+            raise RuntimeError(
+                f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` cannot run because "
+                f"`triton` is not installed. Install it with `pip install {package}` (Windows uses the "
+                "`triton-windows` package), then restart Python."
+            )
+
+    stub_jit = triton_stub.jit
+
+    def jit(fn = None, **kwargs):
+        if fn is None:
+            return lambda f: _KernelWithoutTriton(f)
+        return _KernelWithoutTriton(fn)
+
+    # Swapped only while `import unsloth` runs; remove() restores it.
+    triton_stub.jit = jit
 
     def _stub_module(name):
         # Unknown attributes of a stub module are no-ops, not submodules, so create missing ones explicitly.
@@ -1013,6 +1041,8 @@ def _define_kernels_against_triton_stub():
     def remove():
         if builtins.__import__ is _import:
             builtins.__import__ = real_import
+        if triton_stub.jit is jit:
+            triton_stub.jit = stub_jit
 
     return remove
 

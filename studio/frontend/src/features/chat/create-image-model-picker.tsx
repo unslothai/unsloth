@@ -46,6 +46,7 @@ import {
   type CreateImagePick,
   useCreateImageConfirmStore,
   useCreateImagePickerStore,
+  generatorName,
   useCreateImageStore,
 } from "./stores/create-image-store";
 
@@ -323,6 +324,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       (!pick.filename || !loaded.filename || loaded.filename === pick.filename);
     if (same) {
       useCreateImageConfirmStore.setState({ latest: pick });
+      useCreateImageStore.getState().setGenerator(generatorName(loaded.repoId, pick.filename ?? loaded.filename));
       useCreateImageStore.getState().setEnabled(true);
     } else {
       // Opened at once, the closing panel would take the dialog's focus.
