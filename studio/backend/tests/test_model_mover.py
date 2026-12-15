@@ -105,8 +105,9 @@ def move_env(tmp_path, monkeypatch):
     monkeypatch.setattr(account_access, "require_installation_owner", lambda: None)
     monkeypatch.setattr(local_model_actions, "_load_state_blocks_delete", lambda paths: None)
     monkeypatch.setattr(deletion, "_audio_cpp_blocks_delete", lambda path: None)
-    monkeypatch.setattr(downloads.registry, "begin_delete", lambda key, variant: True)
-    monkeypatch.setattr(downloads.registry, "end_delete", lambda key, variant: None)
+    from hub.utils.download_registry import DownloadRegistry
+
+    monkeypatch.setattr(downloads, "registry", DownloadRegistry())
 
     return {
         "tmp_path": tmp_path,
@@ -287,17 +288,17 @@ def test_move_guards_unlisted_source_destination_collision_load_and_download(mov
     finally:
         local_model_actions._load_state_blocks_delete = original_guard
 
-    # Active HF download returns 409.
+    # A repository already claimed by another worker returns 409.
     hf_repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--busy")
     move_env["rows"].append(_row(hf_repo, "hf_cache", model_id = "org/busy"))
-    downloads.registry.begin_delete_orig = downloads.registry.begin_delete
-    downloads.registry.begin_delete = lambda key, variant: False
+    owner = object()
+    assert downloads.registry.claim_repository_owner("org/busy", owner)[0]
     try:
         with pytest.raises(HTTPException) as exc:
             asyncio.run(model_mover.move_local_model_response(str(hf_repo), str(folder_b)))
         assert exc.value.status_code == 409
     finally:
-        downloads.registry.begin_delete = downloads.registry.begin_delete_orig
+        downloads.registry.release_repository_owner("org/busy", owner)
 
 
 def test_move_cleans_up_staging_on_copy_failure_and_keeps_source(move_env, monkeypatch):
@@ -1561,3 +1562,60 @@ def test_engram_tables_must_remain_discoverable(move_env, monkeypatch):
     asyncio.run(model_mover.move_local_model_response(str(repo), str(dst), leave_symlink = True))
     assert snap in engram_tables.repo_snapshots("org/demo")
     assert table.read_bytes() == b"table"
+
+
+def test_move_holds_exclusive_repository_ownership(move_env, monkeypatch):
+    from hub.utils.download_registry import DownloadRegistry
+
+    registry = DownloadRegistry()
+    monkeypatch.setattr(downloads, "registry", registry)
+    repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
+    stage = model_mover._stage_hf_repo_blocking
+    claims = []
+
+    def during_move(*args):
+        claims.append(registry.begin_delete("org/demo"))
+        return stage(*args)
+
+    monkeypatch.setattr(model_mover, "_stage_hf_repo_blocking", during_move)
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(move_env["folder_b"])))
+    assert claims == [False]
+    assert registry.begin_delete("org/demo")
+
+
+def test_move_refuses_to_split_audio_package(move_env, monkeypatch):
+    import json
+    from core.inference import audio_cpp_models
+
+    specs = json.loads(
+        (Path(__file__).parent / "fixtures/audio_cpp_package_specs.json").read_text()
+    )
+    monkeypatch.setattr(audio_cpp_models, "runtime_specs", lambda: specs)
+    src, dst = move_env["folder_a"], move_env["folder_b"]
+    for name in ("backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf"):
+        (src / name).write_bytes(b"weights")
+    weight = src / "backbone-ptq.gguf"
+    assert audio_cpp_models._local_package_complete(specs["zonos3"], str(weight))
+    move_env["rows"].append(_row(weight, "custom"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
+    assert exc.value.status_code == 409
+    assert audio_cpp_models._local_package_complete(specs["zonos3"], str(weight))
+
+
+def test_move_peft_with_internal_absolute_base_requires_link(move_env):
+    import json
+    from utils.models.model_config import get_base_model_from_lora
+
+    src, dst = move_env["folder_a"] / "adapter", move_env["folder_b"]
+    base = src / "base"
+    base.mkdir(parents = True)
+    (base / "weights.safetensors").write_bytes(b"base")
+    (src / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": str(base)}))
+    move_env["rows"].append(_row(src, "custom"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    assert exc.value.status_code == 409
+    asyncio.run(model_mover.move_local_model_response(str(src), str(dst), leave_symlink = True))
+    assert Path(get_base_model_from_lora(str(dst / src.name))).is_dir()
