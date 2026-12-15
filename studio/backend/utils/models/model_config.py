@@ -2375,6 +2375,11 @@ def _iter_gguf_files(directory: Path, recursive: bool = False):
         return
 
     for entry in tree_entries(directory) if recursive else folder_entries(directory):
+        if is_move_staging_name(entry.name) or (
+            recursive
+            and any(is_move_staging_name(part) for part in entry.path.relative_to(directory).parts)
+        ):
+            continue
         if (
             _is_gguf_filename(entry.name)
             and entry.is_file()
@@ -2732,7 +2737,11 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata, names_own_place
+from utils.paths.path_utils import (  # noqa: E402
+    is_appledouble_metadata,
+    is_move_staging_name,
+    names_own_place,
+)
 from utils.scan_listing import (  # noqa: E402
     folder_entries,
     relative_name,
