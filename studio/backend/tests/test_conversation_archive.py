@@ -3177,26 +3177,58 @@ def test_merging_two_recall_queries_keeps_one_turns_chunks_in_order(conn, monkey
 
 
 def test_multi_query_recall_respects_limit_keeps_top_anchor_and_searches_primary_query(monkeypatch):
-    def fake_recall(_thread_id, query, top_k = 5, branch_messages = None, forced = False):
+    def fake_recall(
+        _thread_id,
+        query,
+        top_k = 5,
+        branch_messages = None,
+        forced = False,
+    ):
         by_q = {
             "anchor2": (
                 "r",
-                [{"chunkId": "c10", "turn": 10, "createdAt": 1000, "documentRowid": 10, "chunkIndex": 0}],
+                [
+                    {
+                        "chunkId": "c10",
+                        "turn": 10,
+                        "createdAt": 1000,
+                        "documentRowid": 10,
+                        "chunkIndex": 0,
+                    }
+                ],
             ),
             "anchor1": (
                 "r",
-                [{"chunkId": "c1", "turn": 1, "createdAt": 100, "documentRowid": 1, "chunkIndex": 0}],
+                [
+                    {
+                        "chunkId": "c1",
+                        "turn": 1,
+                        "createdAt": 100,
+                        "documentRowid": 1,
+                        "chunkIndex": 0,
+                    }
+                ],
             ),
             "main": (
                 "r",
-                [{"chunkId": "c5", "turn": 5, "createdAt": 500, "documentRowid": 5, "chunkIndex": 0}],
+                [
+                    {
+                        "chunkId": "c5",
+                        "turn": 5,
+                        "createdAt": 500,
+                        "documentRowid": 5,
+                        "chunkIndex": 0,
+                    }
+                ],
             ),
         }
         return by_q.get(query)
 
     monkeypatch.setattr(conversation_archive, "recall", fake_recall)
     monkeypatch.setattr(
-        conversation_archive.tool, "render_conversation_sources", lambda kept: f"rendered({len(kept)})"
+        conversation_archive.tool,
+        "render_conversation_sources",
+        lambda kept: f"rendered({len(kept)})",
     )
 
     # At top_k=1 with 2 extra queries, the highest-priority anchor (anchor2, turn 10) must win.
@@ -3207,7 +3239,13 @@ def test_multi_query_recall_respects_limit_keeps_top_anchor_and_searches_primary
     # At top_k=4 with 2 extra queries, budget is 2 + 1 + 1 so the primary query is still searched.
     searched = []
 
-    def fake_recall_budget(_thread_id, query, top_k = 5, branch_messages = None, forced = False):
+    def fake_recall_budget(
+        _thread_id,
+        query,
+        top_k = 5,
+        branch_messages = None,
+        forced = False,
+    ):
         searched.append(query)
         return (
             "r",
