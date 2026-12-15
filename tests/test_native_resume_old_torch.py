@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Native FSDP2 / TP resume must refuse torch.load of pickled checkpoint files on torch < 2.6,
-like transformers' check_torch_load_is_safe does on the Trainer's own paths."""
 
 import importlib.util
 import os

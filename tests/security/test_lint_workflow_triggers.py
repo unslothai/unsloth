@@ -1,5 +1,3 @@
-"""Regression tests for scripts/lint_workflow_triggers.py, guarding TanStack compromise vectors."""
-
 from __future__ import annotations
 
 import re

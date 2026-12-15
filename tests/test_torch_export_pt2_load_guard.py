@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forces weights_only=True on torch.load in the two .pt2 export loader modules."""
 
 import importlib
 import importlib.util
@@ -136,7 +135,6 @@ def _rng_style_wrapper(inner, flag):
 
 
 def test_rng_guard_composes_in_either_order(guarded):
-    # The rng guard keys its idempotency on markers on torch.load.
     flag = object()
     guarded_load = torch.load
     torch.load = _rng_style_wrapper(guarded_load, flag)
