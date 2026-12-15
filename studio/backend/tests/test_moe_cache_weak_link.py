@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import subprocess
 import sys
 from pathlib import Path
@@ -229,3 +230,43 @@ def test_the_host_links_are_read_per_gpu(monkeypatch):
     )
     links = LlamaCppBackend._nvidia_host_links()
     assert links == pytest.approx({0: 31.504, 1: 3.94, 2: 15.752})
+
+
+def _fake_cap(share_at):
+    calls = []
+
+    def cap_of(
+        want,
+        min_share = lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA,
+        floor = 65536,
+    ):
+        calls.append(min_share)
+        for ctx in range(want, floor - 1, -256):
+            if share_at(ctx) >= min_share:
+                return ctx, share_at(ctx)
+        return floor, share_at(floor)
+
+    return functools.partial(cap_of, min_share = lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK), calls
+
+
+def _linear_share(at_floor):
+    return lambda ctx: at_floor - (ctx - 65536) * 1e-6
+
+
+def test_a_reachable_weak_link_share_keeps_its_context():
+    cap_of, calls = _fake_cap(_linear_share(0.95))
+    got, share = lc._weak_link_cache_cap(cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872)
+    assert share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK and got > 65536
+    assert calls == [lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK]
+
+
+def test_an_unreachable_weak_link_share_keeps_the_default_share():
+    # Regression: 0.875 fails even at the 64K floor; Auto used to drop there and step KV to q8_0.
+    cap_of, calls = _fake_cap(_linear_share(0.854))
+    got, share = lc._weak_link_cache_cap(cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872)
+    assert calls == [
+        lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK,
+        lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA,
+    ]
+    assert share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+    assert got > 65536

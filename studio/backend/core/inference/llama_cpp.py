@@ -5515,6 +5515,16 @@ _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK = 0.875
 # PCIe 3 x4 and its bandwidth twin PCIe 4 x2; PCIe 3 x8 and 4 x4 are unmeasured.
 _QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
+
+
+def _weak_link_cache_cap(cap_of, share: float, want: int) -> tuple[int, Optional[float]]:
+    """Weak-link share only where it holds above the slot floor; else Auto drops to the floor and KV steps to q8_0."""
+    got, got_share = cap_of(want)
+    if got_share is not None and got_share < share - 1e-9:
+        return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
+    return got, got_share
+
+
 # Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
 # UD-Q4_K_XL: fit-target 512 beat 992 by 3-9% decode with the same text); where the cache is still under the share at
 # the context floor it drafts one token (RTX 3080, UD-IQ3_XXS at 32K: n1 1.14-1.44x no drafting, n2 behind n1 on
@@ -36436,6 +36446,13 @@ class LlamaCppBackend:
                                                 env = os.environ,
                                             )
                                         ):
+                                            _cache_share = (
+                                                _QWEN4_SPILL_MIN_CACHE_SHARE
+                                                if self._llama_server_runs_on_rocm(binary)
+                                                else self._spill_cache_share_cuda(
+                                                    [g[0] for g in ranked]
+                                                )
+                                            )
                                             _cache_cap_of = functools.partial(
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
@@ -36444,13 +36461,7 @@ class LlamaCppBackend:
                                                 * max(1, n_parallel),
                                                 n_gpus = len(ranked),
                                                 subset = ranked,
-                                                min_share = (
-                                                    _QWEN4_SPILL_MIN_CACHE_SHARE
-                                                    if self._llama_server_runs_on_rocm(binary)
-                                                    else self._spill_cache_share_cuda(
-                                                        [g[0] for g in ranked]
-                                                    )
-                                                ),
+                                                min_share = _cache_share,
                                                 subset_bytes = _subset_ms,
                                                 budget_mib = lambda s: _pool_budget_mib(
                                                     s, pin_fraction
@@ -36466,6 +36477,13 @@ class LlamaCppBackend:
                                                     else 0
                                                 ),
                                             )
+
+                                            if _cache_share > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
+                                                _cache_cap_of = functools.partial(
+                                                    _weak_link_cache_cap,
+                                                    _cache_cap_of,
+                                                    _cache_share,
+                                                )
 
                                             def _cache_capped(_f = _spilled_moe_ctx_at) -> int:
                                                 _want = _f()
