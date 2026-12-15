@@ -3354,6 +3354,18 @@ def _attach_gguf_check(
             return
 
 
+# Mirrors the backend's ServerEngine.formats == ("gguf",).
+_GGUF_ONLY_ENGINES = frozenset({"strata"})
+
+
+def _managed_engine_serves_gguf(status: dict) -> bool:
+    # Studio serves /v1/messages and /v1/responses from a managed engine through chat, as for MLX.
+    engine = status.get("engine")
+    if not isinstance(engine, str) or engine == "auto":
+        return False
+    return engine in _GGUF_ONLY_ENGINES or bool(status.get("gguf_variant"))
+
+
 def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: str) -> None:
     # Only a definite "no" rejects: the callers wrap this in `except BaseException: _shutdown_auto_served()`, so guessing kills a server that may have just loaded a GGUF.
     try:
@@ -3368,7 +3380,7 @@ def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: st
         return
     is_gguf = status.get("is_gguf")
     # InferenceStatusResponse declares is_gguf non-optional under a response_model, so a current server always sends it. Absent means "not that endpoint", never "non-GGUF".
-    if is_gguf is None or is_gguf or status.get("is_mlx"):
+    if is_gguf is None or is_gguf or status.get("is_mlx") or _managed_engine_serves_gguf(status):
         return
     # is_gguf carries a False default, so an idle server answers False while naming no model. The request that follows gets the server's own "No GGUF model loaded" anyway.
     if not (status.get("active_model") or status.get("model_identifier")):
