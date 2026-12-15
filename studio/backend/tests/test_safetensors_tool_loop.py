@@ -3463,6 +3463,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll write notes.txt with python. Just say the word and I'll proceed.",
             "I'll update the stacks once you give me the go-ahead.",
             "I'll apply the edits. Confirm and I'll proceed.",
+            'I\'ll apply the edits. Reply "yes" to apply them.',
+            "I'll apply the edits. Reply with `go ahead` and I'll start.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3481,6 +3483,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll search the web for that now. Let me know if you want more detail afterwards.",
             "I'll search the docs. Let me know if you'd like a summary too.",
             "Let me search for that. One moment.",
+            'I\'ll search the web for "please confirm your email address" now.',
+            "I'll grep the logs for `say the word` next.",
             "I'll check your permission settings first.",
             "I'll search for the latest release to confirm the version.",
             "Should I go ahead? Let me check the logs first.",

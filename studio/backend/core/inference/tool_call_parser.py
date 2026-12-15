@@ -213,6 +213,13 @@ _HAND_BACK = re.compile(
     r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
     r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
 )
+# Quoted text is content (a query, a file line), not a request; its first word stays for 'reply "yes"'.
+_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`")
+
+
+def _quote_head(match: re.Match) -> str:
+    quoted = match.group(0)
+    return quoted[0] + (quoted[1:-1].split() or [""])[0] + quoted[-1]
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
@@ -228,7 +235,7 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
             return bool(INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last))
         head = _BEFORE_LAST_SENTENCE.match(tail)
         start = head.end() if head else 0
-        if _HAND_BACK.search(tail[start:]):
+        if _HAND_BACK.search(_QUOTED.sub(_quote_head, tail[start:])):
             return False
         if INTENT_SIGNAL.search(tail[start:]):
             return True
