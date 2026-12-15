@@ -223,7 +223,7 @@ def test_hermes_reimport_adds_images_to_chats_imported_without_them(home, tmp_pa
 
 
 def test_hermes_skips_attachment_paths_that_are_not_bounded_files(home, tmp_path, monkeypatch):
-    paths = [tmp_path / "big.png"]
+    paths = [tmp_path / "big.png", tmp_path]
     if hasattr(os, "mkfifo"):
         os.mkfifo(tmp_path / "pipe.png")
         paths += [tmp_path / "pipe.png", Path("/dev/zero")]

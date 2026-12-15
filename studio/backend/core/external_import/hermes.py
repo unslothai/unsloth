@@ -243,13 +243,14 @@ def _read_image(path: str) -> Optional[bytes]:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         return None
-    with os.fdopen(fd, "rb") as f:
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            data = f.read(MAX_BACKGROUND_IMAGE_BYTES + 1)
-        except OSError:
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
             return None
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(MAX_BACKGROUND_IMAGE_BYTES + 1)
+    except OSError:
+        return None
     return data if len(data) <= MAX_BACKGROUND_IMAGE_BYTES else None
 
 
