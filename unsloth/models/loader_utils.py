@@ -3018,6 +3018,27 @@ def _fp8_load_as_is(
     return bool(quant)
 
 
+def _fp8_checkpoint_is_prequantized(
+    model_name,
+    revision = None,
+    token = None,
+    trust_remote_code = False,
+):
+    """True when the checkpoint's own config already quantizes its weights to FP8."""
+    from transformers import AutoConfig
+
+    try:
+        config = AutoConfig.from_pretrained(
+            model_name, revision = revision, token = token, trust_remote_code = trust_remote_code
+        )
+    except Exception:
+        return False
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    return bool(quant) and _is_fp8_weight_quant_config(quant)
+
+
 def _first_fp8_notice_of_this_load(model_name):
     """FastLanguageModel can hand a load to FastModel, which runs the same gate again: one notice per load."""
     memo = _LOAD_PROBE_MEMO.get()

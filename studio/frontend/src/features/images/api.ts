@@ -464,8 +464,10 @@ export async function chatImageSwapSetting(
 
 export async function getDiffusionStatus(
   signal?: AbortSignal,
+  options?: { explicitImage?: boolean },
 ): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/status", { signal }));
+  const query = options?.explicitImage ? "?explicit_image=true" : "";
+  return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
 export interface DiffusionInferenceInfo {

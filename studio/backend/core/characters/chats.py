@@ -54,7 +54,7 @@ def assistant_chat_settings(assistant: dict, levels: Optional[list[str]] = None)
 MAX_GREETING_COPY_ROWS = 512
 
 _MACRO_PATTERNS = (
-    (re.compile(r"\{\{\s*char\s*\}\}|<BOT>", re.IGNORECASE), "char"),
+    (re.compile(r"\{\{\s*char\s*\}\}|<BOT>|<CHAR>", re.IGNORECASE), "char"),
     (re.compile(r"\{\{\s*user\s*\}\}|<USER>", re.IGNORECASE), "user"),
 )
 
