@@ -10411,8 +10411,13 @@ _COLD_INDEX_WAIT_S = 10.0
 
 
 def _switch_model_for_payload(payload) -> str:
+    from utils.claude_desktop import MODEL_NAME as desktop_model
+
     # Pydantic fills omitted model with 'default'; only an explicitly set model may switch.
-    return payload.model if "model" in payload.model_fields_set else _RELOAD_ONLY_MODEL
+    # Claude Desktop's picker needs a fixed name; it means the main model, like an omitted one.
+    if "model" not in payload.model_fields_set or payload.model == desktop_model:
+        return _RELOAD_ONLY_MODEL
+    return payload.model
 
 
 def _target_is_vision(

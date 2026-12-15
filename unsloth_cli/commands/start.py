@@ -5772,14 +5772,15 @@ def _resident_meets_floor(
     ):
         return False
     status = _inference_status(base, key, model)
-    # The listing shows a path by its basename only.
-    if _is_model_path(model):
+    # The listing shows a path by its basename only; an API key sees it redacted to ref:.
+    served = [
+        str(status.get(field))
+        for field in ("model_identifier", "gguf_path", "model_path")
+        if status.get(field) and not str(status.get(field)).startswith("ref:")
+    ]
+    if _is_model_path(model) and served:
         wanted_path = os.path.abspath(os.path.expanduser(model))
-        if not any(
-            os.path.abspath(os.path.expanduser(str(status.get(field)))) == wanted_path
-            for field in ("model_identifier", "gguf_path", "model_path")
-            if status.get(field)
-        ):
+        if not any(os.path.abspath(os.path.expanduser(path)) == wanted_path for path in served):
             return False
     return not variant or _resident_serves_variant(status, variant)
 

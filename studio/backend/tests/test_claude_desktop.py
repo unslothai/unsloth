@@ -489,3 +489,15 @@ def test_recovery_leaves_a_switch_made_while_claude_was_quitting(client, monkeyp
     assert desktop.connected()
     assert desktop.state()["key_id"] == 4
     assert calls["revoked"] == []
+
+
+def test_the_desktop_model_name_reaches_the_main_model_like_an_omitted_one():
+    from models.inference import ChatCompletionRequest
+    from routes import inference
+
+    message = {"role": "user", "content": "hi"}
+    desktop_request = ChatCompletionRequest(model = desktop.MODEL_NAME, messages = [message])
+    named = ChatCompletionRequest(model = "org/B-GGUF", messages = [message])
+
+    assert inference._switch_model_for_payload(desktop_request) == inference._RELOAD_ONLY_MODEL
+    assert inference._switch_model_for_payload(named) == "org/B-GGUF"

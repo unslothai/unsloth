@@ -1496,9 +1496,11 @@ def test_claude_app_keeps_a_large_resident_when_its_quant_is_restated(
     assert any(load.get("max_seq_length") == 65536 for load in loads) is floored
 
 
-@pytest.mark.parametrize("moved, floored", [(False, False), (True, True)])
+@pytest.mark.parametrize(
+    "served, floored", [("same", False), ("moved", True), ("ref:0123abcd", False)]
+)
 def test_claude_app_keeps_a_large_resident_named_by_its_file(
-    studio, claude_desktop, monkeypatch, tmp_path, moved, floored
+    studio, claude_desktop, monkeypatch, tmp_path, served, floored
 ):
     path = tmp_path / "foo.gguf"
     path.write_bytes(b"GGUF")
@@ -1506,7 +1508,7 @@ def test_claude_app_keeps_a_large_resident_named_by_its_file(
     monkeypatch.setitem(MODEL, "context_length", 131072)
     loads = _record_loads(monkeypatch)
     serve = start._http_json
-    served = str(tmp_path / "old" / "foo.gguf") if moved else str(path)
+    served = {"same": str(path), "moved": str(tmp_path / "old" / "foo.gguf")}.get(served, served)
 
     def http_json(method, url, token, *args, **kwargs):
         if "/api/inference/status" in url:
