@@ -264,7 +264,7 @@ def prepare_ltx25_first_frame(
     height: Optional[int] = None,
 ) -> Any:
     """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept; pre-cropped to canvas aspect only if its cover fails or is too big."""
+    aspect kept."""
     from PIL import Image
 
     size = _ltx25_fit_size(*image.size)

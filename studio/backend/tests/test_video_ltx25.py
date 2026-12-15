@@ -661,7 +661,6 @@ def _ltx25_preprocess(first, width, height, monkeypatch):
     ],
 )
 def test_ltx25_explicit_size_strip_start_image_survives_the_crf(monkeypatch, size, canvas):
-    # A 1 px short side used to reach the H.264 round trip as a 0 px edge and fail before step 1.
     pytest.importorskip("av")
     pytest.importorskip("diffusers")
     import torch
@@ -676,7 +675,6 @@ def test_ltx25_explicit_size_strip_start_image_survives_the_crf(monkeypatch, siz
     "size, canvas", [((2, 1536), (1792, 448)), ((1536, 2), (448, 1792)), ((6, 1536), (1280, 704))]
 )
 def test_ltx25_explicit_size_thin_start_image_cover_is_bounded(monkeypatch, size, canvas):
-    # An encodable 2x1536 start image on a 1792x448 canvas used to request one 27.56 GiB float32 cover resize.
     pytest.importorskip("av")
     pytest.importorskip("diffusers")
     import torch
