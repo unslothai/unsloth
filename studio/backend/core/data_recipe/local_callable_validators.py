@@ -196,24 +196,58 @@ def _build_oxc_validation_function(lang: str, validation_mode: str, code_shape: 
         if row_count == 0:
             return pd.DataFrame({"is_valid": []})
 
-        code_column = str(df.columns[0]) if len(df.columns) > 0 else ""
-        code_values = (
-            ["" for _ in range(row_count)]
-            if not code_column
-            else ["" if value is None else str(value) for value in df[code_column].tolist()]
-        )
-
-        results = _run_oxc_batch(
-            node_lang = node_lang,
-            validation_mode = mode,
-            code_shape = normalized_code_shape,
-            code_values = code_values,
-        )
-        if len(results) != row_count:
-            results = _fallback_results(
-                row_count,
-                "OXC validator returned mismatched result size.",
+        def _run_values(code_values: list[str]) -> list[dict[str, Any]]:
+            batch = _run_oxc_batch(
+                node_lang = node_lang,
+                validation_mode = mode,
+                code_shape = normalized_code_shape,
+                code_values = code_values,
             )
+            if len(batch) != len(code_values):
+                return _fallback_results(
+                    len(code_values),
+                    "OXC validator returned mismatched result size.",
+                )
+            return batch
+
+        if len(df.columns) == 0:
+            return pd.DataFrame(_run_values(["" for _ in range(row_count)]))
+
+        columns = [str(col) for col in df.columns]
+        if len(columns) == 1:
+            code_values = [
+                "" if value is None else str(value) for value in df.iloc[:, 0].tolist()
+            ]
+            return pd.DataFrame(_run_values(code_values))
+
+        # data_designer passes every target column in one frame; the first failure per row wins.
+        results: list[dict[str, Any] | None] = [None] * row_count
+        pending = list(range(row_count))
+        for col_idx, col_name in enumerate(columns):
+            if not pending:
+                break
+            col_values = df.iloc[:, col_idx].tolist()
+            batch = _run_values(
+                ["" if col_values[row_i] is None else str(col_values[row_i]) for row_i in pending]
+            )
+            next_pending: list[int] = []
+            for row_i, res in zip(pending, batch):
+                if not res.get("is_valid"):
+                    failed = dict(res)
+                    msg = str(failed.get("error_message") or "")
+                    failed["error_message"] = f"{col_name}: {msg}" if msg else col_name
+                    results[row_i] = failed
+                else:
+                    if results[row_i] is None:
+                        results[row_i] = res
+                    else:
+                        merged = dict(results[row_i])
+                        merged["warning_count"] = int(merged.get("warning_count") or 0) + int(
+                            res.get("warning_count") or 0
+                        )
+                        results[row_i] = merged
+                    next_pending.append(row_i)
+            pending = next_pending
         return pd.DataFrame(results)
 
     _validator.__name__ = (
