@@ -21455,8 +21455,7 @@ class DiffusionBackend:
             state.te_releaser.close()
         for aux in (*self._aux_pipes.values(), *self._cn_pipes.values()):
             prompt_cache.release(aux)
-        # The loop variable still holds the last img2img / inpaint / ControlNet pipe, which shares every
-        # module of the base: drop it, or the gc.collect() in clear_gpu_cache() below cannot free the model.
+        # The loop's last pipe shares the base's modules; kept bound, clear_gpu_cache()'s gc cannot free the model.
         aux = None
         gguf_compile.uninstall_all()
         try:
