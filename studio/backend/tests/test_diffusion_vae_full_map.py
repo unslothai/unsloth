@@ -169,6 +169,24 @@ def test_tiled_autoencoder_kl_decode_matches_the_untiled_decode(
         assert float((_decode(vae, z, tiled = True) - ref).abs().max()) > 1e-2
 
 
+@pytest.mark.skipif(
+    not (getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()),
+    reason = "needs Apple MPS",
+)
+@pytest.mark.parametrize("dtype", ["bfloat16", "float16"])
+def test_a_16_bit_mps_decode_in_many_strips_matches_the_untiled_decode(roomy, monkeypatch, dtype):
+    monkeypatch.setattr(strips, "STRIP_ELEMS", 1 << 14)
+    vae = _kl().to("mps", getattr(torch, dtype))
+    vae.enable_tiling()
+    assert vt.install(vae)
+    z = _latent(c = 4).to("mps", getattr(torch, dtype))
+    ref = _decode(vae, z, tiled = False).float()
+    out = _decode(vae, z, tiled = True).float()
+    assert vae.__dict__.get("_unsloth_vae_full_map_calls") == 1
+    err = float((out - ref).abs().max())
+    assert err < 0.05 * float(ref.abs().max()), err
+
+
 def test_a_decoder_with_non_power_of_two_widths_decodes_the_whole_map(roomy, monkeypatch):
     """MOSS-Image's FLUX.2-class VAE has a 96 / 192 / 384-channel decoder: the Triton primitives need power-of-two
     channels, the torch fallback does not, so it still decodes the whole map (before, its tiles shifted colour)."""
