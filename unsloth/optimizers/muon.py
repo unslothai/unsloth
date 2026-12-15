@@ -2090,8 +2090,6 @@ class UnslothMuon(torch.optim.Optimizer):
             views = None
             q8 = isinstance(buf, _Q8Momentum)
             if q8 and spec is not None:
-                # Whole rows of quantization blocks can share the fused state. A flat scale row,
-                # interleaved columns or an expert stack needs different indexing.
                 if not (
                     p.ndim == 2
                     and spec[0] == 0
@@ -4048,7 +4046,6 @@ def default_momentum_8bit(args, model):
     large = [
         p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
     ]
-    # Keep the existing full-precision default for these fused weights, including non-row layouts.
     fused = fused_blocks_for(model) if _split_fused_on() else {}
     if any(id(p) in fused for p in large):
         return False
@@ -4236,7 +4233,6 @@ def get_muon_cls_and_kwargs(args, model):
         "adamw_eps": args.adam_epsilon,
         "adamw_param_ids": adamw_param_ids_for(model),
         "require_muon": True,
-        # GDN QKV also supports split 8-bit updates when each row holds whole blocks.
         "fused_blocks": {**fused_blocks_for(model), **gdn_blocks_for(model)},
     }
     kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon split_fused with 8-bit momentum: row-aligned fused weights (Phi-3 gate_up_proj, GatedDeltaNet in_proj_qkv)
-are orthogonalized block by block, like float32 momentum, against a float64 oracle built from the stored codes."""
-
 import importlib.util
 import math
 import os
@@ -123,7 +120,6 @@ def test_8bit_split_fused_matches_fp64_oracle(arch, split, batched, monkeypatch)
     )
     assert id(weight) in kwargs["fused_blocks"]
     opt = cls([p for p in model.parameters() if p.requires_grad], **kwargs)
-    # A plain (unfused) hidden matrix, stepped whole either way.
     plain = model.model.layers[-1].self_attn.o_proj.weight
     ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
     for _ in range(2):
@@ -153,7 +149,6 @@ def test_8bit_split_fused_matches_fp64_oracle(arch, split, batched, monkeypatch)
 
 
 def test_8bit_split_needs_whole_block_rows(monkeypatch):
-    """A fused weight whose rows are not whole 256-value blocks keeps one flat absmax row: it stays whole."""
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
     p = torch.nn.Parameter(torch.randn(64, 96))
