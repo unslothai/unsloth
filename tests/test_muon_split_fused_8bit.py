@@ -24,10 +24,11 @@ def _load(name, filename):
 
 M = _load("unsloth.optimizers.muon_split8_under_test", "muon.py")
 import transformers
+from real_accelerator import has_real_cuda
 
 LR = 2e-3
 # On a GPU host the gated delta net binds fla's Triton kernels, which cannot read CPU tensors.
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
 def _phi3():
