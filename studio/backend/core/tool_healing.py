@@ -1788,28 +1788,11 @@ def _remember_last(fn):
 @_remember_last
 def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     """A think tag opening inside a tool-call span is argument data, so it is not a reasoning block."""
-    think_spans = (
-        [m.span() for m in _THINK_TAG_RE.finditer(text)]
-        if "<think>" in text or "[THINK]" in text
-        else []
-    )
-    # Prefilled reasoning: the template opens <think> in the prompt, so a leading span skips calls rehearsed there.
-    close = _THINK_CLOSE_RE.search(text) if "</think>" in text or "[/THINK]" in text else None
-    if not think_spans and close is None:
-        return think_spans
+    has_open = "<think>" in text or "[THINK]" in text
+    has_close = "</think>" in text or "[/THINK]" in text
+    if not has_open and not has_close:
+        return []
     call_spans = _tool_call_markup_spans(text)
-    if close is not None:
-        opener = _THINK_OPEN_RE.search(text)
-        if (
-            (opener is None or close.start() < opener.start())
-            and not any(cs <= close.start() < ce for cs, ce in call_spans)
-            and any(cs >= close.end() for cs, ce in call_spans)
-        ):
-            think_spans = [(0, close.end())] + think_spans
-    if not think_spans:
-        return think_spans
-    if not call_spans:
-        return think_spans
     # Merged and bisected: a pairwise scan is quadratic on long output.
     merged: list[list[int]] = []
     for cs, ce in sorted(call_spans):
@@ -1818,12 +1801,47 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         else:
             merged.append([cs, ce])
     starts = [cs for cs, _ in merged]
-    kept = []
-    for s, e in think_spans:
-        i = bisect.bisect_right(starts, s) - 1
-        if i < 0 or s >= merged[i][1]:
-            kept.append((s, e))
-    return kept
+
+    def _enclosing_call_end(pos: int) -> int:
+        i = bisect.bisect_right(starts, pos) - 1
+        if i >= 0 and pos < merged[i][1]:
+            return merged[i][1]
+        return -1
+
+    think_spans: list[tuple[int, int]] = []
+    if has_open:
+        if not merged:
+            think_spans = [m.span() for m in _THINK_TAG_RE.finditer(text)]
+        else:
+            # Skip openers inside tool-call spans before matching closing tags so a literal
+            # <think> in an argument cannot stretch across and swallow the next real block.
+            pos = 0
+            while pos < len(text):
+                opener = _THINK_OPEN_RE.search(text, pos)
+                if opener is None:
+                    break
+                call_end = _enclosing_call_end(opener.start())
+                if call_end != -1:
+                    pos = call_end
+                    continue
+                close_tag = "</think>" if opener.group(0) == "<think>" else "[/THINK]"
+                close_at = text.find(close_tag, opener.end())
+                end = close_at + len(close_tag) if close_at != -1 else len(text)
+                think_spans.append((opener.start(), end))
+                pos = end
+
+    # Prefilled reasoning: the template opens <think> in the prompt, so a leading span skips calls rehearsed there.
+    if has_close:
+        close = _THINK_CLOSE_RE.search(text)
+        if close is not None:
+            opener = _THINK_OPEN_RE.search(text)
+            if (
+                (opener is None or close.start() < opener.start())
+                and _enclosing_call_end(close.start()) == -1
+                and any(cs >= close.end() for cs, ce in merged)
+            ):
+                think_spans = [(0, close.end())] + think_spans
+    return think_spans
 
 
 def strip_outside_think(text: str, strip_segment) -> str:
