@@ -454,6 +454,38 @@ def test_an_npu_model_is_never_offered_to_claude_desktop(monkeypatch, listed, pi
     monkeypatch.setitem(
         sys.modules,
         "routes.inference",
-        SimpleNamespace(_openai_model_objects = lambda: listed),
+        SimpleNamespace(_slot_model_objects = lambda: listed),
     )
     assert (route._model() or {}).get("id") == picked
+
+
+def test_a_model_kept_next_to_an_empty_main_slot_is_not_offered(monkeypatch):
+    from core.inference import model_slots
+
+    kept = {"id": "unsloth/kept", "context_length": 131072}
+    monkeypatch.setitem(
+        sys.modules,
+        "routes.inference",
+        SimpleNamespace(
+            _openai_model_objects = lambda: [kept],
+            _slot_model_objects = lambda: [] if model_slots.routed_slot.get() is None else [kept],
+        ),
+    )
+    assert route._model() is None
+
+
+def test_recovery_leaves_a_switch_made_while_claude_was_quitting(client, monkeypatch):
+    _, calls = client
+    desktop.connect(BASE, "old", "model", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0})
+
+    def quit_while_the_cli_switches(timeout = 30, force = False):
+        desktop.connect(BASE, "new", "model", key_id = 4, owner = {"pid": os.getpid()})
+        return True
+
+    monkeypatch.setattr(desktop, "quit_app", quit_while_the_cli_switches)
+
+    route.recover()
+
+    assert desktop.connected()
+    assert desktop.state()["key_id"] == 4
+    assert calls["revoked"] == []

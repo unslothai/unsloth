@@ -54,8 +54,11 @@ def _base(request: Request) -> str:
 
 
 def _model() -> Optional[dict]:
-    from routes.inference import _openai_model_objects
-    for entry in _openai_model_objects() or ():
+    from core.inference import model_slots
+    from routes.inference import _slot_model_objects
+
+    # Desktop sends desktop.MODEL_NAME, which Studio routes to the main model, never a kept one.
+    for entry in model_slots.in_slot(None, _slot_model_objects) or ():
         # /v1/messages refuses an NPU model.
         if entry.get("device") == "npu":
             continue
@@ -122,8 +125,15 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def _switch_back(timeout: float) -> bool:
+def _holder(record: dict) -> Optional[dict]:
+    return record.get("studio") or record.get("owner")
+
+
+def _switch_back(timeout: float, holder: Optional[dict] = None) -> bool:
     if not desktop.quit_app(timeout):
+        return False
+    # `unsloth start claude --app` doesn't take _lock and may have switched meanwhile.
+    if holder is not None and _holder(desktop.state()) != holder:
         return False
     _revoke(desktop.disconnect())
     return True
@@ -132,9 +142,8 @@ def _switch_back(timeout: float) -> bool:
 def recover() -> None:
     """Switch Claude Desktop back after a Studio or `unsloth start claude --app` that died."""
     with _lock:
-        record = desktop.state()
-        holder = record.get("studio") or record.get("owner")
-        if holder and not _alive(holder) and _switch_back(30):
+        holder = _holder(desktop.state())
+        if holder and not _alive(holder) and _switch_back(30, holder):
             logger.info("Switched Claude Desktop back from an Unsloth session that did not exit.")
 
 
