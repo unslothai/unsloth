@@ -1435,7 +1435,19 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                 and plan[1] is quant_state.absmax
                 and plan[2] is X.dtype
                 and X.data_ptr() & 15 == plan[3]
-                and (out is None or (out.dtype is X.dtype and out.data_ptr() & 15 == 0))
+                and X.dim() == 3
+                and X.shape[0] == 1
+                and X.shape[1] == 1
+                and (
+                    out is None
+                    or (
+                        out.dtype is X.dtype
+                        and out.device == X.device
+                        and out.is_contiguous()
+                        and out.numel() == plan[4]
+                        and out.data_ptr() & 15 == 0
+                    )
+                )
             ):
                 if out is None:
                     out = torch_empty((1, 1, plan[4]), dtype = X.dtype, device = X.device)
@@ -1449,6 +1461,10 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
+        if out is not None:
+            m_rows = X.numel() // int(shape[1])
+            if not isinstance(m_rows, torch.SymInt) and out.numel() < m_rows * int(shape[0]):
+                raise ValueError("Unsloth: fast_gemv out has the wrong size")
         if shape[1] % blocksize != 0:
             # The gemv kernels assume each weight row starts a new quantization block.
             return torch_matmul(X, fast_dequantize(W, quant_state, dtype = X.dtype).t(), out = out)
@@ -1458,7 +1474,16 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                 and X.dim() == 3
                 and X.shape[0] == 1
                 and X.shape[1] == 1
-                and (out is None or (out.dtype is X.dtype and out.data_ptr() & 15 == 0))
+                and (
+                    out is None
+                    or (
+                        out.dtype is X.dtype
+                        and out.device == X.device
+                        and out.is_contiguous()
+                        and out.numel() == int(shape[0])
+                        and out.data_ptr() & 15 == 0
+                    )
+                )
             ):
                 if out is None:
                     out = torch_empty((1, 1, int(shape[0])), dtype = X.dtype, device = X.device)
