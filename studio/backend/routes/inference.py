@@ -42917,6 +42917,7 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
         visible = {id(info) for info in catalog}
         rows = [row for row in rows if id(row[0]) in visible]
     pins: dict[str, tuple[str, ...]] = {}
+    unloaded_gguf: list[tuple[dict, object]] = []
     for info, is_gguf, quants, loaded in rows:
         if account_access.resident_hidden("chat"):
             loaded = False
@@ -42947,6 +42948,10 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
         if display:
             obj["display_name"] = display
         by_id[cid] = obj
+        if is_gguf and not loaded:
+            unloaded_gguf.append((obj, info))
+    # The window is static GGUF metadata, so a client sizing it before the first load still sees it.
+    await asyncio.to_thread(_with_unloaded_gguf_context, unloaded_gguf)
 
     media = await asyncio.to_thread(
         lambda: (
@@ -42963,6 +42968,18 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
         # Off-loop: a loaded row on a cold index reads residency from every slot.
         rows = await asyncio.to_thread(_with_quant_pin_rows, rows, pins)
     return [_with_openai_residency(entry) for entry in rows]
+
+
+def _with_unloaded_gguf_context(rows: list[tuple[dict, object]]) -> None:
+    """Native GGUF window on each unloaded row, read from the file a load would use (header cached)."""
+    for obj, info in rows:
+        row_id = getattr(info, "id", None)
+        path = row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None)
+        if not path:
+            continue
+        native = _target_native_context_length(path, True, obj.get("quant"))
+        if native:
+            obj["context_length"] = obj["native_context_length"] = native
 
 
 def _with_quant_pin_rows(objects: list[dict], pins: dict[str, tuple[str, ...]]) -> list[dict]:
