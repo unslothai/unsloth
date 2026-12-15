@@ -99,7 +99,6 @@ export interface MemoryEstimateRequest {
   selectedGpuIds?: number[] | null;
   tensorSplit?: number[] | null;
   llamaExtraArgs?: string[] | null;
-  /** The Load Mode pick, so an oversized iGPU load prices its lookup table where it lands. */
   loadMode?: string | null;
 }
 

@@ -16632,7 +16632,6 @@ def _gguf_memory_breakdown(
     selected_gpu_ids: Optional[list[int]] = None,
     n_cpu_moe: Optional[int] = None,
     layer_split: Optional[_ManualLayerSplit] = None,
-    # Only decides whether an oversized iGPU load is mapped, leaving its lookup table on disk.
     load_mode: Optional[str] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     """None if nothing sizes. Files are cached; the KV and compute buffers are re-derived per call."""
@@ -16942,10 +16941,8 @@ def _gguf_memory_breakdown(
         lazy_table_bytes = lazy_read_bytes(
             _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
         )
-    # iGPU auto keeps the table resident; a load RAM cannot hold launches mapped, --lazy-mode on.
     _lt_paged = False
     if lazy_table_bytes:
-        # As the manual launch emits them; Auto's flags come from its plan.
         _lt_placement: list[str] = []
         if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0:
             _lt_placement = ["--gpu-layers", str(gpu_layers), "--fit", "off"]
@@ -16954,7 +16951,7 @@ def _gguf_memory_breakdown(
             )
             if _lt_moe is not None:
                 _lt_placement += ["--n-cpu-moe", str(_lt_moe)]
-        # The per-request probe read this GGUF; the live backend holds the loaded model's state.
+        # The probe, not the live backend: it read this GGUF.
         lookup_table_on_disk, _lt_paged = probe.lookup_table_launch_placement(
             gguf_path,
             _lt_extras,
@@ -17145,7 +17142,6 @@ def _gguf_memory_breakdown(
                 )
             )
 
-        # Studio adds --lazy-mode off only where auto streams; a paged iGPU load keeps "on".
         if (
             not _lt_paged
             and not _lt_user

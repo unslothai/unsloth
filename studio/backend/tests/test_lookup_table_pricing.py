@@ -1091,7 +1091,6 @@ class TestEstimate:
 
     @pytest.fixture
     def carve_out(self, monkeypatch, igpu):
-        """A 100 GB iGPU reading beside 16 GiB of RAM: a carve-out the Auto fit credits."""
         _gpus(monkeypatch, (0, 100_000, 0))
         _ram(monkeypatch, 16)
         _static(monkeypatch, "_total_system_memory_mib", lambda: 16 * 1024)
@@ -1112,8 +1111,6 @@ class TestEstimate:
     def test_an_oversized_integrated_gpu_load_streams_the_table_as_the_launch_does(
         self, breakdown, monkeypatch, igpu, ram_gib, kw, on_disk
     ):
-        """Auto keeps the table resident on an iGPU, but the launch maps a load RAM cannot hold
-        and appends --lazy-mode on (_page_an_oversized_unmapped_load); DirectIO is never mapped."""
         _ram(monkeypatch, ram_gib)
         b = breakdown(**kw)
         assert b.lookup_table_on_disk is on_disk
@@ -1123,7 +1120,6 @@ class TestEstimate:
     def test_a_swapped_engram_table_sizes_the_paging_preflight(
         self, breakdown, monkeypatch, igpu, ram_gib, on_disk
     ):
-        """A 5 GiB table in place of the bundled one leaves a GGUF that 56 GiB of RAM holds."""
         _ram(monkeypatch, ram_gib)
         b = breakdown(engram_table_bytes = 5 * GIB)
         assert b.lookup_table_on_disk is on_disk
@@ -1132,8 +1128,7 @@ class TestEstimate:
     def test_manual_layers_size_the_paging_preflight_as_launched(
         self, breakdown, carve_out, gpu_layers, on_disk
     ):
-        """--gpu-layers N --fit off credits the iGPU pool only when N covers all 4 blocks, so a
-        partial offload leaves the load to host RAM, which the launch then maps."""
+        """--fit off credits the iGPU pool only when N covers all 4 blocks."""
         assert breakdown().lookup_table_on_disk is False
         manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers)
         assert manual.lookup_table_on_disk is on_disk
@@ -1142,8 +1137,6 @@ class TestEstimate:
     def test_a_pick_of_igpu_and_card_pins_the_paging_preflight_as_launched(
         self, breakdown, monkeypatch, carve_out, gpu_layers, on_disk
     ):
-        """The launch pins a Vulkan pick with --device, so the iGPU joins the card: auto maps
-        nothing, and a full offload credits the iGPU pool."""
         _gpus(monkeypatch, (0, 100_000, 0), (1, 4000, 8192))
         manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers, selected_gpu_ids = [0, 1])
         assert manual.lookup_table_on_disk is on_disk
@@ -1152,8 +1145,6 @@ class TestEstimate:
     def test_a_live_child_does_not_count_against_its_own_paging_preflight(
         self, breakdown, monkeypatch, igpu, live_child, on_disk
     ):
-        """A reload tears the child down before its preflight, so the RAM it holds (16 GiB free
-        now, 256 GiB when it launched) is priced as free."""
         _ram(monkeypatch, 16)
         live = ri.get_llama_cpp_backend()
         monkeypatch.setattr(live, "_launch_host_reading", (256 * 1024, {0: 30000}), raising = False)
@@ -1163,7 +1154,6 @@ class TestEstimate:
     def test_the_loaded_model_does_not_move_the_paging_preflight(
         self, breakdown, monkeypatch, carve_out
     ):
-        """The preview reads the priced GGUF, not the live backend's block count or Engram table."""
         live = ri.get_llama_cpp_backend()
         monkeypatch.setattr(live, "_n_layers", 12, raising = False)
         monkeypatch.setattr(live, "_n_weight_layers", None, raising = False)
@@ -1176,8 +1166,6 @@ class TestEstimate:
     def test_manual_cpu_experts_size_the_paging_preflight_as_launched(
         self, breakdown, tmp_path, carve_out
     ):
-        """--n-cpu-moe keeps experts on the host, so every block on the iGPU is no longer a full
-        offload and the pool is not credited."""
         tensors = [
             ("token_embd.weight", [2048, 151936], IQ4_NL),
             (PLE, [160, 320001536], IQ4_NL),
@@ -1194,8 +1182,6 @@ class TestEstimate:
     def test_an_engram_table_for_a_quant_without_its_own_streams_when_paged(
         self, breakdown, tmp_path, monkeypatch, igpu
     ):
-        """A quant downloaded without its table shard has nothing for the scan to find; the swapped
-        table the launch reads is what streams."""
         _ram(monkeypatch, 16)
         bare = _write(
             tmp_path / "bare" / "Qwen4-NoTable.gguf",

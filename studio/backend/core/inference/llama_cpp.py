@@ -12937,8 +12937,7 @@ class LlamaCppBackend:
         return self._process is not None and self._healthy
 
     def launch_host_reading(self) -> Optional[tuple[Optional[int], dict[int, int]]]:
-        """Free RAM (MiB) and free per GPU the live child's launch read after the teardown, for a
-        preview that must not count this child against itself; None without a live child."""
+        """(free RAM MiB, free MiB per GPU) the live child's launch read; None without one."""
         return getattr(self, "_launch_host_reading", None) if self.is_loaded else None
 
     @property
@@ -16461,14 +16460,8 @@ class LlamaCppBackend:
         placement_args: Sequence[str] = (),
         launch_reading: Optional[tuple[Optional[int], Mapping[int, int]]] = None,
     ) -> tuple[bool, bool]:
-        """``(on_disk, paged)`` for this model's lazily read lookup tables at launch.
-
-        ``paged``: auto keeps them resident, but the load outgrows host RAM, so the launch maps it
-        with ``--lazy-mode on`` (``_page_an_oversized_unmapped_load``). Without ``model_path`` only
-        the default answer. ``file_bytes`` / ``lazy_table_bytes`` override the scan for a swapped
-        Engram table. ``launch_reading``: the live child's ``launch_host_reading``; a reload tears
-        that child down before its preflight. Call it on a backend that read ``model_path``'s
-        metadata: the preflight reads its block count."""
+        """``(on_disk, paged)`` for the lookup tables at launch; ``paged`` = an oversized load
+        mapped with ``--lazy-mode on``. Call on a backend that read ``model_path``'s metadata."""
         _env = dict(os.environ if env is None else env)
         try:
             binary = self._find_llama_server_binary()
@@ -16516,7 +16509,6 @@ class LlamaCppBackend:
                 rows = [row for row in rows if row[0] in picked] or rows
             avail_mib = None
             if launch_reading is not None:
-                # The live child's memory returns at the teardown: no less than the launch read.
                 launch_avail, launch_free = launch_reading
                 live_avail = self._available_system_memory_mib()
                 if launch_avail is not None and live_avail is not None:
@@ -16527,7 +16519,6 @@ class LlamaCppBackend:
                 ]
             shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
             detected = [(idx, free) for idx, free, _total in rows]
-            # The Model Memory settings own the load mode at launch, as in the Metal preview.
             settings = _model_memory_settings_or_none() or (False, False)
             scrub_memory_env(_env, settings)
             supports_load_mode = load_mode_support(caps)
@@ -16554,8 +16545,7 @@ class LlamaCppBackend:
                 *selected,
                 *(str(a) for a in placement_args),
                 *(str(a) for a in extras),
-                # Last, as the launch's --device pin overrules a user one; it decides auto's mode
-                # and which iGPU pools the preflight credits.
+                # Last: the launch's --device pin overrules a user one.
                 *(self._vulkan_pin_args(picked) if vulkan else ()),
             ]
             auto_unmapped = self._auto_load_mode_unmapped(
@@ -21474,9 +21464,7 @@ class LlamaCppBackend:
         integrated_gpu_ids: Iterable[int] = (),
         file_bytes: Optional[int] = None,
     ) -> Optional[str]:
-        """Advisory shortfall warning, never blocks; UNSLOTH_ALLOW_HOST_OFFLOAD=1 silences only the message, never the pageable-load override.
-
-        ``file_bytes`` replaces the GGUF size read from disk (a swapped Engram table)."""
+        """Advisory shortfall warning, never blocks; UNSLOTH_ALLOW_HOST_OFFLOAD=1 silences only the message, never the pageable-load override."""
         argv = [str(a) for a in cmd or ()]
         if not argv:
             return None
@@ -22222,8 +22210,7 @@ class LlamaCppBackend:
         table_bytes: Optional[int] = None,
     ) -> list[str]:
         """``[<lazy flag>, "on"]`` to stream the tables auto streams elsewhere: mmap prefetch skips
-        only lazy ranges (llama-mmap.cpp). Empty when a lazy mode is set or nothing would stream.
-        ``table_bytes`` replaces the scan (an Engram table the GGUF on disk does not hold)."""
+        only lazy ranges (llama-mmap.cpp). Empty when a lazy mode is set or nothing would stream."""
         caps = caps or {}
         if not model_path or not caps.get("supports_lazy_mode"):
             return []
@@ -22403,8 +22390,7 @@ class LlamaCppBackend:
         """Returns (cmd, note); rewrites an oversized non-pageable load to mmap so it finishes; judges effective env state, not argv; never blocks.
 
         ``auto_unmapped``: auto is none for this child, so an unset mode is rewritten too, and
-        ``lazy_table_flags(argv)`` / ``fit_headroom_flags(argv)`` are appended. ``announce=False``
-        (the estimate's preview) skips the warning and returns no note."""
+        ``lazy_table_flags(argv)`` / ``fit_headroom_flags(argv)`` are appended."""
         original = cmd if isinstance(cmd, list) else list(cmd or ())
         _mlock_now, _reserves_ram_now = resolve_effective_memory_state(
             original, env, auto_unmapped = auto_unmapped
