@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import {
+  discoverDetailSelectionId,
   resolveDiscoverSelection,
   resolveDownloadedSelection,
 } from "../lib/selection-resolution";
@@ -103,6 +104,16 @@ export function useModelsSelection({
     setDiscoverSelectedId(null);
     setDiscoverSelectedSnapshot(null);
   }
+  // Leaving Discover drops its pick (?model is cleared too), so the pane's deferred id cannot
+  // replay the last opened model when Discover comes back.
+  const [prevIsDiscoverTab, setPrevIsDiscoverTab] = useState(isDiscoverTab);
+  if (prevIsDiscoverTab !== isDiscoverTab) {
+    setPrevIsDiscoverTab(isDiscoverTab);
+    if (!isDiscoverTab) {
+      setDiscoverSelectedId(null);
+      setDiscoverSelectedSnapshot(null);
+    }
+  }
 
   const discoverRowById = useMemo(
     () => new Map(discoverRows.map((row) => [row.id, row])),
@@ -180,8 +191,15 @@ export function useModelsSelection({
   const selectionHiddenByFilters = isDiscoverTab
     ? discoverResolution.hiddenByFilters
     : downloadedResolution.hiddenByFilters;
-  const deferredSelectedId = useDeferredValue(selectedId);
-  const detailSelectedId = isDiscoverTab ? deferredSelectedId : selectedId;
+  const deferredDiscoverDetailId = useDeferredValue(
+    discoverDetailSelectionId(
+      discoverSelectedId,
+      discoverResolution.selectedId,
+    ),
+  );
+  const detailSelectedId = isDiscoverTab
+    ? deferredDiscoverDetailId
+    : selectedId;
   const setSelected = useCallback(
     (id: string | null) => {
       if (isDiscoverTab) {

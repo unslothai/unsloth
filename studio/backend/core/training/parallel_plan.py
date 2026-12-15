@@ -1255,7 +1255,21 @@ def _fsdp2_offload_fraction() -> float:
     return min(max(value, 0.0), 1.0)
 
 
-_BNB_LOCAL_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit", "paged_adamw_32bit")
+# Mirrors Core's fsdp2_native._BNB_LOCAL_SHARD_OPTIMS; test_local_shard_optimizers_mirror_core checks they match.
+_BNB_LOCAL_OPTIMS = (
+    "adamw_8bit",
+    "adamw_bnb_8bit",
+    "paged_adamw_8bit",
+    "paged_adamw_32bit",
+    "lion_8bit",
+    "lion_32bit",
+    "paged_lion_8bit",
+    "paged_lion_32bit",
+    "ademamix",
+    "ademamix_8bit",
+    "paged_ademamix_32bit",
+    "paged_ademamix_8bit",
+)
 
 
 def _fsdp2_cpu_offload_fit(
@@ -1270,12 +1284,14 @@ def _fsdp2_cpu_offload_fit(
     if flag in _FALSY or str(os.environ.get(_FSDP2_OFFLOAD_UNITS_ENV, "")).strip() == "0":
         return None
     name = str(optim or "adamw_8bit").strip().lower()
-    if ("8bit" in name or "bnb" in name or name.startswith("paged_")) and not (
+    if (
+        "8bit" in name or "bnb" in name or name.startswith("paged_") or name in _BNB_LOCAL_OPTIMS
+    ) and not (
         name in _BNB_LOCAL_OPTIMS
         and host.get("bnb_steps_cpu") is True
         and str(os.environ.get("UNSLOTH_FSDP2_BNB_LOCAL", "1")).strip().lower() not in _FALSY
     ):
-        # Core's _swap_bnb_optimizer moves CPU shards to fp32 torch AdamW, about 4x the 8-bit state estimated here.
+        # Core moves CPU shards to fp32 torch AdamW (~4x the 8-bit state estimated here) and refuses Lion/AdEMAMix.
         return None
     world = len(gpus)
     need = model.get("required_gb")

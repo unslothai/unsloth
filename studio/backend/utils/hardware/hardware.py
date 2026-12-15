@@ -6886,6 +6886,102 @@ def _fp8_weights_stay_fp8() -> bool:
         return False
 
 
+def _fp8_weight_map_for_estimate(model_name: str, hf_token: Optional[str] = None) -> Optional[dict]:
+    """Tensor names of the checkpoint Core reads for its sm80 keep check: the sharded index, else (local only)
+    the single ``model.safetensors`` header. None when unreadable."""
+    try:
+        directory = Path(model_name)
+        if directory.is_dir():
+            index = directory / "model.safetensors.index.json"
+            if index.is_file():
+                return json.loads(index.read_text(encoding = "utf-8")).get("weight_map")
+            single = directory / "model.safetensors"
+            if not single.is_file():
+                return None
+            with open(single, "rb") as f:
+                size = int.from_bytes(f.read(8), "little")
+                if not 0 < size < (100 << 20):
+                    return None
+                header = json.loads(f.read(size))
+            return {k: "model.safetensors" for k in header if k != "__metadata__"}
+        from utils.utils import hf_env_offline
+
+        if "/" not in model_name or hf_env_offline():
+            return None
+        from huggingface_hub import hf_hub_download
+
+        index_path = hf_hub_download(model_name, "model.safetensors.index.json", token = hf_token)
+        return json.loads(Path(index_path).read_text(encoding = "utf-8")).get("weight_map")
+    except Exception as e:
+        logger.debug("Could not read the safetensors index of '%s': %s", model_name, e)
+        return None
+
+
+def _fp8_experts_kept_below_sm89(
+    model_name: str,
+    config,
+    *,
+    opt_in: bool = False,
+    load_in_4bit: bool = False,
+    hf_token: Optional[str] = None,
+) -> bool:
+    """Mirror of Core's fp8_experts_stay_fp8_below_sm89 (unsloth/models/_fp8_experts_sm80.py) for a LoRA load:
+    with the sm80 keep opt-in (the per-run request field or UNSLOTH_FP8_EXPERTS_KEEP_SM80) an sm80 / sm86 card
+    keeps a block-FP8 checkpoint FP8 when every FP8 weight is a routed expert (or a modules_to_convert
+    embedding), so the weights cost their stored bytes. Anything unsure reads as no (16-bit sizing)."""
+    env = os.environ.get("UNSLOTH_FP8_EXPERTS_KEEP_SM80", "0").strip().lower()
+    if not (opt_in or env in ("1", "true", "on", "yes")):
+        return False
+    try:
+        if load_in_4bit or IS_ROCM or get_device() != DeviceType.CUDA:
+            return False
+        for name, default in (
+            ("UNSLOTH_MOE_FP8_FUSED", "auto"),
+            ("UNSLOTH_MOE_FP8_FUSED_SM80", "1"),
+        ):
+            if os.environ.get(name, default).strip().lower() in _OFF + ("dequant",):
+                return False
+        quant = _quant_dict(config)
+        if quant is None or str(quant.get("quant_method") or "").lower() != "fp8":
+            return False
+        block = quant.get("weight_block_size")
+        if quant.get("dequantize") or not (isinstance(block, (list, tuple)) and len(block) == 2):
+            return False
+        from utils.hardware.nvidia import _min_compute_capability
+
+        floor = _min_compute_capability()
+        if floor is None or not ((8, 0) <= tuple(floor) < (8, 9)):
+            return False
+        # Core needs unsloth_zoo's fused W8A16 grouped GEMM; find it without importing torch.
+        spec = importlib.util.find_spec("unsloth_zoo")
+        origin = getattr(spec, "origin", None) if spec is not None else None
+        if (
+            not origin
+            or not (Path(origin).parent / "temporary_patches" / "moe_fp8_grouped.py").is_file()
+        ):
+            return False
+        weight_map = _fp8_weight_map_for_estimate(model_name, hf_token = hf_token)
+        if not isinstance(weight_map, dict):
+            return False
+        convert = tuple(
+            c for c in (quant.get("modules_to_convert") or ()) if isinstance(c, str) and c
+        )
+        experts = 0
+        for key in weight_map:
+            suffix = next((s for s in (".weight_scale_inv", "_scale_inv") if key.endswith(s)), None)
+            if suffix is None:
+                continue
+            weight = key[: -len(suffix)]
+            if ".experts." in weight or weight.endswith(".experts"):
+                experts += 1
+            elif not any(c in weight for c in convert):
+                return False
+        return experts > 0
+    except Exception as e:
+        logger.debug("Could not check the sm80 FP8 expert keep for '%s': %s", model_name, e)
+        return False
+
+
 def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
     """Core's mapper swaps some fp8 repos for a 16-bit (4-bit off) or bitsandbytes (4-bit on) one; a target that is
     itself fp8 (upstream name -> Unsloth fp8 mirror) keeps the fp8 load."""
@@ -6900,15 +6996,82 @@ def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
     return bool(target) and "fp8" not in str(target).lower()
 
 
+def _core_runs_prequantized_bnb() -> bool:
+    """Whether Core can load pre-quantized bitsandbytes weights here; unsure reads as no (16-bit sizing).
+    Core runs in a spawned worker, so its ALLOW_PREQUANTIZED_MODELS is visible only if this process imported it;
+    otherwise mirror its checks without importing torch or bitsandbytes."""
+    device_type = sys.modules.get("unsloth.device_type")
+    if device_type is not None and hasattr(device_type, "ALLOW_PREQUANTIZED_MODELS"):
+        return device_type.ALLOW_PREQUANTIZED_MODELS is True
+    try:
+        if importlib.util.find_spec("bitsandbytes") is None:
+            return False
+        if IS_ROCM:
+            # Below 0.49.2, AMD Instinct cannot run the blocksize 64 the pre-quantized uploads use.
+            from packaging.version import Version
+            return Version(pkg_version("bitsandbytes")) >= Version("0.49.2")
+    except Exception:
+        return False
+    return True
+
+
+def _prequantized_bnb_4bit(model_name: str, config, load_in_4bit: bool) -> bool:
+    """A bitsandbytes 4-bit checkpoint Core loads as named stays 4-bit whatever load_in_4bit says: transformers
+    applies its stored quantization_config. With 4-bit off, Core's mapper swaps a listed Unsloth -bnb-4bit repo for
+    its 16-bit original, and where Core cannot run pre-quantized weights it loads the 16-bit base instead."""
+    quant = _quant_dict(config)
+    if quant is None or str(quant.get("quant_method") or "").lower() != "bitsandbytes":
+        return False
+    if quant.get("load_in_4bit", quant.get("_load_in_4bit")) is not True:
+        return False
+    if not _core_runs_prequantized_bnb():
+        return False
+    if load_in_4bit:
+        return True
+    try:
+        from utils.models.unsloth_mirror import _mapper_tables
+        tables = _mapper_tables()
+    except Exception:
+        tables = None
+    if not tables:
+        return False  # cannot tell whether Core remaps it: keep the 16-bit sizing
+    lower = str(model_name).strip().lower()
+    return lower not in tables[0] and lower not in tables[2]
+
+
+def _stored_weight_bytes_for_load(
+    model_name: str,
+    config,
+    load_in_4bit: bool,
+    hf_token: Optional[str] = None,
+) -> Optional[int]:
+    """Stored bytes of an fp8 / ModelOpt checkpoint whose weights the load keeps as stored, else None."""
+    if config is None or _core_loads_other_repo(model_name, load_in_4bit):
+        return None
+    method = _stored_weight_quant_method(config)
+    if method is None or (method == "fp8_block" and load_in_4bit):
+        return None
+    return _prequantized_weight_bytes(model_name, config, hf_token = hf_token)
+
+
 def _prequantized_weight_bytes(
     model_name: str,
     config,
     hf_token: Optional[str] = None,
+    keep_fp8_experts: bool = False,
 ) -> Optional[int]:
-    """GPU bytes of a pre-quantized checkpoint's weights: the stored safetensors bytes."""
+    """GPU bytes of a pre-quantized checkpoint's weights: the stored safetensors bytes. ``keep_fp8_experts``:
+    Core keeps this FP8 checkpoint FP8 below sm89 (see _fp8_experts_kept_below_sm89)."""
     method = _stored_weight_quant_method(config)
-    if method in (None, "dense") or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
+    if method in (None, "dense") or (
+        method.startswith("fp8") and not (keep_fp8_experts or _fp8_weights_stay_fp8())
+    ):
         return None
+    return _stored_checkpoint_bytes(model_name, hf_token = hf_token)
+
+
+def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) -> Optional[int]:
+    """Safetensors bytes of a complete local or Hub checkpoint, else None."""
     if Path(model_name).is_dir():
         # A partial download would read as a small checkpoint: every shard its index names must be on disk.
         for index in Path(model_name).glob("*.safetensors.index.json"):
@@ -7141,6 +7304,7 @@ def estimate_required_model_memory_gb(
     target_modules: Optional[list] = None,
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
+    fp8_experts_keep_sm80: bool = False,
 ) -> tuple[Optional[float], Dict[str, Any]]:
     from .vram_estimation import (
         TrainingVramConfig,
@@ -7169,8 +7333,34 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        if load_in_4bit:
+        stored_bytes = bnb_bytes = None
+        try:
+            estimate_model = _resolve_model_identifier_for_gpu_estimate(
+                model_name, hf_token = hf_token
+            )
+            config = _load_config_for_gpu_estimate(estimate_model, hf_token = hf_token)
+            if _prequantized_bnb_4bit(estimate_model, config, load_in_4bit):
+                load_in_4bit = True
+                metadata["prequantized_bnb_4bit"] = True
+                # Modules in llm_int8_skip_modules stay 16-bit, which the 4-bit factor below would discount.
+                bnb_bytes = _stored_checkpoint_bytes(estimate_model, hf_token = hf_token)
+            else:
+                stored_bytes = _stored_weight_bytes_for_load(
+                    estimate_model, config, load_in_4bit, hf_token = hf_token
+                )
+        except Exception as e:
+            logger.debug("Could not read the stored quantization of '%s': %s", model_name, e)
+        if stored_bytes:
+            stored_gb = int(stored_bytes) / (1024**3)
+            metadata["prequantized_weight_gb"] = round(stored_gb, 3)
+            required_gb = stored_gb + max(stored_gb * 0.3, min_buffer_gb)
+        elif load_in_4bit:
             base_4bit_gb = model_size_gb / QUANT_4BIT_FACTOR
+            if bnb_bytes:
+                # The frozen n-gram / engram tables stay off the GPU; bitsandbytes stores them 16-bit.
+                table = frozen_table_params(config) * 2
+                gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
+                base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
@@ -7213,14 +7403,35 @@ def estimate_required_model_memory_gb(
         # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored, and Core drops 4-bit for all but block
         # fp8 (converted to NF4, which the qlora sizing models); when they dequantize, they load as 16 bit.
         method = None
-        if training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
+        if training_method == "lora" and _prequantized_bnb_4bit(
+            estimate_model, config, load_in_4bit
+        ):
+            # LoRA "16-bit" on a bitsandbytes checkpoint still trains on its 4-bit weights.
+            vram_config.training_method = "qlora"
+            vram_config.load_in_4bit = True
+            metadata["prequantized_bnb_4bit"] = True
+        elif training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
             method = _stored_weight_quant_method(config)
         stored_bytes = None
         if method is not None and not (method == "fp8_block" and load_in_4bit):
             if load_in_4bit:
                 vram_config.training_method = "lora"
                 vram_config.load_in_4bit = False
-            stored_bytes = _prequantized_weight_bytes(estimate_model, config, hf_token = hf_token)
+            keep_fp8_experts = (
+                method.startswith("fp8")
+                and not load_in_4bit
+                and _fp8_experts_kept_below_sm89(
+                    estimate_model,
+                    config,
+                    opt_in = fp8_experts_keep_sm80,
+                    hf_token = hf_token,
+                )
+            )
+            stored_bytes = _prequantized_weight_bytes(
+                estimate_model, config, hf_token = hf_token, keep_fp8_experts = keep_fp8_experts
+            )
+            if keep_fp8_experts and stored_bytes:
+                metadata["fp8_experts_kept_sm80"] = True
         stored_table = 0
         if stored_bytes:
             stored_table = frozen_table_params(config) * _frozen_table_stored_bytes_per_param(
@@ -7520,6 +7731,7 @@ def auto_select_gpu_ids(
     required_override_gb: Optional[float] = None,
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
+    fp8_experts_keep_sm80: bool = False,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
     metadata: Dict[str, Any] = {"selection_mode": "auto"}
@@ -7541,6 +7753,7 @@ def auto_select_gpu_ids(
             target_modules = target_modules,
             gradient_checkpointing = gradient_checkpointing,
             optimizer = optimizer,
+            fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
         )
     else:
         required_gb = float(required_override_gb)
@@ -7734,6 +7947,7 @@ def prepare_gpu_selection(
     required_override_gb: Optional[float] = None,
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
+    fp8_experts_keep_sm80: bool = False,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
     if gpu_ids and get_device() not in (DeviceType.CUDA, DeviceType.XPU):
@@ -7765,6 +7979,7 @@ def prepare_gpu_selection(
         required_override_gb = required_override_gb,
         required_override_source = required_override_source,
         max_gpus = max_gpus,
+        fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
     )
     return selected_gpu_ids, metadata
 
@@ -8550,6 +8765,12 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                 }
                 for td in torch_devices
             ]
+            if IS_ROCM:
+                # For the UI: training already skips these GPUs (#8792).
+                uncovered = rocm_gpu_ids_without_torch_kernels()
+                for dev in devices:
+                    if dev["index"] in uncovered:
+                        dev["no_torch_kernels"] = True
             if unrepaired_smi_result is not None and len(devices) < len(
                 unrepaired_smi_result.get("devices") or []
             ):

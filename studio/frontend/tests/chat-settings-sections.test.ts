@@ -160,53 +160,46 @@ test("sections run composer, defaults, conversations, replies, thinking and tool
   }
 });
 
-test("section-level resets use the Appearance reset: an outline small button, greyed out with nothing to undo", () => {
+test("page and section resets sit beside their title and only appear once something changed", () => {
+  const button = readSrc("features/settings/components/settings-reset-button.tsx");
+  assert.match(button, /if \(pristine\) return null;/);
+  assert.match(button, /<Button\s+type="button"\s+variant="outline"/);
+
+  const header = (source: string) =>
+    source.slice(source.indexOf("<header"), source.indexOf("</header>"));
+  const appearanceTab = readSrc("features/settings/tabs/appearance-tab.tsx");
+  assert.match(header(appearanceTab), /<ResetCustomizationButton \/>/);
   const appearance = readSrc(
     "features/settings/components/appearance-custom-controls.tsx",
   );
-  const resetAll = appearance.slice(
-    appearance.indexOf("export function ResetCustomizationButton"),
-  );
   assert.match(
-    resetAll,
-    /variant="outline"\s+size="sm"\s+disabled=\{pristine\}/,
+    appearance.slice(appearance.indexOf("export function ResetCustomizationButton")),
+    /<SettingsResetButton\s+pristine=\{pristine\}/,
   );
-
-  const menu = tab.slice(tab.indexOf('{t("settings.chat.groups.menu.title")}'));
+  const characters = readSrc("features/settings/tabs/characters-tab.tsx");
   assert.match(
-    menu,
-    /<Button\s+type="button"\s+variant="outline"\s+size="sm"\s+disabled=\{plusMenuPristine\}\s+onClick=\{resetPlusMenu\}\s*>\s*\{t\("settings\.chat\.menu\.reset"\)\}/,
+    header(characters),
+    /<SettingsResetButton\s+pristine=\{pristine\}\s+label=\{t\("settings\.characters\.reset"\)\}/,
   );
-  assert.match(tab, /plusMenuAtDefaults\(state\.pins, state\.order\)/);
-
-  const shortcuts = readSrc(
-    "features/settings/tabs/keyboard-shortcuts-tab.tsx",
-  );
-  // Appearance's footer: a full-width rule above, the button on the right, after the last section.
-  const RULED_FOOTER =
-    /className="(?:mt-auto )?flex justify-end border-t border-border\/60 pt-4">\s+<(?:Button|ResetCustomizationButton)\b/;
+  const shortcuts = readSrc("features/settings/tabs/keyboard-shortcuts-tab.tsx");
   assert.match(
-    readSrc("features/settings/tabs/appearance-tab.tsx"),
-    RULED_FOOTER,
-  );
-  assert.match(tab, RULED_FOOTER);
-  assert.match(shortcuts, RULED_FOOTER);
-  assert.ok(
-    tab.lastIndexOf("</SettingsSection>") <
-      tab.indexOf('t("settings.chat.menu.reset")'),
-    "the Chat menu reset sits below the last section, like Appearance's",
-  );
-  const footer = shortcuts.slice(
-    shortcuts.lastIndexOf(
-      "<Button",
-      shortcuts.indexOf('t("settings.keyboardShortcuts.resetAll")'),
-    ),
-  );
-  assert.match(
-    footer,
-    /^<Button\s+type="button"\s+variant="outline"\s+size="sm"\s+disabled=/,
+    header(shortcuts),
+    /<SettingsResetButton\s+pristine=\{pristine\}\s+label=\{t\("settings\.keyboardShortcuts\.resetAll"\)\}/,
   );
   assert.doesNotMatch(shortcuts, /variant="dark"/);
+
+  // The Chat menu reset only resets that section, so it sits beside the section's heading.
+  const menu = tab.slice(tab.indexOf('title={t("settings.chat.groups.menu.title")}'));
+  assert.match(
+    menu,
+    /^title=\{t\("settings\.chat\.groups\.menu\.title"\)\}\s+description=\{t\("settings\.chat\.menu\.description"\)\}\s+actionAlign="center"\s+action=\{\s*<SettingsResetButton\s+size="sm"\s+pristine=\{plusMenuPristine\}/,
+  );
+  assert.match(tab, /plusMenuAtDefaults\(state\.pins, state\.order, state\)/);
+
+  // No page keeps the old ruled footer.
+  for (const source of [appearanceTab, tab, shortcuts, characters]) {
+    assert.doesNotMatch(source, /flex justify-end border-t border-border\/60 pt-4/);
+  }
 
   for (const [file, key] of [
     ["features/settings/tabs/browser-tab.tsx", "browser.downloadLocationReset"],

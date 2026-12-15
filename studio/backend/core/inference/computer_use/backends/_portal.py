@@ -19,6 +19,7 @@ _REMOTE = "org.freedesktop.portal.RemoteDesktop"
 _CAST = "org.freedesktop.portal.ScreenCast"
 _REQUEST = "org.freedesktop.portal.Request"
 _SESSION = "org.freedesktop.portal.Session"
+_MUTTER = "org.gnome.Mutter.RemoteDesktop"
 
 KEYBOARD, POINTER = 1, 2
 MONITOR = 1
@@ -31,6 +32,13 @@ _NO_PORTAL = (
     "This is a Wayland session, and computer use there needs the desktop's remote desktop "
     "portal, but {what}. Install xdg-desktop-portal with your desktop's backend "
     "(xdg-desktop-portal-kde or xdg-desktop-portal-gnome), or sign in with an X11 (Xorg) session."
+)
+_NO_REMOTE = (
+    "This is a Wayland session, and computer use there needs the desktop portal's RemoteDesktop "
+    "interface (org.freedesktop.portal.RemoteDesktop) to control the mouse and keyboard. The "
+    "desktop portal is running, but the portal backend for {desktop} does not provide that "
+    "interface. KDE Plasma (xdg-desktop-portal-kde) and GNOME (xdg-desktop-portal-gnome) provide "
+    "it; an X11 (Xorg) session works too."
 )
 
 
@@ -82,11 +90,14 @@ def probe() -> tuple[Optional[str], int]:
         return _NO_PORTAL.format(what = "the desktop session bus could not be reached"), 0
     try:
         try:
-            version = int(_property(conn, _REMOTE, "version"))
-            devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
             sources = int(_property(conn, _CAST, "AvailableSourceTypes"))
         except Exception:  # noqa: BLE001 - not activatable, no such interface, timeout
             return _NO_PORTAL.format(what = "no remote desktop portal answered"), 0
+        try:
+            version = int(_property(conn, _REMOTE, "version"))
+            devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
+        except Exception:  # noqa: BLE001
+            return _NO_REMOTE.format(desktop = _desktop_name()), 0
     finally:
         conn.close()
     if devices & (KEYBOARD | POINTER) != KEYBOARD | POINTER:
@@ -94,6 +105,11 @@ def probe() -> tuple[Optional[str], int]:
     if not sources & MONITOR:
         return _NO_PORTAL.format(what = "it can't share a screen"), version
     return None, version
+
+
+def _desktop_name() -> str:
+    name = os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")[0].strip()
+    return name or "this desktop"
 
 
 def _sender_path(unique_name: str) -> str:
@@ -116,6 +132,7 @@ class PortalSession:
         self._closed_filter: Any = None
         self.handle = ""
         self.streams: list[Stream] = []
+        self.mutter = False
 
     @property
     def closed(self) -> bool:
@@ -273,6 +290,8 @@ class PortalSession:
             self.streams = self._streams(started.get("streams") or [])
             if not self.streams:
                 raise BackendError("no screen was shared in the screen sharing prompt.")
+            owned = jeepney.new_method_call(jeepney.message_bus, "NameHasOwner", "s", (_MUTTER,))
+            (self.mutter,) = _check(self._conn.send_and_get_reply(owned, timeout = _CALL_TIMEOUT_S))
             return self.streams
         except BaseException:
             self.close()
@@ -309,6 +328,11 @@ class PortalSession:
             "NotifyPointerMotionAbsolute",
             "oa{sv}udd",
             (self.handle, {}, stream.node, float(x - stream.x), float(y - stream.y)),
+        )
+
+    def motion(self, dx: float, dy: float) -> None:
+        self._call(
+            _REMOTE, "NotifyPointerMotion", "oa{sv}dd", (self.handle, {}, float(dx), float(dy))
         )
 
     def button(self, code: int, down: bool) -> None:

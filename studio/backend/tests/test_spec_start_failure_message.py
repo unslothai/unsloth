@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only an unknown architecture blames the prebuilt; a drafter context that could not be created is memory."""
+"""Only an unknown architecture or tokenizer blames the prebuilt; a drafter context that could not be created is memory."""
 
 import pytest
 
@@ -12,6 +12,21 @@ def test_unknown_architecture_points_at_an_update():
     reason, code = _spec_start_failure(
         "llama_model_load: error loading model: unknown model architecture: 'qwen38mtp'"
     )
+    assert code == "binary_outdated"
+    assert "unsloth studio update" in reason
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "llama_model_load: error loading model: error loading model vocabulary: "
+        "unknown pre-tokenizer type: 'qwen4'",
+        "llama_model_load: error loading model: error loading model vocabulary: "
+        "unknown tokenizer: 'mmbert'",
+    ],
+)
+def test_a_tokenizer_the_build_predates_points_at_an_update(line):
+    reason, code = _spec_start_failure(line)
     assert code == "binary_outdated"
     assert "unsloth studio update" in reason
 

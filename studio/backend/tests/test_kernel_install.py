@@ -21,6 +21,7 @@ if str(_BACKEND) not in sys.path:
 from utils import kernel_install, wheel_utils  # noqa: E402
 
 _REAL_LOCK_PATH = kernel_install._kernel_lock_path
+_REAL_REQUIRES_MSLK = getattr(kernel_install, "_xformers_requires_mslk", None)
 
 _REPO = _BACKEND.parent.parent
 _PT = "https://download.pytorch.org/whl"
@@ -158,6 +159,7 @@ def _nothing_installed_and_online(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", str(tmp_path / "locks"))
     # Tests stub the installed version, so host packages and offline switches cannot decide them.
     monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: None)
+    monkeypatch.setattr(kernel_install, "_xformers_requires_mslk", lambda: False, raising = False)
     for name in ("UV_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         monkeypatch.delenv(name, raising = False)
 
@@ -1212,3 +1214,82 @@ def test_the_cli_installs_under_the_studio_lock(uv, monkeypatch, capsys):
     )
     assert taken == ["causal_conv1d"] and run.installer_calls == []
     assert "install lock" in capsys.readouterr().out
+
+
+_COLAB_MSLK = f"{_PT}/cu130/mslk-1.1.1%2Bcu130-cp313-cp313-manylinux_2_28_x86_64.whl"
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        (_env("2.11.0+cu130", "13.0"), _COLAB_MSLK),
+        (
+            _env("2.10.0+cu126", "12.6", python_tag = "cp312"),
+            f"{_PT}/cu126/mslk-1.0.0%2Bcu126-cp312-cp312-manylinux_2_28_x86_64.whl",
+        ),
+        (
+            _env("2.13.0+cu130", "13.0", platform_tag = "win_amd64"),
+            f"{_PT}/cu130/mslk-1.3.0%2Bcu130-py3-none-win_amd64.whl",
+        ),
+        (
+            _env("2.11.0+cu129", "12.9"),
+            f"{_PT}/cu129/mslk-1.1.0%2Bcu129-cp313-cp313-manylinux_2_28_x86_64.whl",
+        ),
+        (_env("2.9.1+cu128", "12.8"), None),
+        (_env("2.11.0", ""), None),
+        (_env("2.11.0+cu130", "13.0", platform_tag = "macosx_11_0_arm64"), None),
+    ],
+)
+def test_mslk_wheel_matches_torch_minor_and_cuda(env, expected):
+    assert wheel_utils.mslk_wheel_url(env) == expected
+
+
+def test_xformers_requires_mslk_reads_the_metadata(monkeypatch):
+    real = kernel_install.importlib.metadata.requires
+
+    def check(declared):
+        monkeypatch.setattr(kernel_install.importlib.metadata, "requires", lambda name: declared)
+        result = _REAL_REQUIRES_MSLK()
+        monkeypatch.setattr(kernel_install.importlib.metadata, "requires", real)
+        return result
+
+    assert check(["torch>=2.10", "numpy", "mslk"]) is True
+    assert check(["mslk>=1.0 ; platform_system == 'Linux'"]) is True
+    assert check(["torch>=2.10", "numpy"]) is False
+    assert check(["mslk ; extra == 'fast'"]) is False
+    assert check(None) is False
+
+
+def test_installed_xformers_missing_mslk_gets_mslk_not_a_reinstall(uv, monkeypatch, capsys):
+    uv(False)
+    monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: "0.0.36")
+    monkeypatch.setattr(kernel_install, "_xformers_requires_mslk", lambda: True)
+    # Loads: no (mslk missing), then yes once mslk is in.
+    run = _Runner([False, True])
+    assert kernel_install.install_kernel("xformers", _COLAB, run = run, exists = lambda url: True) == 0
+    assert run.installer_calls == [
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_MSLK]
+    ]
+    assert "installed mslk" in capsys.readouterr().out
+
+
+def test_xformers_without_an_mslk_requirement_is_reinstalled(uv, monkeypatch):
+    uv(False)
+    monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: "0.0.35")
+    run = _Runner([False, False, True])
+    assert kernel_install.install_kernel("xformers", _COLAB, run = run, exists = lambda url: True) == 0
+    assert run.installer_calls == [
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_XFORMERS]
+    ]
+
+
+def test_a_fresh_xformers_that_needs_mslk_gets_it_before_the_verdict(uv, monkeypatch):
+    uv(False)
+    # The installed wheel declares mslk: verify fails, installs mslk, then loads.
+    monkeypatch.setattr(kernel_install, "_xformers_requires_mslk", lambda: True)
+    run = _Runner([False, False, True])
+    assert kernel_install.install_kernel("xformers", _COLAB, run = run, exists = lambda url: True) == 0
+    assert run.installer_calls == [
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_XFORMERS],
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_MSLK],
+    ]

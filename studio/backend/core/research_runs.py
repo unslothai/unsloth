@@ -81,7 +81,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
-from state.tool_policy import get_tool_policy
+from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
@@ -1077,6 +1077,25 @@ def _merge_scraped_evidence(raw_result: str, scraped_section: str) -> str:
     if not raw:
         return scraped_section
     return f"{raw}\n\nAdditional detail retrieved from the pages above:\n{scraped}"
+
+
+def _cataloged_web_evidence(result: str, catalog_urls: set[str], website_policy: Any) -> str:
+    parts = result.split("\n\n---\n\n")
+    kept = [
+        part
+        for part in parts
+        if (block := _URL_BLOCK.search(part)) is None
+        or (url := block.group("url").strip()) in catalog_urls
+        or not check_url_access(url, website_policy)[0]
+    ]
+    left_out = len(parts) - len(kept)
+    note = (
+        f"\n\n{left_out} result{' was' if left_out == 1 else 's were'} left out "
+        "because the source list is full."
+        if left_out
+        else ""
+    )
+    return "\n\n---\n\n".join(kept) + note
 
 
 def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
@@ -2533,7 +2552,7 @@ class ResearchSupervisor:
         # The routes refuse to start a run while tools are off; a durable run approved before a
         # restart under `--disable-tools` is still claimed here.
         if get_tool_policy() is False:
-            raise RuntimeError("Tools are disabled on this server")
+            raise RuntimeError(tools_off_message())
         # Completed steps on a queued run are ones a Retry kept (a fresh plan's steps are all pending).
         resuming = run.get("claimedFromStatus") == "running" or any(
             step.get("status") == "completed" for step in run.get("steps") or ()
@@ -2633,6 +2652,10 @@ class ResearchSupervisor:
                 source for source in sources if source.get("stepPosition") == step.get("position")
             ]
             web_evidence = str(result.get("excerpt") or "")
+            if action == "search":
+                web_evidence = _cataloged_web_evidence(
+                    web_evidence, {source["url"] for source in sources}, website_policy
+                )
             if not web_evidence and step_sources:
                 web_evidence = "\n\n---\n\n".join(
                     f"Title: {source.get('title') or source['url']}\n"
@@ -3026,6 +3049,10 @@ class ResearchSupervisor:
             if action["action"] == "fetch" and step_failed and argument not in failed_fetches:
                 failed_fetches.add(argument)
                 fetched_urls.discard(argument)
+            if action["action"] == "search":
+                result = _cataloged_web_evidence(
+                    result, {source["url"] for source in sources}, website_policy
+                )
             scraped_section = ""
             if (
                 action["action"] == "search"

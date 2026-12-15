@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { ArrowRightIcon } from "lucide-react";
@@ -32,6 +33,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   Brain03Icon,
+  ImageIcon,
   Cursor02Icon,
   Download01Icon,
   LayoutTwoColumnIcon,
@@ -40,8 +42,9 @@ import {
   McpServerIcon,
   Scroll01Icon,
   Telescope02Icon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
-import { BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
+import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
@@ -65,9 +68,10 @@ import {
   ComposerPositionSliderRow,
   SentAttachmentsSelect,
 } from "../components/appearance-custom-controls";
-import { ChatMenuOrderList } from "../components/chat-menu-order-list";
+import { ChatMenuOrderList, PlusMenuLookRows } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
+import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
 import {
   ComposerFormatRows,
@@ -89,6 +93,18 @@ const PLUS_MENU_SETTINGS: {
   labelKey: TranslationKey;
   icon: ReactNode;
 }[] = [
+
+  {
+    id: "createImage",
+    labelKey: "settings.chat.menu.createImage",
+    icon: (
+      <HugeiconsIcon
+        icon={ImageIcon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
   {
     id: "deepResearch",
     labelKey: "settings.chat.menu.deepResearch",
@@ -215,6 +231,16 @@ const PLUS_MENU_SETTINGS: {
       />
     ),
   },
+  {
+    id: "characters",
+    labelKey: "characters.plusMenu",
+    icon: <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+  },
+  {
+    id: "assistants",
+    labelKey: "characters.plusMenuAssistant",
+    icon: <HugeiconsIcon icon={AssistantIcon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+  },
 ];
 
 // Install-wide, so owner-only: how much of one tool result the model reads.
@@ -335,7 +361,7 @@ export function ChatTab() {
   const navigate = useNavigate();
   const resetPlusMenu = usePlusMenuPrefsStore((state) => state.resetMenu);
   const plusMenuPristine = usePlusMenuPrefsStore((state) =>
-    plusMenuAtDefaults(state.pins, state.order),
+    plusMenuAtDefaults(state.pins, state.order, state),
   );
   const chatMenuRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
@@ -1005,7 +1031,17 @@ export function ChatTab() {
         ref={chatMenuRef}
         title={t("settings.chat.groups.menu.title")}
         description={t("settings.chat.menu.description")}
+        actionAlign="center"
+        action={
+          <SettingsResetButton
+            size="sm"
+            pristine={plusMenuPristine}
+            label={t("settings.chat.menu.reset")}
+            onReset={resetPlusMenu}
+          />
+        }
       >
+        <PlusMenuLookRows />
         <div className="pt-3">
           <ChatMenuOrderList
           items={Object.fromEntries(
@@ -1013,23 +1049,10 @@ export function ChatTab() {
               item.id,
               { label: t(item.labelKey), icon: item.icon },
             ]),
-          ) as Record<PlusMenuItemId, { label: string; icon: ReactNode }>}
+          ) as Partial<Record<PlusMenuItemId, { label: string; icon: ReactNode }>>}
           />
         </div>
       </SettingsSection>
-
-      {/* Same footer as Appearance: a rule, then the reset on the right. */}
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={plusMenuPristine}
-          onClick={resetPlusMenu}
-        >
-          {t("settings.chat.menu.reset")}
-        </Button>
-      </div>
     </div>
   );
 }

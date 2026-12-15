@@ -1793,6 +1793,8 @@ def test_every_write_route_is_body_capped_or_an_explicit_upload(main_module, mon
             path.rstrip("/") in main_module._BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS
             or path.startswith(main_module._BODY_UPLOAD_PASSTHROUGH_PREFIXES)
             or main_module._UPLOAD_PASSTHROUGH_RE.match(path) is not None
+            # Editor frames carry their own MAX_FRAME cap (test_preauth_body_cap.py).
+            or main_module.FRAME_UPLOAD_PATH.fullmatch(path.rstrip("/")) is not None
         )
 
     def body():

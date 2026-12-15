@@ -55,6 +55,32 @@ test("a well-formed argument the binary knows says nothing", () => {
   assert.deepEqual(diagnoseExtraArgs("", CATALOG), []);
 });
 
+test("an unquoted Windows path warns with what will actually be passed", () => {
+  const catalog = {
+    ...CATALOG,
+    flags: { ...CATALOG.flags, "--model-draft": "draft" },
+  };
+  for (const c of [catalog, null]) {
+    const found = diagnoseExtraArgs("--model-draft C:\\Users\\me\\mtp.gguf", c);
+    assert.deepEqual(found.map(({ level, message }) => ({ level, message })), [
+      {
+        level: "warning",
+        message:
+          'A backslash outside quotes is dropped, so this passes "C:Usersmemtp.gguf". Put the value in single quotes to preserve backslashes. For file paths, you can also use forward slashes.',
+      },
+    ]);
+    assert.ok(extraArgsAreLoadable(found));
+    for (const fixed of [
+      '--model-draft "C:\\Users\\me\\mtp.gguf"',
+      "--model-draft 'C:\\Users\\me\\mtp.gguf'",
+      "--model-draft C:/Users/me/mtp.gguf",
+      "--model-draft C:\\\\Users\\\\me\\\\mtp.gguf",
+    ]) {
+      assert.deepEqual(diagnoseExtraArgs(fixed, c), [], fixed);
+    }
+  }
+});
+
 test("parallel aliases point at the supported control", () => {
   for (const catalog of [CATALOG, null]) {
     for (const input of [
@@ -136,10 +162,11 @@ test("an older backend with no catalogue still refuses nothing and warns nothing
   assert.deepEqual(diagnoseExtraArgs("--tempp 0.7", null), []);
 });
 
-test("sampling flags are noted as launch defaults", () => {
-  // Chat settings send sampling per request, so a value set here is not what a conversation uses.
+test("sampling flags are noted as the API default", () => {
   const text = messages("--top-k 20");
+  assert.match(text, /default for API requests/);
   assert.match(text, /chat settings/);
+  assert.match(messages("-n 128"), /only sets a default here/);
   assert.equal(levels("--top-k 20")[0], "note");
 });
 

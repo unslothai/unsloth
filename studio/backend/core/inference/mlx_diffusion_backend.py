@@ -2273,12 +2273,16 @@ def _progress(
 
 
 _mlx_diffusion_backend: Optional[MlxDiffusionBackend] = None
+_mlx_diffusion_backend_lock = threading.RLock()
 
 
 def get_mlx_diffusion_backend() -> MlxDiffusionBackend:
     global _mlx_diffusion_backend
     if _mlx_diffusion_backend is None:
-        _mlx_diffusion_backend = MlxDiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _mlx_diffusion_backend_lock:
+            if _mlx_diffusion_backend is None:
+                _mlx_diffusion_backend = MlxDiffusionBackend()
     return _mlx_diffusion_backend
 
 

@@ -77,6 +77,8 @@ from core.inference.native_tool_tokens import (
     stop_token_text,
 )
 from core.inference.mlx_inference import (
+    _mlx_answer_start,
+    _mlx_reply_thought,
     _mlx_stop_cut,
     _mlx_stop_sequences,
     _scaling_image_marker,
@@ -518,6 +520,8 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         self._normalizer = make_reasoning_normalizer(
             markers, in_reasoning = in_reasoning, continued = continued
         )
+        # The raw decode keeps the markers, so a stop filter over it can skip the thought.
+        self.reply_thought = _mlx_reply_thought(markers = markers, opened = in_reasoning)
         self._cancel_event = cancel_event
         self._aborted = False
 
@@ -584,10 +588,25 @@ def _decoder_cleans_up(streamer) -> bool:
     return False
 
 
+_HARMONY_THOUGHT = ("<|channel|>analysis<|message|>", "<|channel|>final<|message|>", False)
+
+
 class _StopSequenceStreamer:
-    def __init__(self, streamer, stop):
+    def __init__(
+        self,
+        streamer,
+        stop,
+        thought = None,
+    ):
         self.streamer = streamer
-        self.sequences = _mlx_stop_sequences(stop)
+        self.is_harmony = isinstance(streamer, HarmonyTextStreamer)
+        if not (thought and thought[2]):
+            # A prefilled <think> is where the reply starts; else the streamer knows its channels.
+            native = (
+                _HARMONY_THOUGHT if self.is_harmony else getattr(streamer, "reply_thought", None)
+            )
+            thought = native or thought
+        self.sequences = _mlx_stop_sequences(stop, thought)
         self.matched = threading.Event()
         self.token_ids = []
         self.text = ""
@@ -600,7 +619,6 @@ class _StopSequenceStreamer:
         self.cut = 0
         self.finished = False
         self.next_tokens_are_prompt = bool(getattr(streamer, "skip_prompt", False))
-        self.is_harmony = isinstance(streamer, HarmonyTextStreamer)
         self.cleans_up = _decoder_cleans_up(streamer)
         self.special_stop_ids = self._hidden_stop_ids() if self.sequences else frozenset()
 
@@ -657,7 +675,12 @@ class _StopSequenceStreamer:
         self._decode_new_tokens()
         # Earlier text was already scanned; only a stop overlapping new text can match.
         start = self.scan_from
-        cut, matched = _mlx_stop_cut(self.text[start:], self.sequences)
+        answer = _mlx_answer_start(self.text.rstrip("\ufffd"), self.sequences)
+        if answer is None:
+            cut, matched = max(len(self.text.rstrip("\ufffd")) - start, 0), False
+        else:
+            start = max(start, answer)
+            cut, matched = _mlx_stop_cut(self.text[start:], list(self.sequences))
         if token_matched and not matched:
             if self.read_offset < len(self.token_ids):
                 # As end() does on a natural EOS: unresolved bytes still belong to the reply.
@@ -2684,7 +2707,7 @@ class InferenceBackend:
                 _pp = LogitsProcessorList([_rp, *(_pp or [])])
             timer = GenerationTimer()
             generation_kwargs["logits_processor"] = with_prefill_boundary_processor(_pp, timer)
-            stop_streamer = _StopSequenceStreamer(streamer, stop)
+            stop_streamer = _StopSequenceStreamer(streamer, stop, _mlx_reply_thought(think_prefix))
             if stop_streamer.sequences:
                 generation_kwargs["streamer"] = stop_streamer
             stopping_criteria = self._cancel_stopping_criteria(cancel_event, stop_streamer.matched)
@@ -3398,7 +3421,7 @@ class InferenceBackend:
             _pp = _make_presence_penalty_processor(presence_penalty, prompt_len)
             timer = GenerationTimer()
             generation_kwargs["logits_processor"] = with_prefill_boundary_processor(_pp, timer)
-            stop_streamer = _StopSequenceStreamer(streamer, stop)
+            stop_streamer = _StopSequenceStreamer(streamer, stop, _mlx_reply_thought(think_prefix))
             if stop_streamer.sequences:
                 generation_kwargs["streamer"] = stop_streamer
             stopping_criteria = self._cancel_stopping_criteria(cancel_event, stop_streamer.matched)

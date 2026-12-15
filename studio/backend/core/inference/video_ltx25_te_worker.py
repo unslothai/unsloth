@@ -203,7 +203,16 @@ def _load(config: dict) -> tuple[Any, Any]:
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
         model.to(config["device"])
+    else:
+        # ROCm: each onload from the checkpoint's private mapping would leave an anonymous copy of the encoder.
+        from core.inference.rocm_shared_mapping import share_mapped_weights
+        share_mapped_weights([model], _StderrLog(), "video.ltx25_te")
     return tokenizer, model
+
+
+class _StderrLog:
+    def info(self, msg: str, *args: Any) -> None:
+        print(msg % args if args else msg, file = sys.stderr, flush = True)
 
 
 # Matches ComfyUI's gemma4 int8-convrot encoder.
@@ -929,11 +938,18 @@ def _host_fits(
         _PIN_RESERVE_MIN_BYTES,
         _available_system_memory_mib,
         _host_ram_capacity_mib,
+        _windows_commit_headroom_mib,
     )
 
     available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
     if available is None or total is None:
         return False
+    if sys.platform == "win32":
+        # Private weight clones charge Windows commit, which physical available RAM does not see (#13432).
+        commit = _windows_commit_headroom_mib()
+        if commit is None:
+            return False
+        available = min(int(available), int(commit))
     need = sum(int(t.numel()) * int(t.element_size()) for t in tensors)
     reserve = (
         _PIN_RESERVE_MIN_BYTES
@@ -1405,9 +1421,10 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
     whole = (
         _Onload(device) if onloaded and _discrete_card(device) and _onloads_whole(model) else None
     )
-    if whole is None and onloaded:
-        model.to(device)
     try:
+        if whole is None and onloaded:
+            # Inside the try: a Module.to failing part way must still move every weight home for the CPU retry.
+            model.to(device)
         if whole is not None:
             whole.add([model])
         stats = config.setdefault("_stream_stats", {})
@@ -1651,6 +1668,45 @@ def _bind_device(config: dict) -> None:
     torch.cuda.set_device(index)
 
 
+def _send_conditioning(queue: Any, reply: dict) -> None:
+    """Keep oversized replies off /dev/shm: torch's feeder-thread shm sharing drops them silently when it fails."""
+    if sys.platform == "linux" and os.environ.get("UNSLOTH_LTX25_SHM_GUARD", "").strip() != "0":
+        try:
+            fs = os.statvfs("/dev/shm")
+        except OSError:
+            pass
+        else:
+            rows = reply["rows"] if "rows" in reply else [(reply["embeds"], reply["mask"])]
+            unit = max(1, fs.f_frsize)
+            blocks = sum(-(-t.untyped_storage().nbytes() // unit) for row in rows for t in row)
+            if blocks + 1 > fs.f_bavail:
+                _send_inline(queue, reply, rows)
+                return
+    queue.put(reply)
+
+
+def _send_inline(queue: Any, reply: dict, rows: list) -> None:
+    import torch
+
+    chunk = 4 << 20
+    for pair in rows:
+        for t in pair:
+            data = t.detach().contiguous().reshape(-1).view(torch.uint8).numpy()
+            for start in range(0, max(1, data.size), chunk):
+                queue.put(
+                    {
+                        "type": "conditioning_bytes",
+                        "id": reply["id"],
+                        "shape": tuple(t.shape),
+                        "dtype": t.dtype,
+                        "offset": start,
+                        "data": data[start : start + chunk],
+                    }
+                )
+    end = {k: v for k, v in reply.items() if k not in ("embeds", "mask", "rows")}
+    queue.put(dict(end, inline_rows = len(rows) if "rows" in reply else 0))
+
+
 def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None:
     if _BACKEND_PATH not in sys.path:
         sys.path.insert(0, _BACKEND_PATH)
@@ -1711,7 +1767,8 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                 msg.get("server_reserved_mib"),
                 **({"rows": True} if rows else {}),
             )
-            resp_queue.put(
+            _send_conditioning(
+                resp_queue,
                 {
                     "type": "embeds",
                     "id": msg.get("id"),
@@ -1734,7 +1791,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host": bool(config.get("_owned_host")),
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
                     **_memory_stats(config.get("device") or ""),
-                }
+                },
             )
         except Exception as exc:  # noqa: BLE001 -- report, keep serving
             resp_queue.put(

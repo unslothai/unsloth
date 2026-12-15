@@ -40,6 +40,7 @@ from fastapi.responses import StreamingResponse
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 import asyncio
 from datetime import datetime
 import uuid as _uuid
@@ -1781,6 +1782,7 @@ def _prepare_resume_resource_provenance(
         setattr(request, field, list(value) if isinstance(value, list) else value)
     request.lora_base_precision = stored.get("lora_base_precision") or "default"
     request.qat_scheme = stored.get("qat_scheme") or None
+    request.qat_distill = stored.get("qat_distill")
     request.full_finetuning_precision = stored.get("full_finetuning_precision") or "default"
 
     stored_dataset = _normalized_optional_string(stored.get("hf_dataset"))
@@ -1882,8 +1884,7 @@ async def get_drafter_capability(
     via_api_key: bool = Depends(authenticated_via_api_key),
     hf_token: Optional[str] = Depends(get_hf_token),
 ):
-    """Which speculative-decoding drafter the Train tab can train for `model_name`: the native MTP head
-    when the checkpoint ships one, else an EAGLE-3 drafter where vLLM or llama.cpp can run it."""
+    """Drafter for `model_name`: native MTP if shipped, else EAGLE-3; `dspark` says if it can be asked for by name."""
     from core.training.drafter import drafter_capability
 
     from models.inference import resolve_inventory_handle
@@ -1909,6 +1910,7 @@ async def get_drafter_capability(
                 "reason": "This model is not available to this account.",
                 "vllm": False,
                 "llama_cpp": False,
+                "dspark": False,
             }
     # The caller's own token comes in the header; without one, ambient credentials for the owner
     # only, anonymous for API keys and managed accounts (the owner's token must not answer for them).
@@ -2352,6 +2354,33 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
         if not directory or not Path(directory).is_absolute():
             request.tensorboard_dir = str(tensorboard_root() / (directory or ""))
         validate_job_paths(request.model_dump())
+    await asyncio.to_thread(_refuse_dspark_for_other_targets, request, via_api_key)
+
+
+def _refuse_dspark_for_other_targets(request: TrainingStartRequest, via_api_key: bool) -> None:
+    """Refuse a DSpark drafter on a non-Qwen3 target before the fine-tune; an unreadable config passes."""
+    drafter = request.drafter
+    if drafter is None or not drafter.enabled or drafter.strategy != "dspark":
+        return
+    try:
+        from core.training.drafter import _DSPARK_TARGETS, _text_config
+        token = hf_token_arg(
+            request.hf_token,
+            allow_ambient_token = not (via_api_key is True or managed_account()),
+        )
+        config, _ = _text_config(request.model_name, token)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("DSpark target check skipped for %s: %s", request.model_name, exc)
+        return
+    model_type = getattr(config, "model_type", None)
+    if model_type not in _DSPARK_TARGETS:
+        raise HTTPException(
+            status_code = 400,
+            detail = (
+                f"DSpark drafters train only for Qwen3 targets; this model is `{model_type}`. "
+                "Choose Auto to train an MTP head or EAGLE-3 drafter instead."
+            ),
+        )
 
 
 def _refuse_unsupported_training_env_toggles(request: TrainingStartRequest) -> None:
@@ -2686,13 +2715,17 @@ async def _admit_training_request(
         "offload_layers": request.offload_layers,
         "offload_vram_gb": request.offload_vram_gb,
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
+        "offload_expert_lora_lower_rank": request.offload_expert_lora_lower_rank,
         "prefetch_depth": request.prefetch_depth,
         "gguf_int8_base": request.gguf_int8_base,
         "lora_base_precision": request.lora_base_precision,
         "qat_scheme": request.qat_scheme,
+        "qat_distill": request.qat_distill,
         "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
+        "nvtx_ranges": request.nvtx_ranges,
+        "fp8_experts_keep_sm80": request.fp8_experts_keep_sm80,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2898,6 +2931,13 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
+        from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
+
+        # launch_ranks setdefaults plan env, so a value exported on the server still wins.
+        env = dict(training_kwargs["parallel"].get("env") or {})
+        env[ROW_SHARDED_EMBEDDING_ENV] = "1"
+        training_kwargs["parallel"]["env"] = env
     if pin:
         # The worker's mask lists these ids in this order, so rank r runs on gpu_ids[r].
         training_kwargs["gpu_ids"] = list(plan["gpu_ids"])
@@ -2961,6 +3001,7 @@ async def start_training(
             if reservation == "existing":
                 return _start_request_response(record)
             if reservation == "conflict":
+                log_job_error("training start", record.message, record.job_id)
                 return _start_request_response(record)
             reserved_start_request_id = request.start_request_id
 
@@ -2991,6 +3032,7 @@ async def start_training(
                 reserved_start_request_id,
                 "Training already active",
             )
+            log_job_error("training start", "Training already active", existing_job_id)
             return TrainingJobResponse(
                 job_id = existing_job_id or "",
                 status = "error",
@@ -3012,6 +3054,7 @@ async def start_training(
                 reserved_start_request_id,
                 message,
             )
+            log_job_error("training start", message)
             return TrainingJobResponse(
                 job_id = "",
                 status = "error",
@@ -3165,12 +3208,12 @@ async def start_training(
                         message = "Training job queued and starting in subprocess",
                     )
             else:
-                progress_error = backend.trainer.training_progress.error
-                _reject_start_request(
-                    backend,
-                    reserved_start_request_id,
-                    progress_error or "Failed to start training subprocess",
+                failure_message = (
+                    backend.trainer.training_progress.error or "Failed to start training subprocess"
                 )
+                # Logged here, not after the shielded await, so a disconnected client does not lose it.
+                log_job_error("training start", failure_message, job_id)
+                _reject_start_request(backend, reserved_start_request_id, failure_message)
             return success
 
         def _run_backend_start() -> bool:
@@ -3179,6 +3222,7 @@ async def start_training(
                 with _diffusion_gpu_admission():
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
+                log_job_error("training start", str(exc), job_id)
                 _reject_start_request(
                     backend,
                     reserved_start_request_id,
@@ -3244,11 +3288,13 @@ async def start_training(
         )
         raise
     except ValueError as e:
-        logger.warning("Rejected training GPU selection: %s", e)
         # Deliberate user-facing GPU-selection validation message.
         validation_message = str(e)
         _reject_start_request(backend, reserved_start_request_id, validation_message)
-        raise HTTPException(status_code = 400, detail = validation_message)
+        log_job_error("training start", validation_message)
+        rejection = HTTPException(status_code = 400, detail = validation_message)
+        rejection._unsloth_error_logged = True
+        raise rejection
     except Exception as e:
         _reject_start_request(
             backend,

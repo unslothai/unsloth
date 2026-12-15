@@ -91,10 +91,53 @@ def test_switches_and_non_cuda_cards_start_nothing(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_GEMM", "0")
     assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_GEMM")
-    monkeypatch.setattr(gemm, "is_rocm_torch", lambda t: True)
-    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     gemm.join_early_probe_prewarm()
     assert calls == []
+
+
+def _rdna(monkeypatch, gate = None):
+    """ROCm host with the RDNA parity probe stubbed: records (device, thread name)."""
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    seen = []
+
+    def prepare(device = None):
+        if gate is not None:
+            assert gate.wait(10)
+        seen.append((str(device), threading.current_thread().name))
+        return True
+
+    monkeypatch.setattr(gemm, "is_rocm_torch", lambda t: True)
+    monkeypatch.setattr(rdna, "prepare", prepare)
+    monkeypatch.setattr(rdna, "rdna_triton_disabled", lambda: False)
+    return seen
+
+
+def test_rocm_runs_the_rdna_parity_probe_early_on_its_own_thread(monkeypatch):
+    # gfx1151: the W8A8 kernels' parity probe (cold Triton compiles) runs beside the reads, joined before timing
+    calls = _record(monkeypatch)
+    gate = threading.Event()
+    seen = _rdna(monkeypatch, gate)
+    assert gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # one per card
+    gate.set()
+    gemm.join_early_probe_prewarm(1)
+    assert seen == [("cuda:1", "unsloth-rdna-parity-early")]
+    assert calls == []  # the CUDA warm-up never runs on ROCm
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # done: not again
+
+
+def test_rocm_early_parity_switches(monkeypatch):
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    seen = _rdna(monkeypatch)
+    monkeypatch.setenv(cq.PROBE_PREWARM_ENV, "0")
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    monkeypatch.delenv(cq.PROBE_PREWARM_ENV)
+    monkeypatch.setattr(rdna, "rdna_triton_disabled", lambda: True)
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
+    gemm.join_early_probe_prewarm()
+    assert seen == []
 
 
 def test_a_card_with_saved_verdicts_compiles_nothing_early(monkeypatch):

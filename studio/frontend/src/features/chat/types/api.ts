@@ -69,6 +69,8 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
@@ -164,6 +166,7 @@ export interface ValidateModelResponse {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Stand-in for a redacted `cache_path`; API-key callers use it to target one copy. */
@@ -237,6 +240,8 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
@@ -371,6 +376,8 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
@@ -583,6 +590,10 @@ export interface ApiMonitorEntry {
   ttft_ms?: number | null;
   tok_per_sec?: number | null;
   prompt_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas per second. */
+  live_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas so far. */
+  live_completion_tokens?: number | null;
   stop_reason?: string | null;
 }
 
@@ -689,6 +700,8 @@ export interface OpenAIChatCompletionsRequest {
   repetition_penalty?: number;
   presence_penalty?: number;
   seed?: number;
+  /** Stop sequences; character chats stop a reply at another speaker's line. */
+  stop?: string[];
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
@@ -710,8 +723,13 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
+  tool_choice?:
+    | "auto"
+    | "none"
+    | { type: "function"; function: { name: string } };
   mcp_enabled?: boolean;
   mcp_image?: string;
+  image_generator?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */

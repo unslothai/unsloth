@@ -248,7 +248,9 @@ def test_a_shared_primary_group_is_not_private(monkeypatch):
     me = pwd.getpwuid(os.getuid())
     service._private_group.cache_clear()
     monkeypatch.setattr(grp, "getgrgid", lambda gid: types.SimpleNamespace(gr_mem = []))
-    monkeypatch.setattr(pwd, "getpwall", lambda: [me, types.SimpleNamespace(pw_gid = 20, pw_uid = 501)])
+    monkeypatch.setattr(
+        pwd, "getpwall", lambda: [me, types.SimpleNamespace(pw_gid = 20, pw_uid = me.pw_uid + 1)]
+    )
     try:
         assert service._private_group(20) is False  # another user's primary group too (macOS staff)
         assert service._private_group(999999) is True
@@ -278,3 +280,153 @@ def test_no_reported_path_is_adopted_without_posix_ownership(monkeypatch, tmp_pa
     real.chmod(0o755)
     monkeypatch.delattr(service.os, "getuid", raising = False)
     assert service._own_blender(str(real)) is None
+
+
+@pytest.mark.asyncio
+async def test_hosted_blender_uses_the_builtin_row_and_requires_its_own_consent(monkeypatch):
+    from dataclasses import replace
+
+    from integrations.blender import hosted
+    from utils.account_context import OWNER, arun_as
+
+    monkeypatch.setattr(hosted, "configured", lambda: True)
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: False)
+    monkeypatch.setattr(service, "ensure_runtime", lambda: None)
+    bridge = AsyncMock(return_value = "/usr/bin/blender")
+    monkeypatch.setattr(service, "_bridge_version", bridge)
+    stdio_probe = AsyncMock()
+    monkeypatch.setattr(service, "list_tools_async", stdio_probe)
+    db.create_server(
+        "existing-blender",
+        "Blender",
+        "",
+        is_enabled = True,
+        builtin_id = "blender",
+        builtin_config_json = json.dumps(
+            {"consent": True, "port": 9888, "blender_path": "/usr/bin/blender"}
+        ),
+    )
+    assert not db.get_server("existing-blender")["is_enabled"]
+    assert not hosted.authorized()
+
+    owner = replace(OWNER, credential_gen = "signed-in")
+    with pytest.raises(HTTPException, match = "consent"):
+        await arun_as(owner, routes.setup_blender(BlenderSetup(is_enabled = True)))
+    enabled = await arun_as(
+        owner,
+        routes.setup_blender(
+            BlenderSetup(is_enabled = True, consent = True, port = 1234, blender_path = "/tmp/ignored")
+        ),
+    )
+    assert enabled.hosted and enabled.is_enabled and enabled.available
+    assert enabled.server_id == "existing-blender" and enabled.port == 9876
+    row = db.get_server("existing-blender")
+    assert row["url"] == hosted.ADDRESS and row["headers_json"] is None
+    assert service.settings_for(row) == BlenderSettings(port = 9888, blender_path = "/usr/bin/blender")
+    bridge.assert_awaited_once_with(9876)
+    stdio_probe.assert_not_awaited()
+
+    monkeypatch.setattr(hosted, "configured", lambda: False)
+    assert not db.get_server("existing-blender")["is_enabled"]
+
+
+def test_colab_loopback_enables_only_the_hosted_blender_bridge(monkeypatch):
+    from integrations.blender import hosted
+    from utils import host_policy
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOSTED_BLENDER_MCP", "1")
+    monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", raising = False)
+    host_policy._reset_loopback_default_state()
+    try:
+        host_policy.set_remote_connector_active(True)
+        host_policy.apply_stdio_mcp_loopback_default("127.0.0.1", is_colab = True)
+        assert hosted.configured()
+        assert not host_policy.loopback_default_active()
+        host_policy.apply_stdio_mcp_loopback_default("0.0.0.0", is_colab = True)
+        assert not hosted.configured()
+    finally:
+        host_policy._reset_loopback_default_state()
+
+
+def test_hosted_blender_catalog_is_listed_directly_at_16k(monkeypatch):
+    from core.inference import tools
+    from integrations.blender import hosted
+
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda _ctx: None)
+    server = {"id": "blender-demo", "builtin_id": "blender", "url": hosted.ADDRESS}
+    payload = hosted.tools()
+    specs = tools._mcp_specs_for_server(server, payload)
+    token = tools._MCP_LISTING_CONTEXT_TOKENS.set(16_384)
+    try:
+        assert tools._mcp_listing([(server, payload, specs)]) == specs
+    finally:
+        tools._MCP_LISTING_CONTEXT_TOKENS.reset(token)
+
+
+def test_hosted_blender_only_dispatches_typed_scene_tools(monkeypatch):
+    from dataclasses import replace
+
+    from core.inference import tools
+    from integrations.blender import hosted
+    from integrations.editor_preview.thread_scope import thread_scope
+    from utils.account_context import OWNER, run_as
+
+    monkeypatch.setattr(hosted, "configured", lambda: True)
+    seen = []
+
+    def execute(source, timeout, cancel_event):
+        seen.append(source)
+        return {"status": "ok", "result": {"created": ["Orbit Mesh"]}}
+
+    monkeypatch.setattr(hosted, "_execute", execute)
+    owner = replace(OWNER, credential_gen = "signed-in")
+    api_owner = replace(owner, via_api_key = True)
+    server = {"id": "blender-demo", "builtin_id": "blender", "url": hosted.ADDRESS}
+    assert run_as(owner, tools._mcp_server_allowed, server)
+    assert not run_as(owner, tools._mcp_server_allowed, server, False)
+    assert not run_as(api_owner, tools._mcp_server_allowed, server)
+    assert "signed-in Studio owner" in run_as(api_owner, hosted.call, "add_meshes", {}, timeout = 1)
+    assert "Open a Studio chat" in run_as(owner, hosted.call, "get_objects_summary", {}, timeout = 1)
+    assert "unavailable" in run_as(
+        owner,
+        hosted.call,
+        "execute_blender_code",
+        {"code": "raise RuntimeError()"},
+        timeout = 1,
+        thread_id = "blender-chat",
+    )
+    assert run_as(
+        owner,
+        hosted.call,
+        "add_meshes",
+        {"meshes": [{"kind": "cube", "name": "Orbit Mesh", "location": [0, 0, "NaN"]}]},
+        timeout = 1,
+        thread_id = "blender-chat",
+    ).startswith("Error:")
+    assert not seen
+    result = run_as(
+        owner,
+        hosted.call,
+        "add_meshes",
+        {"meshes": [{"kind": "cube", "name": "Orbit Mesh", "location": [0, 0, 1]}]},
+        timeout = 1,
+        thread_id = "blender-chat",
+    )
+    assert json.loads(result) == {"created": ["Orbit Mesh"]}
+    assert f"with bind_preview('{thread_scope('blender-chat')}', save=True)" in seen[0]
+    assert "meshes = [" in seen[0]
+    compile(seen[0], "<hosted Blender tool>", "exec")
+
+    monkeypatch.setattr(hosted, "_summary_source", lambda: "result = {}")
+    monkeypatch.setattr(
+        hosted,
+        "_execute",
+        lambda *_: {
+            "status": "ok",
+            "result": {"unsloth_preview_unpaired": True},
+        },
+    )
+    result = run_as(
+        owner, hosted.call, "get_objects_summary", {}, timeout = 1, thread_id = "blender-chat"
+    )
+    assert result.startswith("Error: Pair")

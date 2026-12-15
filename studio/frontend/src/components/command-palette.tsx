@@ -34,6 +34,7 @@ import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
+  ActivityIcon,
   Cancel01Icon,
   ChefHatIcon,
   DashboardCircleIcon,
@@ -48,10 +49,11 @@ import {
   TestTube01Icon,
   ApiIcon,
   Clock01Icon,
+  MaskTheater02Icon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
-import { AiSpeechIcon, Settings01Icon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -165,6 +167,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   data: "settings.tabs.data",
   "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
+  characters: "settings.tabs.characters",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",
@@ -348,6 +351,27 @@ function PaletteContent() {
           >
             <HugeiconsIcon icon={AiTranslateIcon} strokeWidth={1.75} />
             <span>{t("shell.navigation.translate")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/characters" }))}
+            keywords={["characters", "roleplay", "persona", "card", "group chat"]}
+          >
+            <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.characters")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/assistants" }))}
+            keywords={["assistants", "agents", "teacher", "advisor", "tutor", "coach", "templates"]}
+          >
+            <HugeiconsIcon icon={AssistantIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.assistants")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}
+            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second", "usage"]}
+          >
+            <HugeiconsIcon icon={ActivityIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.monitor")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}

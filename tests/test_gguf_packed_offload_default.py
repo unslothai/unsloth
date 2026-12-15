@@ -141,16 +141,117 @@ def test_loads_block_swap_refuses_are_left_alone(tmp_path, card, extra):
     assert "offload_layers" not in kwargs
 
 
-@pytest.mark.parametrize("what", ["no_single_card", "integrated", "hip", "distributed"])
+@pytest.mark.parametrize("what", ["no_single_card", "integrated", "hip_apu", "distributed"])
 def test_cards_the_default_does_not_cover(tmp_path, card, monkeypatch, what):
     if what == "no_single_card":
         card["device"] = None
     elif what == "integrated":
         card["integrated"] = True
-    elif what == "hip":
-        monkeypatch.setattr(torch.version, "hip", "7.1", raising = False)
+    elif what == "hip_apu":
+        _hip_card(monkeypatch, "gfx1151")
     else:
         monkeypatch.setenv("WORLD_SIZE", "2")
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+class _Props:
+    def __init__(
+        self,
+        arch,
+        integrated = 0,
+        name = "AMD Radeon",
+    ):
+        self.gcnArchName = arch
+        self.is_integrated = integrated
+        self.name = name
+
+
+def _hip_card(
+    monkeypatch,
+    arch,
+    integrated = 0,
+    name = "AMD Radeon",
+):
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device = None: _Props(arch, integrated, name)
+    )
+
+
+# Device classes a packed GGUF larger than the card can load on: (class, gets the auto default).
+_DEVICE_MATRIX = [
+    ("cuda", True),
+    ("rocm_rdna4_gfx1200", True),
+    ("rocm_rdna4_gfx1201", True),
+    ("rocm_rdna3_gfx1100", True),
+    ("rocm_cdna3_gfx942", True),
+    ("rocm_cdna4_gfx950", True),
+    ("rocm_apu_gfx1151", False),
+    ("rocm_apu_gfx1150", False),
+    ("rocm_apu_gfx1103", False),
+    ("rocm_apu_reports_integrated", False),
+    ("rocm_mi300a", False),
+    ("rocm_unreadable", False),
+    ("cpu", False),
+    ("mps", False),
+]
+
+
+@pytest.mark.parametrize("cls,engages", _DEVICE_MATRIX)
+def test_device_class_matrix(tmp_path, card, monkeypatch, cls, engages):
+    if cls.startswith("rocm_"):
+        if cls == "rocm_apu_reports_integrated":
+            _hip_card(monkeypatch, "gfx1201", integrated = 1)
+        elif cls == "rocm_mi300a":
+            _hip_card(monkeypatch, "gfx942:sramecc+:xnack-", name = "AMD Instinct MI300A")
+        elif cls == "rocm_unreadable":
+            monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+
+            def _boom(device = None):
+                raise RuntimeError("no props")
+
+            monkeypatch.setattr(torch.cuda, "get_device_properties", _boom)
+        else:
+            _hip_card(monkeypatch, cls.rsplit("_", 1)[1] + ":sramecc-:xnack-")
+    elif cls in ("cpu", "mps"):
+        # The real device check: neither has a CUDA / HIP card to load onto.
+        monkeypatch.setattr(utils_mod, "block_swap_load_device", _real_block_swap_load_device)
+        monkeypatch.setattr(utils_mod, "DEVICE_TYPE_TORCH", cls)
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is engages
+    assert kwargs.get("offload_layers") == ("auto" if engages else None)
+
+
+def test_discrete_rocm_still_leaves_a_fitting_file_alone(tmp_path, card, monkeypatch):
+    _hip_card(monkeypatch, "gfx1201")
+    card["free"] = 30
+    path = _sparse(tmp_path / "small.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+@pytest.mark.parametrize("hip,engages", [(None, False), ("7.13", True)])
+def test_a_16gb_card_share(tmp_path, card, monkeypatch, hip, engages):
+    # gemma-4-26B-A4B UD-IQ2_XXS (9.24 GiB) with 15.65 GiB free: OOMs on a discrete ROCm card without "auto",
+    # so ROCm engages at a 50% share; CUDA keeps its 60% share.
+    if hip:
+        _hip_card(monkeypatch, "gfx1200")
+    card["free"] = 15.65
+    path = _sparse(tmp_path / "iq2.gguf", 9922480608)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is engages
+    assert kwargs.get("offload_layers") == ("auto" if engages else None)
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off"])
+def test_discrete_rocm_kill_switch(tmp_path, card, monkeypatch, value):
+    _hip_card(monkeypatch, "gfx1200")
+    monkeypatch.setenv("UNSLOTH_GGUF_AUTO_OFFLOAD", value)
     path = _sparse(tmp_path / "big.gguf", 9 * GIB)
     kwargs = _kwargs(path)
     assert _call(tmp_path, kwargs) is False
