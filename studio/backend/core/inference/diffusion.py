@@ -20879,8 +20879,9 @@ class DiffusionBackend:
             if state is not None and _flux3_pair_coalesce(self, state, guidance):
                 from .image_request_batching import batch_max
 
-                # Even calls only: every row of a same-window call then has a partner card.
-                return frozenset(range(2, batch_max() + 1, 2))
+                # Pairs only: both rows have a partner card, and each pair's two requests get their images when
+                # that pair ends rather than when a longer call does (a call publishes only at its end).
+                return frozenset({2}) if batch_max() >= 2 else frozenset()
             return frozenset()
         if _step_cache_couples_rows(state, steps):
             # An AUTO cache engages FBCache at this step count: its skip decision would couple the rows.

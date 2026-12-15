@@ -87,13 +87,17 @@ def test_the_route_already_admits_klein_and_leaves_the_decision_to_the_engine():
 # ------------------------------------------------------------------------------------------- engine policy
 
 
-def test_a_two_card_pair_load_coalesces_same_window_requests_at_even_sizes(monkeypatch):
+def test_a_two_card_pair_load_coalesces_same_window_requests_in_pairs(monkeypatch):
     engine = _engine(monkeypatch)
     assert engine.request_batching()["mode"] == "serial"
     assert engine.coalesce_plan("a fox", False) == (WINDOW, False)
     assert engine.coalesce_plan("a fox", True) == (WINDOW, True)
-    assert engine.coalesce_batch_sizes(1024, 1024, guidance = 1.0) == frozenset({2, 4, 6, 8})
-    assert engine.coalesce_batch_sizes(1024, 1024) == frozenset({2, 4, 6, 8})
+    # Pairs only: a longer call would hold every member's image until its last pair ends.
+    assert engine.coalesce_batch_sizes(1024, 1024, guidance = 1.0) == frozenset({2})
+    assert engine.coalesce_batch_sizes(1024, 1024) == frozenset({2})
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_BATCH_MAX", "1")
+    assert engine.coalesce_batch_sizes(1024, 1024) == frozenset()
+    monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_BATCH_MAX")
     # A multi-image request inside the coalesced call still renders rows alone (pairs), as a user's own list does.
     assert engine._flux3_rows_alone(engine._state) is True
 
