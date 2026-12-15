@@ -1908,7 +1908,7 @@ class UnslothMuon(torch.optim.Optimizer):
                     self._ns_group([], [])
                     return
         owners, bases = params, [0] * len(params)
-        if not eight and self.__dict__.get("fused_blocks") and _split_fused_on():
+        if self.__dict__.get("fused_blocks") and _split_fused_on():
             params, grads, bufs, owners, bases = self._split_fused(
                 params, grads, bufs, sr_steps, spec_owners
             )
@@ -2088,10 +2088,21 @@ class UnslothMuon(torch.optim.Optimizer):
                 # An unwrapped Shard(0) 3-D expert stack cannot split along its sharded dim 0.
                 spec = None
             views = None
+            q8 = isinstance(buf, _Q8Momentum)
+            if q8 and spec is not None:
+                # Whole rows of quantization blocks can share the fused state. A flat scale row,
+                # interleaved columns or an expert stack needs different indexing.
+                if not (
+                    p.ndim == 2
+                    and spec[0] == 0
+                    and buf[1].shape[0] == p.shape[0]
+                    and all(s.step in (None, 1) for s in spec[1])
+                ):
+                    spec = None
             if (
                 spec is not None
-                and _foreach_ok([p, g, buf])
-                and g.shape == p.shape == buf.shape
+                and _foreach_ok([p, g, buf[0] if q8 else buf])
+                and g.shape == p.shape == (buf[0] if q8 else buf).shape
                 and _spec_covers(spec, p.shape)
             ):
                 if compiling:
@@ -2117,7 +2128,14 @@ class UnslothMuon(torch.optim.Optimizer):
                 continue
             axis, slices = spec
             n, stride = p.shape[axis], p.stride(axis)
-            for v, gv, bv, s in zip(views, _block_views(g, spec), _block_views(buf, spec), slices):
+            if q8:
+                # _q8_slice carries the first block offset into stochastic rounding.
+                pieces = [
+                    _q8_slice(buf, range(n)[s].start, v.shape[0]) for s, v in zip(slices, views)
+                ]
+            else:
+                pieces = _block_views(buf, spec)
+            for v, gv, bv, s in zip(views, _block_views(g, spec), pieces, slices):
                 for row, t in zip(out, (v, gv, bv, p, range(n)[s].start * stride)):
                     row.append(t)
         return out
@@ -4030,7 +4048,7 @@ def default_momentum_8bit(args, model):
     large = [
         p for p in trainable if p.ndim in (2, 3) and p.numel() >= floor and id(p) not in adamw_ids
     ]
-    # The 8-bit path skips per-block Newton-Schulz on fused weights (qkv_proj, gate_up_proj).
+    # Keep the existing full-precision default for these fused weights, including non-row layouts.
     fused = fused_blocks_for(model) if _split_fused_on() else {}
     if any(id(p) in fused for p in large):
         return False
@@ -4218,7 +4236,7 @@ def get_muon_cls_and_kwargs(args, model):
         "adamw_eps": args.adam_epsilon,
         "adamw_param_ids": adamw_param_ids_for(model),
         "require_muon": True,
-        # 8-bit momentum buckets skip the split, so GDN QKV is split on float32 momentum only.
+        # GDN QKV also supports split 8-bit updates when each row holds whole blocks.
         "fused_blocks": {**fused_blocks_for(model), **gdn_blocks_for(model)},
     }
     kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
