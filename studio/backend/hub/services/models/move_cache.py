@@ -152,7 +152,9 @@ def _publish_snapshot_blob(blob: Path, entry: Path, active_cache: bool) -> None:
 
 
 def _stage_hf_repo_blocking(
-    src_repo: Path, dst_parent: Path
+    src_repo: Path,
+    dst_parent: Path,
+    work: Path | None = None,
 ) -> tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]:
     if not src_repo.exists() and not src_repo.is_symlink():
         raise HTTPException(status_code = 404, detail = "Model not found on device")
@@ -164,7 +166,7 @@ def _stage_hf_repo_blocking(
         local_inventory._local_inventory_sources().hf_cache_dir
     )
     src_repo_real = src_repo.resolve()
-    staging = dst_parent / f"{MOVE_STAGING_PREFIX}{src_repo.name}-{secrets.token_hex(6)}"
+    staging = (work or dst_parent) / f"{MOVE_STAGING_PREFIX}{src_repo.name}-{secrets.token_hex(6)}"
     staged_blob_by_inode: dict[tuple[int, int], str] = {}
     used_blob_names: set[str] = set()
     external_blobs_to_check: list[tuple[Path, tuple[int, int]]] = []
