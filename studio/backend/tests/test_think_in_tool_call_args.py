@@ -149,3 +149,15 @@ def test_literal_think_pair_after_quoted_closer_stays_argument_data(argument):
     calls = parse_tool_calls_from_text_main(text)
     assert [c["function"]["name"] for c in calls] == ["edit_file", "terminal"]
     assert json.loads(calls[0]["function"]["arguments"]) == {"text": argument}
+
+
+def test_tail_check_does_not_skip_a_later_reasoning_block():
+    text = (
+        _call("a", {"text": "<think>"})
+        + "\n<think>first</think>\n<think>A bare </tool_call> tag. Rehearsing: "
+        + _call("terminal", {"cmd": "ls"})
+        + "</think>"
+    )
+
+    calls = parse_tool_calls_from_text_main(text)
+    assert [c["function"]["name"] for c in calls] == ["a"]

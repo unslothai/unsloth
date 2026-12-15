@@ -1868,11 +1868,10 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
                         suspect_until = end
                     pos = opener.end()
                     continue
-                if opener.start() < suspect_until:
-                    tail_end = _unopened_call_close(opener.end())
-                    if tail_end != -1:
-                        pos = tail_end
-                        continue
+                # Step past only this opener: the closer found may lie beyond a later, real reasoning block.
+                if opener.start() < suspect_until and _unopened_call_close(opener.end()) != -1:
+                    pos = opener.end()
+                    continue
                 think_spans.append((opener.start(), end))
                 pos = end
 
