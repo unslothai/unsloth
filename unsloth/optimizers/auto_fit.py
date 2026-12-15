@@ -1794,6 +1794,15 @@ def _distributed(trainer, model):
     ):
         if _env_size(name) > 1:
             return None, f"{what} ({name})"
+    # SFTConfig(context_parallel_size = N) alone (no UNSLOTH_CP_SIZE): accelerate's parallelism_config keeps
+    # cp_size = 1 under FSDP2 (context_parallel.py owns the cp axis), so read the config and the CP manager.
+    manager = trainer.__dict__.get("_context_parallel_manager")
+    for size in (getattr(manager, "size", 1), getattr(args, "context_parallel_size", 1)):
+        try:
+            if int(size or 1) > 1:
+                return None, "context parallelism"
+        except (TypeError, ValueError):
+            pass
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is not None and accelerator.__dict__.get("_unsloth_pp_stage") is not None:
         return None, "pipeline parallelism"
