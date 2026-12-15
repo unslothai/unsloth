@@ -316,9 +316,14 @@ def _stats(
     return fused.group_norm_stats(x.unsqueeze(2), norm, in_bias)
 
 
+def _mps_dense(t: Any) -> Any:
+    # MPS miscasts a row band that does not start at row 0 (torch 2.10-2.14)
+    return t.contiguous() if t.device.type == "mps" else t
+
+
 def _group_rows(x: Any, a: int, b: int, g: int, in_bias: Any) -> Any:
     """fp32 rows [a, b) of ``x + in_bias`` as (G, C/G, rows, W)."""
-    seg = x.narrow(2, a, b - a).contiguous().float()
+    seg = _mps_dense(x.narrow(2, a, b - a)).float()
     if in_bias is not None:
         seg = seg + in_bias.float().view(1, -1, 1, 1)
     _, c, n, w = seg.shape
@@ -453,12 +458,12 @@ def _add_rows(
 ) -> None:
     """dst = (res + y + bias) / scale (``res`` defaults to ``dst``), fp32 sum, one rounding; row strips."""
     if _portable():
-        v = (dst if res is None else res).contiguous().float() + y.float()
+        v = _mps_dense(dst if res is None else res).float() + y.float()
         if bias is not None:
             v = v + bias.float().view(1, -1, 1, 1)
         if float(scale) != 1.0:
             v = v * (1.0 / float(scale))
-        dst.copy_(v.to(dst.dtype))
+        dst.copy_(v.to(dst.dtype) if dst.device.type == "mps" else v)
         return
     k = _residual_kernel()
     res = dst if res is None else res
