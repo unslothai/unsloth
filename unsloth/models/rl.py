@@ -5219,9 +5219,7 @@ _HASH_IN_STRING = "\x00"
 
 
 def _mask_hash_in_strings(source):
-    """Swap each `#` inside a string literal for _HASH_IN_STRING, so the comment regexes in
-    patch_functions see only real comments (TRL 1.x warnings carry "(peft#3340)" and URL anchors).
-    Source that does not tokenize is returned unchanged."""
+    """Swap each `#` inside a string literal for _HASH_IN_STRING so patch_functions' comment regexes ignore it."""
     import io
     import tokenize
 
@@ -5229,7 +5227,7 @@ def _mask_hash_in_strings(source):
     for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE"):
         if hasattr(tokenize, name):
             string_types.add(getattr(tokenize, name))
-    # Same line split as tokenize's readline: str.splitlines also breaks on \x0c and \u2028.
+    # Split like tokenize's readline: str.splitlines also breaks on \x0c and \u2028.
     offsets = [0]
     for line in io.StringIO(source).readlines():
         offsets.append(offsets[-1] + len(line))

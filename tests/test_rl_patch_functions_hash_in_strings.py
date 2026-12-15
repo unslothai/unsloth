@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""patch_functions rewrites comments in a trainer's __init__ with `#` regexes. A `#` inside a string
-literal (TRL 1.x warnings carry "(peft#3340)" and docs URL anchors) must not be treated as a comment."""
-
 import importlib.util
 import sys
 import textwrap
@@ -47,8 +44,7 @@ def _patched_source(tmp_path, vllm_string = True):
 
 
 def test_hash_inside_warning_strings_keeps_brackets(tmp_path):
-    # Reached on TRL 1.20 GRPO / RLOO / DPO / KTO: the source still compiles, but the old comment
-    # rewrite turned "(peft#3340), ... (adapters disabled)" into "(peft#3340], ... [adapters disabled]".
+    # Regression: comment rewrite turned "(peft#3340)" in warning strings into "(peft#3340]".
     source = _patched_source(tmp_path, vllm_string = False)
     compile(source, "UnslothHashTrainer", "exec")
     assert "(peft#3340), so the reference log probs" in source
@@ -71,7 +67,6 @@ def test_hash_inside_strings_survives_comment_rewrites(tmp_path):
     ):
         assert literal in source, literal
 
-    # Real comments are still handled as before.
     assert "# A real comment [with brackets] that patch_functions rewrites." in source
     assert "A whole-line comment" not in source
     assert "# trailing" not in source
