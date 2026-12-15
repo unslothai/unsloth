@@ -6205,6 +6205,11 @@ class DiffusionBackend:
         with self._slot_turn_changed:
             return bool(self._slot_turns)
 
+    def slot_turns_queued(self) -> bool:
+        """A request holds a place in the slot line (it is about to generate, or waits behind one)."""
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
+
     def reserve_slot_turn(self) -> object:
         """Reserve a place at the back of the line; ``release_slot_turn`` if no generation takes it."""
         batch_idle_race.activity()

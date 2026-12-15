@@ -212,3 +212,41 @@ def test_two_users_on_a_pair_load_share_one_prompts_list_call_outside_batch_rows
     assert call["prompts"] == ["a red fox", "a blue car"]
     # Rendered as one user's prompts list, so the engine pairs the rows one per card (no batched-row call).
     assert rows == [None]
+
+
+def test_members_left_out_of_a_pair_rejoin_behind_it_instead_of_rendering_alone(studio):  # noqa: F811
+    # Four queued requests, pairs only: the second pair is left out when the first fires and rejoins before the first
+    # pair's call holds the slot (its turn is still queued). It must pair behind that call, not render alone.
+    app, backend, _saved = studio
+    backend.status = lambda: {
+        "loaded": True,
+        "repo_id": "unsloth/FLUX.3-klein",
+        "family": F.FLUX3_KLEIN_FAMILY_NAME,
+        "base_repo": None,
+    }
+    backend.coalesce_plan = lambda prompt, loras: (WINDOW, bool(loras))
+    backend.coalesce_batch_sizes = lambda width, height: frozenset({2})
+    line = {"queued": False}
+    backend.slot_turns_queued = lambda: line["queued"]
+    inner = backend.generate
+
+    def generate(**kwargs):
+        try:
+            return inner(**kwargs)
+        finally:
+            line["queued"] = False
+
+    backend.generate = generate
+
+    async def free_the_slot():
+        # The slot frees with the first pair's turn queued: holder None until its call starts.
+        line["queued"] = True
+
+    posts = [
+        ("/v1/images/generations", name, {"prompt": f"a {name}", "size": "256x256"})
+        for name in ("alice", "bob", "carol", "dave")
+    ]
+    responses = _post_while_rendering(app, backend, posts, waiting = 4, then = free_the_slot)
+    assert [r.status_code for r in responses] == [200] * 4
+    assert [len(call["prompts"] or ()) for call in backend.calls] == [2, 2]
+    assert trace.snapshot()["fallbacks"].get("slot free") is None
