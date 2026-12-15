@@ -805,6 +805,14 @@ class UnslothTrainer(_SFTTrainer):
             for group in grouped:
                 group[_EMBEDDING_SPLIT_MARKER] = marker
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
+        # Trainer.create_optimizer skips its 32-bit embedding override once self.optimizer exists:
+        # register it as the GPU path (unsloth/trainer.py) and Trainer do under 8-bit bitsandbytes.
+        if "bitsandbytes" in str(optimizer_cls) and optimizer_kwargs.get("optim_bits", None) == 8:
+            import bitsandbytes
+            manager = bitsandbytes.optim.GlobalOptimManager.get_instance()
+            for module in model.modules():
+                if isinstance(module, torch.nn.Embedding):
+                    manager.register_module_override(module, "weight", {"optim_bits": 32})
         if layout_changed:
             previous_layout = _group_layout(layout(previous_groups))
             previous_layouts = {None: previous_layout, True: previous_layout}
