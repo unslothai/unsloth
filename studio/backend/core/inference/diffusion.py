@@ -3848,11 +3848,25 @@ def _measured_target(target: Any) -> bool:
 
 
 def _guard_condition_pixels(
-    fam: Any, has_source: bool, extra_images: int, ref_resolution: Optional[int]
+    fam: Any,
+    has_source: bool,
+    extra_images: int,
+    ref_resolution: Optional[int],
+    extra_sizes: Optional[Sequence[tuple]] = None,
 ) -> int:
-    """Weighted condition pixels the request guard charges beside the output canvas (``condition_pixel_weight``)."""
+    """Weighted condition pixels the request guard charges beside the output canvas (``condition_pixel_weight``).
+    ``extra_sizes``: the extra references' (width, height); MiniMax-H3-Image prices them by their DiT rows."""
     weight = getattr(fam, "condition_pixel_weight", 1.0)
     extra = max(0, int(extra_images or 0))
+    if (
+        extra_sizes is not None
+        and ref_resolution is None
+        and getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME
+    ):
+        from .diffusion_minimax_h3_image import guard_condition_pixels as h3_condition_pixels
+        priced = h3_condition_pixels(extra_sizes)
+        if priced is not None:
+            return priced
     if ref_resolution is not None:
         return int((1 + extra) * ref_resolution * ref_resolution * weight)
     if is_flux3_family(fam) and has_source:
@@ -19523,8 +19537,9 @@ class DiffusionBackend:
                                 guard_kv_mib,
                                 1 + len(ref_extra),
                             )
+                    ref_sizes = [tuple(im.size) for im in ref_extra]
                     guard_condition_pixels = _guard_condition_pixels(
-                        fam, init_pil is not None, len(ref_extra), ref_resolution
+                        fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
                     )
                     # unweighted reference pixels: a measured placement prices them from their token count
                     if ref_resolution is not None and not layer_count:
