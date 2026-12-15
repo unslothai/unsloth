@@ -1951,37 +1951,25 @@ def check_tokenizer(
             bad_indices = list(added_tokens_fast.keys())[j:]
             bad_tokens = list(added_tokens_fast.values())[j:]
             if not _reload:
-                added_tokens = [str(x) for x in tokenizer.added_tokens_decoder.values()]
                 # special_tokens_map drops the extra special tokens on transformers 5.x
                 special_tokens = frozenset(str(x) for x in tokenizer.all_special_tokens)
-                can_be_removed1 = [x for x in bad_tokens if x not in special_tokens]
-                can_be_removed2 = [
-                    x for x in can_be_removed1 if x in tokenizer.added_tokens_encoder.keys()
+                added_encoder = tokenizer.added_tokens_encoder
+                # dir(tokenizer) misses the *_token attributes on transformers 5.x
+                generic_tokens = [
+                    (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
                 ]
-
-                can_be_removed = (len(can_be_removed1) == len(bad_tokens)) and (
-                    len(can_be_removed2) == len(bad_tokens)
+                slots_by_token = {
+                    token: [name for name, check in generic_tokens if check == token]
+                    for token in bad_tokens
+                }
+                # Every OOB token must be either a non-special added token or mapped to at least
+                # one removable named *_token slot (not solely an extra special token).
+                can_be_removed = all(
+                    token in added_encoder
+                    and (token not in special_tokens or bool(slots_by_token[token]))
+                    for token in bad_tokens
                 )
-
-                remove_generic = False
-                try_mapper = []
-                if not can_be_removed:
-                    # dir(tokenizer) misses the *_token attributes on transformers 5.x
-                    generic_tokens = [
-                        (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
-                    ]
-
-                    try_removal = []
-                    for token in bad_tokens:
-                        for name_token, check_token in generic_tokens:
-                            if check_token == token:
-                                try_removal.append(token)
-                                try_mapper.append(name_token)
-
-                    can_be_removed = len(try_removal) == len(bad_tokens)
-                    if can_be_removed:
-                        remove_generic = True
-                    can_be_removed1 = bad_tokens
+                can_be_removed1 = bad_tokens
 
                 if can_be_removed:
                     if getattr(tokenizer, "is_fast", False):
@@ -1998,10 +1986,10 @@ def check_tokenizer(
                             remove_id = tokenizer._added_tokens_encoder[bad_token]
                             del tokenizer._added_tokens_decoder[remove_id]
                             del tokenizer._added_tokens_encoder[bad_token]
-                    for j, bad_token in enumerate(can_be_removed1):
-                        if remove_generic and (try_removal[j] == bad_token):
-                            setattr(tokenizer, try_mapper[j], None)
-                            setattr(tokenizer, try_mapper[j] + "_id", None)
+                    for bad_token in can_be_removed1:
+                        for name_token in slots_by_token[bad_token]:
+                            setattr(tokenizer, name_token, None)
+                            setattr(tokenizer, name_token + "_id", None)
                     # Ids left in the base vocab or emitted by a post-processor template must fit too.
                     probe_ids = [max(tokenizer.get_vocab().values(), default = -1)]
                     probe_ids += tokenizer("a").input_ids

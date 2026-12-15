@@ -145,6 +145,46 @@ def test_removing_the_only_added_token_is_repaired(tmp_path):
     assert len(tokenizer.added_tokens_decoder) == 0
 
 
+def test_dual_role_special_token_plus_extra_special_token_raises(tmp_path):
+    # <pad> fills two named slots while <x> has no named slot: slot count == len(bad_tokens)
+    # must not trick check_tokenizer into dropping both and leaving a corrupted tokenizer.
+    path = _tiny_tokenizer(
+        tmp_path, pad_token = "<pad>", sep_token = "<pad>", additional_special_tokens = ["<x>"]
+    )
+    with _no_slow_reload(), pytest.raises(RuntimeError, match = "out of bounds memory accesses"):
+        tu.check_tokenizer(
+            _model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path
+        )
+
+
+def test_dual_role_special_token_is_repaired_and_clears_all_slots(tmp_path):
+    path = _tiny_tokenizer(tmp_path, pad_token = "<pad>", sep_token = "<pad>")
+    with _no_slow_reload():
+        tokenizer = tu.check_tokenizer(
+            _model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path
+        )
+    assert _max_added_id(tokenizer) < len(VOCAB)
+    assert tokenizer.pad_token is None
+    assert tokenizer.sep_token is None
+
+
+def test_mixed_plain_and_named_special_oob_tokens_are_repaired(tmp_path):
+    backend = Tokenizer(models.WordLevel(VOCAB, unk_token = "<unk>"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = backend, unk_token = "<unk>", bos_token = "<s>", eos_token = "</s>"
+    )
+    tokenizer.add_tokens(["<unused>"])
+    tokenizer.add_special_tokens({"sep_token": "<sep>"})
+    tokenizer.save_pretrained(tmp_path)
+    with _no_slow_reload():
+        repaired = tu.check_tokenizer(
+            _model(len(VOCAB)), AutoTokenizer.from_pretrained(tmp_path), model_name = str(tmp_path)
+        )
+    assert _max_added_id(repaired) < len(VOCAB)
+    assert repaired.sep_token is None
+
+
 @pytest.fixture(scope = "module")
 def starling():
     # Tokenizer files only: the model this check was written for, <sep> at id 32002.
