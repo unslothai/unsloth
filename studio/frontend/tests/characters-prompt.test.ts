@@ -821,7 +821,7 @@ test("each system section names where it is set, so View prompt can point to its
     "Example dialogue:examples",
   ]);
   assert.ok(sources({ scenario: "A rainy night." }).includes("Scenario:chatScenario"));
-  // A group ignores card instructions, so its frame is the built-in one; an assistant member keeps its own field name.
+  // Groups ignore card instructions, so their frame is the built-in one.
   const group = sources({}, [rin, character({ id: "b", name: "Bo", description: "Helps.", assistant: true })]);
   assert.equal(group[0], "Instructions:builtIn");
   assert.ok(group.includes("Rin:card") && group.includes("Bo:assistantCard"));

@@ -1552,7 +1552,7 @@ export function ChatSettingsPanel({
           }
         >
           {characterChat ? (
-            // Character replies send the character prompt instead; Deep Research still reads this one, so the editor stays one click away.
+            // Deep Research still reads this prompt, so show a note rather than hiding it.
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
               {t("runSettings.systemPrompt.characterChat")}
             </p>
