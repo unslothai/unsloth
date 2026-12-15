@@ -1716,12 +1716,15 @@ class ClawService:
             waiting = await asyncio.to_thread(store.outbox_count)
             parts = []
             if count:
-                self._lane_wake.set()
                 parts.append(f"Retrying {count} failed message(s).")
             if waiting:
-                self._outbox_wake.set()
                 parts.append(f"Resending {waiting} undelivered message(s).")
+            # The notice goes first, so it never lands after the reply it announces.
             await self.notify(" ".join(parts) or "Nothing to retry.")
+            if count:
+                self._lane_wake.set()
+            if waiting:
+                self._outbox_wake.set()
         elif command == "/new":
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)

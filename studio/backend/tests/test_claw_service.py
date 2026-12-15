@@ -1252,6 +1252,7 @@ async def test_retry_does_not_answer_an_older_failure_out_of_order(claw):
     assert await _wait_status(["failed"]) == ["failed"]
     fake.inject_text("question B")
     await _sent(fake, 0, timeout = 20, predicate = lambda o: "answer to B" in _texts(o))
+    await _wait_sent_all()  # B's answer leaves the outbox just after Telegram has it
     calls = len(script.calls)
     seq = len(fake.sent)
     fake.inject_text("/retry")
