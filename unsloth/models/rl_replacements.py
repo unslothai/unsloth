@@ -3497,15 +3497,18 @@ def _unsloth_grpo_completion_limit(trainer):
     args = getattr(trainer, "args", None)
     limit = getattr(trainer, "max_completion_length", getattr(args, "max_completion_length", None))
     # Tools have a separate total budget and custom rollouts may not use generation_config.
-    if (
-        not getattr(trainer, "use_vllm", False)
-        and getattr(trainer, "rollout_func", None) is None
-        and not getattr(trainer, "tools", None)
-        and "max_new_tokens" in (getattr(args, "generation_kwargs", None) or {})
-    ):
+    if getattr(trainer, "rollout_func", None) is not None or getattr(trainer, "tools", None):
+        return "max_completion_length", limit
+    generation_kwargs = getattr(args, "generation_kwargs", None) or {}
+    if getattr(trainer, "use_vllm", False):
+        # TRL's vLLM routes (colocate and server) apply generation_kwargs over max_tokens = max_completion_length.
+        key = "max_tokens"
+        cap = generation_kwargs.get(key, None)
+    else:
+        key = "max_new_tokens"
         cap = getattr(getattr(trainer, "generation_config", None), "max_new_tokens", None)
-        if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
-            return "generation_kwargs['max_new_tokens']", cap
+    if key in generation_kwargs and isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+        return f"generation_kwargs['{key}']", cap
     return "max_completion_length", limit
 
 

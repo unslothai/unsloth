@@ -21564,6 +21564,8 @@ class DiffusionBackend:
             state.te_releaser.close()
         for aux in (*self._aux_pipes.values(), *self._cn_pipes.values()):
             prompt_cache.release(aux)
+        # The loop's last pipe shares the base's modules; kept bound, clear_gpu_cache()'s gc cannot free the model.
+        aux = None
         gguf_compile.uninstall_all()
         try:
             from .diffusion_nvfp4_linear import reset_nvfp4_state
