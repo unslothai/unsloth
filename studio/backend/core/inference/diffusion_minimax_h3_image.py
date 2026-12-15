@@ -850,6 +850,34 @@ def size_short_edge(
     )
 
 
+# "0": the request guard charges each extra reference the flat 1 MP of an SD-style canvas (8192 MiB), 66-70 GB for a
+# 9-picture edit at any canvas.
+GUARD_REFERENCE_PRICE_ENV = "UNSLOTH_H3_IMAGE_GUARD_REFERENCE_PRICE"
+# MiB the request guard charges per MP of extra-reference DiT rows: about 1.8x the measured per-row slope
+# (STREAM_WORKING_GB_PER_MP, 0.30 GB/MP). A reference is only rows in the one joint sequence; its VAE encode runs and
+# frees before the denoise, so nothing per reference is live beside the others.
+GUARD_REFERENCE_MIB_PER_MP = 512
+# The scale the guard's ``condition_pixels`` are charged at (``estimate_tiled_image_runtime_mib``).
+_GUARD_CONDITION_MIB_PER_MP = 8192
+
+
+def guard_reference_price_enabled() -> bool:
+    return not _env_off(GUARD_REFERENCE_PRICE_ENV)
+
+
+def guard_condition_pixels(sizes: Sequence[tuple]) -> Optional[int]:
+    """Condition pixels the request guard charges for the extra references (Picture 2 on), on its 8192 MiB/MP scale:
+    each at the area the VAE copy takes under the reference short-edge rule, at ``GUARD_REFERENCE_MIB_PER_MP``. Picture
+    1 is not charged here (as before). None under the kill switch (the flat charge stands)."""
+    if not guard_reference_price_enabled():
+        return None
+    rows = 0
+    for width, height in sizes:
+        w, h = size_short_edge(int(width), int(height), *H3_IMAGE_REFERENCE_SHORT_EDGE)
+        rows += w * h
+    return int(rows * GUARD_REFERENCE_MIB_PER_MP // _GUARD_CONDITION_MIB_PER_MP)
+
+
 # Reference edit workflow: Picture 1 to this many MP (area), then cover-cropped to multiples of 32.
 H3_IMAGE_SOURCE_MEGAPIXELS = 4
 

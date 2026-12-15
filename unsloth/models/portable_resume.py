@@ -1689,10 +1689,20 @@ def _written_by_adamw_4bit(saved):
 
 
 def _adapt_bnb_moment_precision(inner, saved):
-    if type(inner).__module__ not in ("bitsandbytes.optim.adam", "bitsandbytes.optim.adamw"):
+    # Stock bnb slots only. A single accumulator, two Adam moments, and AdEMAMix's
+    # two stacked EMAs plus variance each have a different checkpoint layout.
+    package, _, module = (type(inner).__module__ or "").rpartition(".")
+    if package != "bitsandbytes.optim":
+        return saved
+    one_state = module in ("lion", "rmsprop", "adagrad", "sgd", "lars")
+    stacked = module == "ademamix"
+    if module in ("adam", "adamw"):
+        if not _is_bnb_adam(inner):
+            return saved
+    elif not (one_state or stacked or module == "lamb") or not hasattr(inner, "optimizer_name"):
         return saved
     groups = saved.get("param_groups") or []
-    if saved.get("dtensor") or not _is_bnb_adam(inner) or len(groups) != len(inner.param_groups):
+    if saved.get("dtensor") or len(groups) != len(inner.param_groups):
         return saved
     state = saved.get("state") or {}
     if not any(
@@ -1700,7 +1710,7 @@ def _adapt_bnb_moment_precision(inner, saved):
     ):
         return saved
     if any(
-        len(g.get("betas", ())) != 2 or len(g["params"]) != len(live["params"])
+        len(g.get("betas", ())) != (3 if stacked else 2) or len(g["params"]) != len(live["params"])
         for g, live in zip(groups, inner.param_groups)
     ):
         return saved
@@ -1708,6 +1718,7 @@ def _adapt_bnb_moment_precision(inner, saved):
         _BLOCKSIZE,
         _dequantize,
         _quantize_into,
+        _state_lead,
         is_local_shard_bnb_optimizer,
     )
 
@@ -1717,6 +1728,7 @@ def _adapt_bnb_moment_precision(inner, saved):
     # bnb only inits empty slots and updates by the restored dtype, so convert to this run's precision.
     if not inner.initialized:
         inner.check_overrides()
+    maps = (("1", "dynamic"),) if one_state else (("1", "dynamic"), ("2", "udynamic"))
     state = dict(state)
     changed = False
     for gi, (group, live) in enumerate(zip(groups, inner.param_groups)):
@@ -1725,19 +1737,22 @@ def _adapt_bnb_moment_precision(inner, saved):
             if not isinstance(entry, dict) or not entry:
                 continue
             raw = entry.get(_BNB_WRAPPED, entry)
-            if not isinstance(raw, dict) or not all(
-                torch.is_tensor(raw.get(k)) and raw[k].shape == p.shape
-                for k in ("state1", "state2")
+            if not isinstance(raw, dict) or (one_state and "state2" in raw):
+                continue
+            if not all(
+                torch.is_tensor(raw.get("state" + i))
+                and raw["state" + i].shape == _state_lead(inner, "state" + i) + p.shape
+                for i, _ in maps
             ):
                 continue
             cfg = inner.get_config(gi, pi, live)
             want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
             if want8 == (raw["state1"].dtype == torch.uint8):
                 continue
-            if not want8 and not all(k in raw for k in ("qmap1", "qmap2", "absmax1", "absmax2")):
+            if not want8 and not all("qmap" + i in raw and "absmax" + i in raw for i, _ in maps):
                 continue  # legacy non-blockwise format
             out = dict(raw)
-            for i, name in (("1", "dynamic"), ("2", "udynamic")):
+            for i, name in maps:
                 key, qmap, scale = "state" + i, "qmap" + i, "absmax" + i
                 value = raw[key]
                 if want8:
@@ -1745,11 +1760,12 @@ def _adapt_bnb_moment_precision(inner, saved):
                         inner.fill_qmap()
                     out[qmap] = inner.name2qmap[name].to(value.device)
                     out[key] = torch.empty(value.shape, dtype = torch.uint8, device = value.device)
-                    blocks = (value.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
-                    out[scale] = torch.empty(blocks, dtype = torch.float32, device = value.device)
-                    _quantize_into(value, out[qmap], out[key], out[scale])
+                    blocks = (p.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
+                    shape = _state_lead(inner, key) + (blocks,)
+                    out[scale] = torch.empty(shape, dtype = torch.float32, device = value.device)
+                    _quantize_into(value, out[qmap], out[key], out[scale], device = p.device)
                 else:
-                    out[key] = _dequantize(raw, key, value.device)
+                    out[key] = _dequantize(raw, key, value.device, stepped_on = p.device)
                     del out[qmap], out[scale]
             state[index] = {**entry, _BNB_WRAPPED: out} if _BNB_WRAPPED in entry else out
             changed = True
@@ -1764,7 +1780,34 @@ def _prepare_packed_adam(trainer, inner, saved):
     if torch_adam and saved.get("dtensor"):
         return saved
     if not _written_by_adamw_4bit(saved):
-        return _adapt_bnb_moment_precision(inner, saved)
+        # With frozen tables, embedding_bits=32 still drops Trainer's empty no-decay
+        # group. Small adapters can leave only dense moments and no optim_bits marker.
+        groups = saved.get("param_groups") or []
+        if not (
+            trainer is not None
+            and not saved.get("dtensor")
+            and len(groups) == 1
+            and len(inner.param_groups) == 2
+            and not inner.param_groups[1]["params"]
+            and set(groups[0]) == {"params", "lr", "initial_lr", "betas", "eps", "weight_decay"}
+            and len(groups[0]["params"]) == len(inner.param_groups[0]["params"])
+            and groups[0]["params"]
+            and (torch_adam or _is_bnb_adam(inner))
+        ):
+            return _adapt_bnb_moment_precision(inner, saved)
+        for key, p in zip(groups[0]["params"], inner.param_groups[0]["params"]):
+            entry = saved["state"].get(key)
+            if not (
+                isinstance(entry, dict)
+                and set(entry) == {"step", "exp_avg", "exp_avg_sq"}
+                and all(
+                    torch.is_tensor(entry[k])
+                    and entry[k].dtype == torch.float32
+                    and entry[k].shape == p.shape
+                    for k in ("exp_avg", "exp_avg_sq")
+                )
+            ):
+                return _adapt_bnb_moment_precision(inner, saved)
     if not (torch_adam or bf16_adam or _is_bnb_adam(inner) or _torchao_low_bit(inner)):
         return saved
     # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
@@ -1821,6 +1864,68 @@ def _adam_backend_switch(inner, state_dict):
     )
 
 
+def _resume_full_dcp(trainer, inner, directory):
+    """Read a trusted native FSDP2 Adam checkpoint into whole parameters."""
+    from .fsdp2_native import _SCHEDULER_NAME, _dcp_dir_gaps, _resume_torch_load
+
+    # Never switch a weights-only Trainer load here just because a directory exists.
+    if os.environ.get("UNSLOTH_FSDP2_DCP_TO_FULL") != "1":
+        raise RuntimeError(
+            f"Unsloth: {directory} is a sharded FSDP2 optimizer. Resume under native FSDP2, "
+            "or, for a trusted Adam checkpoint only, set UNSLOTH_FSDP2_DCP_TO_FULL=1. "
+            "This unpickles DCP data and needs RAM for the full optimizer on each process."
+        )
+    if type(inner) not in (torch.optim.Adam, torch.optim.AdamW):
+        raise RuntimeError("Unsloth: DCP to full resume requires torch Adam or AdamW.")
+    scheduler = os.path.join(os.path.dirname(directory), _SCHEDULER_NAME)
+    if trainer.lr_scheduler is None or not os.path.isfile(scheduler):
+        raise RuntimeError(f"Unsloth: DCP to full resume needs a scheduler and {scheduler}.")
+    gaps = _dcp_dir_gaps(directory)
+    if gaps:
+        raise RuntimeError(f"Unsloth: incomplete optimizer checkpoint {directory}: {gaps[0]}")
+    # In-memory core of dcp_to_torch_save: no second full file, no collectives (DDP ranks need all moments).
+    try:
+        from torch.distributed.checkpoint import FileSystemReader
+        from torch.distributed.checkpoint.default_planner import _EmptyStateDictLoadPlanner
+        from torch.distributed.checkpoint.state_dict_loader import _load_state_dict
+    except ImportError as exc:
+        raise RuntimeError(
+            "Unsloth: this torch lacks the full DCP reader. Resume under native FSDP2."
+        ) from exc
+    saved = {}
+    with torch.device("cpu"):
+        _load_state_dict(
+            saved,
+            storage_reader = FileSystemReader(directory),
+            planner = _EmptyStateDictLoadPlanner(),
+            no_dist = True,
+        )
+    # Packed states need layout-specific decoding; their codes are not moments.
+    required = {"step", "exp_avg", "exp_avg_sq"}
+    allowed = required | {"max_exp_avg_sq"}
+    dense = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+    if (
+        not _is_named(saved)
+        or not saved.get("state")
+        or any(
+            not isinstance(entry, dict)
+            or not required <= entry.keys() <= allowed
+            or any(
+                not torch.is_tensor(v) or v.dtype not in dense
+                for k, v in entry.items()
+                if k != "step"
+            )
+            for entry in saved["state"].values()
+        )
+    ):
+        raise RuntimeError(
+            "Unsloth: DCP to full resume needs named, dense Adam moments. Resume under native FSDP2."
+        )
+    state = _resume_torch_load(scheduler, map_location = "cpu")
+    _load_named(trainer.model, inner, saved)
+    trainer.lr_scheduler.load_state_dict(remap_scheduler_state(trainer.optimizer, state))
+
+
 def install_portable_resume(trainer):
     """After Trainer.__init__ (models/_utils.py), for a model this process holds whole (one GPU, DDP): a
     name-keyed optimizer.pt (a tensor / pipeline / expert parallel or native FSDP2 checkpoint) is loaded by
@@ -1851,6 +1956,14 @@ def install_portable_resume(trainer):
                 "optimizer state only resumes on the layout it was saved on."
             )
         inner = _inner(trainer.optimizer)
+        if not has_opt:
+            from .fsdp2_native import _OPTIMIZER_DCP_DIR, _resolve_dcp_dir
+
+            directory = os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)
+            # As native FSDP2: a save stopped mid-swap leaves only a complete sibling copy.
+            resolved = _resolve_dcp_dir(directory)
+            if resolved is not None or os.path.lexists(directory):
+                return _resume_full_dcp(trainer, inner, resolved or directory)
         own = inner.__dict__.get("load_state_dict")
 
         def load(state_dict, *a, **k):

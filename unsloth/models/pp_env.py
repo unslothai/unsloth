@@ -776,6 +776,18 @@ def pp_trainer_refusals(
             f"Unsloth: {layout.env_vars} (pipeline parallel): Trainer(compute_loss_func = ...) would be skipped, "
             f"the pipeline schedule computes the causal LM loss on `labels`.{hint}"
         )
+    from ._qat_distill import qat_distill_config
+
+    qad = qat_distill_config(model) or getattr(
+        getattr(model, "module", None), "_unsloth_qat_distill", None
+    )
+    if qad is not None and qad.get("coef", 0) > 0:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars} (pipeline parallel): qat_distill (coef = {qad['coef']:g}) would be "
+            "skipped, the pipeline schedule computes the plain causal LM loss on `labels` without "
+            "Trainer.compute_loss. Train with qat_scheme alone (qat_distill = 0) or without pipeline "
+            f"parallel.{hint}"
+        )
     _resolve_text_only(layout, model, train_dataset, eval_dataset, data_collator)
     problems = []
     if args is None:
@@ -783,8 +795,12 @@ def pp_trainer_refusals(
     if getattr(args, "label_smoothing_factor", 0) or 0:
         problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
     loss_type = getattr(args, "loss_type", None)
-    if isinstance(loss_type, str) and loss_type.lower() != "nll" and "SFT" in type(args).__name__:
-        # TRL's SFTTrainer.compute_loss applies DFT (and later variants); the pipeline schedule never calls it.
+    if (
+        isinstance(loss_type, str)
+        and loss_type.lower() != "nll"
+        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
+    ):
+        # MRO: UnslothTrainingArguments lacks "SFT"; SFTTrainer.compute_loss applies DFT, the schedule never calls it.
         problems.append(
             f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
         )
