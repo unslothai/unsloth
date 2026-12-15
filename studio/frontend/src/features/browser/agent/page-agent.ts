@@ -442,6 +442,14 @@ export function installPageAgent(): PageAgent {
     return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
   };
 
+  // Not visibility: a child can restore it, so the control's own style decides.
+  const hiddenWithin = (el: Element, top: Element): boolean => {
+    for (let up = el.parentElement; up && up !== top; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (ariaHidden(up) || (up as HTMLElement).hidden === true || style.display === "none" || style.opacity === "0") return true;
+    }
+    return false;
+  };
   const read = (root: Element, wholePage: boolean, budget: number): { text: string; links: string[]; cut: boolean } => {
     const lines: string[] = [];
     const links: string[] = [];
@@ -465,6 +473,7 @@ export function installPageAgent(): PageAgent {
       spaceEnd = /\s$/.test(text);
     };
     let inPre = 0;
+    let inHeading = false;
     let row: string[] | null = null;
     let cell: string[] | null = null;
     type Carry = { col: number; rows: number; text: string };
@@ -584,8 +593,22 @@ export function installPageAgent(): PageAgent {
             }
           }
         }
-        // Its words are its name, already out; a custom combobox wraps the field that matters.
-        if (role !== "combobox" || tag === "select") return;
+        // A custom combobox wraps its field, so the walk must go on into it.
+        const field = tag === "select" || tag === "textarea";
+        const more =
+          !inHeading &&
+          !field &&
+          el.getAttribute("aria-expanded") !== "false" &&
+          role !== "textbox" &&
+          role !== "searchbox" &&
+          (((el.textContent ?? "").length > 80 && clean(visibleText(el), Infinity).length > 80) ||
+            Array.from(el.querySelectorAll(CONTROL)).some((child) => {
+              const box = child.getBoundingClientRect();
+              return (
+                roleOf(child) && sized(box) && !clipped(child, box) && !hidden(child, getComputedStyle(child)) && !hiddenWithin(child, el)
+              );
+            }));
+        if (!more && (role !== "combobox" || field)) return;
       }
       if (tag === "iframe" || tag === "canvas" || tag === "video" || tag === "img") {
         if (shown && sized(rect)) {
@@ -603,7 +626,9 @@ export function installPageAgent(): PageAgent {
         const text = clean(visibleText(el), 200);
         if (shown && text) push(`${"#".repeat(Number(heading[1]))} ${text}`);
         // Its links and buttons still get refs; its words are already out.
-        for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) walk(child);
+        inHeading = true;
+        for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) if (!hiddenWithin(child, el)) walk(child);
+        inHeading = false;
         return;
       }
       const block = BLOCK.test(style.display);
@@ -734,7 +759,7 @@ export function installPageAgent(): PageAgent {
       if (SKIP.has(tag)) continue;
       const role = roleOf(el);
       let haystack = "";
-      if (role) haystack = `${role} ${nameOf(el)} ${stateOf(el, role).join(" ")}`;
+      if (role) haystack = `${role} ${nameOf(el, Infinity)} ${stateOf(el, role).join(" ")}`;
       else {
         const own = Array.from(el.childNodes)
           .filter((node) => node.nodeType === Node.TEXT_NODE)

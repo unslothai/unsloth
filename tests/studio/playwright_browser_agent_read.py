@@ -181,6 +181,110 @@ def test_hidden_line_break_joins_nothing(page):
     assert page(html) == "Free shipping on every order"
 
 
+CARD = (
+    '<a href="/p/boots" style="display: block"><h3>Trail boots for wet weather walking</h3>'
+    "<p>Full grain leather upper with a breathable waterproof membrane and a Vibram outsole.</p>"
+    "<p>Price: $189</p><button>Add to cart</button></a>"
+)
+HEADLINE = (
+    "Council approves the new riverside cycle path after a two year consultation,"
+    " with building work starting on Zanzibar Road next March"
+)
+TREE = (
+    '<ul role="tree"><li role="treeitem" aria-expanded="true">src<ul role="group">'
+    '<li role="treeitem">main.py</li><li role="treeitem">utils.py</li></ul></li></ul>'
+)
+
+
+@pytest.mark.parametrize("full_page", [False, True])
+def test_linked_card_reads_whole_with_its_button(page, full_page):
+    lines = page(CARD, fullPage = full_page).splitlines()
+    assert (
+        "Full grain leather upper with a breathable waterproof membrane and a Vibram outsole."
+        in lines
+    )
+    assert "Price: $189" in lines
+    assert any(line.endswith('] button "Add to cart"') for line in lines)
+
+
+@pytest.mark.parametrize("wrapper", ['aria-hidden="true"', 'style="opacity: 0"', ""])
+def test_short_card_opens_only_for_a_control_on_screen(page, wrapper):
+    html = (
+        f'<a href="/p" style="display: block">Boots<span {wrapper}><button>Save</button></span></a>'
+    )
+    lines = page(html).splitlines()
+    assert len(lines) == (1 if wrapper else 3)
+    assert any(line.endswith('] button "Save"') for line in lines) == (not wrapper)
+
+
+def test_control_under_a_hidden_wrapper_in_a_heading_gets_no_ref(page):
+    html = (
+        '<h3>Inbox <span aria-hidden="true"><button>Archive</button></span>'
+        '<span style="visibility: hidden"><button style="visibility: visible">Keep</button></span></h3>'
+    )
+    for text in (page(f'<a href="/m/1" style="display: block">{html}{"x " * 50}</a>'), page(html)):
+        assert "Archive" not in text and '] button "Keep"' in text
+
+
+def test_long_link_reads_and_is_found_whole(page):
+    html = f'<li><a href="/news/1">{HEADLINE}</a></li>'
+    assert HEADLINE in page(html).splitlines()
+    assert 'link "Council approves' in page(html, op = "find", query = "Zanzibar")
+
+
+def test_files_in_an_open_folder_get_refs(page):
+    lines = page(TREE).splitlines()
+    assert any(line.endswith('] treeitem "main.py"') for line in lines)
+    assert any(line.endswith('] treeitem "utils.py"') for line in lines)
+
+
+@pytest.mark.parametrize(
+    "clip, expanded",
+    [
+        ("height: 0", ""),
+        ("height: 0", 'aria-expanded="false"'),
+        ("height: 0; padding: 6px", 'aria-expanded="false"'),
+    ],
+)
+def test_files_in_a_folder_collapsed_by_clipping_stay_out(page, clip, expanded):
+    long_names = TREE.replace("main.py", "main_" + "x" * 80 + ".py")
+    collapsed = long_names.replace('aria-expanded="true"', expanded).replace(
+        'role="group"', f'role="group" style="display: block; overflow: hidden; {clip}"'
+    )
+    text = page(collapsed)
+    assert len(text.splitlines()) == 1 and "utils.py" not in text
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p><a href="/docs">Docs</a></p><button>Save</button>',
+        f'<h2><a href="/news/1">{HEADLINE}</a></h2>',
+        '<a href="/home"><svg role="img" width="20" height="20"></svg>Home</a>',
+    ],
+)
+def test_short_or_headed_controls_add_no_repeated_text(page, html):
+    lines = page(html).splitlines()
+    assert all(line.startswith(("[r", "#")) for line in lines)
+    assert sum("Zanzibar" in line for line in lines) <= 1
+
+
+@pytest.mark.parametrize("role", ["searchbox", "combobox"])
+def test_edited_textarea_shows_only_its_live_value(page, role):
+    html = (
+        f'<textarea id="q" role="{role}" aria-label="Search" cols="80">{HEADLINE}</textarea>'
+        "<script>q.value = 'cats'</script>"
+    )
+    text = page(html)
+    assert 'value="cats"' in text
+    assert "Zanzibar" not in text
+
+
+def test_long_contenteditable_searchbox_stays_one_line(page):
+    html = f'<div contenteditable role="searchbox" aria-label="Search">{HEADLINE}</div>'
+    assert len(page(html).splitlines()) == 1
+
+
 AMAZON = (
     '<a href="/p1"><span style="position: absolute; opacity: 0">$9.26</span>'
     '<span aria-hidden="true">$9.26</span></a>'
