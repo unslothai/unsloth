@@ -7255,14 +7255,20 @@ def release_for_decode(
                 - split,
             )
         short = need + _DECODE_SLACK_MIB - ((free + cached) >> 20)
+        # the size the lend was planned for: a call back there repeats on every render of that size
+        planned = need <= decode_need_mib(lend, width = None, height = None)
     except Exception as exc:  # noqa: BLE001 - unreadable: the decode's OOM retry still frees the card
         if logger is not None:
             logger.debug("diffusion.memory: decode residency check skipped (%s)", exc)
         return None
     if short <= 0:
+        if planned:
+            _set_decode_recalls(pipe, 0)
         return None
     short = max(short, _rocm_decode_lend_floor(pipe, lend, torch, dev))
     restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
+    if restore is not None and planned:
+        restore = _keep_recalled_lend_streamed(pipe, restore, logger)
     if restore is not None:
         # hand the released segments back so the decode's largest allocation can map them
         empty_cache = getattr(torch.cuda, "empty_cache", None)
@@ -7272,6 +7278,58 @@ def release_for_decode(
             except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
                 pass
     return restore
+
+
+DECODE_LEND_KEEP_STREAMED_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
+_DECODE_RECALLS_ATTR = "_unsloth_decode_lend_recalls"
+# Planned-size decodes in a row that called the encoder lend back before its groups stay streamed.
+_DECODE_RECALLS_TO_KEEP = 2
+
+
+def _set_decode_recalls(pipe: Any, count: int) -> None:
+    try:
+        setattr(pipe, _DECODE_RECALLS_ATTR, int(count))
+    except Exception:  # noqa: BLE001 - a pipe refusing attributes re-pins after every decode
+        pass
+
+
+def _keep_recalled_lend_streamed(
+    pipe: Any, restore: Callable[[], None], logger: Any
+) -> Callable[[], None]:
+    """A decode of the size the lend was planned for that calls lent encoder groups back does so on every render:
+    re-pinning them after it is a synchronous host-to-device copy of the lend per image, slower than the encode
+    streaming them. After ``_DECODE_RECALLS_TO_KEEP`` such decodes in a row the groups stay streamed for this load
+    and the lend ends (the returned restore is a no-op): the load then runs as the placement without a lend, as the
+    first load before the decode phase was learned. Denoiser groups always re-pin."""
+    if _env_off(DECODE_LEND_KEEP_STREAMED_ENV) or not getattr(restore, "encoders_only", False):
+        return restore
+    count = int(getattr(pipe, _DECODE_RECALLS_ATTR, 0) or 0) + 1
+    if count < _DECODE_RECALLS_TO_KEEP:
+        _set_decode_recalls(pipe, count)
+        return restore
+    _set_decode_recalls(pipe, 0)
+    try:
+        setattr(pipe, DECODE_LEND_ATTR, None)
+    except Exception:  # noqa: BLE001 - the lend stays: re-pin as before
+        return restore
+    released = int(getattr(restore, "released_mib", 0) or 0)
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: the VAE decode called back %d MiB of lent encoder groups on %d renders of the size "
+            "it was planned for; they stay streamed and the lend ends for this load (%s=0 re-pins them after every decode)",
+            released,
+            count,
+            DECODE_LEND_KEEP_STREAMED_ENV,
+        )
+
+    def kept() -> None:
+        return None
+
+    kept.released_mib = 0
+    kept.parts = []
+    kept.encoders_only = True
+    kept.copied_before = bool(getattr(restore, "copied_before", False))
+    return kept
 
 
 ROCM_DECODE_FULL_LEND_ENV = "UNSLOTH_DIFFUSION_ROCM_DECODE_FULL_LEND"
