@@ -420,7 +420,6 @@ def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path,
 
 
 def test_plain_private_push_refuses_an_existing_public_repo(save_module, tmp_path, monkeypatch):
-    """transformers' create_repo(private = True) keeps an existing public repo public."""
     import huggingface_hub
     import torch
 
