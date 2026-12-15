@@ -2603,16 +2603,24 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
-def _prepends_bos(tokenizer):
-    """Does a plain encode start with BOS? Asks the tokenizer, not add_bos_token: the post-processor decides."""
+def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
+    """Text between a template-emitted BOS and `text` that reproduces the tokenizer's own automatic BOS
+    encode: "" for most, " " for Metaspace prepend_scheme "first" (Mistral v0.3 encodes `<s> ▁<`, but
+    `<s><` without special tokens), None if plain encodes add no BOS."""
+    bos_token = getattr(tokenizer, "bos_token", None)
     bos_token_id = getattr(tokenizer, "bos_token_id", None)
-    if bos_token_id is None:
-        return False
+    if not bos_token or bos_token_id is None:
+        return None
     try:
-        input_ids = tokenizer("A")["input_ids"]
+        auto = tokenizer(text)["input_ids"]
+        if not auto or auto[0] != bos_token_id:
+            return None
+        for gap in ("", " "):
+            if tokenizer(bos_token + gap + text, add_special_tokens = False)["input_ids"] == auto:
+                return gap
     except Exception:
-        return bool(getattr(tokenizer, "add_bos_token", False))
-    return bool(input_ids) and input_ids[0] == bos_token_id
+        return None
+    return ""
 
 
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
@@ -2887,11 +2895,12 @@ def get_chat_template(
     _, tokenizer = patch_tokenizer(model = None, tokenizer = tokenizer)
     tokenizer.padding_side = old_padding_side
 
-    # ChatML has no BOS of its own. Where plain encodes prepend one (Mistral v0.3), the SFT text got <s>
-    # but apply_chat_template(tokenize = True) and vLLM encode without special tokens and did not. Emit it
-    # from the template so both match; SFT prep and the GGUF export already drop the automatic second one.
-    if type_chat_template == "chatml" and "bos_token" not in chat_template and _prepends_bos(tokenizer):
-        chat_template = "{{ bos_token }}" + chat_template
+    # ChatML has no BOS, so where plain encodes prepend one (Mistral v0.3) SFT rows got it but
+    # apply_chat_template(tokenize = True) and vLLM, which encode without special tokens, did not (#23522).
+    if type_chat_template == "chatml" and "bos_token" not in chat_template:
+        gap = _auto_bos_gap(tokenizer)
+        if gap is not None:
+            chat_template = "{{ bos_token }}" + gap + chat_template
 
     # If not normal HF, we add a check to make old templates work
     if mapping != {"role" : "role", "content" : "content", "user" : "user", "assistant" : "assistant"}:

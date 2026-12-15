@@ -7,7 +7,9 @@
 import pytest
 
 tokenizers = pytest.importorskip("tokenizers")
-from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers, processors
+import string
+
+from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers, processors
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from unsloth.chat_templates import CHAT_TEMPLATES, check_dataset, get_chat_template
@@ -23,18 +25,31 @@ def _scratch_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
 
-def _tokenizer(prepends_bos = True, bos_token = BOS):
-    words = ["user", "assistant", "system", "hi", "there", "hello"]
-    vocab = {
-        "<unk>": 0,
-        BOS: 1,
-        EOS: 2,
-        "<|im_start|>": 3,
-        **{w: i + 4 for i, w in enumerate(words)},
-    }
-    tk = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
-    tk.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    tk.add_special_tokens([AddedToken(t, special = True) for t in (BOS, EOS, "<|im_start|>")])
+def _tokenizer(
+    prepends_bos = True,
+    bos_token = BOS,
+    metaspace = False,
+):
+    specials = [BOS, EOS] if metaspace else [BOS, EOS, "<|im_start|>"]
+    if metaspace:
+        # Mistral v0.3: <|im_start|> is plain text and Metaspace prepend_scheme "first" puts the
+        # space marker before it only at offset 0. Char-level BPE keeps that marker visible.
+        chars = ["<unk>", *specials, "\u2581", "\n", *string.ascii_letters, *string.punctuation]
+        tk = Tokenizer(models.BPE({c: i for i, c in enumerate(chars)}, [], unk_token = "<unk>"))
+        tk.pre_tokenizer = pre_tokenizers.Metaspace(prepend_scheme = "first", split = False)
+        tk.decoder = decoders.Metaspace(prepend_scheme = "first", split = False)
+    else:
+        words = ["user", "assistant", "system", "hi", "there", "hello"]
+        vocab = {
+            "<unk>": 0,
+            BOS: 1,
+            EOS: 2,
+            "<|im_start|>": 3,
+            **{w: i + 4 for i, w in enumerate(words)},
+        }
+        tk = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+        tk.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tk.add_special_tokens([AddedToken(t, special = True) for t in specials])
     if prepends_bos:
         # Mistral v0.3's tokenizer.json post-processor: `<s> $A`.
         tk.post_processor = processors.TemplateProcessing(
@@ -58,15 +73,22 @@ def _prompt_ids(tokenizer, messages):
     )
 
 
+@pytest.mark.parametrize("metaspace", [False, True], ids = ["wordlevel", "metaspace"])
 @pytest.mark.parametrize("map_eos_token", [True, False])
-def test_chatml_training_and_chat_prompt_start_with_one_bos(map_eos_token, tmp_path):
-    tok = get_chat_template(_tokenizer(), "chatml", mapping = SHAREGPT, map_eos_token = map_eos_token)
+def test_chatml_training_and_chat_prompt_start_with_one_bos(map_eos_token, metaspace, tmp_path):
+    tok = get_chat_template(
+        _tokenizer(metaspace = metaspace), "chatml", mapping = SHAREGPT, map_eos_token = map_eos_token
+    )
     text = tok.apply_chat_template(ROW, tokenize = False, add_generation_prompt = False)
     train = _sft_ids(tok, text)
     bos_id = tok.bos_token_id
 
-    assert text.startswith(BOS + "<|im_start|>") and text.count(BOS) == 1
+    assert (
+        text.startswith(BOS + (" " if metaspace else "") + "<|im_start|>") and text.count(BOS) == 1
+    )
     assert train[0] == bos_id and train.count(bos_id) == 1
+    # Same SFT ids as before: the BOS-less render plus the automatic BOS.
+    assert train == tok(text[len(BOS) :].lstrip(" ")).input_ids
 
     tok.save_pretrained(tmp_path)
     saved = AutoTokenizer.from_pretrained(tmp_path)
@@ -101,12 +123,16 @@ def test_other_templates_are_unchanged():
     assert tok.chat_template == CHAT_TEMPLATES["zephyr"][0]
 
 
-def test_gguf_export_keeps_a_single_bos():
-    # save.fix_tokenizer_bos_token strips the template BOS because llama.cpp adds its own.
+@pytest.mark.parametrize("metaspace", [False, True], ids = ["wordlevel", "metaspace"])
+def test_gguf_export_keeps_a_single_bos(metaspace):
+    # save.fix_tokenizer_bos_token strips the template BOS (and its gap) because llama.cpp adds its own.
     from unsloth.tokenizer_utils import _dedupe_bos_chat_template
 
-    tok = get_chat_template(_tokenizer(), "chatml")
+    tok = get_chat_template(_tokenizer(metaspace = metaspace), "chatml")
+    messages = [{"role": "user", "content": "hi"}]
+    train = tok(
+        tok.apply_chat_template(messages, tokenize = False), add_special_tokens = False
+    ).input_ids
     _dedupe_bos_chat_template(tok)
     assert tok.chat_template == CHAT_TEMPLATES["chatml"][0]
-    text = tok.apply_chat_template([{"role": "user", "content": "hi"}], tokenize = False)
-    assert tok(text).input_ids.count(tok.bos_token_id) == 1
+    assert tok(tok.apply_chat_template(messages, tokenize = False)).input_ids == train
