@@ -57,6 +57,7 @@ class Script:
         private_attrs = None,
         sampling = None,
         claw_context = None,
+        on_text = None,
     ):
         thread_id = (extra_fields or {}).get("thread_id")
         context = claw_context
@@ -74,6 +75,9 @@ class Script:
         if self.gate_cancelled and cancel_event.is_set():
             # Studio's lifecycle gate raises CancelledError when the request's event is already set.
             raise asyncio.CancelledError()
+        for part in self.steps:
+            if on_text is not None and part.get("type") == "text":
+                on_text(part["text"])  # as the engine does when the model moves on to a tool call
         waited = 0.0
         while waited < self.delay:
             if cancel_event.is_set():
@@ -235,7 +239,7 @@ async def test_a_reply_goes_under_the_message_it_answers(claw):
 @pytest.mark.asyncio
 async def test_an_answer_written_before_the_last_tool_call_is_sent(claw):
     """The model answers, then edits a memory file and closes with one line: the owner gets the
-    answer too, not only the line after the last tool call."""
+    answer as its own message when the model moves on, then the line after the last tool call."""
     service, script, fake = claw
     script.steps = [
         {"type": "reasoning", "text": "Read it first."},
@@ -250,8 +254,36 @@ async def test_an_answer_written_before_the_last_tool_call_is_sent(claw):
     ]
     script.reply = lambda messages, context, thread: "Memory updated."
     fake.inject_text("Did the nightly build pass?")
+    out = await _sent(fake, 0, count = 2)
+    assert _texts(out) == ["All three runners passed.", "Memory updated."]
+
+
+@pytest.mark.asyncio
+async def test_text_before_a_tool_call_goes_out_before_the_turn_ends(claw):
+    """The owner reads what the model said before a tool call while the call still runs."""
+    service, script, fake = claw
+    script.steps = [
+        {"type": "text", "text": "Checking the disk."},
+        {
+            "type": "tool-call",
+            "toolCallId": "c1",
+            "toolName": "terminal",
+            "args": {},
+            "result": "x",
+        },
+    ]
+    script.delay = 2.0  # the turn is still running after its first text went out
+
+    def reply(messages, context, thread):
+        return ""  # the model ends on the tool call: nothing after it
+
+    script.reply = reply
+    fake.inject_text("How much disk is free?")
     out = await _sent(fake, 0)
-    assert _texts(out) == ["All three runners passed.\n\nMemory updated."]
+    assert _texts(out) == ["Checking the disk."] and service._turn_active
+    assert await _wait_status(["done"]) == ["done"]
+    await asyncio.sleep(0.5)
+    assert _texts(await _sent(fake, 0)) == ["Checking the disk."]  # no empty-reply notice
 
 
 @pytest.mark.asyncio

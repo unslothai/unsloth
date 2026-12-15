@@ -14,7 +14,7 @@ import asyncio
 import json
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from core.scheduled_tasks.scheduler import Answer
 from loggers import get_logger
@@ -121,8 +121,10 @@ async def run_turn(
     extra_fields: Optional[dict] = None,
     sampling: Optional[dict] = None,
     claw_context: Any = None,
+    on_text: Optional[Callable[[str], None]] = None,
 ) -> TurnResult:
-    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed."""
+    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed.
+    on_text gets each text the model finished before a tool call, as soon as it moves on."""
     from fastapi import HTTPException
 
     from core.claw import tools as claw_tools
@@ -169,7 +171,7 @@ async def run_turn(
     )
 
     serving: dict = {}
-    steps = _ToolSteps()
+    steps = _ToolSteps(on_text)
     producer: Optional[asyncio.Future] = None
     response = None
     with unattended_activity():

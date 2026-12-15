@@ -1004,7 +1004,9 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self) -> None:
+    def __init__(self, on_text: Optional[Callable[[str], None]] = None) -> None:
+        # on_text: called with each text the model finished before moving on to a tool call.
+        self._on_text = on_text
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1137,6 +1139,8 @@ class _ToolSteps:
         self.flush_reasoning()
         if self.text.strip():
             self.parts.append({"type": "text", "text": self.text})
+            if self._on_text is not None:
+                self._on_text(self.text)
         self.text = ""
         # Backend ids like call_0 restart each round; GGUF replay strips the uuid back off.
         call = {

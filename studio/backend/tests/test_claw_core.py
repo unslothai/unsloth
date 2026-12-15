@@ -883,3 +883,15 @@ def test_only_a_word_for_word_repeat_is_held_back():
     assert not jobs.is_repeat("Deployment: ❌", "Deployment: ✅")
     assert jobs.is_repeat("Deployment: ⚠️!", "deployment ⚠")
     assert not jobs.is_repeat("", "") and not jobs.is_repeat(low, None)
+
+
+def test_tool_steps_report_a_text_when_the_model_moves_on_to_a_tool():
+    from core.scheduled_tasks.scheduler import _ToolSteps
+
+    seen = []
+    steps = _ToolSteps(seen.append)
+    steps._delta({"content": "Checking the disk."})
+    assert seen == []
+    steps._tool_event({"type": "tool_start", "tool_call_id": "c1", "tool_name": "terminal"})
+    steps._delta({"content": "12G free."})
+    assert seen == ["Checking the disk."] and steps.text == "12G free."

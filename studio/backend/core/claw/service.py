@@ -105,6 +105,10 @@ class ClawService:
         self._turn_active = False
         self._turn_started = 0.0
         self._turn_acked = False
+        # Texts of this turn sent before its end (see _live_text).
+        self._live_count = 0
+        self._live_sent = False
+        self._live_queue: Optional[asyncio.Future] = None
         self._stop_requested = False
         self._events: collections.deque = collections.deque(maxlen = 500)
         self._event_seq = 0
@@ -1058,6 +1062,8 @@ class ClawService:
         self._turn_active = True
         self._turn_started = time.monotonic()
         self._turn_acked = False
+        self._live_sent = False
+        self._live_queue = None
         typing = asyncio.create_task(self._typing())
         try:
             thread_id = await asyncio.to_thread(self._turn_thread, sent_in)
@@ -1066,10 +1072,12 @@ class ClawService:
             for item in batch:
                 await asyncio.to_thread(self._save_user_message, item, thread_id)
             state, result = await self._answer(thread_id, context, batch)
+            if self._live_queue is not None:
+                await self._live_queue  # what went out mid-turn is queued ahead of the rest
             # Under the message it answers, even if Studio's UI added one to the thread meanwhile.
             await asyncio.to_thread(self._save_reply, thread_id, result, str(uuid.uuid4()), ids[-1])
-            reply = _reply_text(result)
-            if not reply.strip() and not context.files:
+            reply = _reply_text(result, self._live_count)
+            if not reply.strip() and not context.files and not self._live_sent:
                 reply = "(The model returned an empty reply.)"
             if (result.finish_reason or "") == "length":
                 reply += "\n\n[claw] The reply hit the length limit and was cut off."
@@ -1207,6 +1215,7 @@ class ClawService:
                 }
         messages = [{"role": "system", "content": system}, *history]
         model = self._turn_model()
+        self._live_count = 0
         return await run_turn(
             self.app,
             run_id = turn_id,
@@ -1230,7 +1239,29 @@ class ClawService:
                 **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
             },
             claw_context = context,
+            on_text = self._live_text,
         )
+
+    def _live_text(self, text: str) -> None:
+        """A text the model wrote before a tool call goes out now as its own message, as Hermes
+        agent sends interim messages, and leaves the final reply. Queued in order through the
+        outbox, so a restart cannot lose it."""
+        self._live_count += 1
+        text = _final_text(text).strip()
+        if not text:
+            return
+        self._live_sent = True
+        entry = self._outbox_entry(text, [], "reply")
+        previous = self._live_queue
+
+        async def queue() -> None:
+            if previous is not None:
+                await previous
+            await asyncio.to_thread(store.queue_outbox, entry)
+            self._outbox_wake.set()
+
+        self._live_queue = asyncio.ensure_future(queue())
+        self.emit("reply", text)
 
     def _save_reply(self, thread_id: str, result, turn_id: str, parent_id: str) -> None:
         from storage import studio_db
@@ -1978,10 +2009,10 @@ def _final_text(text: str) -> str:
     return prompt.strip_tool_notes(text)
 
 
-def _reply_text(result) -> str:
-    """Every text of the turn in order, as Chat shows it: an answer written before a last tool call
-    (a memory edit, say) belongs to the reply, not only the words after it."""
-    texts = [part.get("text") for part in result.steps if part.get("type") == "text"]
+def _reply_text(result, sent: int = 0) -> str:
+    """Every text of the turn in order, as Chat shows it, past the first `sent` that already went
+    out mid-turn: an answer written before a last tool call belongs to the reply too."""
+    texts = [part.get("text") for part in result.steps if part.get("type") == "text"][sent:]
     segments = (_final_text(text).strip() for text in [*texts, result.content])
     return "\n\n".join(segment for segment in segments if segment)
 
