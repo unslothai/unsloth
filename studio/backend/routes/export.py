@@ -429,6 +429,19 @@ async def get_decision_export_info(
 ):
     """GGUF export options for a decision model checkpoint (Clef / Laya); decision is null otherwise."""
     validate_job_paths({"checkpoint_path": checkpoint_path})
+    if account_access.managed_account():
+        from core.export.decision import adapter_load_bases
+        from utils.paths.path_utils import is_network_or_device_path
+
+        # The folder's own configs name these bases and the preview probes them: on Windows a
+        # share path signs in to that host with the service account (NTLM). /load-checkpoint
+        # refuses them too.
+        if any(is_network_or_device_path(base) for base in adapter_load_bases(checkpoint_path)):
+            raise HTTPException(
+                status_code = 400,
+                detail = "This checkpoint names a base model on a network share. "
+                "Download the base model and point the adapter at a local folder instead.",
+            )
     from core.export.decision import decision_preview
 
     try:
