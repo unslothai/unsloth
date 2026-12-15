@@ -753,12 +753,13 @@ def fit_checkpoint_context(
     def _project(
         kept: list[dict],
         spans: list[tuple[int, ...]] = (),
-        with_block: bool | str = True,
-    ) -> tuple[list[dict], str]:
+        with_block: bool | str = _CARRIED_ONLY,
+    ) -> tuple[list[dict], str, str]:
+        """The block, and the references kept apart for `_attach_references` unless asked in."""
         if spans:
             kept = _with_turns(messages, kept, spans)
         if not with_block:
-            return _without_block(kept), ""
+            return _without_block(kept), "", ""
         alive = {id(message) for message in kept}
         restated = {id(messages[index]) for span in spans for index in span}
         evicted = [
@@ -781,72 +782,40 @@ def fit_checkpoint_context(
                 carried = len(prior),
                 estimate_message = estimate_message,
             )
-        references = (
-            _cap_references(
-                _prior_references(system_text) + _references(evicted, budget, estimate_message),
-                budget,
-                estimate_message,
-            )
-            if with_block is True
-            else []
+        references = _cap_references(
+            _prior_references(system_text) + _references(evicted, budget, estimate_message),
+            budget,
+            estimate_message,
         )
-        if not items and not references:
+        can_search = _resolved(searchable) if items or references else True
+        rendered = _render_references(references, can_search)
+        parts = [render_checkpoint(items, searchable = can_search)]
+        if with_block is True:
+            parts.append(rendered)
+        text = "\n\n".join(part for part in parts if part)
+        if not text:
             # The old block must still go: `_append_to_system` returns early on an empty block.
-            return _without_block(kept), ""
-        can_search = _resolved(searchable)
-        text = "\n\n".join(
-            part
-            for part in (
-                render_checkpoint(items, searchable = can_search),
-                _render_references(references, can_search),
-            )
-            if part
-        )
-        return _append_to_system(kept, text), text
+            return _without_block(kept), "", rendered
+        return _append_to_system(kept, text), text, rendered
 
     def _settle(
         kept: list[dict],
         line: int,
         *,
         restate: bool,
-        with_block: bool | str = True,
-        shed: bool = True,
-    ) -> tuple[list[dict], str, int, int]:
-        settled, nearest_miss, kept_recap = _settle_once(
-            kept, line, restate = restate, with_block = with_block
-        )
-        # Not on a no-drop refit: its "fits" would return the unshed original as is.
-        if not shed or with_block is not True or _REF_OPEN not in settled[1]:
-            return settled
-        # References rank last: never at the cost of a fit, a recap turn or a carried instruction.
-        # Re-settled only where shedding them could change that, so a usual fit counts no more.
-        cost = 2 * estimate_message(
-            {"role": "system", "content": settled[1][settled[1].index(_REF_OPEN) :]}
-        )
-        if (
-            settled[2] <= prompt_target
-            and nearest_miss > cost
-            and not 0 < settled[2] - line <= cost
-        ):
-            return settled
-        lean, _, lean_recap = _settle_once(kept, line, restate = restate, with_block = _CARRIED_ONLY)
-        if lean_recap > kept_recap or settled[2] > prompt_target or lean[2] <= line < settled[2]:
-            return lean
-        return settled
-
-    def _settle_once(
-        kept: list[dict], line: int, *, restate: bool, with_block: bool | str
-    ) -> tuple[tuple[list[dict], str, int, int], float, tuple[int, int]]:
-        projected, block = _project(kept, with_block = with_block)
+        with_block: bool | str = _CARRIED_ONLY,
+    ) -> tuple[list[dict], str, int, int, str]:
+        projected, block, references = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
-        settled = (projected, block, tokens, 0)
+        settled = (projected, block, tokens, 0, references)
         chosen: list[tuple[int, ...]] = []
-        nearest_miss = float("inf")
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
         for span in spans:
             for variant in _recap_forms(messages, span):
-                candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
+                candidate, candidate_block, references = _project(
+                    kept, [*chosen, variant], with_block
+                )
                 try:
                     candidate_tokens = count_tokens(candidate)
                 except (RuntimeError, ValueError):
@@ -854,11 +823,37 @@ def fit_checkpoint_context(
                     continue
                 if 0 < candidate_tokens <= line:
                     chosen.append(variant)
-                    settled = (candidate, candidate_block, candidate_tokens, len(chosen))
+                    settled = (
+                        candidate,
+                        candidate_block,
+                        candidate_tokens,
+                        len(chosen),
+                        references,
+                    )
                     break
-                # A fuller form missed too: dropping the references could still bring it in.
-                nearest_miss = min(nearest_miss, candidate_tokens - line)
-        return settled, nearest_miss, (len(chosen), sum(map(len, chosen)))
+        return settled
+
+    def _attach_references(
+        settled: tuple[list[dict], str, int, int, str], line: int
+    ) -> tuple[list[dict], str, int, int, str]:
+        """References rank last: added to a settled fit only into the room it leaves, so they never
+        cost a turn or an instruction. Priced on the system turn alone, which stays the same for a
+        whole epoch, so a memoizing counter pays for it once."""
+        projected, block, tokens, turns, references = settled
+        if not references or _REF_OPEN in block:
+            return settled
+        joined = f"{block}\n\n{references}" if block else references
+        head = [m for m in projected if m.get("role") in ("system", "developer")][:1]
+        probe = [{"role": "user", "content": "."}]
+        try:
+            cost = count_tokens(_append_to_system(head + probe, joined)) - count_tokens(
+                head + probe
+            )
+        except (RuntimeError, ValueError):
+            return settled
+        if tokens + cost > line:
+            return settled
+        return _append_to_system(projected, joined), joined, tokens + cost, turns, references
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
@@ -900,11 +895,13 @@ def fit_checkpoint_context(
         replay_only or (proof is not None and (force_reset or _resolved(can_reset)))
     ) and not dropped
     if skip_settle:
-        projected, block, current_tokens, turns = messages, "", initial_tokens, 0
+        projected, block, current_tokens, turns, references = messages, "", initial_tokens, 0, ""
     else:
-        projected, block, current_tokens, turns = _settle(
-            fitted, prompt_target, restate = restate, shed = bool(dropped)
+        # A no-drop refit keeps the references it was sent, so its count is the prompt's own.
+        settled = _settle(
+            fitted, prompt_target, restate = restate, with_block = _CARRIED_ONLY if dropped else True
         )
+        projected, block, current_tokens, turns, references = settled
         if (
             dropped
             and block
@@ -914,9 +911,13 @@ def fit_checkpoint_context(
             # Else X outranks the epoch in force: a new one starts below and carries it.
             bare = _settle(fitted, prompt_target, restate = restate, with_block = False)
             if bare[2] <= prompt_target:
-                projected, block, current_tokens, turns = bare
+                projected, block, current_tokens, turns, references = bare
 
     if replay_only:
+        if dropped and current_tokens <= prompt_target:
+            projected, block, current_tokens, turns, references = _attach_references(
+                (projected, block, current_tokens, turns, references), prompt_target
+            )
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,
@@ -953,7 +954,9 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
-            projected, block, current_tokens, turns = _settle(fitted, hold_target, restate = restate)
+            projected, block, current_tokens, turns, references = _settle(
+                fitted, hold_target, restate = restate
+            )
             measured = projected
             if current_tokens <= hold_target:
                 break
@@ -972,7 +975,7 @@ def fit_checkpoint_context(
     if current_tokens > prompt_target and block:
         # One turn plus X still does not fit: drop X and re-measure before giving up, since X is a convenience and the
         # user's actual message is not. A recap turn may fit where X did not.
-        projected, block, current_tokens, turns = _settle(
+        projected, block, current_tokens, turns, references = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
             restate = restate,
@@ -995,6 +998,10 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
+    projected, block, current_tokens, turns, references = _attach_references(
+        (projected, block, current_tokens, turns, references),
+        hold_target if is_new_epoch else prompt_target,
+    )
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,

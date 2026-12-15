@@ -154,3 +154,34 @@ def test_references_never_shorten_a_recap_turn():
     )
     assert truncation["fits"] and answer in fitted
     assert any(message["role"] == "tool" for message in fitted)
+
+
+@pytest.mark.parametrize("newest", [2000, 4000])
+def test_references_are_priced_exactly_and_keep_every_turn(newest):
+    def count(messages):
+        # Far above the character estimate for these names, as a byte-level fallback counts them.
+        return sum(len(str(m.get("content") or "").encode()) // 2 for m in messages)
+
+    def fit(attachments):
+        call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        messages = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "See these.\n" + attachments},
+            {"role": "assistant", "content": "b " * 30000},
+            {"role": "user", "content": "Run it. " + "q " * newest},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c", "content": "r " * 1500},
+        ]
+        return fit_checkpoint_context(
+            messages, context_length = 16000, max_tokens = 4000, count_tokens = count, can_reset = True
+        )
+
+    names = "\n".join(
+        f"<attachment name={'报告' * 40}{i}.txt>\nbody\n</attachment>" for i in range(8)
+    )
+    plain, plain_truncation = fit("no files")
+    named, truncation = fit(names)
+    assert [m for m in named if m["role"] != "system"] == [
+        m for m in plain if m["role"] != "system"
+    ]
+    assert truncation["prompt_tokens_after"] == count(named)
