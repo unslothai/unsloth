@@ -739,7 +739,7 @@ function PayloadBlock({
     },
     [measureRef],
   );
-  // Armed for a reply streaming when selected, like Settings > Logs; a ref, as scroll events are hot.
+  // A ref, not state: scroll events fire too often to set state on each.
   const following = useRef(Boolean(live));
   // biome-ignore lint/correctness/useExhaustiveDependencies: shown is the trigger, not a read
   useLayoutEffect(() => {

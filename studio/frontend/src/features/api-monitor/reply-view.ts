@@ -10,9 +10,7 @@ export interface ReplyView {
   truncated: boolean;
 }
 
-/** Prefers a detail only once it is as fresh as the row, or the panel rewinds. A streamed
- * reply keeps its last detail until the next lands: falling back to the 360-char row preview
- * shrank the box every poll and lost the reader's scroll position. */
+/** Uses the detail once it has the row's status and is as fresh, or while running and not shorter than the preview; falling back to the row preview mid-stream shrinks the box and loses scroll position. */
 export function replyView(
   entry: ApiMonitorEntry,
   detail: ApiMonitorEntry | undefined,
