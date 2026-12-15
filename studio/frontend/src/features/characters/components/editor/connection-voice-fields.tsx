@@ -68,7 +68,7 @@ export function ConnectionVoiceFields({
         </Select>
       </EditorField>
       <EditorField label={t("characters.voice.model")} hint={t("characters.voice.connectionModelHint")}>
-        <Select value={voice.providerModel || SAME} onValueChange={(value) => update({ providerModel: value === SAME ? undefined : value })}>
+        <Select value={voice.providerModel || SAME} onValueChange={(value) => update({ providerModel: value === SAME ? undefined : value, providerVoice: undefined })}>
           <SelectTrigger size="sm" className="w-64" aria-label={t("characters.voice.model")}>
             <SelectValue placeholder={t("characters.voice.modelPlaceholder")} />
           </SelectTrigger>

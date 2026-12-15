@@ -175,3 +175,19 @@ def test_voice_listing_shapes():
     ]
     assert parse_voice_listing({"voices": None}) == []
     assert len(parse_voice_listing({"voices": [f"v{i}" for i in range(900)]})) == 500
+
+
+@pytest.mark.parametrize(
+    "model, missing",
+    [
+        ("tts-1", {"ballad", "verse", "marin", "cedar"}),
+        ("tts-1-hd", {"ballad", "verse", "marin", "cedar"}),
+        ("gpt-realtime-2.1-mini", {"fable", "nova", "onyx"}),
+        ("gpt-4o-mini-tts", set()),
+    ],
+)
+def test_direct_openai_lists_only_the_models_voices(voices, model, missing):
+    client, config, _ = voices
+    config.update(provider_type = "openai", base_url = "https://api.openai.com/v1")
+    names = [row["id"] for row in client.get("/providers/o/voices", params = {"model": model}).json()]
+    assert set(OPENAI_SPEECH_VOICES) - set(names) == missing

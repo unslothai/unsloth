@@ -38,8 +38,8 @@ from core.inference.key_exchange import (
 )
 from core.inference.openai_realtime_speech import (
     OPENAI_SPEECH_MODEL_MAX_SPEEDS,
-    OPENAI_SPEECH_VOICES,
     is_direct_openai_speech_provider,
+    openai_speech_voices,
 )
 from core.inference.providers import (
     answers_decisions_only,
@@ -1957,7 +1957,8 @@ async def list_connection_voices(
         raise HTTPException(status_code = 400, detail = "Connection is disabled.")
     base_url = config["base_url"] or get_base_url(config["provider_type"]) or ""
     if is_direct_openai_speech_provider(config["provider_type"], base_url):
-        return [ProviderVoiceInfo(id = voice, name = voice) for voice in OPENAI_SPEECH_VOICES]
+        voices = openai_speech_voices((model or "").strip())
+        return [ProviderVoiceInfo(id = voice, name = voice) for voice in voices]
     if not base_url:
         return []
     try:
