@@ -128,7 +128,7 @@ def _capture_responses_input(monkeypatch, messages):
 def _event(
     parts,
     *,
-    finish_reason: str | None = "STOP",
+    finish_reason = "STOP",
     usage = None,
     **candidate,
 ):
@@ -516,6 +516,115 @@ def test_gemini_other_400_is_not_retried(monkeypatch):
     assert len(bodies) == 1
     assert "API key not valid" in out
     assert not ep_mod._gemini_penalty_refused
+
+
+_HIGH_DEMAND = {
+    "error": {
+        "code": 503,
+        "message": "This model is currently experiencing high demand.",
+        "status": "UNAVAILABLE",
+    }
+}
+
+
+def _drive_with_statuses(
+    monkeypatch,
+    statuses,
+    headers = None,
+):
+    """Answer each request with the next status (the last one repeats); 200 streams "ok"."""
+    sleeps: list[float] = []
+    requests: list[httpx.Request] = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        status = statuses[min(len(requests), len(statuses)) - 1]
+        if status == 200:
+            return httpx.Response(
+                200,
+                content = _gemini_sse([_event([{"text": "ok"}])]),
+                headers = {"content-type": "text/event-stream"},
+            )
+        return httpx.Response(status, json = _HIGH_DEMAND, headers = headers or {})
+
+    monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
+    _mock_http(monkeypatch, handler)
+    lines: list[str] = []
+
+    async def run():
+        client = _make_gemini_client()
+        async for line in client.stream_chat_completion(
+            messages = [{"role": "user", "content": "hi"}], model = "gemini-flash-latest"
+        ):
+            lines.append(line)
+        await client.close()
+
+    _drive(run())
+    return requests, sleeps, "\n".join(lines)
+
+
+def test_gemini_503_is_retried_until_the_stream_starts(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 503, 200])
+    assert len(requests) == 3
+    assert len(sleeps) == 2 and 1.0 <= sleeps[0] <= 1.5 and 2.0 <= sleeps[1] <= 3.0
+    assert '"ok"' in out and "high demand" not in out
+
+
+def test_gemini_persistent_503_surfaces_after_bounded_retries(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503])
+    assert len(requests) == 1 + len(ep_mod._GEMINI_RETRY_DELAYS_S)
+    assert len(sleeps) == len(ep_mod._GEMINI_RETRY_DELAYS_S)
+    assert "high demand" in out and '"code": "503"' in out
+
+
+def test_gemini_retry_after_is_honoured(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 200], {"Retry-After": "3"})
+    assert len(requests) == 2 and sleeps == [3.0]
+    assert '"ok"' in out
+
+
+def test_gemini_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503], {"Retry-After": "120"})
+    assert len(requests) == 1 and sleeps == []
+    assert '"retry_after": "120"' in out
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429])
+def test_gemini_non_transient_status_is_not_retried(monkeypatch, status):
+    requests, sleeps, _ = _drive_with_statuses(monkeypatch, [status, 200])
+    assert len(requests) == 1 and sleeps == []
+
+
+def test_gemini_error_inside_a_started_stream_is_not_retried(monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            content = _gemini_sse([_event([{"text": "partial"}]), _HIGH_DEMAND]),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http(monkeypatch, handler)
+
+    async def run():
+        client = _make_gemini_client()
+        out = [
+            line
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "gemini-flash-latest"
+            )
+        ]
+        await client.close()
+        return "\n".join(out)
+
+    out = _drive(run())
+    assert len(calls) == 1
+    assert "partial" in out
 
 
 @pytest.mark.parametrize(
@@ -5053,431 +5162,3 @@ def test_gemini_3_pro_floor_is_low_not_minimal(monkeypatch):
         enable_thinking = False,
     )["body"]
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
-
-
-def test_gemini_respects_first_token_timeout(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: 0.05,
-    )
-
-    class StalledStream(httpx.AsyncByteStream):
-        def __init__(self):
-            self.closed = False
-
-        async def __aiter__(self):
-            await asyncio.sleep(0.5)
-            yield _gemini_sse([_event([{"text": "late response"}])])
-
-        async def aclose(self):
-            self.closed = True
-
-    stream = StalledStream()
-
-    def handler(request):
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-        lines = []
-
-        try:
-            async for line in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                lines.append(line)
-        finally:
-            await client.close()
-
-        return "\n".join(lines)
-
-    output = _drive(run())
-
-    assert "late response" not in output
-    assert stream.closed
-
-
-def test_gemini_first_token_timeout_does_not_interrupt_output(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: 0.05,
-    )
-
-    class HealthyStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield _gemini_sse([_event([{"text": "first token"}], finish_reason = None)])
-
-            await asyncio.sleep(0.5)
-
-            yield _gemini_sse([_event([{"text": "second token"}])])
-
-        async def aclose(self):
-            pass
-
-    def handler(request):
-        return httpx.Response(
-            200,
-            stream = HealthyStream(),
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-        lines = []
-
-        try:
-            async for line in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                lines.append(line)
-        finally:
-            await client.close()
-
-        return "\n".join(lines)
-
-    output = _drive(run())
-
-    assert "first token" in output
-    assert "second token" in output
-    assert "data: [DONE]" in output
-
-
-def test_gemini_first_token_timeout_includes_headers(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: 0.05,
-    )
-
-    cancelled = False
-
-    async def handler(request):
-        nonlocal cancelled
-
-        try:
-            await asyncio.sleep(0.5)
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
-
-        return httpx.Response(
-            200,
-            content = _gemini_sse([_event([{"text": "late response"}])]),
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-        lines = []
-
-        try:
-            async for line in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                lines.append(line)
-        finally:
-            await client.close()
-
-        return "\n".join(lines)
-
-    output = _drive(run())
-
-    assert cancelled
-    assert "late response" not in output
-    assert "504" in output
-
-
-def test_gemini_first_token_timeout_unlimited(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: float("inf"),
-    )
-
-    class DelayedStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            await asyncio.sleep(0.1)
-            yield _gemini_sse([_event([{"text": "delayed response"}])])
-
-        async def aclose(self):
-            pass
-
-    def handler(request):
-        assert request.extensions["timeout"]["read"] is None
-
-        return httpx.Response(
-            200,
-            stream = DelayedStream(),
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-        lines = []
-
-        try:
-            async for line in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                lines.append(line)
-        finally:
-            await client.close()
-
-        return "\n".join(lines)
-
-    with first_token_timeout.track_first_token_wait() as wait:
-        output = _drive(run())
-
-        assert "delayed response" in output
-        assert "data: [DONE]" in output
-        assert wait.deadline is None
-
-
-def test_gemini_first_token_timeout_cancellation_cleanup(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: 60.0,
-    )
-
-    started = asyncio.Event()
-
-    class StalledStream(httpx.AsyncByteStream):
-        def __init__(self):
-            self.closed = False
-
-        async def __aiter__(self):
-            started.set()
-            await asyncio.Future()
-            yield b""
-
-        async def aclose(self):
-            self.closed = True
-
-    stream = StalledStream()
-
-    def handler(request):
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-
-        async def consume():
-            async for _ in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                pass
-
-        try:
-            with first_token_timeout.track_first_token_wait() as wait:
-                task = asyncio.create_task(consume())
-
-                try:
-                    await asyncio.wait_for(started.wait(), timeout = 2)
-
-                    assert wait.active()
-
-                    task.cancel()
-
-                    with pytest.raises(asyncio.CancelledError):
-                        await task
-
-                    assert stream.closed
-                    assert wait.deadline is None
-                finally:
-                    if not task.done():
-                        task.cancel()
-                        with pytest.raises(asyncio.CancelledError):
-                            await task
-        finally:
-            await client.close()
-
-    _drive(run())
-
-
-def test_gemini_first_token_timeout_midstream_stall(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: 60.0,
-    )
-
-    class StalledStream(httpx.AsyncByteStream):
-        def __init__(self):
-            self.closed = False
-
-        async def __aiter__(self):
-            yield _gemini_sse([_event([{"text": "first token"}], finish_reason = None)])
-
-            await asyncio.sleep(0.5)
-
-            yield _gemini_sse([_event([{"text": "late token"}])])
-
-        async def aclose(self):
-            self.closed = True
-
-    stream = StalledStream()
-
-    def handler(request):
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-
-        client._stream_timeout = httpx.Timeout(
-            60.0,
-            read = 0.05,
-        )
-
-        lines = []
-
-        try:
-            async for line in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                lines.append(line)
-        finally:
-            await client.close()
-
-        return "\n".join(lines)
-
-    output = _drive(run())
-
-    assert "first token" in output
-    assert "late token" not in output
-    assert "504" in output
-    assert stream.closed
-
-
-def test_gemini_first_token_timeout_error_body(monkeypatch):
-    from utils import first_token_timeout
-
-    monkeypatch.setattr(
-        first_token_timeout,
-        "timeout_seconds",
-        lambda: 0.05,
-    )
-
-    class StalledErrorStream(httpx.AsyncByteStream):
-        def __init__(self):
-            self.closed = False
-
-        async def __aiter__(self):
-            await asyncio.sleep(0.5)
-            yield b'{"error": {"message": "Unavailable"}}'
-
-        async def aclose(self):
-            self.closed = True
-
-    stream = StalledErrorStream()
-
-    def handler(request):
-        return httpx.Response(
-            503,
-            stream = stream,
-        )
-
-    _mock_http(monkeypatch, handler)
-
-    async def run():
-        client = _make_gemini_client()
-        lines = []
-
-        try:
-            async for line in client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gemini-2.5-flash",
-            ):
-                lines.append(line)
-        finally:
-            await client.close()
-
-        return "\n".join(lines)
-
-    output = _drive(run())
-
-    assert "504" in output
-    assert stream.closed
-
-
-def test_gemini_stream_closes_before_retry(monkeypatch):
-    from utils import first_token_timeout
-
-    async def fake_stream(self, *args, **kwargs):
-        first_token_timeout.start_first_token_wait(60.0)
-        try:
-            yield "data: error"
-        finally:
-            first_token_timeout.finish_first_token_wait()
-
-    monkeypatch.setattr(
-        ep_mod.ExternalProviderClient,
-        "_stream_gemini",
-        fake_stream,
-    )
-
-    async def run():
-        client = _make_gemini_client()
-
-        try:
-            with first_token_timeout.track_first_token_wait() as wait:
-                stream = client.stream_chat_completion(
-                    messages = [{"role": "user", "content": "hi"}],
-                    model = "gemini-2.5-flash",
-                )
-
-                try:
-                    await anext(stream)
-                    assert wait.active()
-                finally:
-                    await stream.aclose()
-
-                assert wait.deadline is None
-        finally:
-            await client.close()
-
-    _drive(run())

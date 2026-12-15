@@ -1223,22 +1223,49 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
-@contextlib.asynccontextmanager
-async def _stream_with_first_token_deadline(stream, deadline):
-    async with contextlib.AsyncExitStack() as stack:
-        remaining = max(0, deadline - time.monotonic()) if math.isfinite(deadline) else None
+_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503, 504})
+_GEMINI_RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+_GEMINI_RETRY_AFTER_MAX_S = 10.0
 
-        try:
-            async with asyncio.timeout(remaining):
-                response = await stack.enter_async_context(stream)
-        except TimeoutError as exc:
-            raise httpx.ReadTimeout("First-token timeout waiting for response headers") from exc
 
-        yield response
+def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[float]:
+    """Seconds before resending, or None to surface the error (a longer Retry-After included)."""
+    if response.status_code not in _GEMINI_RETRY_STATUSES or attempt >= len(_GEMINI_RETRY_DELAYS_S):
+        return None
+    try:
+        requested = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        requested = math.nan  # Absent, or the HTTP-date form.
+    if math.isfinite(requested):
+        return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
+    return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
 
 
 @contextlib.asynccontextmanager
 async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend transient failures (503 "high demand") on the status alone, before any reply byte is read."""
+    attempt = 0
+    while True:
+        async with _gemini_stream_post_once(http, url, body, model_lc, **kwargs) as response:
+            delay = _gemini_retry_delay(response, attempt)
+            if delay is None:
+                yield response
+                return
+        attempt += 1
+        logger.warning(
+            "Gemini returned %d for %s; retry %d in %.1fs",
+            response.status_code,
+            model_lc,
+            attempt,
+            delay,
+        )
+        await asyncio.sleep(delay)
+
+
+@contextlib.asynccontextmanager
+async def _gemini_stream_post_once(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
 ):
     """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
@@ -1247,19 +1274,10 @@ async def _gemini_stream_post(
         if response.status_code != 400 or "presencePenalty" not in gen_config:
             yield response
             return
-
-        try:
-            async with asyncio.timeout(300.0):
-                error_body = await response.aread()
-        except TimeoutError as exc:
-            raise httpx.ReadTimeout("Timeout reading Gemini presence penalty error") from exc
-
-        error_text = error_body.decode("utf-8", errors = "replace")
-
+        error_text = (await response.aread()).decode("utf-8", errors = "replace")
         if "Penalty is not enabled" not in error_text:
             yield response
             return
-
     _gemini_penalty_refused.add(model_lc)
     logger.info("Gemini refused presencePenalty for %s; retrying without it", model_lc)
     retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
@@ -1911,26 +1929,23 @@ class ExternalProviderClient:
         if not self._is_openai_compatible():
             # Gemini uses native REST contents/parts; `_stream_gemini` translates it to OpenAI chunk format.
             if self.provider_type == "gemini":
-                async with contextlib.aclosing(
-                    self._stream_gemini(
-                        messages,
-                        model,
-                        temperature,
-                        top_p,
-                        max_tokens,
-                        top_k,
-                        presence_penalty,
-                        enabled_tools,
-                        enable_prompt_caching,
-                        enable_thinking,
-                        reasoning_effort,
-                        tools,
-                        tool_choice,
-                        response_format,
-                    )
-                ) as stream:
-                    async for line in stream:
-                        yield line
+                async for line in self._stream_gemini(
+                    messages,
+                    model,
+                    temperature,
+                    top_p,
+                    max_tokens,
+                    top_k,
+                    presence_penalty,
+                    enabled_tools,
+                    enable_prompt_caching,
+                    enable_thinking,
+                    reasoning_effort,
+                    tools,
+                    tool_choice,
+                    response_format,
+                ):
+                    yield line
                 return
             async for line in self._stream_anthropic(
                 messages,
@@ -5236,39 +5251,18 @@ class ExternalProviderClient:
         # Kept after tool_end so a later inline image joins this card via __IMAGES__:, not a new event.
         last_code_exec_tool_id: Optional[str] = None
         last_code_exec_result_text: str = ""
-        from utils import first_token_timeout
 
-        deadline = first_token_timeout.start_first_token_wait()
         try:
-            async with _stream_with_first_token_deadline(
-                _gemini_stream_post(
-                    _client(),
-                    url,
-                    body,
-                    model_lc,
-                    headers = self._auth_headers(),
-                    timeout = httpx.Timeout(
-                        connect = self._stream_timeout.connect,
-                        read = None,
-                        write = self._stream_timeout.write,
-                        pool = self._stream_timeout.pool,
-                    ),
-                ),
-                deadline,
+            async with _gemini_stream_post(
+                _client(),
+                url,
+                body,
+                model_lc,
+                headers = self._auth_headers(),
+                timeout = self._stream_timeout,
             ) as response:
                 if response.status_code != 200:
-                    remaining = (
-                        max(0, deadline - time.monotonic())
-                        if math.isfinite(deadline)
-                        else self._stream_timeout.read
-                    )
-
-                    try:
-                        async with asyncio.timeout(remaining):
-                            error_body = await response.aread()
-                    except TimeoutError as exc:
-                        raise httpx.ReadTimeout("Timeout reading Gemini error response") from exc
-
+                    error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
                     logger.error(
                         "Gemini returned %d: %s",
@@ -5282,6 +5276,7 @@ class ExternalProviderClient:
                         response.headers.get("Retry-After"),
                     )
                     return
+
                 if web_search_active:
                     yield _emit_tool_event(
                         {
@@ -5294,10 +5289,7 @@ class ExternalProviderClient:
                     web_search_tool_started = True
 
                 # __anext__ loop as in stream_chat_completion (Python 3.13 + httpcore 1.0.x GeneratorExit ordering).
-                lines_gen = aiter_sse_lines(
-                    response,
-                    read_timeout = lambda: (self._stream_timeout.read if deadline is None else None),
-                ).__aiter__()
+                lines_gen = aiter_sse_lines(response).__aiter__()
                 final_finish_reason: Optional[str] = None
                 bare_json = ""
                 stream_error: Optional[str] = None
@@ -5305,20 +5297,7 @@ class ExternalProviderClient:
                 try:
                     while True:
                         try:
-                            if deadline is None or not math.isfinite(deadline):
-                                try:
-                                    line = await lines_gen.__anext__()
-                                except TimeoutError as exc:
-                                    raise httpx.ReadTimeout("Gemini stream read timeout") from exc
-                            else:
-                                remaining = deadline - time.monotonic()
-                                try:
-                                    line = await asyncio.wait_for(
-                                        lines_gen.__anext__(),
-                                        timeout = max(0, remaining),
-                                    )
-                                except TimeoutError as exc:
-                                    raise httpx.ReadTimeout("Gemini first-token timeout") from exc
+                            line = await lines_gen.__anext__()
                         except StopAsyncIteration:
                             break
                         if not line.strip():
@@ -5432,18 +5411,6 @@ class ExternalProviderClient:
                                 for part in parts:
                                     if not isinstance(part, dict):
                                         continue
-                                    if deadline is not None and any(
-                                        part.get(key)
-                                        for key in (
-                                            "text",
-                                            "functionCall",
-                                            "executableCode",
-                                            "codeExecutionResult",
-                                            "inlineData",
-                                        )
-                                    ):
-                                        first_token_timeout.finish_first_token_wait()
-                                        deadline = None
                                     # Preserve thoughtSignature for Gemini 3's exact follow-up echo.
                                     text = part.get("text")
                                     _part_extra = _gemini_part_extra(part)
@@ -5846,8 +5813,6 @@ class ExternalProviderClient:
                 f"Error communicating with {self.provider_type}: {exc}",
                 self.provider_type,
             )
-        finally:
-            first_token_timeout.finish_first_token_wait()
 
     async def _stream_openai_responses(
         self,
