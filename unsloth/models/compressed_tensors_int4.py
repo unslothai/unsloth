@@ -359,14 +359,15 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify(module):
+def _densify(module, stash_packed = True):
     weight = module.dequantize_weight()
     saved = {
         name: module._parameters.pop(name)
         for name in list(module._parameters)
         if name.startswith("weight_")
     }
-    module.__dict__[_PACKED_STATE] = saved
+    if stash_packed:
+        module.__dict__[_PACKED_STATE] = saved
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 
