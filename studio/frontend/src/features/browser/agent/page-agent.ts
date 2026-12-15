@@ -407,6 +407,15 @@ export function installPageAgent(): PageAgent {
     return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
   };
 
+  // Hidden by a wrapper between it and top, which a walk that jumps straight to it never checks.
+  // Not visibility: a child can set it back, so the control's own style decides that.
+  const hiddenWithin = (el: Element, top: Element): boolean => {
+    for (let up = el.parentElement; up && up !== top; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (ariaHidden(up) || (up as HTMLElement).hidden === true || style.display === "none" || style.opacity === "0") return true;
+    }
+    return false;
+  };
   const read = (root: Element, wholePage: boolean, budget: number): { text: string; links: string[]; cut: boolean } => {
     const lines: string[] = [];
     const links: string[] = [];
@@ -488,10 +497,16 @@ export function installPageAgent(): PageAgent {
         const more =
           !inHeading &&
           !field &&
+          el.getAttribute("aria-expanded") !== "false" &&
           role !== "textbox" &&
           role !== "searchbox" &&
           (((el.textContent ?? "").length > 80 && clean(visibleText(el), Infinity).length > 80) ||
-            Array.from(el.querySelectorAll(CONTROL)).some((child) => roleOf(child) && sized(child.getBoundingClientRect())));
+            Array.from(el.querySelectorAll(CONTROL)).some((child) => {
+              const box = child.getBoundingClientRect();
+              return (
+                roleOf(child) && sized(box) && !clipped(child, box) && !hidden(child, getComputedStyle(child)) && !hiddenWithin(child, el)
+              );
+            }));
         if (!more && (role !== "combobox" || field)) return;
       }
       if (tag === "iframe" || tag === "canvas" || tag === "video" || tag === "img") {
@@ -511,7 +526,7 @@ export function installPageAgent(): PageAgent {
         if (shown && text) push(`${"#".repeat(Number(heading[1]))} ${text}`);
         // Its links and buttons still get refs; its words are already out.
         inHeading = true;
-        for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) walk(child);
+        for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) if (!hiddenWithin(child, el)) walk(child);
         inHeading = false;
         return;
       }
