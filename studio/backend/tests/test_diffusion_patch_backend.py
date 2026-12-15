@@ -116,8 +116,6 @@ def test_apply_and_revert_are_no_ops_when_helpers_are_unavailable(monkeypatch):
 
 
 def _fake_zoo_import(monkeypatch, imported: list[str]):
-    """Route `import unsloth` / the zoo helper import through a recorder: the zoo refuses without the sentinel,
-    and `import unsloth` sets it the way the real package does (and would apply its temporary patches)."""
     import builtins
 
     real_import = builtins.__import__
@@ -152,8 +150,6 @@ def _fake_zoo_import(monkeypatch, imported: list[str]):
 
 
 def test_helpers_retry_never_imports_unsloth(monkeypatch):
-    # `import unsloth` patches transformers' Gemma 3 attention / RMSNorm process-wide, which moved the in-process
-    # LTX-2.3 text encoder's prompt embeddings; the retry only needs the zoo sentinel.
     monkeypatch.delenv("UNSLOTH_IS_PRESENT", raising = False)
     monkeypatch.setattr(pb, "_retry_could_help", lambda exc: True)
     imported: list[str] = []

@@ -7,12 +7,10 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-# Memoised: resolution can import unsloth_zoo, too heavy per call.
 _HELPERS: Optional[dict] = None
 
 
 def _retry_could_help(exc: BaseException) -> bool:
-    """Whether the UNSLOTH_IS_PRESENT retry could fix exc; the zoo import is costly, so only try where it can succeed."""
     import importlib.util
     import os
     import sys
@@ -36,11 +34,7 @@ def _retry_could_help(exc: BaseException) -> bool:
 
 
 def _helpers() -> Optional[dict]:
-    """Retries the zoo import once, only with torch loaded and a supported accelerator, with UNSLOTH_IS_PRESENT set.
-
-    Sets the sentinel instead of importing unsloth: ``import unsloth`` runs its training-time temporary patches
-    (Gemma 3 attention / RMSNorm, ...) on the whole process, which changed the in-process LTX-2.3 Gemma 3 text
-    encoder's prompt embeddings in the default speed mode. Only patch_function / restore_original are needed here."""
+    """Sets UNSLOTH_IS_PRESENT; importing unsloth would change LTX-2.3 prompt embeddings via process-wide patches."""
     global _HELPERS
     if _HELPERS is not None:
         return _HELPERS or None
@@ -57,8 +51,6 @@ def _helpers() -> Optional[dict]:
             if attempt or not _retry_could_help(exc):
                 break
             import os
-
-            # The sentinel unsloth would set; the zoo import alone applies no temporary patch.
             os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     _HELPERS = {}
     return None
