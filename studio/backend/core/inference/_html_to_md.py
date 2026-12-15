@@ -1125,6 +1125,8 @@ class _MarkdownRenderer(HTMLParser):
         # one boundary per top-level scope element, so a swarm of tiny cards cannot clear the gate
         self.scope_segments: list[str] = []
         self._scope_seg_start: int | None = None
+        self.scope_starts: list[tuple[int, int]] = []
+        self.h1_starts: list[tuple[int, int]] = []
 
         # open non-void tags plus hidden-start indices, so an omitted </p>/</li> cannot leave the renderer stuck hidden
         self._open_tags: list[str] = []
@@ -1817,11 +1819,14 @@ class _MarkdownRenderer(HTMLParser):
                     )
                 self._span_chars = 0
                 self._scope_seg_start = len(self._out)
+                self.scope_starts.append(self.getpos())
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
             self._scope_depth += 1
         if self._hidden_marks:
             return False
+        if tag == "h1":
+            self.h1_starts.append(self.getpos())
         if self._scope_tags is not None and self._scope_depth == 0:
             return False
         return True
@@ -2681,6 +2686,7 @@ def _select_main_scope_render(
     best_len = 0
     best_render = ""
     best_visible = 0
+    best_at = 0
     for i, seg in enumerate(renderer.scope_segments):
         rendered = _strip_boilerplate_lines(_cleanup(seg), site_links)
         scored = (
@@ -2700,12 +2706,70 @@ def _select_main_scope_render(
             best_len = size
             best_render = rendered
             best_visible = visible
+            best_at = i
+    if best_render and not _H1_LINE.search(best_render):
+        best_render = (
+            _headline_before(
+                source_html, renderer, best_at, best_visible, site_links, span_char_limit
+            )
+            + best_render
+        )
     return (
         best_len,
         best_render,
         sum(1 for seg in renderer.scope_segments if seg.strip()),
         best_visible,
     )
+
+
+_H1_LINE = re.compile(r"^#\s", re.MULTILINE)
+_PLAIN_H1 = re.compile(r"#[ \t]+[^\s\[]")
+_LINK_TEXT = re.compile(r"\[([^\]]*)\]\(")
+_LINK_ONLY_ITEM = re.compile(r"[ \t]*[*-] \[[^\]]*\]\([^)]*\)[ \t]*$")
+
+
+def _source_index(source_html: str, pos: tuple[int, int]) -> int:
+    line, offset = pos
+    at = 0
+    for _ in range(line - 1):
+        at = source_html.index("\n", at) + 1
+    return at + offset
+
+
+def _headline_before(
+    source_html: str,
+    renderer: _MarkdownRenderer,
+    seg: int,
+    seg_visible: int,
+    site_links: SiteLinks | None,
+    span_char_limit: int | None,
+) -> str:
+    h1 = max((pos for pos in renderer.h1_starts if pos < renderer.scope_starts[seg]), default = None)
+    if h1 is None:
+        return ""
+    # a sibling scope in between is the selection's call, not part of the headline
+    start = min(pos for pos in renderer.scope_starts if pos > h1)
+    # rendered directly: _render would evict the page from the title-button and tab-label caches
+    lead_renderer = _MarkdownRenderer(
+        strip_header = True,
+        site_links = site_links,
+        span_char_limit = _MAX_SPAN_CHARS if span_char_limit is None else span_char_limit,
+    )
+    lead_renderer.feed(
+        source_html[_source_index(source_html, h1) : _source_index(source_html, start)]
+    )
+    lead_renderer.close()
+    lead_renderer.flush_pending()
+    lead = _strip_boilerplate_lines(_cleanup("".join(lead_renderer._out)), site_links)
+    clean = site_links.clean if site_links is not None else str
+    lead = "\n".join(line for line in lead.split("\n") if not _LINK_ONLY_ITEM.match(clean(line)))
+    measured = clean(lead)
+    visible = _visible_chars(measured)
+    linked = sum(len(text) for text in _LINK_TEXT.findall(measured))
+    # a site logo h1 is a link, and the menu after it is mostly link text
+    if not _PLAIN_H1.match(measured) or visible > seg_visible or 2 * linked > visible:
+        return ""
+    return _BLANK_LINE_RUN.sub("\n\n", lead).strip() + "\n\n"
 
 
 def _render_main_document(
