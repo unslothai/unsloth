@@ -1780,7 +1780,34 @@ def _prepare_packed_adam(trainer, inner, saved):
     if torch_adam and saved.get("dtensor"):
         return saved
     if not _written_by_adamw_4bit(saved):
-        return _adapt_bnb_moment_precision(inner, saved)
+        # With frozen tables, embedding_bits=32 still drops Trainer's empty no-decay
+        # group. Small adapters can leave only dense moments and no optim_bits marker.
+        groups = saved.get("param_groups") or []
+        if not (
+            trainer is not None
+            and not saved.get("dtensor")
+            and len(groups) == 1
+            and len(inner.param_groups) == 2
+            and not inner.param_groups[1]["params"]
+            and set(groups[0]) == {"params", "lr", "initial_lr", "betas", "eps", "weight_decay"}
+            and len(groups[0]["params"]) == len(inner.param_groups[0]["params"])
+            and groups[0]["params"]
+            and (torch_adam or _is_bnb_adam(inner))
+        ):
+            return _adapt_bnb_moment_precision(inner, saved)
+        for key, p in zip(groups[0]["params"], inner.param_groups[0]["params"]):
+            entry = saved["state"].get(key)
+            if not (
+                isinstance(entry, dict)
+                and set(entry) == {"step", "exp_avg", "exp_avg_sq"}
+                and all(
+                    torch.is_tensor(entry[k])
+                    and entry[k].dtype == torch.float32
+                    and entry[k].shape == p.shape
+                    for k in ("exp_avg", "exp_avg_sq")
+                )
+            ):
+                return _adapt_bnb_moment_precision(inner, saved)
     if not (torch_adam or bf16_adam or _is_bnb_adam(inner) or _torchao_low_bit(inner)):
         return saved
     # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
