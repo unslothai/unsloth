@@ -340,31 +340,49 @@ def _prune_empty_parents(start_parent: Path, protected: set[str]) -> None:
         parent = parent.parent
 
 
-def _collect_other_hub_inodes(src_repo_real: Path) -> set[tuple[int, int]]:
+def _collect_other_hub_inodes(src_repo_real: Path) -> Optional[set[tuple[int, int]]]:
     hub_dir = src_repo_real.parent
     referenced: set[tuple[int, int]] = set()
     try:
         siblings = list(hub_dir.iterdir())
     except OSError:
-        return referenced
+        return None
+    walk_failed = False
+
+    def _on_walk_error(_exc: OSError) -> None:
+        nonlocal walk_failed
+        walk_failed = True
+
     for sibling in siblings:
         if sibling.name == src_repo_real.name or not sibling.name.startswith(_HUB_PREFIXES):
             continue
-        if not sibling.is_dir():
-            continue
+        try:
+            if not sibling.is_dir():
+                continue
+        except OSError:
+            return None
         for sub_name in ("blobs", "snapshots"):
             sub_dir = sibling / sub_name
-            if not sub_dir.is_dir():
-                continue
-            for root, _dirs, files in os.walk(sub_dir):
+            try:
+                if not sub_dir.is_dir():
+                    continue
+            except OSError:
+                return None
+            for root, _dirs, files in os.walk(sub_dir, onerror = _on_walk_error):
+                if walk_failed:
+                    return None
                 for fname in files:
                     fpath = Path(root) / fname
                     try:
                         st = os.stat(fpath)
-                        if stat.S_ISREG(st.st_mode):
-                            referenced.add((st.st_dev, st.st_ino))
-                    except OSError:
-                        continue
+                    except OSError as exc:
+                        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                            continue
+                        return None
+                    if stat.S_ISREG(st.st_mode):
+                        referenced.add((st.st_dev, st.st_ino))
+            if walk_failed:
+                return None
     return referenced
 
 
@@ -652,9 +670,11 @@ def _copy_dir_rebasing_symlinks(
                 shutil.copy2(src_file, dst_file)
 
 
-def _collect_dir_symlink_rewrites(src_dir: Path, dst_dir: Path) -> list[tuple[Path, str, bool]]:
+def _collect_dir_symlink_rewrites(
+    src_dir: Path, dst_dir: Path
+) -> list[tuple[Path, str, str, bool]]:
     src_real = src_dir.resolve()
-    rewrites: list[tuple[Path, str, bool]] = []
+    rewrites: list[tuple[Path, str, str, bool]] = []
     for root, dirs, files in os.walk(src_dir, followlinks = False):
         root_path = Path(root)
         rel_root = root_path.relative_to(src_dir)
@@ -663,39 +683,97 @@ def _collect_dir_symlink_rewrites(src_dir: Path, dst_dir: Path) -> list[tuple[Pa
         for dname in dirs:
             src_sub = root_path / dname
             if src_sub.is_symlink():
+                original_target = os.readlink(src_sub)
                 rebased, resolved = _rebased_symlink_target(
                     src_sub, src_real, dst_root_dir / dname, dst_dir
                 )
-                if rebased != os.readlink(src_sub):
+                if rebased != original_target:
                     is_dir = False
                     try:
                         is_dir = resolved.is_dir() or src_sub.is_dir()
                     except OSError:
                         is_dir = False
-                    rewrites.append((dst_root_dir / dname, rebased, is_dir))
+                    rewrites.append((dst_root_dir / dname, original_target, rebased, is_dir))
             else:
                 next_dirs.append(dname)
         dirs[:] = next_dirs
         for fname in files:
             src_file = root_path / fname
             if src_file.is_symlink():
+                original_target = os.readlink(src_file)
                 rebased, resolved = _rebased_symlink_target(
                     src_file, src_real, dst_root_dir / fname, dst_dir
                 )
-                if rebased != os.readlink(src_file):
+                if rebased != original_target:
                     is_dir = False
                     try:
                         is_dir = resolved.is_dir() or src_file.is_dir()
                     except OSError:
                         is_dir = False
-                    rewrites.append((dst_root_dir / fname, rebased, is_dir))
+                    rewrites.append((dst_root_dir / fname, original_target, rebased, is_dir))
     return rewrites
 
 
-def _apply_dir_symlink_rewrites(rewrites: list[tuple[Path, str, bool]]) -> None:
-    for dst_link, rebased_target, is_dir in rewrites:
-        dst_link.unlink(missing_ok = True)
-        os.symlink(rebased_target, dst_link, target_is_directory = is_dir)
+def _preflight_dir_symlink_rewrites(
+    probe_parent: Path, rewrites: list[tuple[Path, str, str, bool]]
+) -> None:
+    if not rewrites:
+        return
+    seen_kinds: dict[bool, str] = {}
+    for _dst_link, _orig_target, rebased_target, is_dir in rewrites:
+        seen_kinds.setdefault(is_dir, rebased_target)
+    for is_dir, target_hint in seen_kinds.items():
+        probe = probe_parent / f"{MOVE_STAGING_PREFIX}symlink-probe-{secrets.token_hex(6)}"
+        try:
+            os.symlink(target_hint, probe, target_is_directory = is_dir)
+        except OSError:
+            raise HTTPException(
+                status_code = 400,
+                detail = "Destination folder does not support symbolic links required by this model directory",
+            )
+        finally:
+            probe.unlink(missing_ok = True)
+
+
+def _replace_symlink(link_path: Path, target: str, is_dir: bool) -> None:
+    tmp_link = link_path.parent / f"{MOVE_STAGING_PREFIX}link-{secrets.token_hex(6)}"
+    try:
+        os.symlink(target, tmp_link, target_is_directory = is_dir)
+    except BaseException:
+        tmp_link.unlink(missing_ok = True)
+        raise
+    try:
+        os.replace(tmp_link, link_path)
+    except OSError:
+        if is_dir:
+            try:
+                link_path.unlink()
+                os.rename(tmp_link, link_path)
+                return
+            except BaseException:
+                tmp_link.unlink(missing_ok = True)
+                raise
+        tmp_link.unlink(missing_ok = True)
+        raise
+
+
+def _apply_dir_symlink_rewrites(rewrites: list[tuple[Path, str, str, bool]]) -> None:
+    applied: list[tuple[Path, str, bool]] = []
+    try:
+        for dst_link, original_target, rebased_target, is_dir in rewrites:
+            _replace_symlink(dst_link, rebased_target, is_dir)
+            applied.append((dst_link, original_target, is_dir))
+    except BaseException:
+        for dst_link, original_target, is_dir in reversed(applied):
+            try:
+                _replace_symlink(dst_link, original_target, is_dir)
+            except OSError as exc:
+                logger.warning(
+                    "Failed to restore original symlink target after rewrite rollback (%s): %s",
+                    scrub_paths(dst_link),
+                    scrub_paths(exc),
+                )
+        raise
 
 
 def _preflight_leave_symlink(source_parent: Path, target_hint: Path, *, is_dir: bool) -> None:
@@ -949,12 +1027,18 @@ def _commit_hf_repo_blocking(
 
     if external_blobs_to_check:
         still_referenced = _collect_other_hub_inodes(src_repo_real)
-        for ext_path, ext_inode in external_blobs_to_check:
-            if ext_inode not in still_referenced:
-                try:
-                    ext_path.unlink(missing_ok = True)
-                except OSError:
-                    pass
+        if still_referenced is None:
+            logger.warning(
+                "Preserving external blobs referenced while moving %s because sibling cache discovery was incomplete",
+                scrub_paths(src_repo_real),
+            )
+        else:
+            for ext_path, ext_inode in external_blobs_to_check:
+                if ext_inode not in still_referenced:
+                    try:
+                        ext_path.unlink(missing_ok = True)
+                    except OSError:
+                        pass
 
     shutil.rmtree(src_repo)
     symlink_created = (
@@ -982,8 +1066,25 @@ def _commit_same_device_dir_blocking(
         raise HTTPException(status_code = 404, detail = "Model not found on device")
     _reject_protected_or_invalid_target(src_target, dst_dir.parent, protected)
     rewrites = _collect_dir_symlink_rewrites(src_target, dst_dir)
+    _preflight_dir_symlink_rewrites(dst_dir.parent, rewrites)
     _publish_dir_no_replace(src_target, dst_dir)
-    _apply_dir_symlink_rewrites(rewrites)
+    try:
+        _apply_dir_symlink_rewrites(rewrites)
+    except OSError as exc:
+        try:
+            os.rename(dst_dir, src_target)
+        except OSError as rollback_exc:
+            logger.error(
+                "Failed to restore moved model folder after symlink rewrite failure (%s -> %s): %s",
+                scrub_paths(dst_dir),
+                scrub_paths(src_target),
+                scrub_paths(rollback_exc),
+            )
+            raise exc
+        raise HTTPException(
+            status_code = 400,
+            detail = "Destination folder does not support symbolic links required by this model directory",
+        ) from exc
 
     if leave_symlink:
         symlink_created = _create_compatibility_symlinks([(dst_dir, src_target, True)])
