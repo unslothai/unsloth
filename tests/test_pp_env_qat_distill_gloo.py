@@ -122,7 +122,7 @@ def _spawn(world, env, coef):
             for r in range(world)
         ]
     if "skip" in results[0]:
-        pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
+        pytest.skip(reason = f"import unsloth failed on this host: {results[0]['skip']}")
     return results
 
 
