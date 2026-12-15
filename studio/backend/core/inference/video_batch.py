@@ -895,9 +895,8 @@ def _row_split(
     inner: Any, row_cancelled: Optional[Callable[[int], bool]] = None
 ) -> Callable[..., Any]:
     """``inner`` called one row at a time on a batch (tensor arguments with the batch's leading size are sliced
-    with it, e.g. a per-row decode timestep), the results joined along the batch. When ``row_cancelled`` reports
-    some (not all) rows stopped mid-denoise, those rows are not decoded: they are zero placeholders the export
-    discards, and every other row decodes exactly as before."""
+    with it, e.g. a per-row decode timestep), the results joined along the batch. Rows ``_cancelled_rows`` skips
+    become zero placeholders the export discards."""
 
     def call(z: Any, *args: Any, **kwargs: Any) -> Any:
         count = int(getattr(z, "shape", (1,))[0] or 1)
@@ -939,8 +938,7 @@ def _row_split(
 
 
 def _cancelled_rows(row_cancelled: Optional[Callable[[int], bool]], count: int) -> list:
-    """Per row, whether its decode is skipped: only when some but not all rows stopped (a batch with every row
-    stopped, or none, decodes as before) and the kill switch is on."""
+    """Per row, whether its decode is skipped: only when some but not all rows stopped and the kill switch is on."""
     if row_cancelled is None or count <= 1 or not skip_cancelled_decode_enabled():
         return [False] * count
     flags = [bool(row_cancelled(i)) for i in range(count)]
