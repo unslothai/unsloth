@@ -5215,6 +5215,39 @@ _ONLINE_DPO_REF_COPY = re.compile(
 )
 
 
+_HASH_IN_STRING = "\x00"
+
+
+def _mask_hash_in_strings(source):
+    """Swap each `#` inside a string literal for _HASH_IN_STRING so patch_functions' comment regexes ignore it."""
+    import io
+    import tokenize
+
+    string_types = {tokenize.STRING}
+    for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE"):
+        if hasattr(tokenize, name):
+            string_types.add(getattr(tokenize, name))
+    # Split like tokenize's readline: str.splitlines also breaks on \x0c and \u2028.
+    offsets = [0]
+    for line in io.StringIO(source).readlines():
+        offsets.append(offsets[-1] + len(line))
+    spans = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type in string_types and "#" in token.string:
+                spans.append(
+                    (
+                        offsets[token.start[0] - 1] + token.start[1],
+                        offsets[token.end[0] - 1] + token.end[1],
+                    )
+                )
+    except (tokenize.TokenError, SyntaxError):
+        return source
+    for start, end in reversed(spans):
+        source = source[:start] + source[start:end].replace("#", _HASH_IN_STRING) + source[end:]
+    return source
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5227,6 +5260,7 @@ def patch_functions(
     old_init = init
 
     # Remove brackets in comments, replacing (...) with [...], since they interfere.
+    init = _mask_hash_in_strings(init)
     comments = re.findall(r"\#[^\n]{1,}\n", init)
     bracketed_comments = [x for x in comments if "(" in x or ")" in x]
     for bracketed_comment in bracketed_comments:
@@ -5234,6 +5268,7 @@ def patch_functions(
             bracketed_comment,
             bracketed_comment.replace("(", "[").replace(")", "]"),
         )
+    init = init.replace(_HASH_IN_STRING, "#")
 
     # TRL keys the OnlineDPO reference on peft_config, which Unsloth never passes: `if False:` below
     # would leave a full fine-tune with no reference model and no adapter to disable.
@@ -5346,9 +5381,10 @@ def patch_functions(
     if len(vllm_part) == 1:
         vllm_part, args = vllm_part[0][0], vllm_part[0][1]
         new_vllm_part = re.sub(
-            r"^\s*\#[^\n]*\n?", "", vllm_part, flags = re.MULTILINE
+            r"^\s*\#[^\n]*\n?", "", _mask_hash_in_strings(vllm_part), flags = re.MULTILINE
         )  # to also remove whole comment line instead of just starting at #
         new_vllm_part = re.sub(r"\s*\#.*$", "", new_vllm_part, flags = re.MULTILINE)
+        new_vllm_part = new_vllm_part.replace(_HASH_IN_STRING, "#")
 
         sampling_params = re.findall(
             r"\n[\s]{4,}(self\.[^\s]{1,}[\s]{0,}\=[\s]{0,}SamplingParams\(.+?\))",
