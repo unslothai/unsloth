@@ -3411,10 +3411,27 @@ def grpo_trainer__generate_single_turn(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 
 
+def _unsloth_grpo_completion_limit(trainer):
+    """Name and value of the length limit used for clipping and the corresponding warning."""
+    args = getattr(trainer, "args", None)
+    limit = getattr(trainer, "max_completion_length", getattr(args, "max_completion_length", None))
+    # Tools have a separate total budget and custom rollouts may not use generation_config.
+    if (
+        not getattr(trainer, "use_vllm", False)
+        and getattr(trainer, "rollout_func", None) is None
+        and not getattr(trainer, "tools", None)
+        and "max_new_tokens" in (getattr(args, "generation_kwargs", None) or {})
+    ):
+        cap = getattr(getattr(trainer, "generation_config", None), "max_new_tokens", None)
+        if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+            return "generation_kwargs['max_new_tokens']", cap
+    return "max_completion_length", limit
+
+
 def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad):
     """Completions cut by a length limit, not ended by EOS or a stop string (no EOS either).
     vLLM also caps prompt + completion at max_model_len (= max_seq_length), so that counts too."""
-    limit = getattr(trainer, "max_completion_length", None)
+    _, limit = _unsloth_grpo_completion_limit(trainer)
     max_model_len = None
     if getattr(trainer, "use_vllm", False):
         llm = getattr(trainer, "llm", None)
@@ -8861,7 +8878,7 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
     if rate <= threshold:
         return
     step = int(getattr(trainer.state, "global_step", 0))
-    max_length = getattr(trainer.args, "max_completion_length", None)
+    limit_name, max_length = _unsloth_grpo_completion_limit(trainer)
     masked = getattr(trainer, "mask_truncated_completions", None)
     if masked is None:
         masked = getattr(trainer.args, "mask_truncated_completions", False)
@@ -8871,9 +8888,9 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         if not trainer.__dict__.get("_unsloth_truncation_all_masked_warned", False):
             trainer._unsloth_truncation_all_masked_warned = True
             _unsloth_logger.warning(
-                f"Unsloth: every completion hit max_completion_length = {max_length} at step {step} and "
+                f"Unsloth: every completion hit {limit_name} = {max_length} at step {step} and "
                 "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
-                "gradients are 0). Raise max_completion_length or set mask_truncated_completions = False. "
+                f"gradients are 0). Raise {limit_name} or set mask_truncated_completions = False. "
                 "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
             )
         return
@@ -8882,12 +8899,12 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     trainer._unsloth_truncation_warned_step = step
     advice = (
-        "raise max_completion_length (mask_truncated_completions = True already drops these rows from the loss)"
+        f"raise {limit_name} (mask_truncated_completions = True already drops these rows from the loss)"
         if masked
-        else "raise max_completion_length or set mask_truncated_completions = True"
+        else f"raise {limit_name} or set mask_truncated_completions = True"
     )
     _unsloth_logger.warning(
-        f"Unsloth: {rate:.0%} of completions hit max_completion_length = "
+        f"Unsloth: {rate:.0%} of completions hit {limit_name} = "
         f"{max_length} at step {step} "
         f"(warning above {threshold:.0%}). Truncation rates of 10-15% destabilise RL training (ScaleRL, "
         f"arXiv 2510.13786): {advice}. "
@@ -9160,6 +9177,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_forward_returns_h
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_hidden_states_signal))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_get_mm_token_id))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_fix_mm_token_type_ids))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_completion_limit))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_completion_limit))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_grpo_is_truncated))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_rollout_scope))
