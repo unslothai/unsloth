@@ -7018,7 +7018,12 @@ def _peft_trained_layout(root, saved, adapter):
         from unsloth_zoo.temporary_patches.moe_lora_factor_swap import _from_vanilla
     except Exception:  # noqa: BLE001 - Zoo before 2026.11.1 saves the trained layout
         return saved
-    return _from_vanilla(root, saved, adapter)
+    from .ep_native import _whole_expert_counts
+
+    # The swap reshapes by num_experts, which an expert parallel shard sets to this rank's count; the saved
+    # tensors are whole (every expert).
+    with _whole_expert_counts(root):
+        return _from_vanilla(root, saved, adapter)
 
 
 def _legacy_lora_b_configs(root, directories):
