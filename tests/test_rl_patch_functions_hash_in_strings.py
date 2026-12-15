@@ -6,7 +6,6 @@ import sys
 import textwrap
 
 
-# Shaped after TRL 1.20 GRPOTrainer.__init__ / SDPOTrainer.__init__.
 _TRL_SOURCE = """
 class HashTrainer:
     def __init__(self, model, args):
