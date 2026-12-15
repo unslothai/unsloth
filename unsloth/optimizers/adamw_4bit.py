@@ -1217,13 +1217,19 @@ class AdamW4bit(torch.optim.Optimizer):
 
     def _export_packed(self, p, raw):
         local = p._local_tensor
-        rows, width = local.shape[0], p.shape[-1]
+        # Shard(0) owns complete rows or complete experts. The column statistic
+        # still indexes the last dimension, even for a stack of expert matrices.
+        rows, width = local.shape[0], math.prod(p.shape[1:])
+        total = p.shape[0]
+        if width % BLOCK:
+            # LoRA B often has 8-64 columns. Each shard owns whole blocks, not one scale per row.
+            total, rows, width = p.numel() // BLOCK, local.numel() // BLOCK, BLOCK
         mesh = p.device_mesh
 
         def sharded(
             t,
             cols,
-            total_rows = p.shape[0],
+            total_rows = total,
             local_rows = rows,
         ):
             return _from_local_keep_device(
@@ -1242,20 +1248,36 @@ class AdamW4bit(torch.optim.Optimizer):
             out[key] = sharded(raw[key], cols)
         if "v_col" in raw:
             shards = mesh.size(_packed_shard_dim(p, raw))
-            out["v_col"] = sharded(raw["v_col"], width, shards, 1)
+            out["v_col"] = sharded(raw["v_col"], p.shape[-1], shards, 1)
         return out
 
     @staticmethod
     def _import_packed(p, st, eps, codebook):
         local = _local(p)
-        width = p.shape[-1]
-        rows = local.shape[0] if local.dim() == 2 else 0
-        r0 = c0 = 0
+        width = math.prod(p.shape[1:])
+        rows = local.shape[0]
+        offset = (0,) * p.dim()
         if _is_dtensor(p):
             from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
-            r0, c0 = compute_local_shape_and_global_offset(p.shape, p.device_mesh, p.placements)[1]
-        cols_here = local.shape[1] if local.dim() == 2 else width
-        whole_rows = c0 == 0 and cols_here == width
+            offset = compute_local_shape_and_global_offset(p.shape, p.device_mesh, p.placements)[1]
+        r0 = offset[0]
+        whole_rows = local.shape[1:] == p.shape[1:]
+        tail = tuple(slice(o, o + n) for o, n in zip(offset[1:], local.shape[1:]))
+        if width % BLOCK:
+            start, n = r0 * width, rows * width
+            if not whole_rows or start % BLOCK or n % BLOCK:
+                # A different layout cuts through blocks. DCP read whole tensors for this
+                # target. Decode just the blocks covering its rows, then select its columns.
+                first, stop = start // BLOCK, (start + n + BLOCK - 1) // BLOCK
+                keys = ("m_codes", "v_codes", "m_scale", "v_scale")
+                raw = {k: st[k][first:stop].reshape(-1) for k in keys}
+                out = {k: v for k, v in st.items() if k not in keys}
+                m, v = _dequantize_4bit(raw, (stop - first) * BLOCK, codebook, eps)
+                skip = start % BLOCK
+                for k, t in (("exp_avg", m), ("exp_avg_sq", v)):
+                    out[k] = t[skip : skip + n].view(rows, width)[(slice(None), *tail)].contiguous()
+                return out
+            r0, rows, width = start // BLOCK, n // BLOCK, BLOCK
         flat = {}
         for key, cols in (
             ("m_codes", width // 2), ("v_codes", width // 2),
@@ -1309,9 +1331,8 @@ class AdamW4bit(torch.optim.Optimizer):
                 sub["v_col"] = table[k].reshape(-1).cpu()
             dm, dv = _dequantize_4bit(sub, (b - a) * width, codebook, eps)
             m[a:b], v[a:b] = dm.view(b - a, width), dv.view(b - a, width)
-        if not whole_rows:
-            m, v = m[:, c0 : c0 + cols_here].contiguous(), v[:, c0 : c0 + cols_here].contiguous()
-        out["exp_avg"], out["exp_avg_sq"] = m, v
+        for key, t in (("exp_avg", m), ("exp_avg_sq", v)):
+            out[key] = t.view(rows, *p.shape[1:])[(slice(None), *tail)].contiguous()
         return out
 
     def _load_dense(self, p, group, index, m, v):
@@ -1466,7 +1487,7 @@ _FALSE = ("0", "false", "no")
 
 
 def _packed_shard_dim(p, raw):
-    if not _is_dtensor(p) or p.dim() != 2 or p.shape[-1] % BLOCK or "m_codes" not in raw:
+    if not _is_dtensor(p) or p.dim() not in (2, 3) or "m_codes" not in raw:
         return None
     from torch.distributed.tensor import Replicate, Shard
 
@@ -1479,6 +1500,12 @@ def _packed_shard_dim(p, raw):
     local = p._local_tensor
     if len(dims) != 1 or raw["m_codes"].numel() * 2 != local.numel():
         return None
+    if p.shape[-1] % BLOCK:
+        # Decide from the global shape on every rank. Equal row shards partition
+        # the block axis identically only if their boundaries are block aligned.
+        shards = p.device_mesh.size(dims[0])
+        if p.dim() != 2 or p.shape[0] % shards or p.numel() % (shards * BLOCK) or "v_col" in raw:
+            return None
     return dims[0]
 
 

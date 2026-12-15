@@ -6688,6 +6688,18 @@ def _match_saved_optimizer_keys(
             if not isinstance(value, torch.Tensor) and size is not None and dtype is not None:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
             elif (
+                name in ("m_codes", "v_codes", "m_scale", "v_scale")
+                and isinstance(value, torch.Tensor)
+                and value.dim() == 1
+                and size is not None
+                and len(size) == 2
+                and dtype == value.dtype
+                and math.prod(size) == value.numel()
+            ):
+                # A now-unsharded AdamW4bit parameter has flat targets. Keep the saved
+                # row axes so _import_packed can also apply the source shards' v_col.
+                entry[name] = value.view(size)
+            elif (
                 name in ("state1", "state2")
                 and dtype == torch.uint8
                 and isinstance(value, torch.Tensor)
