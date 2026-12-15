@@ -23,7 +23,7 @@ F8 = torch.float8_e4m3fn
 
 
 class _FP8Linear(torch.nn.Module):
-    """Routes like unsloth/kernels/fp8.py patched_forward: dense F.linear once the weight is not float8."""
+    """Mirrors unsloth/kernels/fp8.py patched_forward."""
 
     def __init__(self):
         super().__init__()
@@ -89,7 +89,6 @@ def test_accelerate_prepare_hook_refuses_float8_before_wrapping(monkeypatch, fro
 
 
 def test_float8_kept_when_nothing_casts_it():
-    # torch >= 2.8 with no gather dtype: FSDP2 keeps the float8 storage.
     fsdp2.refuse_float8_weights(_accelerator(None, "no"), _fp8_lora(), frozen_checked = False)
 
 
