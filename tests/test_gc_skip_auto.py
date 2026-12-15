@@ -291,6 +291,24 @@ def test_kv_writer_layers_stay_checkpointed(monkeypatch):
     assert ns["skip_checkpointing"](model, 0) == [0, 1, 5]
 
 
+def test_pipeline_stages_never_keep_kv_writer_layers():
+    """Pipeline cuts never split a writer from its readers, so a stage holding writer 3 and reader 4 hits the same
+    nested backward: per-stage plans skip writers too."""
+    from types import SimpleNamespace
+
+    ns, found = _load()
+    layers = _gemma3n().model.layers
+    planner = SimpleNamespace(
+        model = SimpleNamespace(),
+        _pp_stage = lambda: SimpleNamespace(owned_layers = dict(enumerate(layers))),
+    )
+    planner._stage_eligible = functools.partial(ns["_AutoCheckpointSkip"]._stage_eligible, planner)
+    multi = {"stages": [(0, [0, 1, 2]), (1, [3, 4, 5])]}
+    assert planner._stage_eligible(multi) == [[0, 1], [4, 5]]
+    # Unexcluded, [1, 2] keeps [2, 3, 5]: writer 3 kept, its reader 4 checkpointed.
+    assert ns["_AutoCheckpointSkip"]._mark_stage_layers(planner, multi, [1, 2]) == [1, 4, 5]
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_never_keeps_kv_writer_layers():
     ns, found = _load()

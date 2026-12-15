@@ -14127,7 +14127,10 @@ class _AutoCheckpointSkip:
             [
                 i
                 for i in indices
-                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+                if i in real
+                and i not in swapped
+                and hasattr(real[i], "gradient_checkpointing")
+                and not _stores_shared_kv(real[i])
             ]
             for _, indices in multi["stages"]
         ]
