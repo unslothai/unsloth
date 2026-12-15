@@ -466,7 +466,8 @@ function SidebarResizeHandle({
         dragHint={t("shell.resize.drag")}
         shortcut="ModB"
         dataSlot="sidebar-resize-handle"
-        className={className}
+        // Keep the resize target clear of the scrollbar, with its line on the seam.
+        className={cn("-me-1 after:me-1 after:pointer-events-none", className)}
       />
     </div>
   )
