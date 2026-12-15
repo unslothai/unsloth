@@ -1138,6 +1138,18 @@ class TestEstimate:
         manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers)
         assert manual.lookup_table_on_disk is on_disk
 
+    @pytest.mark.parametrize("gpu_layers, on_disk", [(5, False), (2, True)])
+    def test_a_pick_of_igpu_and_card_pins_the_paging_preflight_as_launched(
+        self, breakdown, monkeypatch, carve_out, gpu_layers, on_disk
+    ):
+        """The launch pins a Vulkan pick with --device, so the iGPU joins the card: auto maps
+        nothing, and a full offload credits the iGPU pool."""
+        _gpus(monkeypatch, (0, 100_000, 0), (1, 4000, 8192))
+        manual = breakdown(
+            gpu_memory_mode = "manual", gpu_layers = gpu_layers, selected_gpu_ids = [0, 1]
+        )
+        assert manual.lookup_table_on_disk is on_disk
+
     def test_the_loaded_model_does_not_move_the_paging_preflight(
         self, breakdown, monkeypatch, carve_out
     ):

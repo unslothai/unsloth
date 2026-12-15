@@ -16472,6 +16472,9 @@ class LlamaCppBackend:
                 *selected,
                 *(str(a) for a in placement_args),
                 *(str(a) for a in extras),
+                # Last, as the launch's --device pin overrules a user one; it decides auto's mode
+                # and which iGPU pools the preflight credits.
+                *(self._vulkan_pin_args(picked) if vulkan else ()),
             ]
             auto_unmapped = self._auto_load_mode_unmapped(
                 caps,
