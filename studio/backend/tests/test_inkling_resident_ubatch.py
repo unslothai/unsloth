@@ -525,7 +525,8 @@ def test_an_auto_qwen4_context_gives_up_a_little_for_the_raise(
     assert _ubatch_values(cmd) == ["2048"], cmd
     assert backend._n_ubatch == 2048
     assert lc_floor() <= _ctx(cmd) < _ctx(kept), (_ctx(cmd), _ctx(kept))
-    assert _ctx(cmd) >= 0.75 * _ctx(kept)
+    # Searched above the 75% bound, not pinned to it.
+    assert _ctx(cmd) > -(-int(0.75 * _ctx(kept)) // 256) * 256 + 256, (_ctx(cmd), _ctx(kept))
     assert any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log
     raised = [line for line in _inkling_log if "raising --ubatch-size" in line]
     assert len(raised) == 1, _inkling_log
@@ -548,6 +549,8 @@ _KEPT = {
     "pass_through_c_0": dict(extra_args = ["-c", "0"]),
     "pass_through_fitc": dict(extra_args = ["-fitc", "65536"]),
     "env_ctx_size": dict(env = {"LLAMA_ARG_CTX_SIZE": "0"}),
+    # Native context fits at 512, so only the raise would shrink it.
+    "refuse_partial_fit": dict(refuse_partial_gpu_fit = True, context_length = 610_000),
     # A 40 GiB model splits across both cards; without the one-card gate Auto shrinks.
     "two_cards": dict(
         memory = ((0, 40_000, 48_000), (1, 40_000, 48_000)), size_gib = 40, raise_cost_mib = 1024

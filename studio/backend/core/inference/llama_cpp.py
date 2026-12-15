@@ -9801,10 +9801,10 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
-# An Auto context shrinks for the resident micro-batch to at most this share of itself, never below the floor.
+# An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
-# Pass-through flags and env twins that size the context; llama.cpp is last-wins, so a planned -c cannot override them.
+# Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
@@ -17452,8 +17452,7 @@ class LlamaCppBackend:
 
     @classmethod
     def _spill_cache_share_cuda(cls, gpu_ids) -> float:
-        """The expert cache share a spilled Qwen4 keeps on CUDA: larger when a selected GPU has a weak host link.
-        Links are keyed by physical index, so CUDA ordinals and unreadable links keep the default."""
+        """Expert cache share for a spilled Qwen4 on CUDA; larger behind a weak host link, default when unreadable."""
         if cls._GPU_IDS_ARE_PCI_INDICES is not True:
             return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
         links = cls._nvidia_host_links()
@@ -25255,8 +25254,7 @@ class LlamaCppBackend:
         rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
-        rows; uses the drafter's dimensions, or the target's for an embedded head. ``rows_gpu_ids``: see
-        _qsa_rows_replace_mask."""
+        rows; uses the drafter's dimensions, or the target's for an embedded head."""
         verify_rows = self._spec_verify_rows_bytes(n_parallel, spec_draft_n_max)
         if n_ctx <= 0:
             return verify_rows
@@ -25463,9 +25461,8 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         draft: bool = False,
     ) -> bool:
-        """Whether a qwen4exp graph attends through K/V row lists, so its reserve holds no cell-wide f16 KQ mask
-        (ggml-org/llama.cpp#33007). Measured only on one CUDA card with one slot: ``gpu_ids`` are the planned cards by
-        physical id, and several cards or None keep the mask."""
+        """Whether a qwen4exp graph reserves no cell-wide KQ mask (ggml-org/llama.cpp#33007): measured only for one
+        slot on one proven CUDA card, so several or unknown ``gpu_ids`` keep it."""
         ids = list(gpu_ids) if gpu_ids is not None else []
         return bool(
             len(ids) == 1
@@ -25932,8 +25929,7 @@ class LlamaCppBackend:
         swa_full: bool = False,
         rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
-        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask. ``rows_gpu_ids``: see
-        _qsa_rows_replace_mask."""
+        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask."""
         n_embd = self._embedding_length or 0
         if n_embd <= 0 or n_ctx <= 0:
             return 0
@@ -38827,6 +38823,8 @@ class LlamaCppBackend:
                             and not _res_fits
                             and _res_ub_switch == "auto"
                             and not explicit_ctx
+                            # A load that refuses a VRAM-capped context keeps the one that fits.
+                            and not intent.refuse_partial_gpu_fit
                             and self._qsa_rows_replace_mask(
                                 flash_attn = planned_flash_attn,
                                 n_parallel = int(n_parallel or 1),

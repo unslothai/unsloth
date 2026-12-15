@@ -31,7 +31,7 @@ def _pci_ids(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
 
 
-def _qwen4(kv_rows: bool) -> LlamaCppBackend:
+def _qwen4(kv_rows: bool, card: int = 0) -> LlamaCppBackend:
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._architecture = "qwen4exp"
     backend._embedding_length = 2048
@@ -40,21 +40,27 @@ def _qwen4(kv_rows: bool) -> LlamaCppBackend:
     backend._compress_ratios = [0, 0, 0, 4] * 10 + [4]
     backend._n_layers = 41
     backend._nextn_predict_layers = 1
-    backend._qsa_kv_rows_ids = frozenset({0}) if kv_rows else frozenset()
+    backend._qsa_kv_rows_ids = frozenset({card}) if kv_rows else frozenset()
     return backend
 
 
-def _ctx_bytes(kv_rows, ub, **kw):
+def _ctx_bytes(
+    kv_rows,
+    ub,
+    card = 0,
+    **kw,
+):
     kw.setdefault("flash_attn", True)
     kw.setdefault("n_parallel", 1)
-    kw.setdefault("rows_gpu_ids", [0])
-    return _qwen4(kv_rows)._compute_buffer_ctx_bytes(_CTX, ub, None, **kw)
+    kw.setdefault("rows_gpu_ids", [card])
+    return _qwen4(kv_rows, card)._compute_buffer_ctx_bytes(_CTX, ub, None, **kw)
 
 
+@pytest.mark.parametrize("card", [0, 1])
 @pytest.mark.parametrize("ub", [512, 2048])
-def test_one_proven_card_drops_only_the_kq_mask(ub):
+def test_one_proven_card_drops_only_the_kq_mask(ub, card):
     # The f16 mask is 2 bytes per cell per ub token; the QSA scorer scratch is unchanged.
-    assert _ctx_bytes(False, ub) - _ctx_bytes(True, ub) == 2 * ub * _CTX
+    assert _ctx_bytes(False, ub, card) - _ctx_bytes(True, ub, card) == 2 * ub * _CTX
     assert _ctx_bytes(True, ub) == _qwen4(True)._qsa_compute_bytes_per_cell(ub, n_parallel = 1) * _CTX
 
 
