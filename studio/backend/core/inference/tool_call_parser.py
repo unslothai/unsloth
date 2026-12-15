@@ -213,13 +213,14 @@ _HAND_BACK = re.compile(
     r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
     r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
 )
-# Quoted text is content (a query, a file line), not a request; its first word stays for 'reply "yes"'.
-_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`")
+# Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
+_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)")
 
 
-def _quote_head(match: re.Match) -> str:
+def _mask_quote(match: re.Match) -> str:
     quoted = match.group(0)
-    return quoted[0] + (quoted[1:-1].split() or [""])[0] + quoted[-1]
+    first = (quoted[1:-1].split() or [""])[0]
+    return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
@@ -228,18 +229,20 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
         return False
     # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
     tail = stripped if shown else ""
+    masked = _QUOTED.sub(_mask_quote, tail)
     while tail:
         question = _ENDS_WITH_QUESTION.search(tail)
         if question is not None:
             last = _SENTENCE_END.split(tail[: question.start()])[-1]
             return bool(INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last))
-        head = _BEFORE_LAST_SENTENCE.match(tail)
+        head = _BEFORE_LAST_SENTENCE.match(masked)
         start = head.end() if head else 0
-        if _HAND_BACK.search(_QUOTED.sub(_quote_head, tail[start:])):
+        if _HAND_BACK.search(masked[start:]):
             return False
         if INTENT_SIGNAL.search(tail[start:]):
             return True
         tail = tail[:start].rstrip()
+        masked = masked[: len(tail)]
     return True
 
 

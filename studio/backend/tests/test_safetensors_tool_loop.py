@@ -3488,6 +3488,8 @@ class TestGGUFSafetensorsHealingParity:
             'I\'ll search the web for "please confirm your email address" now.',
             "I'll grep the logs for `say the word` next.",
             "I'll check the docs and answer yes or no.",
+            'I\'ll search for "Authentication failed. Please confirm your account" now.',
+            "I'll search the web for 'please confirm your email address' now.",
             "I'll check your permission settings first.",
             "I'll search for the latest release to confirm the version.",
             "Should I go ahead? Let me check the logs first.",
