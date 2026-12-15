@@ -5584,12 +5584,13 @@ def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget
     from core.inference import mlx_inference
     from core.inference.mlx_inference import MLXInferenceBackend
 
-    seen, rendered, streamed, replayed, opens = [], [], {}, [], [""]
+    seen, rendered, streamed, replayed, opens, texts = [], [], {}, [], [""], ["ok"]
     stats = dict(prompt_tokens = 5, prompt_tps = 1.0, generation_tokens = 1, generation_tps = 1.0)
 
     def _fake_stream(model, processor, prompt, **kwargs):
         streamed.update(kwargs)
-        yield SimpleNamespace(text = "ok", **stats)
+        for text in texts:
+            yield SimpleNamespace(text = text, **stats)
 
     def _apply_chat_template(_processor, _config, messages, **kwargs):
         controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
@@ -5662,6 +5663,10 @@ def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget
     for opens[0] in ("<|channel>thought\n", ""):
         list(backend.generate_audio_input_response(**args, max_new_tokens = 64))
     assert started == [True, False]
+    # A stop string matches the answer only, not the thought's opener or body.
+    texts[:] = ["<|channel>thought\n", "a\nb", "<channel|>", "A\nB"]
+    reply = "".join(backend.generate_audio_input_response(**args, max_new_tokens = 64, stop = "\n"))
+    assert reply == "<|channel>thought\na\nb<channel|>A"
 
 
 def test_an_audio_reply_is_sized_from_the_clip_frames_without_a_context_budget(monkeypatch):

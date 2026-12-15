@@ -10893,7 +10893,7 @@ class MLXInferenceBackend:
         if processors:
             sampling["logits_processors"] = processors
         # Matched on the sampled deltas, for the reason _generate_text gives.
-        sequences = _mlx_stop_sequences(stop)
+        sequences = _mlx_stop_sequences(stop, _mlx_reply_thought(prefill, markers, prompt))
         sampled = ""
         released = 0
         stopped = False
