@@ -1689,7 +1689,6 @@ def _written_by_adamw_4bit(saved):
 
 
 def _adapt_bnb_moment_precision(inner, saved):
-    """Match a positional bitsandbytes Adam checkpoint to this run's per-parameter state precision."""
     if type(inner).__module__ not in ("bitsandbytes.optim.adam", "bitsandbytes.optim.adamw"):
         return saved
     groups = saved.get("param_groups") or []
@@ -1715,8 +1714,7 @@ def _adapt_bnb_moment_precision(inner, saved):
     if is_local_shard_bnb_optimizer(inner) or not getattr(inner.args, "block_wise", True):
         return saved  # local shards import dense moments themselves; non-blockwise has no absmax
 
-    # bnb only calls init_state on empty slots. Its update dispatches on the restored dtype,
-    # even when this run changed optim_bits, min_8bit_size or the embedding override.
+    # bnb only inits empty slots and updates by the restored dtype, so convert to this run's precision.
     if not inner.initialized:
         inner.check_overrides()
     state = dict(state)
@@ -1735,7 +1733,7 @@ def _adapt_bnb_moment_precision(inner, saved):
             cfg = inner.get_config(gi, pi, live)
             want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
             if want8 == (raw["state1"].dtype == torch.uint8):
-                continue  # keep codes and scales bit-for-bit
+                continue
             if not want8 and not all(k in raw for k in ("qmap1", "qmap2", "absmax1", "absmax2")):
                 continue  # legacy non-blockwise format
             out = dict(raw)

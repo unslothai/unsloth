@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU UnslothTrainer with embedding_learning_rate builds its own grouped optimizer, so Trainer.create_optimizer
-skips its bitsandbytes 32-bit embedding override. Under adamw_8bit the trainable embedding must still get FP32
-moments, as without embedding_learning_rate and as on the GPU path. Real flow: FastLanguageModel + LoRA with a
-trainable embed_tokens + UnslothTrainer on CPU."""
-
 from __future__ import annotations
 
 import json
@@ -105,5 +100,4 @@ def test_trainable_embedding_keeps_fp32_moments(tmp_path_factory, embedding_lr):
     kinds = _run(tmp_path_factory, embedding_lr)
     embeds = {n: k for n, k in kinds.items() if "embed_tokens" in n}
     assert embeds and set(embeds.values()) == {"torch.float32"}, kinds
-    # q_proj LoRA A (64 x 128) is above the 4096-element floor and stays 8-bit.
     assert {k for n, k in kinds.items() if "q_proj.lora_A" in n} == {"torch.uint8"}, kinds
