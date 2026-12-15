@@ -290,7 +290,24 @@ def _stt_blocks_move(path: str) -> bool:
     except Exception:  # noqa: BLE001 -- unavailable STT registry is not resident
         return False
     model = resident.get("model") if isinstance(resident, dict) else None
-    return bool(model and deletion._loaded_id_matches_repo(str(model), path))
+    if not model:
+        return False
+    if deletion._loaded_id_matches_repo(str(model), path):
+        return True
+    engine = resident.get("engine")
+    if engine == "mtmd":
+        from core.inference.stt_mtmd_sidecar import MTMD_STT_MODELS
+        spec = MTMD_STT_MODELS.get(model)
+        repo = spec.repo if spec else None
+    elif engine == "gguf":
+        from core.inference.stt_ggml_sidecar import GGML_STT_REPOS
+        repo = GGML_STT_REPOS.get(model)
+    elif engine == "transformers":
+        from core.inference.stt_sidecar import resolve_model_repo
+        repo = resolve_model_repo(model)
+    else:
+        return False
+    return bool(repo and deletion._loaded_id_matches_repo(repo, path))
 
 
 def _check_load_guards(spellings: tuple[str, ...]) -> Optional[str]:
@@ -695,7 +712,7 @@ def _copy_dir_rebasing_symlinks(
     src_real = src_root or src_dir.resolve()
     target_root = dst_root or dst_dir
     dst_dir.mkdir(mode = 0o700, parents = True, exist_ok = False)
-    modes = []
+    directory_metadata = []
 
     def _copy_symlink(src_entry: Path, dst_entry: Path) -> None:
         rebased_target, resolved = _rebased_symlink_target(
@@ -721,7 +738,7 @@ def _copy_dir_rebasing_symlinks(
         root_path = Path(root)
         rel_root = root_path.relative_to(src_dir)
         dst_root_dir = dst_dir / rel_root
-        modes.append((root_path, dst_root_dir))
+        directory_metadata.append((root_path, dst_root_dir))
 
         next_dirs: list[str] = []
         for dname in dirs:
@@ -742,8 +759,8 @@ def _copy_dir_rebasing_symlinks(
             else:
                 shutil.copy2(src_file, dst_file)
 
-    for source, dest in reversed(modes):
-        shutil.copymode(source, dest)
+    for source, dest in reversed(directory_metadata):
+        shutil.copystat(source, dest)
 
 
 def _collect_dir_symlink_rewrites(
@@ -882,6 +899,42 @@ def _create_compatibility_symlinks(links: Iterable[tuple[Path, Path, bool]]) -> 
         return False
 
 
+def _check_download_state(repo: Path, repo_id: str) -> None:
+    from hub.utils import download_manifest, hf_cache_state, inventory_scan
+
+    # Resume state is keyed by cache root. Even a single interrupted quant matters.
+    if (
+        hf_cache_state.repo_cache_dir_has_incomplete_blobs(repo)
+        or download_manifest.has_cancel_marker("model", repo_id, hub_cache = repo.parent)
+        or any(download_manifest.iter_variant_markers("model", repo_id, hub_cache = repo.parent))
+        or inventory_scan._manifest_partial("model", repo_id, repo_cache_dir = repo)
+        or any(
+            inventory_scan._manifest_partial("model", repo_id, variant, repo_cache_dir = repo)
+            for variant, _ in download_manifest.iter_variant_manifests(
+                "model", repo_id, hub_cache = repo.parent
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Finish or remove the incomplete download before moving this model.",
+        )
+
+
+def _check_dependent_adapters(sources: tuple[Path, ...]) -> None:
+    from utils.models.gguf_lora import is_adapter_gguf, resolve_gguf_lora
+    moving = {_identity(path) for path in sources}
+    for sibling in sources[0].parent.iterdir():
+        if sibling.suffix.lower() != ".gguf" or sibling in sources or not is_adapter_gguf(sibling):
+            continue
+        adapter = resolve_gguf_lora(sibling)
+        if adapter and adapter.base_gguf and _identity(adapter.base_gguf) in moving:
+            raise HTTPException(
+                status_code = 409,
+                detail = "A LoRA adapter in this folder needs this base model. Move the folder together or leave a symbolic link.",
+            )
+
+
 def _prepare_move_plan(
     row: LocalModelInfo, source_target: Path, dst_parent: Path, protected: set[str]
 ) -> _MovePlan:
@@ -997,12 +1050,12 @@ def _stage_hf_repo_blocking(
 
     try:
         staging.mkdir(mode = 0o700, parents = True, exist_ok = False)
-        modes = [(src_repo, staging)]
+        directory_metadata = [(src_repo, staging)]
         src_blobs = src_repo / "blobs"
         dst_blobs = staging / "blobs"
         if _is_dir_if_present(src_blobs):
             dst_blobs.mkdir(parents = True, exist_ok = True)
-            modes.append((src_blobs, dst_blobs))
+            directory_metadata.append((src_blobs, dst_blobs))
             for entry in src_blobs.iterdir():
                 dst_blob = dst_blobs / entry.name
                 if entry.is_dir() and not entry.is_symlink():
@@ -1040,7 +1093,7 @@ def _stage_hf_repo_blocking(
                 rel_root = root_path.relative_to(src_snapshots)
                 dst_root = dst_snapshots / rel_root
                 dst_root.mkdir(parents = True, exist_ok = True)
-                modes.append((root_path, dst_root))
+                directory_metadata.append((root_path, dst_root))
                 for dname in dirs:
                     src_sub = root_path / dname
                     if src_sub.is_symlink():
@@ -1098,8 +1151,8 @@ def _stage_hf_repo_blocking(
                 )
             elif entry.is_file():
                 shutil.copy2(entry, dst_entry)
-        for source, dest in reversed(modes):
-            shutil.copymode(source, dest)
+        for source, dest in reversed(directory_metadata):
+            shutil.copystat(source, dest)
     except BaseException:
         shutil.rmtree(staging, ignore_errors = True)
         raise
@@ -1387,6 +1440,9 @@ async def move_local_model_response(
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
     plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 
+    if plan.kind == "files" and source_target.suffix.lower() == ".gguf" and not leave_symlink:
+        await asyncio.to_thread(_check_dependent_adapters, plan.sources)
+
     spellings_list = [
         row.path,
         os.path.realpath(row.path),
@@ -1438,6 +1494,12 @@ async def move_local_model_response(
             reserved_repo_key = candidate_key
 
         try:
+            if plan.kind == "hf_cache":
+                await asyncio.to_thread(
+                    _check_download_state,
+                    source_target,
+                    row.model_id or source_target.name.removeprefix("models--").replace("--", "/"),
+                )
             while True:
                 if plan.kind == "hf_cache":
                     staged_hf = await asyncio.to_thread(
