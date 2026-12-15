@@ -4772,6 +4772,13 @@ class InferenceOrchestrator:
         extra_audio_arrays: Optional[list] = None,
         speak: bool = False,
         tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        seed: Optional[int] = None,
+        logit_bias: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """Audio input generation (e.g. Gemma 3n): streams text tokens; with ``speak``, then one
         ``{"speech", "sample_rate"}`` item carrying the spoken reply."""
@@ -4793,6 +4800,19 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
             speak = speak,
             tools = tools,
+            optional_kwargs = {
+                key: value
+                for key, value in (
+                    ("enable_thinking", enable_thinking),
+                    ("reasoning_effort", reasoning_effort),
+                    ("preserve_thinking", preserve_thinking),
+                    ("presence_penalty", presence_penalty),
+                    ("frequency_penalty", frequency_penalty),
+                    ("seed", seed),
+                    ("logit_bias", logit_bias),
+                )
+                if value is not None
+            },
         )
 
     def _generate_audio_input_inner(
@@ -4814,6 +4834,7 @@ class InferenceOrchestrator:
         extra_audio_arrays: Optional[list] = None,
         speak: bool = False,
         tools: Optional[list] = None,
+        optional_kwargs: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """Shared inner logic for audio input generation (Whisper + ASR). ``stats_holder``: as in
         generate_chat_response, caller-owned and filled on gen_done with the worker's usage /
@@ -4863,6 +4884,7 @@ class InferenceOrchestrator:
                 cmd["speak"] = True
             if tools is not None:
                 cmd["tools"] = tools
+            cmd.update(optional_kwargs or {})
 
             read_one, drain, release_mailbox = self._direct_reader(request_id, cancel_event)
             try:

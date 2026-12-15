@@ -6466,7 +6466,7 @@ exit 0
 
     # -- Install uv --
     Write-TauriLog "STEP" "Installing uv package manager"
-    # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs (GHSA-hq85-5cpj-mr62).
+    # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs.
     $UvMinVersion = "0.13.4"
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.
@@ -10492,8 +10492,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.8" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.6"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.9" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.7"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"

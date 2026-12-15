@@ -27,7 +27,7 @@ import uuid
 from contextlib import aclosing, contextmanager
 from functools import partial, wraps
 from typing import Any, Optional, get_type_hints
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 from loggers import get_logger
@@ -804,6 +804,83 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     auth.async_auth_flow = async_auth_flow
 
 
+_oauth_signins: dict[str, dict] = {}
+_SIGNIN_STARTED: contextvars.ContextVar[Optional[asyncio.Event]] = contextvars.ContextVar(
+    "_SIGNIN_STARTED", default = None
+)
+
+
+def _share_signin_link(auth) -> None:
+    open_browser = auth.context.redirect_handler
+    wait_for_callback = auth.context.callback_handler
+    states = []
+
+    async def redirect_handler(authorization_url: str) -> None:
+        state = parse_qs(urlsplit(authorization_url).query).get("state", [""])[0]
+        _oauth_signins[state] = {
+            "account_id": current_account_id(),
+            "url": auth.mcp_url,
+            "authorization_url": authorization_url,
+            "redirect_uri": str(auth.context.client_metadata.redirect_uris[0]),
+        }
+        if (started := _SIGNIN_STARTED.get()) is not None:
+            started.set()
+        try:
+            await open_browser(authorization_url)
+        except BaseException:
+            _oauth_signins.pop(state, None)
+            raise
+        states.append(state)
+
+    async def callback_handler():
+        try:
+            return await wait_for_callback()
+        finally:
+            _oauth_signins.pop(states.pop(), None)
+
+    auth.context.redirect_handler = redirect_handler
+    auth.context.callback_handler = callback_handler
+
+
+def pending_oauth_signins() -> list[dict]:
+    account_id = current_account_id()
+    return [
+        {"url": signin["url"], "authorization_url": signin["authorization_url"]}
+        for signin in _oauth_signins.values()
+        if signin["account_id"] == account_id
+    ]
+
+
+async def until_signin(probe) -> asyncio.Task:
+    started = asyncio.Event()
+    token = _SIGNIN_STARTED.set(started)
+    try:
+        task = asyncio.ensure_future(probe)
+    finally:
+        _SIGNIN_STARTED.reset(token)
+    waiting = asyncio.ensure_future(started.wait())
+    await asyncio.wait((task, waiting), return_when = asyncio.FIRST_COMPLETED)
+    waiting.cancel()
+    return task
+
+
+async def complete_oauth_signin(callback_url: str) -> None:
+    import httpx
+
+    returned = urlsplit(callback_url.strip())
+    signin = _oauth_signins.get(parse_qs(returned.query).get("state", [""])[0])
+    if signin is None or signin["account_id"] != current_account_id():
+        raise ValueError("This sign-in is no longer waiting. Start it again.")
+    expected = urlsplit(signin["redirect_uri"])
+    if returned[:3] != expected[:3]:
+        raise ValueError(f"Paste the full address that starts with {signin['redirect_uri']}.")
+    try:
+        async with httpx.AsyncClient(trust_env = False, timeout = 10.0) as client:
+            await client.get(urlunsplit((*expected[:3], returned.query, "")))
+    except httpx.HTTPError as exc:
+        raise ValueError("Studio could not finish this sign-in. Paste the address again.") from exc
+
+
 # RFC 8252 7.3 prefers the IP literal; servers that signed in before the choice keep localhost.
 OAUTH_CALLBACK_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_OAUTH_CALLBACK_HOST = "127.0.0.1"
@@ -834,6 +911,7 @@ def _oauth(
     _strip_client_id_under_basic_auth(auth)
     _accept_root_issuer_slash(auth)
     _remember_server_metadata(auth, store)
+    _share_signin_link(auth)
     with _oauth_refresh_locks_guard:
         lock = _oauth_refresh_locks.setdefault(_account_key(auth.mcp_url), threading.Lock())
     _serialize_token_refresh(auth, lock)

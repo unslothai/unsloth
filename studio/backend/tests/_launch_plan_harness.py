@@ -71,6 +71,7 @@ PROFILES = {
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
     "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
+    "x4": {"width": 4},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
@@ -174,6 +175,7 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
         add("cuda-linux", model, 8, 4, 64, "x8")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4")
     for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         for vram in (16, 24):
             add("vulkan-linux", model, vram, 4, 32, "igpu")
@@ -238,6 +240,7 @@ def model_facts(models_dir, key):
     weights = manifest["models"][key]["weights"]
     total = sum(manifest["files"][w]["size"] for w in weights)
     experts, recurrent, arch = 0, False, None
+    sizes = {}
     for w in weights:
         _v, _n, kvs, tensors, _align = _parse_header(os.path.join(models_dir, w))
         for k, _t, v in kvs:
@@ -246,14 +249,24 @@ def model_facts(models_dir, key):
             if ".ssm." in k or k.endswith(".full_attention_interval"):
                 recurrent = True
         for name, dims, ttype in tensors:
-            if "_exps" not in name:
-                continue
             block, size = GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
             n = 1
             for d in dims:
                 n *= d
-            experts += n // block * size
-    return {"weight_bytes": total, "expert_bytes": experts, "recurrent": recurrent, "arch": arch}
+            sizes[name] = n // block * size
+            if "_exps" in name:
+                experts += sizes[name]
+    # Lookup tables llama.cpp reads lazily (memory-mapped, read every token): the n-gram table.
+    from core.inference.lookup_tables import LAZY_READ_TENSORS
+
+    table = sum(v for k, v in sizes.items() if k in LAZY_READ_TENSORS.get(arch or "", ()))
+    return {
+        "weight_bytes": total,
+        "expert_bytes": experts,
+        "table_bytes": table,
+        "recurrent": recurrent,
+        "arch": arch,
+    }
 
 
 _FAKE_SERVER = r"""#!{python} -IS
@@ -320,7 +333,9 @@ else:
 _MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
 
 # Marker strings the planner reads as build features (llama, common, CUDA, HIP); the rest are stubs.
-_LLAMA_LIB = b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0"
+_LLAMA_LIB = (
+    b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0LLAMA_MOE_CACHE_PREFER_IN_GRAPH\0"
+)
 _COMMON_LIB = b"x\0common_fit_draft_target\0"
 _LIBS = {
     "base": {
