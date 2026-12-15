@@ -517,11 +517,21 @@ def _finish_document(
     _progress(conn, job_id, "storing", 0.95)
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
-    store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    try:
+        store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     # add_chunks released the lock; re-check for a delete in that gap.
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
-    store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
+    try:
+        store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
@@ -753,6 +763,8 @@ def _run(
         try:
             if conn is None:
                 conn = rag_db.get_connection()
+            elif conn.in_transaction:
+                conn.rollback()
             store.set_document_status(conn, document_id, "failed", error = str(exc))
             _set_job(conn, job_id, status = "failed", stage = "error", error = str(exc))
         except Exception:  # noqa: BLE001
