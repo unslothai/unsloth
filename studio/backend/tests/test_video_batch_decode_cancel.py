@@ -6,6 +6,8 @@ video_frames.uint8_video_frames); every other clip decodes exactly as before."""
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import threading
 import types
 import weakref
@@ -27,6 +29,14 @@ def _make_fake_pipe(
     *,
     track_refs: list | None = None,
 ):
+    # The fake pipe borrows diffusers' real VaeImageProcessor, which Backend CI does not install;
+    # studio-vae-seam-guard.yml runs these tests with the pinned diffusers and requires it there.
+    if importlib.util.find_spec("diffusers") is None:
+        if os.environ.get("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE") == "1":
+            pytest.fail("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE=1 but diffusers is not installed")
+        pytest.skip(
+            "the fake video pipe needs diffusers' VaeImageProcessor (run by studio-vae-seam-guard.yml)"
+        )
     from diffusers.image_processor import VaeImageProcessor
 
     class _FakeVAE:
