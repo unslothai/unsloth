@@ -860,6 +860,8 @@ def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple
     from unsloth_cli.commands import start as start_mod
     from unsloth_cli.commands.studio import _managed_cli_argv
 
+    # The claw waits for the load banner these hide; Studio's output goes to a log here anyway.
+    run_args = [arg for arg in run_args if arg not in ("--silent", "-q")]
     parsed = urlparse(base)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 8888

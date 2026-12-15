@@ -637,6 +637,17 @@ def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, m
     assert next(logs, None) is None  # it read the log until the model was loaded
     claw._start_studio("http://127.0.0.1:8888", None, [])
     assert launched[1][launched[1].index("-H") - 1] == "studio" and "--model" not in launched[1]
+    # --silent would hide the banner the claw waits for: it is not passed on.
+    logs = iter(["  Model loaded: org/m-GGUF (Q4_K_M)"])
+    claw._start_studio(
+        "http://127.0.0.1:8888", "org/m-GGUF", ["--silent", "-q", "--engine", "auto"]
+    )
+    assert launched[2][launched[2].index("--model") :] == [
+        "--model",
+        "org/m-GGUF",
+        "--engine",
+        "auto",
+    ]
 
 
 def test_a_connection_model_loads_nothing_in_studio(home, studio, monkeypatch):
