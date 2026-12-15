@@ -664,7 +664,6 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
 
         import av
 
-        # The graph is synchronous and scoped to this decode. Keep only one configuration.
         key = (frame.width, frame.height, name, frame.time_base)
         cached = alignment.get(key) if alignment is not None else None
         if cached is None:
@@ -819,7 +818,6 @@ def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, in
         pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
         channels = torch.cat([channels, pad])
     stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
-    # Float PCM may carry NaN or infinity. Check only samples that reach the encoder.
     if (
         os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
         and not np.isfinite(stereo).all()
@@ -867,8 +865,7 @@ def decode_h3_reference_video(
     as a fallback for clips without usable timestamps. The waveform is float32
     ``(samples, channels)`` at the container's own rate; both engines resample it themselves.
     ``decode_audio=False`` avoids touching an embedded track that a replacement will supersede.
-    ``frame_limit`` bounds fitted pictures on the timestamp path only. Duration, trim validation
-    and soundtrack extraction still cover the whole selection.
+    ``frame_limit`` caps fitted pictures on the timestamp path; duration and audio cover the whole selection.
     """
     import av
     import numpy as np
@@ -881,7 +878,7 @@ def decode_h3_reference_video(
             blob, av, trim, frame_limit
         )
     except _H3MediaTimestampsUnavailable:
-        frame_limit = None  # Ordinal readers keep the full list for duration and coverage checks.
+        frame_limit = None
         # Ordinal selection must restart because a seek makes frame zero keyframe-relative.
         if trim is None:
             frames, duration, video_timeline_start = _decode_h3_video_without_trim(blob, av)
@@ -1097,8 +1094,7 @@ def _read_h3_video_timestamps(
 
         correct_rounding = os.environ.get("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", "1") != "0"
 
-        # Track the entire timeline even past the last picture the model needs. A short
-        # trim or an overlong file must still fail, and audio spans the original duration.
+        # Coverage counts past frame_limit: capping it would fail the coverage check below.
         covered = 0
 
         def _fill_until(relative_limit: float) -> None:

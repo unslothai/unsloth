@@ -3818,7 +3818,6 @@ def _h3_native_reference_prefix_enabled() -> bool:
 
 
 def _h3_reference_frame_limit(state: Any, requested: Optional[int]) -> Optional[int]:
-    """How many 24 fps pictures the loaded Ref2VA setup will read, if known."""
     if state.family.name != "minimax-h3":
         return None
     count = snap_num_frames(state.family, requested or state.family.default_num_frames)
@@ -3843,8 +3842,7 @@ def _h3_reference_frame_limit(state: Any, requested: Optional[int]) -> Optional[
 
 
 def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
-    """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
-    clip queues and renders. sd.cpp reads only the first ``count`` frames of each 24 fps reference."""
+    """sd.cpp reads only the first ``count`` frames of each 24 fps reference; the rest are dropped."""
     if state.family.name != "minimax-h3" or not references.videos:
         return references
     count = _h3_reference_frame_limit(state, requested)
