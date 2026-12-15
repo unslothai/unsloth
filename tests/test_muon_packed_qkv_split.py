@@ -3,7 +3,8 @@
 
 """Muon split_fused for contiguous packed Q / K / V (MPT and DBRX Wqkv, multi-query GPTBigCode c_attn,
 GPT-2 Conv1D c_attn split by columns) and DBRX's flattened [E * I, H] expert stacks: every block is
-orthogonalized on its own, checked against a float64 Newton-Schulz oracle on real gradients."""
+orthogonalized on its own, checked against a float64 Newton-Schulz oracle on real gradients. Opt-in via
+UNSLOTH_MUON_SPLIT_PACKED=1; without it the update is the whole-matrix one, as before."""
 
 import importlib.util
 import math
@@ -60,6 +61,11 @@ def _config(arch):
         config = transformers.GPT2Config(**common, n_embd = H, n_head = 4, n_layer = 1, n_positions = 64)
     config._attn_implementation = "eager"
     return config
+
+
+@pytest.fixture(autouse = True)
+def _split_packed_on(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MUON_SPLIT_PACKED", "1")
 
 
 def _model(arch):
@@ -204,3 +210,16 @@ def test_8bit_momentum_split_packed(arch, monkeypatch):
             else:
                 want = _update(u)
             assert ((got - want).norm() / want.norm()).item() < 1e-3, (arch, axis)
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+@pytest.mark.parametrize("arch", list(_LAYOUTS))
+def test_off_by_default_keeps_whole_matrix(arch, value, monkeypatch):
+    if value is None:
+        monkeypatch.delenv("UNSLOTH_MUON_SPLIT_PACKED", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MUON_SPLIT_PACKED", value)
+    model = _model(arch)
+    assert not M.packed_blocks_for(model)
+    _, kwargs = M.get_muon_cls_and_kwargs(_args("momentum_8bit=false"), model)
+    assert all(id(w) not in kwargs["fused_blocks"] for w, _, _ in _targets(model, arch))

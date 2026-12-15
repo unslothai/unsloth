@@ -1392,15 +1392,27 @@ def _class_in(module, names):
     return next((c.__name__ for c in type(module).__mro__ if c.__name__ in names), None)
 
 
+_SPLIT_PACKED_ENV = "UNSLOTH_MUON_SPLIT_PACKED"
+
+
+def _split_packed_on():
+    # Opt-in: square blocks lose the cheaper Gram Newton-Schulz of the tall packed matrix
+    # (T4 whole training step: MPT / GPT-2 125M +3.5 to 4%, DBRX +15%).
+    return os.environ.get(_SPLIT_PACKED_ENV, "0").strip().lower() in _TRUE_VALUES + ("on",)
+
+
 def packed_blocks_for(model):
     """Contiguous packed Q / K / V of MPT, DBRX, multi-query GPTBigCode and GPT-2, and DBRX experts.
 
     Wqkv / c_attn rows are [q | k | v]; GPT-2's Conv1D stores [in, out], so its blocks are columns.
     Multi-head GPTBigCode interleaves q / k / v per head and is skipped. DBRX keeps each expert stack
     as one [E * I, H] parameter, split into E row blocks. Kept out of fused_blocks_for like
-    gdn_blocks_for, so the single-GPU 8-bit momentum default is unchanged.
+    gdn_blocks_for, so the single-GPU 8-bit momentum default is unchanged. Off unless
+    UNSLOTH_MUON_SPLIT_PACKED=1, as each block runs full Newton-Schulz instead of the Gram path.
     """
     blocks = {}
+    if not _split_packed_on():
+        return blocks
     for module in model.modules():
         if _class_in(module, ("DbrxExpertGLU",)):
             count = getattr(module, "moe_num_experts", None)
