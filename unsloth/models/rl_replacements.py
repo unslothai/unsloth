@@ -1038,58 +1038,76 @@ def _unsloth_dpo_reference_loadable(
 
 def _unsloth_sync_reference_rope(model, ref):
     """TRL reloads the checkpoint's config for an implicit reference, so RoPE scaling set at load time (rope_scaling,
-    or Unsloth's automatic scaling for a longer max_seq_length) is lost: inv_freq is a non-persistent buffer that a
-    state dict copy never moves. Give the reference the policy's rotary modules (they hold no weights) and RoPE config
-    fields. Does nothing when both already agree."""
+    or Unsloth's automatic scaling for a longer max_seq_length) is lost: the rotary frequencies are non-persistent
+    buffers that a state dict copy never moves. Give the reference the policy's rotary modules (they hold no weights)
+    and RoPE config fields. Does nothing when both already agree."""
     while hasattr(model, "_orig_mod"):
         model = model._orig_mod
     while hasattr(ref, "_orig_mod"):
         ref = ref._orig_mod
-    pairs = []
+
+    def frequencies(module):
+        # inv_freq, or Gemma 3's per layer type sliding_attention_inv_freq / full_attention_inv_freq.
+        return {
+            k: v
+            for k, v in getattr(module, "_buffers", {}).items()
+            if "inv_freq" in k and v is not None
+        }
+
+    pairs, differs = [], False
     for name, module in model.named_modules(remove_duplicate = False):
-        source = getattr(module, "_buffers", {}).get("inv_freq")
-        if source is None or not name or next(module.parameters(), None) is not None:
+        source = frequencies(module)
+        if not source or not name or next(module.parameters(), None) is not None:
             continue
         try:
             target = ref.get_submodule(name)
         except AttributeError:
             continue
-        current = getattr(target, "_buffers", {}).get("inv_freq")
-        if current is None or target is module:
+        current = frequencies(target)
+        if not current or target is module:
             continue
-        pairs.append((name, module, target, source, current))
-    fields = ("rope_parameters", "rope_scaling", "rope_theta", "max_position_embeddings")
-    src = getattr(model, "config", None)
-    dst = getattr(ref, "config", None)
-    src, dst = getattr(src, "text_config", None) or src, getattr(dst, "text_config", None) or dst
-    config_differs = (
-        src is not None
-        and dst is not None
-        and any(
-            hasattr(src, field) and repr(getattr(src, field)) != repr(getattr(dst, field, None))
-            for field in fields
+        pairs.append(name)
+        differs = (
+            differs
+            or type(module) is not type(target)
+            or source.keys() != current.keys()
+            or any(
+                v.shape != current[k].shape
+                or not torch.equal(v.detach().cpu(), current[k].detach().cpu())
+                for k, v in source.items()
+            )
         )
+    configs = [(getattr(model, "config", None), getattr(ref, "config", None))]
+    if all(hasattr(c, "get_text_config") for c in configs[0]):
+        text = (configs[0][0].get_text_config(), configs[0][1].get_text_config())
+        if text[0] is not configs[0][0]:
+            configs.append(text)
+    fields = (
+        "rope_parameters",
+        "rope_scaling",
+        "rope_theta",
+        "max_position_embeddings",
+        "original_max_position_embeddings",
     )
-    rope_differs = any(
-        source.shape != current.shape
-        or not torch.equal(source.detach().cpu(), current.detach().cpu())
-        or type(module) is not type(target)
-        for _, module, target, source, current in pairs
-    )
-    if not pairs or not (config_differs or rope_differs):
+    changes = [
+        (dst, field, getattr(src, field))
+        for src, dst in configs
+        if src is not None and dst is not None
+        for field in fields
+        if hasattr(src, field) and repr(getattr(src, field)) != repr(getattr(dst, field, None))
+    ]
+    if not pairs or not (differs or changes):
         return False
     import copy
 
-    for name, module, _, _, _ in pairs:
+    for name in pairs:
         parent, _, child = name.rpartition(".")
-        setattr(ref.get_submodule(parent) if parent else ref, child, module)
-    if config_differs:
-        for field in fields:
-            if hasattr(src, field):
-                try:
-                    setattr(dst, field, copy.deepcopy(getattr(src, field)))
-                except Exception:
-                    pass
+        setattr(ref.get_submodule(parent) if parent else ref, child, model.get_submodule(name))
+    for dst, field, value in changes:
+        try:
+            setattr(dst, field, copy.deepcopy(value))
+        except Exception:
+            pass
     return True
 
 

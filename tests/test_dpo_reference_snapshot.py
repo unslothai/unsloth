@@ -287,23 +287,55 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
 
 
 _ROPES = {
-    "linear": {"rope_type": "linear", "factor": 4.0},
-    "yarn": {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
-    "llama3": {
-        "rope_type": "llama3",
-        "factor": 8.0,
-        "low_freq_factor": 1.0,
-        "high_freq_factor": 4.0,
-        "original_max_position_embeddings": 16,
-    },
-    "dynamic": {"rope_type": "dynamic", "factor": 4.0},
+    "llama_linear": ("llama", {"rope_type": "linear", "factor": 4.0}),
+    "llama_yarn": (
+        "llama",
+        {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    ),
+    "llama_llama3": (
+        "llama",
+        {
+            "rope_type": "llama3",
+            "factor": 8.0,
+            "low_freq_factor": 1.0,
+            "high_freq_factor": 4.0,
+            "original_max_position_embeddings": 16,
+        },
+    ),
+    "llama_dynamic": ("llama", {"rope_type": "dynamic", "factor": 4.0}),
+    "qwen3_linear": ("qwen3", {"rope_type": "linear", "factor": 4.0}),
+    # Transformers 5 keeps Gemma 3's frequencies per layer type (sliding_attention_inv_freq / full_attention_inv_freq).
+    "gemma3_yarn": (
+        "gemma3",
+        {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    ),
+    "gemma3_vlm_yarn": (
+        "gemma3_vlm",
+        {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    ),
 }
 
 
-def _rope_llama(seed, rope = None):
-    from transformers import LlamaConfig, LlamaForCausalLM
+def _with_rope(cfg, rope):
+    params = getattr(cfg, "rope_parameters", None)
+    if isinstance(params, dict) and "full_attention" in params:
+        cfg.rope_parameters = {**params, "full_attention": {**params["full_attention"], **rope}}
+    elif params is not None:
+        # Transformers 5 keeps the base inside rope_parameters.
+        cfg.rope_parameters = {**params, **rope}
+    else:
+        cfg.rope_scaling = dict(rope)
 
-    cfg = LlamaConfig(
+
+def _model(
+    seed,
+    case = "llama_linear",
+    scaled = True,
+):
+    import transformers
+
+    family, rope = _ROPES[case]
+    size = dict(
         vocab_size = 64,
         hidden_size = 32,
         intermediate_size = 64,
@@ -312,24 +344,83 @@ def _rope_llama(seed, rope = None):
         num_key_value_heads = 2,
         max_position_embeddings = 64,
     )
-    if rope is not None:
-        # Transformers 5 keeps the base inside rope_parameters; 4.x reads rope_scaling.
-        if getattr(cfg, "rope_parameters", None) is not None:
-            cfg.rope_parameters = {**cfg.rope_parameters, **rope}
-        else:
-            cfg.rope_scaling = dict(rope)
+    if family == "llama":
+        cfg = transformers.LlamaConfig(**size)
+        cls = transformers.LlamaForCausalLM
+    elif family == "qwen3":
+        cfg = transformers.Qwen3Config(head_dim = 8, **size)
+        cls = transformers.Qwen3ForCausalLM
+    else:
+        cfg = transformers.Gemma3TextConfig(
+            head_dim = 8,
+            sliding_window = 16,
+            layer_types = ["sliding_attention", "full_attention"],
+            **size,
+        )
+        cls = transformers.Gemma3ForCausalLM
+    if scaled:
+        _with_rope(cfg, rope)
+    if family == "gemma3_vlm":
+        cfg = transformers.Gemma3Config(
+            text_config = cfg.to_dict(),
+            vision_config = dict(
+                hidden_size = 16,
+                intermediate_size = 32,
+                num_hidden_layers = 1,
+                num_attention_heads = 2,
+                image_size = 28,
+                patch_size = 14,
+            ),
+            mm_tokens_per_image = 4,
+        )
+        cls = transformers.Gemma3ForConditionalGeneration
     torch.manual_seed(seed)
-    return LlamaForCausalLM(cfg).eval()
+    return cls(cfg).eval()
 
 
-def _rope_reference(monkeypatch, policy):
+def _frequencies(model):
+    return {
+        f"{name}.{key}": value
+        for name, module in model.named_modules()
+        for key, value in module._buffers.items()
+        if "inv_freq" in key
+    }
+
+
+def _fields(model):
+    configs = [model.config, model.config.get_text_config()]
+    return [
+        repr(getattr(config, name, None))
+        for config in configs
+        for name in (
+            "rope_parameters",
+            "rope_scaling",
+            "rope_theta",
+            "max_position_embeddings",
+            "original_max_position_embeddings",
+        )
+    ]
+
+
+def _assert_same_rope(reference, policy):
+    ours, theirs = _frequencies(reference), _frequencies(policy)
+    assert ours.keys() == theirs.keys() and ours
+    assert all(torch.equal(ours[k], theirs[k]) for k in ours)
+    assert _fields(reference) == _fields(policy)
+    # Longer than max_position_embeddings, so dynamic scaling engages too.
+    ids = torch.randint(5, 64, (1, 96), generator = torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+
+
+def _rope_reference(monkeypatch, policy, case):
     import transformers.integrations.deepspeed as ds
 
     monkeypatch.setattr(ds, "is_deepspeed_zero3_enabled", lambda: False)
     namespace = {
         **{k: v for k, v in _NS.items() if k.startswith("_unsloth_")},
         # TRL reloads the checkpoint: its config has no load-time RoPE scaling.
-        "create_model_from_path": lambda path, **kwargs: _rope_llama(1),
+        "create_model_from_path": lambda path, **kwargs: _model(1, case, scaled = False),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
         "torch": torch,
@@ -342,32 +433,18 @@ def _rope_reference(monkeypatch, policy):
     return trainer.ref_model.eval()
 
 
-def _rope_fields(model):
-    return [
-        repr(getattr(model.config, name, None))
-        for name in ("rope_parameters", "rope_scaling", "rope_theta", "max_position_embeddings")
-    ]
-
-
-@pytest.mark.parametrize("rope", sorted(_ROPES))
-def test_reference_keeps_load_time_rope_scaling(monkeypatch, rope):
+@pytest.mark.parametrize("case", sorted(_ROPES))
+def test_reference_keeps_load_time_rope_scaling(monkeypatch, case):
     # rope_scaling passed to from_pretrained (or Unsloth's automatic scaling) is in the policy's config and its
-    # non-persistent inv_freq only; the state dict copy alone leaves the reference on the checkpoint's RoPE.
-    policy = _rope_llama(0, _ROPES[rope])
-    reference = _rope_reference(monkeypatch, policy)
+    # non-persistent rotary buffers only; the state dict copy alone leaves the reference on the checkpoint's RoPE.
+    policy = _model(0, case)
+    reference = _rope_reference(monkeypatch, policy, case)
     assert reference is not policy
-    assert torch.equal(reference.model.rotary_emb.inv_freq, policy.model.rotary_emb.inv_freq)
-    assert _rope_fields(reference) == _rope_fields(policy)
-    # Longer than max_position_embeddings, so dynamic scaling engages too.
-    ids = torch.randint(0, 64, (1, 96), generator = torch.Generator().manual_seed(0))
-    with torch.no_grad():
-        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+    _assert_same_rope(reference, policy)
 
 
 def test_reference_rope_left_alone_when_it_matches(monkeypatch):
-    policy = _rope_llama(0)
-    reference = _rope_reference(monkeypatch, policy)
+    policy = _model(0, scaled = False)
+    reference = _rope_reference(monkeypatch, policy, "llama_linear")
     assert reference.model.rotary_emb is not policy.model.rotary_emb
-    ids = torch.randint(0, 64, (1, 32), generator = torch.Generator().manual_seed(0))
-    with torch.no_grad():
-        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+    _assert_same_rope(reference, policy)
