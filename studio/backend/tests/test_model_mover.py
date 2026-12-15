@@ -968,3 +968,42 @@ def test_move_same_device_dir_preflights_and_rolls_back_symlink_rewrites(move_en
     assert (src_rollback / "external_rel.bin").read_bytes() == b"external-payload"
     assert not any(p.name.startswith(MOVE_STAGING_PREFIX) for p in src_rollback.iterdir())
     assert not any(p.name.startswith(MOVE_STAGING_PREFIX) for p in folder_b.iterdir())
+
+
+def test_move_gguf_preserves_mmproj_when_sibling_inspection_fails(move_env, monkeypatch):
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    moving = folder_a / "vlm-Q4_K_M.gguf"
+    sibling = folder_a / "vlm-Q8_0.gguf"
+    mmproj = folder_a / "mmproj-vlm-F16.gguf"
+    moving.write_bytes(b"q4-payload")
+    sibling.write_bytes(b"q8-payload")
+    mmproj.write_bytes(b"mmproj-payload")
+    move_env["rows"].append(_row(moving, "custom"))
+
+    def inspect_companion(path: str):
+        name = Path(path).name
+        if name == moving.name:
+            return str(mmproj)
+        if name == sibling.name:
+            raise OSError(errno.EACCES, "unreadable sibling")
+        return None
+
+    monkeypatch.setattr(model_mover, "detect_mmproj_file", inspect_companion)
+    res = asyncio.run(model_mover.move_local_model_response(str(moving), str(folder_b)))
+    assert res.status == "moved"
+    assert (folder_b / moving.name).read_bytes() == b"q4-payload"
+    assert (folder_b / mmproj.name).read_bytes() == b"mmproj-payload"
+    assert sibling.read_bytes() == b"q8-payload"
+    assert mmproj.read_bytes() == b"mmproj-payload"
+
+    real_iterdir = Path.iterdir
+
+    def iterdir_denied(self):
+        if self == folder_a:
+            raise PermissionError(errno.EACCES, "folder unreadable")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir_denied)
+    assert model_mover._companion_used_by_sibling_gguf(mmproj, (moving,)) is True
