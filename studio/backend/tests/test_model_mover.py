@@ -1539,3 +1539,25 @@ def test_move_keeps_trained_head_settings(move_env):
     assert _trained_drafter_sidecar(str(weight)) == (None, True, 8)
     asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
     assert _trained_drafter_sidecar(str(dst / weight.name)) == (None, True, 8)
+
+
+def test_engram_tables_must_remain_discoverable(move_env, monkeypatch):
+    from core.inference import engram_tables
+    from hub.utils import hf_cache_state
+
+    hub, dst = move_env["hf_cache"], move_env["folder_b"]
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda: [hub])
+    repo, _ = _write_hf_repo(hub, "models--org--demo")
+    snap = repo / "snapshots" / "rev1"
+    (snap / "demo.gguf").write_bytes(b"weights")
+    (snap / "engram").mkdir()
+    table = snap / "engram" / "demo-engram-Q8_0.gguf"
+    table.write_bytes(b"table")
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
+    assert table in engram_tables.cached_engram_tables(snap)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert exc.value.status_code == 409
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst), leave_symlink = True))
+    assert snap in engram_tables.repo_snapshots("org/demo")
+    assert table.read_bytes() == b"table"

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { usePinnedModelsStore } from "@/features/model-picker";
+import { retargetLocalRunSettings } from "@/features/model-picker/model-config/saved-run-settings";
 import { toast } from "@/lib/toast";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -216,6 +217,13 @@ export function MoveModelDialog({
       usePinnedModelsStore
         .getState()
         .retargetLocalPins(result.source_path, result.destination_path);
+      try {
+        retargetLocalRunSettings(result.source_path, result.destination_path);
+      } catch {
+        toast.warning(
+          "Model moved, but local run settings could not be updated.",
+        );
+      }
       onMoved?.(result);
       setSelectedDir("");
       setLeaveSymlink(false);
