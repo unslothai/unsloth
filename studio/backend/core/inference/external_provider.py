@@ -7956,7 +7956,10 @@ class ExternalProviderClient:
             listed = _listed_window(entry) if matched is not None else None
             key = (self.provider_type, self.base_url, self._credential_digest(), model)
             _listed_windows[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, listed)
-            return None
+            # Within the same deadline as /models: a custom Strata server reports its window on /health.
+            return (
+                await self.served_engine_window(model) if self.provider_type == "custom" else None
+            )
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
         entry_id = entry.get("id")
         props = await _client().get(
@@ -8026,8 +8029,6 @@ class ExternalProviderClient:
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
             failed = True
-        if window is None and self.provider_type == "custom":
-            window = await self.served_engine_window(model)
         if self.provider_type == "ollama":
             if window is not None:
                 _ollama_last_windows[key] = window
@@ -8138,7 +8139,8 @@ class ExternalProviderClient:
         """The window a recognised custom server reports outside /models, such as Strata's /health."""
         await self.served_engine(model)
         cached = _served_engines.get((self.base_url, self._credential_digest(), model))
-        return cached[3] if cached is not None else None
+        # An expired entry is left behind when a refresh cannot connect.
+        return cached[3] if cached is not None and cached[0] > time.monotonic() else None
 
     async def served_chat_template(self, model: str) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)

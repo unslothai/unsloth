@@ -19105,8 +19105,18 @@ def _neutralized_for_prompt(chunk: str, llama) -> str:
         return chunk
 
 
+# False while an external model serves the request: a local GGUF with the same window is not its tokenizer.
+_LOCAL_TOKENIZER_APPLIES: ContextVar = ContextVar("local_tokenizer_applies", default = True)
+
+
+def set_local_tokenizer_applies(applies: bool) -> None:
+    _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
+    if not _LOCAL_TOKENIZER_APPLIES.get():
+        return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
