@@ -298,7 +298,6 @@ def test_klein_only_masked_matches_the_one_megapixel_overlay_canvas(
     monkeypatch.delenv("UNSLOTH_KLEIN_CROP_ALIGN", raising = False)
     backend.generate(**req, inpaint_only_masked = True)
     call = _FakeInpaintPipe.last_kwargs
-    # The overlay uses the raw resized dimensions, even when the latent grid rounds down.
     size = (1360, 770)
     assert call["image"].size == call["mask_image"].size == size
     assert call["mask_image"].tobytes() == mask.resize(size, Image.NEAREST).tobytes()
@@ -314,7 +313,6 @@ def test_klein_only_masked_matches_the_one_megapixel_overlay_canvas(
     call = _FakeInpaintPipe.last_kwargs
     assert call["image"].size == call["mask_image"].size == image.size
     monkeypatch.delenv("UNSLOTH_KLEIN_CROP_ALIGN")
-    # At or below 1024 x 1024 the pipeline gets Studio's inputs unchanged.
     small = Image.new("RGB", (1024, 1024), "red")
     small_mask = Image.new("L", small.size)
     small_mask.paste(255, (700, 300, 900, 500))

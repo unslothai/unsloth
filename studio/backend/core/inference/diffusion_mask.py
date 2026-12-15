@@ -48,7 +48,6 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
 
 
 def klein_crop_inputs(image: Any, mask: Any, *, blurred: bool) -> tuple[Any, Any]:
-    """Keep the mask, crop and overlay on Klein's canvas before its 16 px latent-grid rounding."""
     import math
     import os
 
@@ -58,12 +57,10 @@ def klein_crop_inputs(image: Any, mask: Any, *, blurred: bool) -> tuple[Any, Any
         return image, mask
     from PIL import Image
 
-    # Flux2KleinInpaintPipeline otherwise downsizes only the image before get_crop_region.
     scale = math.sqrt(area / (w * h))
     size = (int(w * scale), int(h * scale))
     aligned = mask.resize(size, Image.BILINEAR if blurred else Image.NEAREST)
     if mask_is_empty(aligned):
-        # A narrow stroke can fall between samples. Never send an empty crop to diffusers.
         aligned = mask.resize(size, Image.BOX)
         if mask_is_empty(aligned):
             raise ValueError("The inpaint mask is empty at the model's resolution.")

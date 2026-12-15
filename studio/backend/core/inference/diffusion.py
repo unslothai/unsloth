@@ -19348,7 +19348,7 @@ class DiffusionBackend:
                         # After the snap/resize above, so the radius is in source-image pixels.
                         mask_pil = blur_mask(mask_pil, mask_blur)
                         mask_blur_applied = int(mask_blur)
-                    # Check the mask diffusers will see. A blur can round a small mark down to zero.
+                    # A blur can round a small mark down to zero.
                     if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
                         inpaint_padding_applied = None
                     if mask_blur:
