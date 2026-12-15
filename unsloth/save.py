@@ -1700,6 +1700,19 @@ def _release_nf4_dequant_cache():
     clear_dequant_cache()
 
 
+def _host_memory_bytes():
+    """(total, available) host RAM bytes, capped by any enforcing cgroup limit or Windows commit headroom."""
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        total, available = host_memory_bytes()
+        if available is not None:
+            return (int(total) if total is not None else int(available)), int(available)
+    except Exception:
+        pass
+    vm = psutil.virtual_memory()
+    return int(vm.total), int(vm.available)
+
+
 @_model_parallel_refuses_save("unsloth_save_model")
 @_normalize_tied_weights_keys_for_save
 @torch.inference_mode
@@ -2018,7 +2031,7 @@ def unsloth_save_model(
 
     print("Unsloth: Merging 4bit and LoRA weights to 16bit...")
 
-    max_ram = psutil.virtual_memory().available
+    _host_ram_total, max_ram = _host_memory_bytes()
     sharded_ram_usage = 5 * 1024 * 1024 * 1024
     if type(max_shard_size) is str:
         gb_found = re.match(r"([0-9]{1,})[\s]{0,}GB", max_shard_size, flags = re.IGNORECASE)
@@ -2066,7 +2079,7 @@ def unsloth_save_model(
     print(
         f"Unsloth: Will use up to "
         f"{round(max_ram / 1024 / 1024 / 1024, 2)} out of "
-        f"{round(psutil.virtual_memory().total / 1024 / 1024 / 1024, 2)} RAM for saving."
+        f"{round(_host_ram_total / 1024 / 1024 / 1024, 2)} RAM for saving."
     )
 
     if IS_KAGGLE_ENVIRONMENT:
@@ -3352,7 +3365,7 @@ def save_to_gguf(
                 for f in initial_files
                 if "-mmproj" not in os.path.basename(f).lower()
             )
-            mem_ok = psutil.virtual_memory().available >= int(2.5 * base_bytes)
+            mem_ok = _host_memory_bytes()[1] >= int(2.5 * base_bytes)
         except Exception:
             mem_ok = False
         # Independent llama-quantize runs can overlap, capped at 2 workers. Sequential when streaming logs, on Kaggle/Colab, when RAM is tight, or when the kill switch is set.
