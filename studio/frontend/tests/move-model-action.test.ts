@@ -57,6 +57,7 @@ const {
   "@/components/ui/spinner": { Spinner: "Spinner" },
   "@/lib/toast": { toast: { success: () => undefined, error: () => undefined } },
   "@/features/model-picker": { usePinnedModelsStore: {} },
+  "@/features/model-picker/model-config/saved-run-settings": { retargetLocalRunSettings: () => undefined },
   "../inventory/api": {
     getModelsFolder: async () => "",
     moveLocalModel: async () => ({ status: "moved", source_path: "", destination_path: "" }),
