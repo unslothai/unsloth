@@ -206,10 +206,10 @@ _HAND_BACK = re.compile(
     r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
     r"|\b(?:once|when|if|after|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
     r"(?:confirm|approve|agree|say so|okay|ok|green-?light|sign off|are ready|['’]re ready"
-    r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))"
+    r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\b"
     r"|(?:^\W*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:reply|respond|answer|type|say)\s+(?:with\s+)?[\"'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\b"
     r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+for\s+you\b"
-    r"|\byour\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
+    r"|\b(?:need|require|get|have|await|awaiting|for|with|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
     r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
     r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
 )

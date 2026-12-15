@@ -3467,6 +3467,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits. Reply with `go ahead` and I'll start.",
             "I'll apply the edits. Just reply yes and I'll start.",
             "I'll apply the patch once you say yes.",
+            "I'll need your approval before I delete anything.",
+            "I'll proceed after your confirmation.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3489,6 +3491,8 @@ class TestGGUFSafetensorsHealingParity:
             'I\'ll search the web for "please confirm your email address" now.',
             "I'll grep the logs for `say the word` next.",
             "I'll check the docs and answer yes or no.",
+            "I'll check when you confirmed the payment.",
+            "I'll check your permission to access the repository.",
             'I\'ll search for "Authentication failed. Please confirm your account" now.',
             "I'll search the web for 'please confirm your email address' now.",
             "I'll check your permission settings first.",
