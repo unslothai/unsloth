@@ -120,7 +120,9 @@ _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = 
 # Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
-_served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
+_served_engines: dict[
+    tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[int]]
+] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -8024,6 +8026,8 @@ class ExternalProviderClient:
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
             failed = True
+        if window is None and self.provider_type == "custom":
+            window = await self.served_engine_window(model)
         if self.provider_type == "ollama":
             if window is not None:
                 _ollama_last_windows[key] = window
@@ -8113,11 +8117,28 @@ class ExternalProviderClient:
         props = bodies.get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         template = template if isinstance(template, str) and template.strip() else None
+        # Strata reports its window on /health (max_context), not on /v1/models.
+        window = (
+            _positive_int(engine.served_context(bodies.get(engine.fingerprint[0]), bodies.get))
+            if engine is not None
+            else None
+        )
         for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
             del _served_engines[stale]
-        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
+        _served_engines[key] = (
+            now + _SERVED_WINDOW_TTL_S,
+            engine.id if engine else None,
+            template,
+            window,
+        )
         self._engine = engine
         return engine, template
+
+    async def served_engine_window(self, model: str) -> Optional[int]:
+        """The window a recognised custom server reports outside /models, such as Strata's /health."""
+        await self.served_engine(model)
+        cached = _served_engines.get((self.base_url, self._credential_digest(), model))
+        return cached[3] if cached is not None else None
 
     async def served_chat_template(self, model: str) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)

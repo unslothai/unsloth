@@ -32579,6 +32579,19 @@ def _external_token_counter(payload, tools: Optional[list[dict]]):
     return _count
 
 
+async def _external_mcp_listing_window(payload, client, model: str, managed) -> Optional[int]:
+    """The window an external chat's MCP listing is sized against; None lists every tool in full."""
+    if managed is not None and managed.context_length:
+        served = managed.context_length
+    else:
+        served = await client.served_context_window(model)
+    if served or payload.context_window:
+        return min(filter(None, (payload.context_window, served)))
+    from routes.providers import cached_catalog_model_context
+
+    return cached_catalog_model_context(payload.provider_type, model)
+
+
 def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int]]:
     """The context length to fit a prompt of ``prompt_tokens`` into, and the reply cap to send."""
     context_length = payload.compaction_threshold
@@ -34016,6 +34029,15 @@ async def _proxy_to_external_provider(
     # Same selector as local/Codex: omitted enabled_tools means all allowed built-ins; [] stays empty.
     external_studio_tools: list[dict] = []
     if studio_tool_loop:
+        if payload.mcp_enabled:
+            from core.inference.tools import set_mcp_listing_context_tokens
+            set_mcp_listing_context_tokens(
+                await _external_mcp_listing_window(payload, client, model, managed),
+                payload.thread_id,
+                payload.messages,
+                payload.tool_choice,
+                getattr(payload, "mcp_image", None),
+            )
         external_studio_tools = await _select_request_tools(
             payload,
             supports_vision = _takes_tool_images,
