@@ -119,6 +119,9 @@ def test_chatml_check_dataset_counts_the_bos_once():
     [
         pytest.param(lambda: _tokenizer(prepends_bos = False), id = "bos-not-prepended"),
         pytest.param(lambda: _tokenizer(prepends_bos = False, bos_token = None), id = "no-bos-token"),
+        pytest.param(
+            lambda: _tokenizer(prepends_bos = False, bos_token = "<|im_start|>"), id = "bos-is-im-start"
+        ),
     ],
 )
 def test_chatml_without_an_automatic_bos_keeps_the_plain_template(tokenizer):
