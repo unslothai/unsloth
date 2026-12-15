@@ -2037,9 +2037,7 @@ def check_tokenizer(
                             for x in fast_state["added_tokens"]
                             if x["content"] not in can_be_removed1
                         ]
-                        tokenizer._tokenizer = tokenizer._tokenizer.from_str(
-                            json.dumps(fast_state)
-                        )
+                        tokenizer._tokenizer = tokenizer._tokenizer.from_str(json.dumps(fast_state))
                     else:
                         removed = set(can_be_removed1)
                         for bad_token in can_be_removed1:
@@ -2081,8 +2079,7 @@ def check_tokenizer(
                                 if isinstance(model_unk, str) and isinstance(model_vocab, dict):
                                     model_unk_ok = model_unk in model_vocab
                                 elif isinstance(model_vocab, list) and (
-                                    model_state.get("type") == "Unigram"
-                                    or "unk_id" in model_state
+                                    model_state.get("type") == "Unigram" or "unk_id" in model_state
                                 ):
                                     unk_id = model_state.get("unk_id")
                                     if unk_id is None:

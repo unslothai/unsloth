@@ -180,9 +180,7 @@ def test_dual_role_special_token_also_in_extra_special_tokens_raises(tmp_path):
         tmp_path, pad_token = "<pad>", sep_token = "<pad>", additional_special_tokens = ["<pad>"]
     )
     with _no_slow_reload(), pytest.raises(RuntimeError, match = "out of bounds memory accesses"):
-        tu.check_tokenizer(
-            _model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path
-        )
+        tu.check_tokenizer(_model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path)
 
 
 def test_dual_role_special_token_also_in_v5_dict_extra_special_tokens_raises(tmp_path):
@@ -195,9 +193,7 @@ def test_dual_role_special_token_also_in_v5_dict_extra_special_tokens_raises(tmp
     cfg["extra_special_tokens"] = {"image_token": "<pad>"}
     cfg_path.write_text(json.dumps(cfg), encoding = "utf-8")
     with _no_slow_reload(), pytest.raises(RuntimeError, match = "out of bounds memory accesses"):
-        tu.check_tokenizer(
-            _model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path
-        )
+        tu.check_tokenizer(_model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path)
 
 
 def test_dual_role_special_token_also_in_v4_additional_special_tokens_map_raises(tmp_path):
@@ -239,7 +235,11 @@ def test_slow_tokenizer_dual_role_repair_rebuilds_trie_and_vocab_size(tmp_path):
         def _convert_id_to_token(self, index):
             return self._ids_to_tokens.get(index, "<unk>")
 
-        def save_vocabulary(self, save_directory, filename_prefix = None):
+        def save_vocabulary(
+            self,
+            save_directory,
+            filename_prefix = None,
+        ):
             return ()
 
     tokenizer = _SlowWordTokenizer()
@@ -315,12 +315,20 @@ def test_probe_failure_or_none_id_after_dual_role_removal_raises_runtime_error(t
         def _convert_id_to_token(self, index):
             return self._ids_to_tokens.get(index, "<unk>")
 
-        def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1 = None):
+        def build_inputs_with_special_tokens(
+            self,
+            token_ids_0,
+            token_ids_1 = None,
+        ):
             if token_ids_1 is None:
                 return token_ids_0
             return token_ids_0 + [self.sep_token_id] + token_ids_1
 
-        def save_vocabulary(self, save_directory, filename_prefix = None):
+        def save_vocabulary(
+            self,
+            save_directory,
+            filename_prefix = None,
+        ):
             return ()
 
     tokenizer = _PairSepSlowTokenizer()
@@ -373,7 +381,11 @@ def test_probe_failure_or_none_id_after_dual_role_removal_raises_runtime_error(t
 
     # Pair template substituting a negative token id (-1) when sep_token_id is cleared must raise.
     class _NegSepSlowTokenizer(_PairSepSlowTokenizer):
-        def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1 = None):
+        def build_inputs_with_special_tokens(
+            self,
+            token_ids_0,
+            token_ids_1 = None,
+        ):
             if token_ids_1 is None:
                 return token_ids_0
             sep = self.sep_token_id if self.sep_token_id is not None else -1
