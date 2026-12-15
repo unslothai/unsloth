@@ -1808,38 +1808,50 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
             return merged[i][1]
         return -1
 
+    next_at: dict[str, int] = {}
+
+    def _next(token: str, start: int) -> int:
+        # Queries per token only move forward, so a cached hit at or past start is still the next one.
+        at = next_at.get(token, -2)
+        if at != -1 and at < start:
+            at = text.find(token, start)
+            next_at[token] = at
+        return at
+
+    tail_table: list[list[int]] = []
+
+    def _unopened_call_close(start: int) -> int:
+        # First call closer at or after start with no call opener between: an argument tail ends there.
+        if not tail_table:
+            closers = ("</tool_call>", "<tool_call|>", "</function>")
+            tags = []
+            for token in ("<tool_call>", "<|tool_call>", "<function=") + closers:
+                at = text.find(token)
+                while at != -1:
+                    tags.append((at, token in closers))
+                    at = text.find(token, at + len(token))
+            tags.sort()
+            answers = [-1] * len(tags)
+            unmatched: list[int] = []
+            for k in range(len(tags) - 1, -1, -1):
+                if tags[k][1]:
+                    unmatched.append(tags[k][0])
+                elif unmatched:
+                    unmatched.pop()
+                answers[k] = unmatched[-1] if unmatched else -1
+            tail_table.extend(([at for at, _ in tags], answers))
+        k = bisect.bisect_left(tail_table[0], start)
+        return tail_table[1][k] if k < len(tail_table[1]) else -1
+
     think_spans: list[tuple[int, int]] = []
+    # _THINK_TAG_RE would pair an in-call literal with the next closer and drop it all; openers in that
+    # region may be argument text past a quoted call closer that cut the regex call span short.
+    suspect_until = -1
     if has_open:
         if not merged:
             think_spans = [m.span() for m in _THINK_TAG_RE.finditer(text)]
         else:
             # An opener inside a call is argument data; pairing it would swallow the next real block.
-            next_at: dict[str, int] = {}
-
-            def _next(token: str, start: int) -> int:
-                # Queries only move forward, so a cached hit at or past start is still the next one.
-                at = next_at.get(token, -2)
-                if at != -1 and at < start:
-                    at = text.find(token, start)
-                    next_at[token] = at
-                return len(text) if at == -1 else at
-
-            call_opens = ("<tool_call>", "<|tool_call>", "<function=")
-            call_closes = ("</tool_call>", "<tool_call|>", "</function>")
-
-            def _unopened_call_close(start: int, stop: int) -> int:
-                depth = 0
-                while True:
-                    at, token = min((_next(t, start), t) for t in call_opens + call_closes)
-                    if at >= stop:
-                        return -1
-                    depth += -1 if token in call_closes else 1
-                    if depth < 0:
-                        return at
-                    start = at + len(token)
-
-            # Up to a skipped literal's closer, an opener may sit past a quoted closer that cut its call span short.
-            suspect_until = -1
             pos = 0
             while pos < len(text):
                 opener = _THINK_OPEN_RE.search(text, pos)
@@ -1849,18 +1861,15 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
                 close_at = _next(close_tag, opener.end())
                 # Unclosed: end where _THINK_TAG_RE's $ does, before a final newline.
                 end = (
-                    close_at + len(close_tag)
-                    if close_at < len(text)
-                    else len(text) - text.endswith("\n")
+                    close_at + len(close_tag) if close_at != -1 else len(text) - text.endswith("\n")
                 )
-                call_end = _enclosing_call_end(opener.start())
-                if call_end != -1:
-                    suspect_until = max(suspect_until, end)
-                    pos = call_end
+                if _enclosing_call_end(opener.start()) != -1:
+                    if opener.start() >= suspect_until:
+                        suspect_until = end
+                    pos = opener.end()
                     continue
-                # Such an argument tail reaches a call closer it never opened.
                 if opener.start() < suspect_until:
-                    tail_end = _unopened_call_close(opener.end(), end)
+                    tail_end = _unopened_call_close(opener.end())
                     if tail_end != -1:
                         pos = tail_end
                         continue
@@ -1875,6 +1884,9 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
             if (
                 (not think_spans or close.start() < think_spans[0][0])
                 and _enclosing_call_end(close.start()) == -1
+                # Output that opens with a call did not start inside reasoning.
+                and _enclosing_call_end(0) == -1
+                and not (close.start() < suspect_until and _unopened_call_close(close.end()) != -1)
                 and any(cs >= close.end() for cs, ce in merged)
             ):
                 think_spans = [(0, close.end())] + think_spans

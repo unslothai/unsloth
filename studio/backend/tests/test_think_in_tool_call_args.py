@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from core.inference.tool_call_parser import (
@@ -116,3 +118,34 @@ def test_quoted_closer_in_reasoning_does_not_end_the_think_block():
 
     calls = parse_tool_calls_from_text_main(text)
     assert "terminal" not in [c["function"]["name"] for c in calls]
+
+
+def _call(name, arguments):
+    return "<tool_call>" + json.dumps({"name": name, "arguments": arguments}) + "</tool_call>"
+
+
+def test_unclosed_literal_in_a_later_argument_does_not_hide_real_reasoning():
+    text = (
+        _call("a", {"text": "<think>"})
+        + "\n"
+        + _call("b", {"text": "[THINK] </think>"})
+        + "\n<think>A bare </tool_call> tag. Rehearsing: "
+        + _call("terminal", {"cmd": "ls"})
+        + "</think>"
+    )
+
+    calls = parse_tool_calls_from_text_main(text)
+    assert [c["function"]["name"] for c in calls] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ["<think> </tool_call> <think></think>", "<think> </tool_call> </think>"],
+)
+def test_literal_think_pair_after_quoted_closer_stays_argument_data(argument):
+    text = _call("edit_file", {"text": argument}) + "\n" + _call("terminal", {"cmd": "ls"})
+
+    assert _think_spans_outside_tool_markup(text) == []
+    calls = parse_tool_calls_from_text_main(text)
+    assert [c["function"]["name"] for c in calls] == ["edit_file", "terminal"]
+    assert json.loads(calls[0]["function"]["arguments"]) == {"text": argument}
