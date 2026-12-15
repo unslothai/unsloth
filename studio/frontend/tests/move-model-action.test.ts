@@ -56,6 +56,7 @@ const {
   },
   "@/components/ui/spinner": { Spinner: "Spinner" },
   "@/lib/toast": { toast: { success: () => undefined, error: () => undefined } },
+  "@/features/model-picker": { usePinnedModelsStore: {} },
   "../inventory/api": {
     getModelsFolder: async () => "",
     moveLocalModel: async () => ({ status: "moved", source_path: "", destination_path: "" }),

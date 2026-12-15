@@ -1482,3 +1482,60 @@ def test_move_rejects_destination_that_is_a_model(move_env):
         asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
     assert exc.value.status_code == 400
     assert src.is_dir()
+
+
+def test_cancelled_move_holds_gates_until_commit_worker_finishes(move_env, monkeypatch):
+    from core.inference import llama_keepwarm, stt_registry
+
+    src = move_env["folder_a"] / "model"
+    src.mkdir()
+    move_env["rows"].append(_row(src, "custom"))
+    entered, release = threading.Event(), threading.Event()
+    publish = model_mover._publish_dir_no_replace
+    locked = []
+
+    def delayed_publish(source, target):
+        entered.set()
+        assert release.wait(10)
+        locked.append(
+            all(
+                lock.locked()
+                for lock in (
+                    llama_keepwarm._load_lock,
+                    account_access.media_load_lock,
+                    stt_registry._load_lock,
+                )
+            )
+        )
+        publish(source, target)
+
+    monkeypatch.setattr(model_mover, "_publish_dir_no_replace", delayed_publish)
+
+    async def run():
+        task = asyncio.create_task(
+            model_mover.move_local_model_response(str(src), str(move_env["folder_b"]))
+        )
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert locked == [True]
+
+
+def test_move_keeps_trained_head_settings(move_env):
+    from core.inference.llama_cpp import _trained_drafter_sidecar
+
+    src, dst = move_env["folder_a"], move_env["folder_b"]
+    weight = src / "trained.gguf"
+    weight.write_bytes(b"weights")
+    (src / "drafter.json").write_text(
+        '{"strategy":"mtp","ggufs":["trained.gguf"],"mtp_trained":true,"draft_steps":8}'
+    )
+    move_env["rows"].append(_row(weight, "custom"))
+    assert _trained_drafter_sidecar(str(weight)) == (None, True, 8)
+    asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
+    assert _trained_drafter_sidecar(str(dst / weight.name)) == (None, True, 8)

@@ -678,6 +678,17 @@ def _shared_companion_copies(
         projector = _projector_entry(selected, weight)
         if projector and Path(projector).parent == selected.parent.resolve():
             companions.append(Path(projector))
+    if not directory:
+        from core.export.drafter_export import (
+            DRAFTER_MANIFEST,
+            eagle3_sidecar_path,
+            gguf_drafter_sidecar,
+        )
+        if gguf_drafter_sidecar(weight):
+            companions.append(Path(weight).parent / DRAFTER_MANIFEST)
+            eagle = eagle3_sidecar_path(weight)
+            if eagle:
+                companions.extend(colocated_split_shards(Path(eagle))[0])
     for detect in (detect_mtp_file, detect_dspark_file, detect_dflash_file):
         found = detect(weight, search_root = root)
         if not found:
@@ -1516,6 +1527,33 @@ def _commit_staged_files_blocking(
     return primary_destination, symlink_created
 
 
+async def _move_io(operation, *args, **kwargs):
+    # Cancelling to_thread does not stop the worker. Keep reservations and load
+    # gates until it finishes, even if the request is cancelled repeatedly.
+    worker = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not worker.cancelled() and worker.exception() is None:
+            # A cancelled await never assigns these paths to the caller's cleanup.
+            result = worker.result()
+            if operation is _stage_files_blocking:
+                for _src, staging_file, _dst in result:
+                    staging_file.unlink(missing_ok = True)
+            elif operation is _stage_hf_repo_blocking:
+                shutil.rmtree(result[0], ignore_errors = True)
+            elif operation is _stage_dir_blocking:
+                shutil.rmtree(result, ignore_errors = True)
+        raise
+
+
 async def move_local_model_response(
     path: str,
     destination_dir: str,
@@ -1604,17 +1642,13 @@ async def move_local_model_response(
                 )
             while True:
                 if plan.kind == "hf_cache":
-                    staged_hf = await asyncio.to_thread(
-                        _stage_hf_repo_blocking, source_target, dst_parent
-                    )
+                    staged_hf = await _move_io(_stage_hf_repo_blocking, source_target, dst_parent)
                 elif plan.kind == "dir" and not use_same_device:
-                    staged_dir = await asyncio.to_thread(
-                        _stage_dir_blocking, source_target, dst_parent
-                    )
+                    staged_dir = await _move_io(_stage_dir_blocking, source_target, dst_parent)
                 elif plan.kind == "files" and not use_same_device:
-                    staged_files = await asyncio.to_thread(_stage_files_blocking, pairs, dst_parent)
+                    staged_files = await _move_io(_stage_files_blocking, pairs, dst_parent)
                 if plan.companion_copies:
-                    staged_companion_copies = await asyncio.to_thread(
+                    staged_companion_copies = await _move_io(
                         _stage_files_blocking, plan.companion_copies, dst_parent
                     )
 
@@ -1627,7 +1661,7 @@ async def move_local_model_response(
                         if plan.kind == "hf_cache":
                             assert staged_hf is not None
                             staging, dst_repo, src_repo_real, external_blobs = staged_hf
-                            dst_path, symlink_created = await asyncio.to_thread(
+                            dst_path, symlink_created = await _move_io(
                                 _commit_hf_repo_blocking,
                                 source_target,
                                 staging,
@@ -1638,7 +1672,7 @@ async def move_local_model_response(
                                 leave_symlink,
                             )
                         elif plan.kind == "dir":
-                            dst_path, symlink_created = await asyncio.to_thread(
+                            dst_path, symlink_created = await _move_io(
                                 _commit_directory_blocking,
                                 source_target,
                                 plan.primary_destination,
@@ -1649,7 +1683,7 @@ async def move_local_model_response(
                             )
                         else:
                             if use_same_device:
-                                dst_path, symlink_created = await asyncio.to_thread(
+                                dst_path, symlink_created = await _move_io(
                                     _commit_same_device_files_blocking,
                                     pairs,
                                     plan.primary_destination,
@@ -1660,7 +1694,7 @@ async def move_local_model_response(
                                 )
                             else:
                                 assert staged_files is not None
-                                dst_path, symlink_created = await asyncio.to_thread(
+                                dst_path, symlink_created = await _move_io(
                                     _commit_staged_files_blocking,
                                     staged_files,
                                     plan.primary_destination,

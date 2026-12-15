@@ -643,3 +643,17 @@ test("the hub's favorites reorder with the model picker's pointer drag, not HTML
   );
   assert.match(hook, /button:not\(\[data-model-picker-option\]\):not\(\[data-pinned-row-press\]\)/);
 });
+
+test("moving a model updates path pins and descendant quants only", () => {
+  setPinned([
+    "/a/model",
+    "/a/model/sub::Q4",
+    "/a/model2",
+    "org/model",
+    "/b/model",
+  ]);
+  usePinnedModelsStore.getState().retargetLocalPins("/a/model", "/b/model");
+  const expected = ["/b/model", "/b/model/sub::Q4", "/a/model2", "org/model"];
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, expected);
+  assert.deepEqual(storedPinned(), expected);
+});
