@@ -224,8 +224,13 @@ test("refreshSandboxFileTabs also refreshes an HTML preview tab", async () => {
   // The key comes from the same helper the html card's opener uses, so a drift there fails here.
   const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
   assert.equal(sandboxHtmlOpenKey("s9", "page.html"), "sandbox:s9:page.html");
+  const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
+  const origin = { sessionId: "s9", file: "page.html" };
+  const blob = new Blob(["<p>old</p>"], { type: "text/html" });
+  sandboxHtmlOrigins.set(blob, origin);
   useBrowserStore.getState().openFile({
-    blob: new Blob(["<p>old</p>"], { type: "text/html" }),
+    blob,
+    refetch: async () => new Blob(["<p>reloaded</p>"], { type: "text/html" }),
     name: "page.html",
     contentType: "text/html",
     key: `html:${sandboxHtmlOpenKey("s9", "page.html")}`,
@@ -236,6 +241,12 @@ test("refreshSandboxFileTabs also refreshes an HTML preview tab", async () => {
   refreshSandboxFileTabs("s9", "page.html");
   await flush();
   assert.equal(await shownText(tab.id), "<p>new</p>");
+  const shownOrigin = () => sandboxHtmlOrigins.get(browserFile(fileEntry(tab.id).fileId)!);
+  assert.deepEqual(shownOrigin(), origin);
+  useBrowserStore.getState().reload(tab.id);
+  await flush();
+  assert.equal(await shownText(tab.id), "<p>reloaded</p>");
+  assert.deepEqual(shownOrigin(), origin);
 });
 
 test("a closed tab's refetcher does not outlive it", () => {

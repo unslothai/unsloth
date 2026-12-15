@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import types
+from pathlib import Path
 
 import pytest
 
@@ -43,14 +44,15 @@ def test_the_registry_names_the_hosted_file_for_the_base_and_its_mirror(fam):
     assert hv.hosted_vae_source(fam, None) is None
 
 
-def test_only_a_bf16_pipeline_load_wants_it(fam, monkeypatch):
-    assert hv.hosted_vae_wanted(fam, BASE, kind = "pipeline", dtype = torch.bfloat16) == (REPO, FILE)
+@pytest.mark.parametrize("kind", ["pipeline", "gguf"])
+def test_only_a_bf16_load_can_use_it(fam, monkeypatch, kind):
+    assert hv.hosted_vae_wanted(fam, BASE, kind = kind, dtype = torch.bfloat16) == (REPO, FILE)
     for dtype in (torch.float16, torch.float32):
-        assert hv.hosted_vae_wanted(fam, BASE, kind = "pipeline", dtype = dtype) is None
-    for kind in ("gguf", "single_file", None):
-        assert hv.hosted_vae_wanted(fam, BASE, kind = kind, dtype = torch.bfloat16) is None
+        assert hv.hosted_vae_wanted(fam, BASE, kind = kind, dtype = dtype) is None
+    for other in ("single_file", None):
+        assert hv.hosted_vae_wanted(fam, BASE, kind = other, dtype = torch.bfloat16) is None
     monkeypatch.setenv(hv.HOSTED_VAE_ENV, "0")
-    assert hv.hosted_vae_wanted(fam, BASE, kind = "pipeline", dtype = torch.bfloat16) is None
+    assert hv.hosted_vae_wanted(fam, BASE, kind = kind, dtype = torch.bfloat16) is None
 
 
 def test_other_families_have_no_hosted_vae():
@@ -340,3 +342,138 @@ def test_an_anonymous_token_reaches_every_hub_call_as_false(fam, monkeypatch, tm
     )
     assert "vae" in out
     assert seen == [("plan", False), (FILE, False), ("vae/config.json", False), ("dense", False)]
+
+
+@pytest.fixture
+def gguf_cache(monkeypatch, tiny):
+    from huggingface_hub import constants
+
+    from core.inference.diffusion_dense_twins import tensor_digest
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_MIRROR_ENV
+
+    monkeypatch.delenv(TE_PREQUANT_MIRROR_ENV, raising = False)
+    monkeypatch.setattr(hv, "_QWEN21_VAE_BYTES", Path(tiny.hosted).stat().st_size)
+    monkeypatch.setattr(hv, "_QWEN21_VAE_LAYOUT", tensor_digest([tiny.hosted]))
+    root = tiny.tmp / "hub"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(root))
+    repo = root / ("models--" + REPO.replace("/", "--"))
+    (repo / "refs").mkdir(parents = True)
+    revision = "a" * 40
+    (repo / "refs/main").write_text(revision)
+    path = repo / "snapshots" / revision / FILE
+    path.parent.mkdir(parents = True)
+    path.write_bytes(Path(tiny.hosted).read_bytes())
+    return str(root), path
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_gguf_config_only_base_uses_the_cached_decoder(fam, tiny, gguf_cache, monkeypatch, offline):
+    root, path = gguf_cache
+    ref = tiny.cls.from_pretrained(tiny.base, subfolder = "vae", torch_dtype = torch.bfloat16)
+    (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
+    seen = _hub(monkeypatch, None)
+    kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root, local_files_only = offline)
+    if offline:
+        kw["cache_dir"] = str(tiny.tmp / "empty-models-dir")
+    plan = hv.hosted_vae_plan_files(fam, BASE, **kw)
+    assert plan == ({} if offline else {"vae": (REPO, [(FILE, path.stat().st_size)])})
+    vae = hv.hosted_vae_pipe_kwargs(
+        fam, "unsloth/Qwen-Image-2.1", **kw, config_source = tiny.base, dense_staged = not plan
+    )["vae"]
+    assert seen == []
+    assert type(vae) is type(ref)
+    z = torch.randn(1, 4, 1, 4, 4, dtype = torch.bfloat16)
+    with torch.no_grad():
+        assert torch.equal(vae.decode(z).sample, ref.decode(z).sample)
+
+
+def test_gguf_rejects_incompatible_or_evicted_cache(fam, tiny, gguf_cache, monkeypatch):
+    root, path = gguf_cache
+    seen = _hub(monkeypatch, None)
+    kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root)
+    assert not hv.hosted_vae_plan_files(fam, "Qwen/Qwen-Image-2.1-Turbo", **kw)
+    assert not hv.hosted_vae_plan_files(fam, "someone/Qwen-Image-2.1-fork", **kw)
+    original = path.read_bytes()
+    path.write_bytes(original.replace(b"decoder.", b"unknown.", 1))
+    assert not hv.hosted_vae_plan_files(fam, BASE, **kw)
+    path.write_bytes(original[:-1])
+    assert not hv.hosted_vae_plan_files(fam, BASE, **kw)
+    path.unlink()
+    assert not hv.hosted_vae_plan_files(fam, BASE, **kw)
+    assert not hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base)
+    dense = []
+
+    def load(base, **kwargs):
+        dense.append((base, kwargs["token"], kwargs["local_files_only"]))
+        return "dense"
+
+    monkeypatch.setattr(tiny.cls, "from_pretrained", load)
+    assert hv.hosted_vae_pipe_kwargs(
+        fam,
+        BASE,
+        **kw,
+        config_source = tiny.base,
+        dense_staged = False,
+        hf_token = False,
+        local_files_only = False,
+    ) == {"vae": "dense"}
+    assert dense == [(BASE, False, True)]
+    assert seen == []
+
+    def missing(base, **kwargs):
+        assert kwargs["local_files_only"] is True
+        raise OSError("No dense weights")
+
+    monkeypatch.setattr(tiny.cls, "from_pretrained", missing)
+    with pytest.raises(RuntimeError, match = "Retry the load"):
+        hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base, dense_staged = False)
+
+
+def test_gguf_plan_keeps_config_and_skips_only_the_reused_weight(gguf_cache, monkeypatch):
+    from core.inference import diffusion as dmod
+    from .test_diffusion_backend import _fake_hf_api, _FakeSibling, _no_dense_prefetch
+
+    repo = "unsloth/Qwen-Image-2.1-GGUF"
+    name = "qwen-image-2.1-Q4_K_M.gguf"
+    weight = "vae/diffusion_pytorch_model.safetensors"
+    root, path = gguf_cache
+    _fake_hf_api(
+        monkeypatch,
+        {
+            repo: [_FakeSibling(name, 400)],
+            BASE: [_FakeSibling("vae/config.json", 16), _FakeSibling(weight, 900)],
+        },
+    )
+    _no_dense_prefetch(monkeypatch)
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: root)
+    monkeypatch.setattr(dmod, "prefer_ungated_mirror", lambda repo, *a, **kw: repo)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **kw: None)
+    backend = dmod.DiffusionBackend()
+    monkeypatch.setattr(
+        backend, "_target_for_ordinal", lambda *a: types.SimpleNamespace(dtype = torch.bfloat16)
+    )
+
+    def plan():
+        return backend.download_plan(
+            repo,
+            gguf_filename = name,
+            base_repo = BASE,
+            transformer_quant = "off",
+            text_encoder_quant = "off",
+            discover_text_encoders = False,
+            memory_verdict = False,
+        )
+
+    warm = plan()
+    assert not warm["plan_failed"]
+    assert warm["total_bytes"] == 416
+    assert warm["required_bytes"] == 416 + path.stat().st_size
+    assert {f for entry in warm["entries"] for f in entry["files"]} == {name, "vae/config.json"}
+    path.unlink()
+    cold = plan()
+    assert cold["total_bytes"] == cold["required_bytes"] == 1316
+    assert {f for entry in cold["entries"] for f in entry["files"]} == {
+        name,
+        "vae/config.json",
+        weight,
+    }

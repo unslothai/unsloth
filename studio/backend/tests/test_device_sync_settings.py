@@ -136,14 +136,26 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
         "pastedTextMinChars": 8000,
         "generationStatsUpdates": "realtime",
     }
-    plus_menu = {"pins": {"mcp": True}, "order": ["mcp", "skills"], "pinnedPromptIds": ["p1"]}
+    plus_menu = {
+        "pins": {"mcp": True},
+        "order": ["heading:tools", "mcp", "skills"],
+        "headingLabels": {"heading:tools": "Agents"},
+        "pinnedPromptIds": ["p1"],
+        "layout": 2,
+        "showDescriptions": False,
+        "widthPercent": 60,
+    }
     client.put("/api/settings/client-preferences", json = {"chat": chat, "plusMenu": plus_menu})
     client.put("/api/settings/client-preferences", json = {"timeFormat": "24h", "spellcheck": False})
     body = client.get("/api/settings/client-preferences").json()
     assert {k: body["chat"][k] for k in chat} == chat
     assert body["plusMenu"]["pins"] == {"mcp": True}
-    assert body["plusMenu"]["order"] == ["mcp", "skills"]
+    assert body["plusMenu"]["order"] == ["heading:tools", "mcp", "skills"]
+    assert body["plusMenu"]["headingLabels"] == {"heading:tools": "Agents"}
     assert body["plusMenu"]["pinnedPromptIds"] == ["p1"]
+    assert body["plusMenu"]["layout"] == 2
+    assert body["plusMenu"]["showDescriptions"] is False
+    assert body["plusMenu"]["widthPercent"] == 60
     assert body["timeFormat"] == "24h"
     assert body["spellcheck"] is False
 
@@ -461,3 +473,15 @@ def test_translate_history_keeps_whether_the_source_was_cut(client):
     entries = {entry["id"]: entry for entry in client.get(_HISTORY).json()["entries"]}
     assert entries["cut"]["clipped"] is True
     assert entries["old"]["clipped"] is None
+
+
+def test_the_plus_menu_width_keeps_its_40_percent_floor(client):
+    response = client.put(
+        "/api/settings/client-preferences", json = {"plusMenu": {"widthPercent": 20}}
+    )
+    assert response.status_code == 422
+
+
+def test_a_plus_menu_heading_name_is_capped(client):
+    long_name = {"plusMenu": {"headingLabels": {"heading:add": "x" * 41}}}
+    assert client.put("/api/settings/client-preferences", json = long_name).status_code == 422

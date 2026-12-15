@@ -16,7 +16,7 @@
 
 """The four installers pin one uv, gate reuse on one floor, and the WSL guest is not left behind.
 
-uv below 0.13.4 still trusts the compromised emSign CAs (GHSA-hq85-5cpj-mr62), so a script that
+uv below 0.13.4 still trusts the compromised emSign CAs, so a script that
 drifts back to an older pin or floor reopens that exposure.
 """
 

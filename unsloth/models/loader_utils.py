@@ -223,6 +223,14 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
+def _plain_repo_filename(name):
+    """A repo-relative file name: no drive, root, share prefix or `..` under POSIX or Windows rules."""
+    if not isinstance(name, str) or not name or ":" in name:
+        return False
+    parts = name.replace("\\", "/").split("/")
+    return parts[0] != "" and ".." not in parts
+
+
 def _complete_in_cache(
     repo_id,
     cache_dir = None,
@@ -248,7 +256,10 @@ def _complete_in_cache(
             return cached("model.safetensors") is not None
         with open(index, encoding = "utf-8") as f:
             shards = set(json.load(f)["weight_map"].values())
-        return bool(shards) and all(isinstance(s, str) and cached(s) is not None for s in shards)
+        # Shard names come from the repo; probing a share path on Windows signs in to that host.
+        if not all(_plain_repo_filename(s) for s in shards):
+            return False
+        return bool(shards) and all(cached(s) is not None for s in shards)
     except Exception:
         return False
 
@@ -3018,6 +3029,27 @@ def _fp8_load_as_is(
     return bool(quant)
 
 
+def _fp8_checkpoint_is_prequantized(
+    model_name,
+    revision = None,
+    token = None,
+    trust_remote_code = False,
+):
+    """True when the checkpoint's own config already quantizes its weights to FP8."""
+    from transformers import AutoConfig
+
+    try:
+        config = AutoConfig.from_pretrained(
+            model_name, revision = revision, token = token, trust_remote_code = trust_remote_code
+        )
+    except Exception:
+        return False
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    return bool(quant) and _is_fp8_weight_quant_config(quant)
+
+
 def _first_fp8_notice_of_this_load(model_name):
     """FastLanguageModel can hand a load to FastModel, which runs the same gate again: one notice per load."""
     memo = _LOAD_PROBE_MEMO.get()
@@ -5211,6 +5243,20 @@ def refuse_fast_inference_load_in_8bit(
     )
 
 
+def refuse_fast_inference_use_async(use_async):
+    if not use_async:
+        return
+    raise NotImplementedError(
+        "Unsloth: use_async = True is not supported with fast_inference = True. Unsloth's "
+        "fast_inference vLLM engine shares its weights with the training model in this process, "
+        "but vLLM's async engine runs its engine core in a separate process, so the weights "
+        "cannot be shared. Remove use_async (the synchronous engine is used). For asynchronous "
+        "RL, keep fast_inference = True and use TRL's AsyncGRPOTrainer, which Unsloth serves from "
+        "this engine, or load with fast_inference = False and point AsyncGRPOTrainer at a "
+        "separate vLLM server."
+    )
+
+
 def warn_if_bitsandbytes_quantized_nothing(
     model,
     quantization_config,
@@ -5424,7 +5470,6 @@ def _index_weight_map(path):
 def _bin_dtypes(path):
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
 
-    # torch < 2.6 can run code from the pickle even with weights_only (CVE-2025-32434).
     refuse_pickle_checkpoint_on_old_torch(path)
     # mmap + weights_only reads the pickle and storage metadata, not the tensor bytes.
     state_dict = torch.load(path, map_location = "cpu", mmap = True, weights_only = True)

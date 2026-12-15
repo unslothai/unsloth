@@ -2878,13 +2878,35 @@ def test_windows_keeps_the_cudart_archive_when_cufft_does_not_install(monkeypatc
     assert installs == [("nvidia-cufft",)]
 
 
-def test_windows_keeps_the_cudart_archive_without_llama_wheels_for_the_line(monkeypatch, tmp_path):
-    # cuBLAS for CUDA 12 does not serve a CUDA 13 bundle, and the archive is then no larger than the wheels.
+def test_windows_without_the_line_installs_llamas_runtime_wheels_plus_cufft(monkeypatch, tmp_path):
+    # The same wheels (and pins) llama.cpp installs, so a later llama.cpp on this line shares them.
     installs = _windows_chat_only_host(
-        monkeypatch, tmp_path, ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
+        monkeypatch,
+        tmp_path,
+        ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"),
+        pip_adds = (*LLAMA_CU13, "cufft64_12.dll"),
     )
+    assert M._windows_runtime_from_wheels(13) is True
+    assert installs == [("nvidia-cuda-runtime", "nvidia-cublas", "nvidia-cufft")]
+
+
+def test_windows_cuda12_without_wheels_uses_llamas_pinned_cublas(monkeypatch, tmp_path):
+    installs = _windows_chat_only_host(
+        monkeypatch,
+        tmp_path,
+        (),
+        pip_adds = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cufft64_11.dll"),
+    )
+    assert M._windows_runtime_from_wheels(12) is True
+    assert installs == [
+        ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12==12.9.2.10", "nvidia-cufft-cu12")
+    ]
+
+
+def test_windows_keeps_the_cudart_archive_when_the_wheels_do_not_install(monkeypatch, tmp_path):
+    installs = _windows_chat_only_host(monkeypatch, tmp_path, ())
     assert M._windows_runtime_from_wheels(13) is False
-    assert installs == []
+    assert len(installs) == 1
 
 
 def test_windows_cuda12_asks_for_the_cu12_cufft_wheel(monkeypatch, tmp_path):
@@ -2944,3 +2966,136 @@ def test_a_wheel_runtime_install_stays_intact_only_while_the_wheels_are_there(mo
     assert M._cuda_runtime_satisfied(record) is True
     monkeypatch.setattr(M, "_windows_wheel_runtime_present", lambda major, cufft = True: False)
     assert M._cuda_runtime_satisfied(record) is False
+
+
+# Sharing llama.cpp's CUDA runtime instead of installing a second copy
+
+
+def _llama_install(
+    tmp_path,
+    runtime_line,
+    dlls = (),
+):
+    root = tmp_path / "llama.cpp"
+    bin_dir = root / "build" / "bin" / ("Release" if os.name == "nt" else "")
+    bin_dir.mkdir(parents = True, exist_ok = True)
+    (root / "UNSLOTH_PREBUILT_INFO.json").write_text(
+        json.dumps({"release_tag": "b13171-mix-b01aa90", "runtime_line": runtime_line})
+    )
+    for name in dlls:
+        (bin_dir / name).write_bytes(b"llama " + name.encode())
+    return root, bin_dir
+
+
+@pytest.mark.parametrize(
+    "torch_major, llama_line, want",
+    [(12, "cuda13", 12), (None, "cuda13", 13), (None, "cuda12", 12), (None, None, None)],
+)
+def test_the_bundle_line_follows_torch_then_llama_cpp(
+    monkeypatch, tmp_path, torch_major, llama_line, want
+):
+    if llama_line:
+        root, _ = _llama_install(tmp_path, llama_line)
+        monkeypatch.setenv("UNSLOTH_LLAMA_CPP_PATH", str(root))
+    else:
+        monkeypatch.setenv("UNSLOTH_LLAMA_CPP_PATH", str(tmp_path / "absent"))
+    monkeypatch.setattr(M, "torch_cuda_major", lambda: torch_major)
+    assert M.preferred_cuda_major() == want
+
+
+ARM_TAG = FORK_TAG
+ARM_ZIP = f"audio-{ARM_TAG}-bin-windows-arm64-cuda13.zip"
+ARM_CUDART = f"audio-{ARM_TAG}-cudart-windows-arm64-cuda13.zip"
+ARM_CUFFT = f"audio-{ARM_TAG}-cufft-windows-arm64-cuda13.zip"
+ARM_SHARED = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
+
+
+def _arm64_release(
+    monkeypatch,
+    tmp_path,
+    *,
+    with_cufft = True,
+    llama_dlls = ARM_SHARED,
+):
+    release = _release(tmp_path, ARM_ZIP)
+    zips = {ARM_CUDART: (*ARM_SHARED, "cufft64_12.dll")}
+    if with_cufft:
+        zips[ARM_CUFFT] = ("cufft64_12.dll",)
+    for name, members in zips.items():
+        path = tmp_path / "src" / name
+        with zipfile.ZipFile(path, "w") as zf:
+            for member in members:
+                zf.writestr(member, b"audio " + member.encode())
+        digest = _sha(path)
+        release["assets"].append(
+            {
+                "name": name,
+                "browser_download_url": str(path),
+                "manifest_sha256": digest,
+                "min_os": None,
+            }
+        )
+        release["checksums"][name] = digest
+    _stub_install_io(monkeypatch)
+    downloads = []
+    monkeypatch.setattr(
+        M,
+        "_download",
+        lambda url, dest: downloads.append(Path(url).name) or _fake_download(url, dest),
+    )
+    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major: False)
+    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major: False)
+    monkeypatch.setattr(M, "_cuda_runtime_dirs", lambda backend: [])
+    monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, release, ARM_ZIP))
+    _, bin_dir = _llama_install(tmp_path, "cuda13", llama_dlls)
+    monkeypatch.setattr(M, "_llama_cpp_install", lambda: (13, bin_dir))
+    return downloads, bin_dir
+
+
+def test_arm64_shares_llama_cpps_runtime_and_fetches_only_cufft(monkeypatch, tmp_path):
+    downloads, llama_bin = _arm64_release(monkeypatch, tmp_path)
+    server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
+    assert downloads == [ARM_ZIP, ARM_CUFFT]
+    for name in ARM_SHARED:
+        assert os.path.samefile(server.parent / name, llama_bin / name)
+    assert (server.parent / "cufft64_12.dll").read_bytes() == b"audio cufft64_12.dll"
+    assert M.read_install_record(tmp_path / "audio.cpp")["cudart_asset"] == ARM_CUFFT
+
+
+def test_arm64_falls_back_to_the_full_runtime_without_touching_llama_cpp(monkeypatch, tmp_path):
+    downloads, llama_bin = _arm64_release(monkeypatch, tmp_path)
+    calls = []
+
+    def smoke(server, **kw):
+        calls.append(server)
+        if len(calls) == 1:
+            raise RuntimeError("a DLL it loads lacks an entry point it needs")
+        return "audio.cpp test"
+
+    monkeypatch.setattr(M, "smoke_test_staged_server", smoke)
+    server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
+    assert downloads == [ARM_ZIP, ARM_CUFFT, ARM_CUDART]
+    for name in ARM_SHARED:
+        assert (llama_bin / name).read_bytes() == b"llama " + name.encode()
+        assert (server.parent / name).read_bytes() == b"audio " + name.encode()
+    assert M.read_install_record(tmp_path / "audio.cpp")["cudart_asset"] == ARM_CUDART
+
+
+@pytest.mark.parametrize("with_cufft, llama_dlls", [(False, ARM_SHARED), (True, ARM_SHARED[:2])])
+def test_arm64_downloads_the_full_runtime_when_it_cannot_share(
+    monkeypatch, tmp_path, with_cufft, llama_dlls
+):
+    downloads, _ = _arm64_release(
+        monkeypatch, tmp_path, with_cufft = with_cufft, llama_dlls = llama_dlls
+    )
+    M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
+    assert downloads == [ARM_ZIP, ARM_CUDART]
+
+
+def test_windows_installs_without_a_cudart_archive_once_the_release_drops_it(monkeypatch, tmp_path):
+    release, downloads = _cuda_release(monkeypatch, tmp_path)
+    release["assets"] = [a for a in release["assets"] if a["name"] != CUDART_ZIP]
+    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major: major == 12)
+    M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
+    assert downloads == [WIN_CUDA_ZIP]
+    assert M.read_install_record(tmp_path / "audio.cpp")["cudart_asset"] is None

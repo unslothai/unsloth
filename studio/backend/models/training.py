@@ -136,7 +136,8 @@ class DrafterTrainingConfig(BaseModel):
     """Optional speculative-decoding drafter trained after the fine-tune (omitted or disabled = off)."""
 
     enabled: bool = False
-    strategy: Literal["auto", "mtp", "eagle3"] = "auto"
+    # "dspark": Qwen3 targets, llama.cpp only; "auto" never picks it.
+    strategy: Literal["auto", "mtp", "eagle3", "dspark"] = "auto"
     data_source: Literal["dataset", "regenerate"] = "dataset"
     max_examples: int = Field(2000, ge = 16, le = 100000)
     epochs: float = Field(1.0, ge = 0.1, le = 20)
@@ -268,7 +269,7 @@ class TrainingStartRequest(BaseModel):
     )
     drafter: Optional[DrafterTrainingConfig] = Field(
         None,
-        description = "Train a speculative-decoding drafter (MTP head or EAGLE-3) after the fine-tune",
+        description = "Train a speculative-decoding drafter (MTP head, EAGLE-3 or DSpark) after the fine-tune",
     )
     dataset_slice_start: Optional[int] = Field(
         None,
@@ -712,6 +713,18 @@ class TrainingStartRequest(BaseModel):
             "Finetuning to from_pretrained. Needs a 16-bit base (load_in_4bit false or left out). null = off"
         ),
     )
+    qat_distill: Optional[float] = Field(
+        None,
+        ge = 0.0,
+        le = 1.0,
+        allow_inf_nan = False,
+        description = (
+            "LoRA with qat_scheme only: quantization-aware distillation. The loss becomes "
+            "(1 - qat_distill) * CE + qat_distill * KD, where the teacher is the same model with its adapters "
+            "and fake quantizers off (the 16-bit base, no second copy of the weights). 1.0 is pure KD. "
+            "0 = off (plain QAT); null = off unless UNSLOTH_QAT_DISTILL is set"
+        ),
+    )
     offload_optimizer_state: bool = Field(
         False,
         description = (
@@ -905,6 +918,15 @@ class TrainingStartRequest(BaseModel):
                 raise ValueError(
                     f"full_finetuning_precision '{full_precision}' and qat_scheme cannot be combined: both "
                     "replace the Linear layers. Pick one."
+                )
+        if getattr(self, "qat_distill", None):
+            if qat is None:
+                raise ValueError(
+                    "qat_distill distills a QAT model from its own 16-bit base; set qat_scheme too."
+                )
+            if getattr(self, "training_type", None) == "Full Finetuning":
+                raise ValueError(
+                    "qat_distill is for LoRA with qat_scheme; Full Finetuning has no adapter-off teacher."
                 )
         if precision == "default" and qat is None and full_precision == "default":
             return self

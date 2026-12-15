@@ -12,6 +12,7 @@ import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -127,6 +128,13 @@ export type OpenFileInput = {
 
 // Blobs live outside the store; documents can be 50 MB.
 const files = new Map<string, Blob>();
+
+// Relative images still resolve from the same folder after edits or refreshes.
+function copySandboxOrigin(fileId: string, blob: Blob): void {
+  const previous = files.get(fileId);
+  const origin = previous && sandboxHtmlOrigins.get(previous);
+  if (origin) sandboxHtmlOrigins.set(blob, origin);
+}
 
 export function browserFile(fileId: string): Blob | undefined {
   return files.get(fileId);
@@ -879,6 +887,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         if (shown.kind !== "file") continue;
         const fileId = newId("file");
         files.set(fileId, blob);
+        copySandboxOrigin(shown.fileId, blob);
         queueFileRefresh(tab.id, { ...shown, fileId }, blob);
       }
     },
@@ -886,6 +895,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const shown = tab && currentEntry(tab);
       if (shown?.kind !== "file") return;
+      copySandboxOrigin(shown.fileId, blob);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.
@@ -977,6 +987,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
             pageCache.delete(entry);
             const fileId = newId("file");
             files.set(fileId, blob);
+            copySandboxOrigin(entry.fileId, blob);
             queueFileRefresh(tabId, { ...entry, fileId }, blob);
           })
           .catch((error) => {

@@ -56,6 +56,7 @@ function SandboxFileRow({
       const refetch = () => loadSandboxFile(sessionId, file.name);
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
+          sandbox: { sessionId, file: file.name },
           key: `sandbox:${sessionId}:${file.name}`,
           name: shortName,
           code: await blob.text(),

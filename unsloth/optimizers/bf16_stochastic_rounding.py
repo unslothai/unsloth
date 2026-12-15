@@ -245,6 +245,7 @@ if triton is not None:
         HAS_DECAY: tl.constexpr,  # weight_decay > 0: bitsandbytes skips the decay multiply at 0
         DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
         BLOCK: tl.constexpr,  # 256: one absmax per program
+        V_FLOOR: tl.constexpr = False,
     ):
         # bitsandbytes' kOptimizerStatic8bit2StateBlockwise on the bfloat16 weight, rounded stochastically.
         b = tl.program_id(0).to(tl.int64)
@@ -282,9 +283,15 @@ if triton is not None:
         q1 = _bnb_quantize(Q1, s1 / new1, True)
         code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
         s1_neg = s1.to(tl.int32, bitcast = True) < 0
-        q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
+        flip = code_neg != s1_neg
+        if V_FLOOR:
+            # A -0.0 moment keeps the zero code (a negative code is momentum with v = 0).
+            flip = flip & (s1 != 0.0)
+        q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
         q2 = _bnb_quantize(Q2, s2 / new2, False)
-        tl.store(S1 + i, q1.to(tl.uint8), valid)
+        if V_FLOOR:
+            q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
+        tl.store(S1 + i, (q1 & 255).to(tl.uint8), valid)
         tl.store(S2 + i, q2.to(tl.uint8), valid)
 
     @triton.jit(do_not_specialize = ["N", "SEED"])
@@ -443,7 +450,29 @@ def _decay_order_known(device):
     return known
 
 
-def _bnb_launch(p, g, state, step, config, seed):
+def _v_floor_owner(owner, p):
+    import sys
+
+    loaded = sys.modules.get("unsloth.optimizers.own_8bit")
+    mods = (loaded,) if loaded is not None else ()
+    if _OWN_8BIT and _OWN_8BIT[0] is not loaded:
+        mods = mods + (_OWN_8BIT[0],)
+    for mod in mods:
+        check = getattr(mod, "v_floor", None)
+        if check is not None and (check(owner) or (owner is not p and check(p))):
+            return mod
+    return None
+
+
+def _bnb_launch(
+    p,
+    g,
+    state,
+    step,
+    config,
+    seed,
+    v_floor = False,
+):
     beta1, beta2 = (float(b) for b in config["betas"][:2])
     lr, eps, weight_decay = float(config["lr"]), float(config["eps"]), float(config["weight_decay"])
     # in float32 as bitsandbytes' kernel forms them
@@ -493,6 +522,7 @@ def _bnb_launch(p, g, state, step, config, seed):
             HAS_DECAY = weight_decay > 0.0,
             DECAY_FIRST = _decay_first(),
             BLOCK = _BNB_BLOCK,
+            V_FLOOR = bool(v_floor),
             # bitsandbytes builds with --use_fast_math (fmad on): contract as it does, so states match bitwise
             enable_fp_fusion = True,
         )
@@ -607,7 +637,13 @@ def _bnb_fused_step(
     step = state["step"]
     try:
         _bnb_launch(
-            p.detach(), g, state, int(step), config, _seed_for(optimizer, owner, seed, int(step))
+            p.detach(),
+            g,
+            state,
+            int(step),
+            config,
+            _seed_for(optimizer, owner, seed, int(step)),
+            v_floor = _v_floor_owner(owner, p) is not None,
         )
     except torch.cuda.OutOfMemoryError:
         state["step"] -= 1
@@ -905,8 +941,26 @@ def _bnb_rounded_step(optimizer, seed, owner, plain, group, p, gindex, pindex):
         if owner is not p:
             _count(optimizer, "_unsloth_sr_dtensor_rounds")
         return None
+    mod = _v_floor_owner(owner, p)
+    if mod is None:
+        import sys
+        if (sys.modules.get("unsloth.optimizers.own_8bit") is not None or _OWN_8BIT) and callable(
+            getattr(optimizer, "get_config", None)
+        ):
+            state = optimizer.state.get(p)
+            if (
+                state
+                and torch.is_tensor(state.get("state1"))
+                and state["state1"].dtype == torch.uint8
+                and gindex < len(getattr(optimizer, "param_groups", ()))
+                and pindex < len(optimizer.param_groups[gindex].get("params", ()))
+            ):
+                optimizer.get_config(gindex, pindex, group)
+                mod = _v_floor_owner(owner, p)
     # bitsandbytes needs p and grad in one dtype: step a float32 copy, round back in one pass.
     with _Float32Step(optimizer, p, seed, triton_round = True, owner = owner) as copy:
+        if mod is not None:
+            mod._mark_v_floor(copy)
         return plain(group, copy, gindex, pindex)
 
 
