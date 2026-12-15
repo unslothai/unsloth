@@ -10717,6 +10717,31 @@ def _guard_moe_cache_direct_io(
     return True
 
 
+# Since b13171, Windows multi-GPU CUDA splits queue background keep-alive kernels by default; they
+# contend with decode (85 -> 25 tok/s on Qwen4-35B, #23585). Builds without the feature ignore the
+# variable and the fork is making it opt-in, so Studio launches with it off unless the user set it.
+_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
+_CUDA_KEEPALIVE_GUARD_ENV = "UNSLOTH_CUDA_KEEPALIVE_GUARD"
+
+
+def _guard_cuda_keepalive(env: dict, *, platform: Optional[str] = None) -> bool:
+    """Set GGML_CUDA_KEEPALIVE=0 on Windows when the user has not set it (any non-empty user value,
+    ``1`` included, wins). ``UNSLOTH_CUDA_KEEPALIVE_GUARD=off`` disables the guard."""
+    if (platform or sys.platform) != "win32":
+        return False
+    if _moe_switch(_CUDA_KEEPALIVE_GUARD_ENV) == "off" or env.get(_CUDA_KEEPALIVE_ENV):
+        return False
+    env[_CUDA_KEEPALIVE_ENV] = "0"
+    logger.info(
+        "CUDA keep-alive: launching with %s=0; the Windows multi-GPU keep-alive kernels contend "
+        "with decode (#23585). Set %s=1 to re-enable, %s=off to skip this guard.",
+        _CUDA_KEEPALIVE_ENV,
+        _CUDA_KEEPALIVE_ENV,
+        _CUDA_KEEPALIVE_GUARD_ENV,
+    )
+    return True
+
+
 def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
     """Return the launch's explicit fallback-copy policy, or None for Studio to decide."""
     for name in _MOE_CACHE_MAPPING_ENVS:
@@ -32182,6 +32207,7 @@ class LlamaCppBackend:
             self._llama_log_path = None
 
         _guard_moe_cache_direct_io(cmd, env)
+        _guard_cuda_keepalive(env)
         _skip_rocm_mapped_experts_copy(
             cmd, env, bool(getattr(self, "_moe_cache_on_rocm_mmap", False))
         )
@@ -44111,6 +44137,7 @@ class LlamaCppBackend:
                                 _ckpt_flag,
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
+                        _guard_cuda_keepalive(env)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         self._follow_swapped_cache_ram(run_cmd)
                         if _prompt_group_pair:
