@@ -168,6 +168,34 @@ def test_hermes_reimport_keeps_turns_between_two_undos(home):
     assert {"New answer", "Thanks", "Revised"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
 
 
+def test_hermes_reimport_keeps_new_turns_after_consecutive_earlier_undos(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Undo")
+    for role, text, ts in (
+        ("user", "Hi", 1.0),
+        ("assistant", "A1", 2.0),
+        ("user", "Q2", 3.0),
+        ("assistant", "A2", 4.0),
+    ):
+        _message(conn, "u", role, text, ts)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 4
+
+    # First /undo removes the latest turn (id=4), imported before the next undo.
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'A2'")
+    conn.commit()
+    run_import(hermes.SOURCE)
+
+    # Second /undo walks backward to earlier ids (id=2, 3), leaving MAX(id) unchanged.
+    conn.execute("UPDATE messages SET active = 0 WHERE content IN ('A1', 'Q2')")
+    _message(conn, "u", "assistant", "New A1", 5.0)
+    _message(conn, "u", "user", "Follow-up", 6.0)
+    conn.commit()
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 2
+    assert {"New A1", "Follow-up"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
+
+
 def test_hermes_reads_profiles(home):
     conn = _db(home / "profiles" / "coder" / "state.db")
     _session(conn, "p1", 10.0, cwd = "/Users/me/code/lib")

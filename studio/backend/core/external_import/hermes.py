@@ -290,7 +290,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         undone = None
         if {"active", "compacted"} <= have:
             undone = conn.execute(
-                f"SELECT MAX(id), MIN(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
+                f"SELECT MAX(id), MIN(id), COUNT(*) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
                 " AND active = 0 AND compacted = 0"
                 + (" AND _compressed_summary = 0" if "_compressed_summary" in have else ""),
                 chain,
@@ -350,8 +350,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_ms = updated,
     )
     if undone is not None and undone[0] is not None:
-        # Several undos may land between imports: re-base before the earliest.
-        transcript.revision = f"undo{undone[0]}"
+        # Several undos may land between imports, and a later /undo walks backward to smaller ids:
+        # encode MAX, MIN and COUNT so each new undo changes the revision and re-bases at inherited.
+        transcript.revision = (
+            f"undo{undone[0]}"
+            if undone[2] == 1
+            else f"undo{undone[0]}-{undone[1]}-{undone[2]}"
+        )
         transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone[1] and turn[2])
     return transcript
 
