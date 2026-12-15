@@ -1443,12 +1443,17 @@ class ClawService:
                 job, run["id"], messages, context, cancel, state, thread_id
             )
             if context.job_done is None and self.running:
+                # The run as it happened, tool results included: its report rests on what it found.
+                done = prompt._assistant_messages(
+                    [*result.steps, {"type": "text", "text": _final_text(result.content)}],
+                    [0],
+                    result.replay,
+                )
+                if not done or done[-1].get("tool_calls"):
+                    done.append({"role": "assistant", "content": "(no reply)"})
                 nudge = [
                     *messages,
-                    {
-                        "role": "assistant",
-                        "content": _final_text(result.content) or "(no reply)",
-                    },
+                    *done,
                     {
                         "role": "user",
                         "content": "You did not call job_done. Call job_done now with notify, "
@@ -1526,6 +1531,8 @@ class ClawService:
                 "session_id": workspace.session_id(),
                 "context_overflow": "truncate_oldest",
                 "context_policy": "rolling",
+                # A nudge replays the run's own tool calls from Studio's tool loop.
+                **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,
         )

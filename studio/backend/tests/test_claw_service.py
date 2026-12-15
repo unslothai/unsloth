@@ -560,6 +560,31 @@ async def test_job_without_job_done_is_nudged_then_unreported(claw):
 
 
 @pytest.mark.asyncio
+async def test_the_nudge_sees_what_the_run_found(claw):
+    """The nudge replays the run's tool calls and results, so its report rests on them."""
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage({"action": "add", "name": "probe", "schedule": "every 2h", "goal": "x"}, "UTC")
+    script.steps = [
+        {"type": "text", "text": "Checking the disk."},
+        {
+            "type": "tool-call",
+            "toolCallId": "c1",
+            "toolName": "terminal",
+            "args": {"command": "df -h ."},
+            "result": "12G free",
+        },
+    ]
+    script.reply = lambda messages, context, thread: "Done."
+    _run_job(service, "probe")
+    await _job_finished(service, "probe", 1)
+    nudge = script.calls[1]
+    assert [m["role"] for m in nudge["messages"][2:]] == ["assistant", "tool", "assistant", "user"]
+    assert nudge["messages"][3]["content"] == "12G free" and nudge["extra"]["studio_tool_history"]
+
+
+@pytest.mark.asyncio
 async def test_job_failure_notice_once_then_recovered(claw):
     service, script, fake = claw
     from core.claw import jobs
