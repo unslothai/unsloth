@@ -5005,7 +5005,7 @@ _RL_REF_ADAPTER_HEADER = re.compile(
 
 # TRL main (#8945) spells the GRPO / RLOO owner over several lines: `if (`, `is_peft_model(model)`, `and ...`, `):`.
 _RL_REF_ADAPTER_MULTILINE_HEADER = re.compile(
-    r"^(?:el)?if \((?:is_peft_available\(\) and )?is_peft_model\(model\)(?: and .*)?\):$"
+    r"^(?:el)?if\s*\((?:is_peft_available\(\)\s+and\s+)?is_peft_model\(model\)(?:\s+and\s+.*)?\)\s*:$"
 )
 
 
@@ -5015,9 +5015,13 @@ def _is_rl_ref_adapter_multiline_header(lines, close, indent):
         return False
     for k in range(close - 1, -1, -1):
         line = lines[k]
-        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+        if (
+            line.strip()
+            and not line.lstrip().startswith("#")
+            and len(line) - len(line.lstrip()) <= indent
+        ):
             if len(line) - len(line.lstrip()) < indent or not re.match(
-                r"^(?:el)?if\s*\($", line.strip()
+                r"^(?:el)?if\s*\(\s*(?:#.*)?$", line.strip()
             ):
                 return False
             condition = " ".join(
@@ -5063,7 +5067,11 @@ def _skip_rl_ref_adapter(init):
                     + "if False:  # Unsloth: no frozen ref adapter, the base model is the reference"
                 ] + [("    " + x) if x.strip() else x for x in body]
                 break
-            if above.lstrip().startswith(("if ", "elif ", "def ")) or indent == 0:
+            if (
+                above.lstrip().startswith(("if ", "elif ", "def "))
+                or re.match(r"^\)\s*(?:->.*)?:\s*(?:#.*)?$", above.strip())
+                or indent == 0
+            ):
                 break  # another condition owns it (DPO's ref_model is None, ...): leave it
         else:
             continue

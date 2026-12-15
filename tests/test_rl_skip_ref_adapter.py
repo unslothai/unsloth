@@ -101,6 +101,14 @@ def test_dpo_and_commented_blocks_are_left_alone():
         "    if (\n        is_peft_model(model)\n        and ref_model is None\n    ):" + _BODY
     )
     assert rl._skip_rl_ref_adapter(multiline_dpo) == multiline_dpo
+    # Inside an outer PEFT `if`, the scan must stop at the multi-line owner, not disable the outer block.
+    nested = "    if is_peft_model(model):\n        setup()\n" + "\n".join(
+        "    " + x if x.strip() else x for x in multiline_dpo.split("\n")
+    )
+    assert rl._skip_rl_ref_adapter(nested) == nested
+    # A comment on the opening `if (` still finds the GRPO owner.
+    commented_open = _FORMS["grpo_main"].replace("    if (\n", "    if (  # owner\n", 1)
+    assert "Unsloth: no frozen ref adapter" in rl._skip_rl_ref_adapter(commented_open)
 
 
 @pytest.mark.parametrize("trainer", ["rloo", "grpo"])

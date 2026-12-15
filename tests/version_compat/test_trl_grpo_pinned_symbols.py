@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 
 import pytest
@@ -444,14 +445,17 @@ def test_trl_grpo_peft_ref_adapter_block_contract(tag: str):
     assert (
         'add_adapter("ref"' in src
     ), f"{tag}: TRL no longer adds a ref adapter; re-check unsloth/models/rl.py"
-    assert "Unsloth: no frozen ref adapter" in skip(src), (
+    patched = skip(src)
+    ast.parse(patched)
+    assert "Unsloth: no frozen ref adapter" in patched, (
         f"{tag}: unsloth/models/rl.py _skip_rl_ref_adapter no longer finds the condition owning "
         f'add_adapter("ref"), so TRL\'s ref adapter init runs under Unsloth'
     )
-    assert "ref_param.data.copy_(param.data)" in src, (
-        f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "
-        f"unsloth/models/rl.py peft_pattern loses its DOTALL end match"
-    )
+    if "elif is_peft_model(model) and args.beta != 0.0:" in src:
+        assert "ref_param.data.copy_(param.data)" in src, (
+            f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "
+            f"unsloth/models/rl.py peft_pattern loses its DOTALL end match"
+        )
     assert "enable_input_require_grads" in src, (
         f"{tag}: `enable_input_require_grads` block gone from grpo_trainer.py; "
         f"the tightened PR #6904 regex assumed it follows the ref-adapter block"
