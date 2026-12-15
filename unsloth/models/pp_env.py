@@ -788,8 +788,7 @@ def pp_trainer_refusals(
         and loss_type.lower() != "nll"
         and any("SFT" in cls.__name__ for cls in type(args).__mro__)
     ):
-        # UnslothTrainingArguments and custom SFTConfig subclasses may lack "SFT" in their own name.
-        # TRL's SFTTrainer.compute_loss applies DFT (and later variants); the pipeline schedule never calls it.
+        # MRO: UnslothTrainingArguments lacks "SFT"; SFTTrainer.compute_loss applies DFT, the schedule never calls it.
         problems.append(
             f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
         )

@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallel refuses a non-NLL SFT loss_type for every SFTConfig subclass, not only classes named *SFT*.
-
-The schedule computes the plain causal LM loss and never calls SFTTrainer.compute_loss, where TRL >= 1.x
-applies DFT. Failing before: UnslothTrainingArguments(loss_type = "dft") and a user dataclass subclassing
-SFTConfig were accepted and silently trained plain NLL."""
+"""Pipeline parallel refuses a non-NLL loss_type for every SFTConfig subclass; the schedule never calls
+SFTTrainer.compute_loss, where TRL >= 1.x applies DFT."""
 
 import dataclasses
 import types
