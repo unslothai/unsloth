@@ -156,7 +156,6 @@ def begin_tool_decision(
 
 def google_approval_preview(approval_id, session_id):
     from utils.account_context import current_account_id
-
     with _lock:
         slot = _pending.get(approval_id)
         if (

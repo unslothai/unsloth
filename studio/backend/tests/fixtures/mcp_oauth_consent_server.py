@@ -18,7 +18,6 @@ BASE = f"http://127.0.0.1:{PORT}"
 
 
 class ConsentProvider(InMemoryOAuthProvider):
-
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.pending: dict[str, tuple] = {}
