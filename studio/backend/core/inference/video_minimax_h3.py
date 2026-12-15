@@ -941,7 +941,6 @@ def _fit_h3_video_frame(
 
 
 def _h3_video_track(container: Any) -> int:
-    """Video ordinal (not ``stream.index``) of the default track; 0 if none is marked."""
     videos = container.streams.video
     if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
         for index, stream in enumerate(videos):

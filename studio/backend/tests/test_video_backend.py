@@ -8170,7 +8170,7 @@ def test_h3_reference_video_uses_default_picture_track(monkeypatch, fmt, default
     monkeypatch.delenv("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", raising = False)
     buf = io.BytesIO()
     with av.open(buf, "w", format = fmt) as out:
-        # Put audio before both pictures so stream.index differs from the video ordinal.
+        # Audio first so stream.index differs from the video ordinal.
         audio = out.add_stream("aac", rate = 32_000)
         audio.layout = "mono"
         tracks = [out.add_stream("libx264", rate = 24) for _ in range(2)]
