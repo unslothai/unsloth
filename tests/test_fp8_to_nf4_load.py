@@ -540,6 +540,27 @@ def test_packed_fp4_expert_checkpoints_are_not_armed(monkeypatch):
 
 
 @needs_feature
+def test_packed_fp4_experts_named_on_the_root_config_are_not_armed(monkeypatch):
+    # DeepSeek-V4 releases write expert_dtype next to quantization_config; transformers < 5.22 leaves it there
+    # (5.22 copies it into quantization_config), so both places must keep the release's FP4 experts.
+    monkeypatch.setenv("UNSLOTH_FP8_TO_NF4", "1")
+    config = _fp8_config()
+    config.expert_dtype = "fp4"
+    assert "expert_dtype" not in config.quantization_config
+    assert check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, verbose = False)[:2] == (
+        False,
+        False,
+    )
+    assert config.quantization_config["quant_method"] == "fp8"
+
+    from unsloth.parallel_auto import _fp8_to_nf4_armed
+
+    assert _fp8_to_nf4_armed(True, lambda: config) is False
+    config.expert_dtype = "fp8"
+    assert _fp8_to_nf4_armed(True, lambda: config) is True
+
+
+@needs_feature
 def test_a_packed_fp4_release_says_it_keeps_the_released_weights(monkeypatch, capsys):
     # DeepSeek-V4.1's release: fp8 32x32 ue8m0 linears, fp4 experts. An explicit load_in_4bit keeps them.
     from unsloth.models import fp8_to_nf4

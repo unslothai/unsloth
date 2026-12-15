@@ -362,10 +362,13 @@ def _fp8_to_nf4_armed(explicit_4bit, config):
         )
         from .models.mistral_format import mistral_format_conversions_active
 
-        quant = fp8_block_quantization_config(config())
+        resolved = config()
+        quant = fp8_block_quantization_config(resolved)
         if quant is None or mistral_format_conversions_active():
             return False
-        if str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES:
+        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the root config, not in quantization_config.
+        expert_dtype = quant.get("expert_dtype") or getattr(resolved, "expert_dtype", None)
+        if str(expert_dtype or "").lower() in _PACKED_EXPERT_DTYPES:
             return False
         return fp8_to_nf4_unavailable_reason() is None
     except Exception as exc:
