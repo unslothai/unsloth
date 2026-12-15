@@ -23,6 +23,7 @@ from .import_fixes import (
     fix_message_factory_issue,
     patch_torch_missing_attribute_error,
     check_triton_py_ssize_t_clean,
+    check_python_headers_for_triton,
     fix_triton_module_cache_python_key,
     check_transformers_prequantized_vlm_quant_state,
     fix_torch_check_is_size,
@@ -105,6 +106,8 @@ propagate_torchao_fix_to_subprocesses()
 check_transformers_dependency_versions()
 # Same reason: nothing has failed yet, and a run that launches no Triton kernel never will.
 check_triton_py_ssize_t_clean()
+# Before the model load: without Python.h the first Triton kernel fails after it.
+check_python_headers_for_triton()
 # Before triton's driver first compiles and caches cuda_utils (#2760).
 fix_triton_module_cache_python_key()
 check_fbgemm_gpu_version()
@@ -128,6 +131,7 @@ del propagate_torchao_fix_to_subprocesses
 del check_fbgemm_gpu_version
 del check_transformers_dependency_versions
 del check_triton_py_ssize_t_clean
+del check_python_headers_for_triton
 del fix_triton_module_cache_python_key
 del torchvision_compatibility_check
 del fix_diffusers_warnings
