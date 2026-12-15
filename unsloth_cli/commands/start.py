@@ -5759,6 +5759,31 @@ def _pick_model_for_idle_server(
     )
 
 
+def _resident_meets_floor(
+    base: str, key: str, model: str, variant: Optional[str], floor: int
+) -> bool:
+    allow_casefold = is_loopback_url(base)
+    wanted = {model} | _public_model_ids(model)
+    if not any(
+        m.get("loaded") is not False
+        and int(m.get("context_length") or 0) >= floor
+        and any(_model_id_matches(m.get("id"), w, allow_casefold = allow_casefold) for w in wanted)
+        for m in _loaded_models(base, key)
+    ):
+        return False
+    status = _inference_status(base, key, model)
+    # The listing shows a path by its basename only.
+    if _is_model_path(model):
+        wanted_path = os.path.abspath(os.path.expanduser(model))
+        if not any(
+            os.path.abspath(os.path.expanduser(str(status.get(field)))) == wanted_path
+            for field in ("model_identifier", "gguf_path", "model_path")
+            if status.get(field)
+        ):
+            return False
+    return not variant or _resident_serves_variant(status, variant)
+
+
 def _connect(
     api_key: Optional[str],
     model: Optional[str],
@@ -5890,16 +5915,7 @@ def _connect(
             context_floor
             and server is None
             and load.overrides() - {"max_seq_length"} <= {"gguf_variant"}
-            and any(
-                m.get("loaded") is not False
-                and int(m.get("context_length") or 0) >= context_floor
-                and _model_id_matches(m.get("id"), model, allow_casefold = is_loopback_url(base))
-                for m in _loaded_models(base, key)
-            )
-            and (
-                not load.gguf_variant
-                or _resident_serves_variant(_inference_status(base, key, model), load.gguf_variant)
-            )
+            and _resident_meets_floor(base, key, model, load.gguf_variant, context_floor)
         ):
             load = load._replace(max_seq_length = 0)
         # A server we just started has exactly the requested model loaded, so resolve to whatever it is serving instead of re-matching the raw --model string. Only an attach can still trigger an evicting load, so _resolve_model gets the pre-load check and runs it only when that load is imminent.
