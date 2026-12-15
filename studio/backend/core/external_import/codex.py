@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Codex text: message events or completed items, not response_item (injected context),
-except the user's ``!`` shell records, which exist only there."""
+"""Text from message events and completed items; response_item user messages are skipped, except ``!`` shells."""
 
 from __future__ import annotations
 
@@ -241,7 +240,6 @@ def _shell(record: str) -> str | None:
         return None
     command, code, output = match.groups()
     output = output.strip("\n")
-    # Longer than any backtick run in the output, so the output cannot close it.
     fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", output)), default = 0))
     text = f"!{command}" + (f"\n\n{fence}\n{output}\n{fence}" if output.strip() else "")
     return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
@@ -288,14 +286,12 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             text = "".join(str(part.get("text") or "") for part in content)
             meta = payload.get("internal_chat_message_metadata_passthrough")
             kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
-            # A record the user pasted is a prompt: newer rollouts tag what was typed, and in
-            # older ones a typed prompt's event, when Codex wrote one, follows it.
+            # A pasted record is a prompt: newer rollouts tag its kinds; older ones may repeat it in the next event.
             typed = isinstance(kinds, list) and "shell.user_command" not in kinds
             following = records[position + 1][2] if position + 1 < len(records) else {}
             if not isinstance(kinds, list) and _prompt_text(following) == text.strip():
                 typed = True
             if typed or (shell := _shell(text)) is None:
-                # The image bytes are only here; the turn's event that follows names just a path.
                 images = [
                     str(part["image_url"])
                     for part in content
@@ -390,7 +386,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         session_id = session_id,
         thread_id = thread_id,
         title = names[-1] if names else fallback,
-        # A shell-only chat was titled by its first command until a prompt arrived.
         auto_titles = frozenset({fallback, title_from(first_user_text(messages), ""), *names}),
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),

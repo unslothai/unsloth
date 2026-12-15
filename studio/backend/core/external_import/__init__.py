@@ -71,7 +71,6 @@ class Transcript:
     revision: str = ""
     inherited: int = 0
     reread: frozenset[str] = frozenset()
-    # {older reader tag: ids it skipped} where that differs from ``reread``.
     skipped: dict[str, frozenset[str]] = field(default_factory = dict)
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)

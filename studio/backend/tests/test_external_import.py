@@ -1898,7 +1898,6 @@ def _shell_rollout(home, variant):
         prompt = [_completed("UserMessage", "Check the repo", ts = "2026-09-22T12:00:00Z")]
 
     def tagged(record):
-        # Current (paginated) rollouts tag a ! record's content kind.
         if variant != "paginated":
             return record
         kinds = {"content_item_kinds": ["shell.user_command"]}
@@ -1980,7 +1979,6 @@ def test_codex_a_typed_shell_tag_stays_one_prompt(codex_home, variant):
     prompt = {"type": "message", "role": "user", "content": content}
     event = {"type": "user_message", "message": text}
     if variant == "tagged_record":
-        # A whole record pasted as a prompt: only the rollout's content kinds tell it apart.
         image = {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"}
         kinds = {"content_item_kinds": ["user.text", "user.image"]}
         prompt = {
@@ -1989,7 +1987,6 @@ def test_codex_a_typed_shell_tag_stays_one_prompt(codex_home, variant):
             "internal_chat_message_metadata_passthrough": kinds,
         }
         event["images"] = ["shot.png"]
-    # Older rollouts carry no content kinds; only the prompt's own event tells a paste apart.
     said = (
         _completed("UserMessage", text)
         if variant == "untagged_item"
@@ -2077,7 +2074,6 @@ def test_codex_shell_backfill_after_an_image_reader(codex_home, tmp_path, skip):
     run_import(dataclasses.replace(codex.SOURCE, read_transcript = _shell_reader(tmp_path, *skip)))
     texts = ["Hello", "Hi", "image", "tool-call", "Blue", "!echo hi\n\n```\nhi\n```", "And now?"]
     if not skip:
-        # A generated image the user deleted in Studio stays deleted.
         rows = _messages(codex.SOURCE, "img")
         kept = [m for m in rows if m["content"][-1]["type"] != "tool-call"]
         studio_db.sync_chat_messages(thread_id_for(codex.SOURCE, "img"), kept, prune_missing = True)
