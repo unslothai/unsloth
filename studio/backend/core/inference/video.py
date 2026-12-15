@@ -18689,6 +18689,9 @@ class VideoBackend:
                 # LTX-2 takes frame_rate (shapes audio length); others fix their rate, fps only at export
                 if "frame_rate" in call_params:
                     kwargs["frame_rate"] = float(out_fps)
+                    if fam.name == "ltx-2" and frames == 1:
+                        from .video_ltx2 import ltx2_audio_timing
+                        i2v_swap.enter_context(ltx2_audio_timing(pipe, kwargs, call_params))
                 if fam.name in COSMOS3_FAMILIES and "fps" in call_params:
                     kwargs["fps"] = float(out_fps)
                 for key, value in getattr(fam, "call_kwargs", ()) or ():
