@@ -1538,5 +1538,7 @@ def test_a_load_records_the_ram_it_read_for_the_paging_preview(monkeypatch, tmp_
     backend, loaded, _launches, _sources = _run_cpu_fallback_load(
         monkeypatch, tmp_path, returncodes = [None]
     )
+    # The fake child's pid is not ours: never let a later teardown kill it.
+    reading, backend._process = backend._launch_host_reading, None
     assert loaded is True
-    assert backend._launch_host_reading[0] == 12345
+    assert reading[0] == 12345
