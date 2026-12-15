@@ -4765,12 +4765,9 @@ function Install-UnslothStudio {
         return $code
     }
 
-    # uv reuses a damaged cached wheel on every run, --refresh included (#17375).
-    # An unreadable cached archive entry fails the same way (#22078): uv cannot
-    # open the .dist-info/WHEEL it extracted into archive-v0, so the package joins
-    # the invalid-wheel cause. The cache clean then forces a fresh download.
-    # Only source-side failures (open/read archive-v0) trigger cleanup; destination
-    # copy failures (Permission denied writing to site-packages) do not (#22458).
+    # uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+    # unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+    # count: a cache clean cannot fix an unwritable site-packages.
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(

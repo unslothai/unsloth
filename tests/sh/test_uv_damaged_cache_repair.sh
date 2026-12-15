@@ -1,9 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# run_install_cmd_retry clears wheels uv calls invalid from its cache (#17375),
-# and cached archive entries uv cannot open or read (#22078). Copy-to failures
-# with a healthy cache (destination unwritable) do not trigger a clean (#22458).
+# run_install_cmd_retry clears wheels uv calls invalid or cannot read from its cache (#17375, #22078).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/../../install.sh"
@@ -140,8 +138,7 @@ check "both packages import" $?
 echo "=== real uv, unreadable cache archive (#22078) ==="
 if [ "$(id -u)" != 0 ]; then
     uv venv -q "$WORK/v3"
-    # uv reads WHEEL from the extracted archive; mode 000 makes that read fail
-    # with the same "failed to open file ... Access is denied" shape as #22078.
+    # mode 000 reproduces #22078's "failed to open file" on the cached WHEEL.
     for f in "$UV_CACHE_DIR"/archive-v0/*/*.dist-info/WHEEL; do chmod 000 "$f"; done
     uv pip install -q --python "$WORK/v3/bin/python" --no-index --find-links "$WORK/wheels" alpha_pkg beta_pkg > "$WORK/unreadable-base.log" 2>&1
     rc=$?
