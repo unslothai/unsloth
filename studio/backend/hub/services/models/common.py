@@ -21,6 +21,7 @@ from hub.schemas.inventory import (
 )
 from hub.utils.gguf import (
     gguf_variant_key,
+    is_engram_table_path as _is_engram_table_path,
     is_gguf_filename as _is_gguf_filename,
     is_imatrix_filename as _is_imatrix_filename,
     is_mmproj_filename as _is_mmproj_filename,
@@ -720,6 +721,7 @@ def _is_main_gguf_filename(name: str) -> bool:
         and not _is_mmproj_filename(name)
         and not _is_mtp_drafter_path(name)
         and not _is_imatrix_filename(name)
+        and not _is_engram_table_path(name)
     )
 
 

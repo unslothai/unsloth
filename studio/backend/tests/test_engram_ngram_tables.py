@@ -222,6 +222,19 @@ class TestCache:
         monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
         assert _completed_gguf_variants(snap) == set()
 
+    @pytest.mark.parametrize("last", [True, False])
+    def test_deleting_the_last_quant_reclaims_the_ngram_table(self, tmp_path, last):
+        from hub.services.models.deletion import _delete_gguf_variant_from_repos
+        from test_mtp_drafter_companion import _cache_repo
+
+        iq2 = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+        names = [iq2, BF16_TABLE] + ([] if last else [IQ3_XXS])
+        repo, snap = _cache_repo(tmp_path, REPO, names)
+        _delete_gguf_variant_from_repos(REPO, "IQ2_S", [repo], None, root = tmp_path)
+        assert not (snap / iq2).is_symlink()
+        # A cached .gguf table is not a quant left behind that would keep it.
+        assert (snap / BF16_TABLE).is_symlink() is not last
+
 
 @pytest.fixture
 def listing_store(monkeypatch, tmp_path):
