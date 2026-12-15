@@ -193,7 +193,7 @@ def _worker(rank, world, port, out, mode):
                 params[1].grad = None
             opt.step()
             if mode == "offload_auto" and step == 0 and rank == 1:
-                # Stands in for rank 1's resident set shrinking to its free memory: one weight per chunk from here on.
+                # Stands in for rank 1's resident set shrinking: one weight per chunk from here on.
                 offloader.chunk_bytes = 1
             for other in opts:
                 other.step()
@@ -346,7 +346,6 @@ def test_an_explicit_group_never_agrees_again_on_one_ranks_dormant_weight():
 
 
 def test_state_offload_with_per_rank_chunks_takes_cublas_without_hanging():
-    """Per-rank chunks (RESIDENT=auto): agreeing per chunk would pair different collectives and hang: cuBLAS stays."""
     rows = _spawn(2, "offload_auto")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == 0 and r["reduces"] == 0 for r in rows), rows
