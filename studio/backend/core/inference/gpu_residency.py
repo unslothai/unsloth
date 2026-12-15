@@ -412,6 +412,36 @@ def _root_text_encoder_bytes(
         return 0
 
 
+def _auto_te_may_keep_bf16(
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+) -> bool:
+    """Whether an automatic encoder pick may keep the dense bf16 encoder on this card. The loader does that only on
+    discrete VRAM (te_bf16_auto_fits); an unanswerable probe reads as True."""
+    from core.inference.diffusion_precision import te_bf16_auto_wanted
+
+    if not te_bf16_auto_wanted(
+        getattr(request, "text_encoder_quant", None),
+        getattr(fam, "name", None),
+        getattr(fam, "te_quant_auto", None),
+        "pipeline",
+    ):
+        return False
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_memory import snapshot_device_memory
+
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        return snapshot_device_memory(target).memory_kind == "discrete_vram"
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
@@ -555,19 +585,32 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 encoder_bytes = te_root
                 try:
                     from core.inference.diffusion_precision import resolve_te_quant_request
+
                     _planned, _auto = resolve_te_quant_request(
                         getattr(request, "text_encoder_quant", None),
                         getattr(fam, "te_quant_auto", None),
                     )
-                    if _auto and any(
+                    dense_cached = _auto and any(
                         _pipeline_complete(fam, d, without_transformer = True) for d in dirs
-                    ):
-                        encoder_bytes = max(te_root, dense_te)
+                    )
+                    keep_bf16 = (
+                        _auto
+                        and not dense_cached
+                        and _auto_te_may_keep_bf16(fam, request, gpu_ordinal)
+                    )
                 except Exception as exc:  # noqa: BLE001 - conservative fallback on resolver error
                     logger.warning(
                         "gpu_residency: could not resolve text encoder quant for %s: %s", repo, exc
                     )
+                    dense_cached, keep_bf16 = True, False
+                if dense_cached:
                     encoder_bytes = max(te_root, dense_te)
+                elif keep_bf16:
+                    # The loader may fetch and keep the uncached bf16 encoder here; its size is unknown.
+                    logger.info(
+                        "gpu_residency: %s may load an uncached dense text encoder; unpriced", repo
+                    )
+                    return None
                 prequant += encoder_bytes
         elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
             logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)

@@ -1151,6 +1151,41 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
 
+    def _auto_root_only_need(self, memory_kind):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        fam.te_quant_auto = "int8"
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_memory.snapshot_device_memory",
+                return_value = SimpleNamespace(memory_kind = memory_kind),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+        ):
+            return self._need()
+
+    def test_an_auto_pick_on_discrete_vram_without_the_dense_encoder_is_unpriced(self):
+        # There the loader may keep the bf16 encoder and fetch it, which no cached file sizes.
+        self.assertIsNone(self._auto_root_only_need("discrete_vram"))
+
+    def test_an_auto_pick_on_unified_memory_prices_the_root_encoder(self):
+        need = self._auto_root_only_need("unified_memory")
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
+        self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
+
     def test_a_standard_pipeline_root_encoder_without_its_config_is_unpriced(self):
         # A cached root encoder substitutes the weights, not the config the loader
         # still reads from text_encoder/: without it the cache cannot assemble.
