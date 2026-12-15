@@ -783,7 +783,12 @@ def pp_trainer_refusals(
     if getattr(args, "label_smoothing_factor", 0) or 0:
         problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
     loss_type = getattr(args, "loss_type", None)
-    if isinstance(loss_type, str) and loss_type.lower() != "nll" and "SFT" in type(args).__name__:
+    if (
+        isinstance(loss_type, str)
+        and loss_type.lower() != "nll"
+        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
+    ):
+        # UnslothTrainingArguments and custom SFTConfig subclasses may lack "SFT" in their own name.
         # TRL's SFTTrainer.compute_loss applies DFT (and later variants); the pipeline schedule never calls it.
         problems.append(
             f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
