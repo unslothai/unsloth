@@ -1858,6 +1858,12 @@ class UnslothMuon(torch.optim.Optimizer):
         """Replicas must call this equally often or hang. New stacks re-agree only when every replica stacks the same
         way: DDP gives each the same grads, but stack caps follow the card."""
         state = self._half_gram_agreement
+        follows = getattr(self.__dict__.get("_unsloth_state_offloader"), "chunks_follow_rank", None)
+        if callable(follows) and follows():
+            # Per-rank chunks make stacks differ: no collective; wanted stacks go to cuBLAS, equal on every replica.
+            state.table.update(dict.fromkeys(state.wanted, False))
+            state.wanted.clear()
+            return
         if state.groups == len(self.param_groups) and not (state.wanted and state.same_cards):
             state.wanted.clear()
             return
