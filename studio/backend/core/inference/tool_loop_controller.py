@@ -1439,14 +1439,14 @@ class ToolLoopController:
         if self._thread_id and "request_user_input" in self._allowed_tool_names:
             from .user_questions import (
                 question_context,
-                context_answer_ids,
+                context_answer_versions,
                 merge_question_context,
             )
             responses = question_context(self._thread_id)
             if responses:
                 messages = merge_question_context(messages, responses)
                 from .question_delivery import stage_received
-                stage_received(self._thread_id, context_answer_ids(responses))
+                stage_received(self._thread_id, context_answer_versions(responses))
         return messages
 
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

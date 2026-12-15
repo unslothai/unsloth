@@ -18,23 +18,23 @@ class _Delivery:
         self.pending = {}
         self.lock = Lock()
 
-    def stage(self, thread_id, ids):
+    def stage(self, thread_id, versions):
         with self.lock:
-            self.pending.setdefault(thread_id, set()).update(ids)
+            self.pending.setdefault(thread_id, {}).update((item[0], item) for item in versions)
 
     def commit(self):
-        from .user_questions import mark_received
+        from .user_questions import mark_received_versions
         with self.lock:
-            for thread_id, ids in self.pending.items():
-                if ids:
-                    mark_received(thread_id, list(ids))
+            for thread_id, versions in self.pending.items():
+                if versions:
+                    mark_received_versions(thread_id, list(versions.values()))
             self.pending.clear()
 
 
-def stage_received(thread_id, ids):
+def stage_received(thread_id, versions):
     delivery = _delivery.get()
-    if delivery is not None and thread_id and ids:
-        delivery.stage(thread_id, ids)
+    if delivery is not None and thread_id and versions:
+        delivery.stage(thread_id, versions)
 
 
 def preserve_question_answers(generate):

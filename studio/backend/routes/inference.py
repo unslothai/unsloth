@@ -6848,13 +6848,24 @@ async def _select_request_tools(
     if not tools_on:
         # MCP-only request: skip built-ins, leave room for MCP tools.
         tools = []
-    elif payload.enabled_tools is not None:
-        tools = [t for t in ALL_TOOLS if t["function"]["name"] in payload.enabled_tools]
     else:
-        # Copy so the shared module-global tool list can't be mutated by callers.
-        tools = list(ALL_TOOLS)
+        from state.tool_policy import get_tool_policy
+
+        # The new question-only opt-in must not narrow --enable-tools' existing
+        # default catalog. Preserve all other explicit caller allowlists.
+        forced_defaults = (
+            set(payload.enabled_tools or []) == {"request_user_input"} and get_tool_policy() is True
+        )
+        if payload.enabled_tools is not None and not forced_defaults:
+            tools = [t for t in ALL_TOOLS if t["function"]["name"] in payload.enabled_tools]
+        else:
+            tools = list(ALL_TOOLS)
     # Interactive questions need a Studio subscriber and a saved conversation.
-    if not ui_events or not getattr(payload, "thread_id", None):
+    if (
+        not ui_events
+        or not getattr(payload, "thread_id", None)
+        or "request_user_input" not in (payload.enabled_tools or [])
+    ):
         tools = [t for t in tools if t["function"]["name"] != "request_user_input"]
     if tools_on and ui_events and payload.enabled_tools is not None:
         # Never in the default catalog: only a chat tab with the browser panel can run them, and it
@@ -36383,7 +36394,7 @@ async def produce_openai_chat_completions(
     if _ui_events and payload.thread_id:
         from core.inference.user_questions import (
             question_context,
-            context_answer_ids,
+            context_answer_versions,
         )
         from core.inference.resume_history import _is_resume
 
@@ -36401,7 +36412,7 @@ async def produce_openai_chat_completions(
                 payload.messages = [*payload.messages, *context]
             from core.inference.question_delivery import stage_received
 
-            stage_received(payload.thread_id, context_answer_ids(answers))
+            stage_received(payload.thread_id, context_answer_versions(answers))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
 

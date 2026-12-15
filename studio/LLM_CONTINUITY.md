@@ -187,3 +187,31 @@ Python/Edge environment above. No additional live-model testing was performed.
 - Full suites were not repeated for this focused follow-up. The earlier full-run
   counts and inherited upstream/environmental limitations above remain historical
   results, rather than claims about a new full-suite run.
+
+### Saved-chat compatibility follow-up
+
+The [saved-chat CI reproduction](https://github.com/Imagineer99/unsloth/actions/runs/49639455635)
+found that the new question-only allowlist narrowed the existing `--enable-tools`
+catalog. That opt-in now preserves the forced default catalog; other explicit
+allowlists keep their existing meaning. Questions additionally require their name
+in `enabled_tools`, a saved chat, and a UI event channel. Older clients that omit
+the allowlist no longer receive questions they cannot answer.
+
+Delivery receipts now include the exact answer text and Skip state from the prompt
+snapshot. The acknowledgement updates only a matching stored answer. Editing a
+skipped answer before staging or while a response is streaming leaves the new
+answer undelivered, ready for the next request.
+
+Verification against PR head `4da6d821c9` with these changes:
+
+- The same three-file backend command above passed **294 tests**. Added a 48-case
+  catalog matrix covering forced/on/off policies, explicit allowlists, saved chats
+  and UI channels, plus both answer-edit race timings. The parsed production
+  selection branches are shared across the matrix to avoid repeated AST work.
+- Lee's exact `probe.py` and `check.py` were fetched from workflow revision
+  `516070d023`. The current probe, checked against the recorded baseline catalog
+  from his CI log, reports **Missing forced defaults: []** and **Legacy offered
+  interactive question: False**. This was a local replay, not a new GitHub CI run.
+- Python Ruff, repository-pinned formatting, and `git diff --check` passed.
+  No frontend files changed. Full suites and live-model tests were not repeated
+  for this backend-only follow-up.

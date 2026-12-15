@@ -149,6 +149,7 @@ def question_context(thread_id, recover = False):
             "id": q["id"],
             "question": q["question"],
             "answer": "User skipped" if q["skipped"] else q["answer"],
+            "skipped": bool(q["skipped"]),
         }
         for q in answered[-20:]
     ]
@@ -217,6 +218,27 @@ def context_answer_ids(messages):
         return []
     entries = json.loads(messages[0]["content"].split("\n", 1)[1])
     return [entry["id"] for entry in entries if "answer" in entry]
+
+
+def context_answer_versions(messages):
+    if not messages:
+        return []
+    entries = json.loads(messages[0]["content"].split("\n", 1)[1])
+    return [
+        (entry["id"], "" if entry.get("skipped") else entry["answer"], bool(entry.get("skipped")))
+        for entry in entries
+        if "answer" in entry
+    ]
+
+
+def mark_received_versions(thread_id, versions):
+    """An answer edited after the prompt snapshot still needs delivery."""
+    with connection() as conn:
+        with conn:
+            conn.executemany(
+                "UPDATE chat_user_questions SET received = 1 WHERE thread_id = ? AND id = ? AND answer = ? AND skipped = ?",
+                [(thread_id, key, answer, int(skipped)) for key, answer, skipped in versions],
+            )
 
 
 def mark_received(thread_id, ids = None):
@@ -301,7 +323,7 @@ def execute(
             return "Question cancelled: the chat was deleted."
         if all(q["answer"] is not None for q in rows):
             from .question_delivery import stage_received
-            stage_received(thread_id, [q["id"] for q in rows])
+            stage_received(thread_id, [(q["id"], q["answer"], bool(q["skipped"])) for q in rows])
             return json.dumps(
                 [
                     {

@@ -616,3 +616,97 @@ def test_successful_inference_acknowledges_only_its_own_answers(store, streaming
 def test_resumed_shell_effects_stay_protected_after_edits(command):
     from core.inference.tool_loop_controller import _resumed_read_key
     assert not _resumed_read_key("terminal:" + json.dumps({"command": command}))
+
+
+@pytest.fixture(scope = "module")
+def initial_catalog_selector():
+    from core.inference.tools import ALL_TOOLS
+
+    source = Path(__file__).resolve().parents[1] / "routes" / "inference.py"
+    tree = ast.parse(source.read_text(encoding = "utf-8"))
+    request = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_select_request_tools"
+    )
+    start = next(
+        i
+        for i, n in enumerate(request.body)
+        if isinstance(n, ast.If) and ast.unparse(n.test) == "not tools_on"
+    )
+    wrapper = ast.parse("async def select(payload, tools_on, ui_events):\n    pass\n")
+    wrapper.body[0].body = copy.deepcopy(request.body[start : start + 2]) + [
+        ast.Return(ast.Name("tools", ast.Load()))
+    ]
+    scope = {"ALL_TOOLS": ALL_TOOLS}
+    exec(compile(ast.fix_missing_locations(wrapper), str(source), "exec"), scope)
+    return scope["select"]
+
+
+@pytest.mark.parametrize("policy", [None, True, False])
+@pytest.mark.parametrize(
+    "enabled", [None, ["request_user_input"], ["web_search"], ["web_search", "request_user_input"]]
+)
+@pytest.mark.parametrize("ui", [True, False])
+@pytest.mark.parametrize("saved", [True, False])
+def test_initial_catalog_preserves_forced_tools_and_requires_question_opt_in(
+    policy, enabled, ui, saved, initial_catalog_selector
+):
+    """Execute the actual catalog-selection and client-capability branches."""
+    from core.inference.tools import ALL_TOOLS
+    from state.tool_policy import set_tool_policy, reset_tool_policy
+
+    payload = types.SimpleNamespace(enabled_tools = enabled, thread_id = "chat" if saved else None)
+    try:
+        set_tool_policy(policy)
+        tools = asyncio.run(initial_catalog_selector(payload, policy is not False, ui))
+    finally:
+        reset_tool_policy()
+    names = {t["function"]["name"] for t in tools}
+    defaults = {t["function"]["name"] for t in ALL_TOOLS} - {"request_user_input"}
+    expected = (
+        set()
+        if policy is False
+        else (
+            defaults
+            if enabled is None or (policy is True and enabled == ["request_user_input"])
+            else set(enabled) - {"request_user_input"}
+        )
+    )
+    if policy is not False and ui and saved and "request_user_input" in (enabled or []):
+        expected.add("request_user_input")
+    assert names == expected
+
+
+@pytest.mark.parametrize("when", ["before_stage", "after_stage"])
+def test_changed_answer_is_not_acknowledged_by_an_older_snapshot(store, when):
+    from core.inference.question_delivery import preserve_question_answers, stage_received
+    from starlette.responses import StreamingResponse
+
+    questions.execute(ask(), "chat")
+    row = questions.list_questions("chat")[0]
+    questions.submit_answer("chat", row["id"], "", True)
+
+    @preserve_question_answers
+    async def generate():
+        snapshot = questions.question_context("chat")
+        if when == "before_stage":
+            questions.submit_answer("chat", row["id"], "Green", False)
+        stage_received("chat", questions.context_answer_versions(snapshot))
+
+        async def stream():
+            yield 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+            if when == "after_stage":
+                questions.submit_answer("chat", row["id"], "Green", False)
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(stream())
+
+    async def run():
+        response = await generate()
+        async for _ in response.body_iterator:
+            pass
+
+    asyncio.run(run())
+    assert not questions.list_questions("chat")[0]["received"]
+    assert "Green" in questions.question_context("chat")[0]["content"]
