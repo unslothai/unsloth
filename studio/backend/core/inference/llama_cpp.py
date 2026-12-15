@@ -33758,11 +33758,13 @@ class LlamaCppBackend:
                     # After the download, so the launch reuses fresh rows instead of re-probing (15 s).
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
-                    _probed_gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
+                    _gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
+                    # Snapshot before subtracting unallocated budgets from device-wide free.
+                    _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
-                        _probed_gpu_mem, _held_by_others, self._media_unallocated_vram_mib()
+                        _gpu_mem, _held_by_others, self._media_unallocated_vram_mib()
                     )
                     # Every device gated out (#7624): --fit on runs with gpu_indices None, so no
                     # mask is written and child dies; retry cannot help (needs truthy gpu_indices);
@@ -34139,14 +34141,13 @@ class LlamaCppBackend:
                             ):
                                 _fit_target_delta_by_idx = dict(_raised_by_idx)
 
-                        # Keep the device-wide reading from before other models' reservations.
                         # CUDA ordinal 0 and the SMI row must describe the same single card.
                         # A commit-capped row already has a separate correction below.
                         if (
                             gpu_memory_mode == "auto"
                             and server_caps.get("supports_fit_target")
-                            and len(_probed_gpu_mem) == 1
-                            and _probed_gpu_mem[0][0] == 0
+                            and _single_gpu_row is not None
+                            and _single_gpu_row[0] == 0
                             and self._GPU_IDS_ARE_PCI_INDICES is True
                             and self._SMI_MIG_INDICES == frozenset()
                             and 0 not in self._WINDOWS_COMMIT_FREE_MIB
@@ -34155,8 +34156,8 @@ class LlamaCppBackend:
                             and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
                         ):
                             _windows_fit_probe = (
-                                _probed_gpu_mem[0][2],
-                                _probed_gpu_mem[0][1],
+                                _single_gpu_row[2],
+                                _single_gpu_row[1],
                                 _raised_by_idx[0],
                             )
 
@@ -41436,7 +41437,12 @@ class LlamaCppBackend:
                     )
                 # Only the fitter sees CUDA's higher free figure. The planner already
                 # priced context, expert placement and host RAM against device-wide free.
-                if _placed_by_fitter and _windows_fit_probe is not None:
+                # Sidecar launches reprice their own reserve at spawn, after this cap.
+                if (
+                    _placed_by_fitter
+                    and _windows_fit_probe is not None
+                    and not _sidecar_fit_reserve_eligible_mib
+                ):
                     _extra_mib = _windows_cuda_fit_extra_mib(
                         *_windows_fit_probe,
                         extra_args,

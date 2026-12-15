@@ -404,3 +404,12 @@ def test_equal_per_card_deltas_keep_the_default_unspelled():
         1, True, False, 0, 0, dict(CAPS), fit_target_delta_by_idx = {0: -512.0, 1: 0.0}
     )
     assert flags[flags.index("--fit-target") + 1] == "1024"
+
+
+def test_windows_fit_keeps_the_sidecar_reserve_within_cuda_free(tmp_path, windows_cuda):
+    from . import _sidecar_fit_helpers as h
+
+    backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 8192, 16303)])
+    cmd = h.dspark(backend, gguf, tmp_path)
+    assert h.last(cmd, "--model-draft")
+    assert h.FLOOR <= h.margin(cmd) <= 15037 - 512
