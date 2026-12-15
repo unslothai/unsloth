@@ -504,9 +504,7 @@ def _files_identical(path_a: Path, path_b: Path) -> bool:
         return False
 
 
-def _companion_used_by_sibling_gguf(
-    companion: Path, moving_sources: tuple[Path, ...]
-) -> bool:
+def _companion_used_by_sibling_gguf(companion: Path, moving_sources: tuple[Path, ...]) -> bool:
     moving_ids = {_identity(src) for src in moving_sources}
     comp_id = _identity(companion)
     try:
@@ -553,7 +551,9 @@ def _discover_gguf_companions(
         return extra_move_sources, companion_copies, companion_unlinks
 
     dst_comp = dst_parent / comp.name
-    same_parent = _identity(comp.parent) == _identity(source_target.parent) and not comp.is_symlink()
+    same_parent = (
+        _identity(comp.parent) == _identity(source_target.parent) and not comp.is_symlink()
+    )
     shared = (not same_parent) or _companion_used_by_sibling_gguf(comp, moving_shards)
 
     if dst_comp.exists() or dst_comp.is_symlink():
@@ -651,9 +651,7 @@ def _copy_dir_rebasing_symlinks(
                 shutil.copy2(src_file, dst_file)
 
 
-def _collect_dir_symlink_rewrites(
-    src_dir: Path, dst_dir: Path
-) -> list[tuple[Path, str, bool]]:
+def _collect_dir_symlink_rewrites(src_dir: Path, dst_dir: Path) -> list[tuple[Path, str, bool]]:
     src_real = src_dir.resolve()
     rewrites: list[tuple[Path, str, bool]] = []
     for root, dirs, files in os.walk(src_dir, followlinks = False):
@@ -699,9 +697,7 @@ def _apply_dir_symlink_rewrites(rewrites: list[tuple[Path, str, bool]]) -> None:
         os.symlink(rebased_target, dst_link, target_is_directory = is_dir)
 
 
-def _preflight_leave_symlink(
-    source_parent: Path, target_hint: Path, *, is_dir: bool
-) -> None:
+def _preflight_leave_symlink(source_parent: Path, target_hint: Path, *, is_dir: bool) -> None:
     probe = source_parent / f".unsloth-symlink-probe-{secrets.token_hex(6)}"
     try:
         os.symlink(target_hint, probe, target_is_directory = is_dir)
@@ -1031,9 +1027,7 @@ def _stage_files_blocking(
     return staged
 
 
-def _publish_companion_copies_blocking(
-    staged_copies: list[tuple[Path, Path, Path]],
-) -> list[Path]:
+def _publish_companion_copies_blocking(staged_copies: list[tuple[Path, Path, Path]]) -> list[Path]:
     for src_file, _staging_file, _dst_file in staged_copies:
         if not src_file.exists() and not src_file.is_symlink():
             raise HTTPException(status_code = 404, detail = "Model not found on device")
