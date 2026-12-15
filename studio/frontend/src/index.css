@@ -4156,13 +4156,13 @@ html[data-chat-font] .aui-root {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 400;
-		color: var(--muted-foreground) !important;
+		color: var(--plus-description, var(--muted-foreground)) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
-		color: color-mix(in oklab, var(--popover-foreground) 37%, transparent) !important;
+		color: var(--plus-description, color-mix(in oklab, var(--popover-foreground) 37%, transparent)) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) .plus-item-desc {
-		color: color-mix(in oklab, var(--popover-foreground) 53%, transparent) !important;
+		color: var(--plus-description, color-mix(in oklab, var(--popover-foreground) 53%, transparent)) !important;
 	}
 	.unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		display: inline-flex;
@@ -5638,24 +5638,25 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-/* A 6px thumb 10px in from the edge: a 15px bar with a transparent 9px right border. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: calc(15px * var(--ui-space-scale, 1));
+	width: 16px;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
-	margin-block: calc(11px * var(--ui-space-scale, 1));
+	/* Clear the settings button, including the viewport’s negative bottom margin. */
+	margin-block: calc(11px * var(--plus-s)) calc(54px * var(--plus-s));
 	background: transparent;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	border-right: calc(9px * var(--ui-space-scale, 1)) solid transparent;
-	border-radius: 9999px;
-	background: rgb(0 0 0 / calc(0.18 * var(--contrast-wash-gain, 1))) padding-box;
+	border-inline: 4px solid transparent;
+	/* The inline borders subtract 4px only from the horizontal radius. */
+	border-radius: 8px / 4px;
+	background: rgb(99 99 99 / calc(0.4 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	background: rgb(255 255 255 / calc(0.14 * var(--contrast-wash-gain, 1))) padding-box;
+	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {
@@ -5663,18 +5664,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 		scrollbar-width: auto;
 		scrollbar-color: auto;
 	}
-}
-.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: calc(4px * var(--ui-space-scale, 1));
-}
-.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	background: transparent;
-}
-.composer-plus-menu[data-slot]:hover > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	background: oklch(0.5 0 0 / 0.54);
-}
-.dark .composer-plus-menu[data-slot]:hover > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	background: oklch(0.67 0 0 / 0.5);
 }
 .composer-run-settings .space-y-5 > :not(:last-child) {
 	margin-block-end: calc(12px * var(--ui-space-scale, 1));
@@ -8292,6 +8281,54 @@ html[data-glass^="liquid"][data-glass-menus] :is([data-slot$="menu-content"], [d
 /* Unlayered, to beat these surfaces' shadow utilities. */
 html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float-surface) {
   box-shadow: var(--glass-rim), var(--glass-lift);
+}
+/* Rows clip below the pinned label, drawn outside the clip, so the Glass tint stays one layer. */
+html[data-glass][data-glass-menus] .composer-plus-menu[data-slot],
+html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-menu[data-slot] {
+  --plus-bg: var(--glass-page-popover);
+  --plus-description: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
+  --plus-tint: color-mix(in srgb, var(--plus-bg) 55%, transparent);
+  --plus-heading-line: calc(var(--plus-font) * 18 / 13);
+  background-image: linear-gradient(var(--plus-tint), var(--plus-tint));
+
+  & > [data-slot="dropdown-menu-viewport"] {
+    background-color: transparent;
+  }
+  /* Reserve the heading's height before scrolling so pinning never clips the thumb. */
+  &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+    margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
+  }
+  &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
+    clip-path: inset(calc(var(--plus-heading-line) + 12px * var(--plus-s)) 0 0);
+  }
+  &[data-plus-heading]::after {
+    content: attr(data-plus-heading) / "";
+    position: absolute;
+    top: calc(7px * var(--plus-s));
+    inset-inline: calc(18px * var(--plus-s));
+    font-size: calc(var(--plus-font) - 1px * var(--plus-s));
+    line-height: var(--plus-heading-line);
+    font-weight: 400;
+    color: var(--plus-description);
+    pointer-events: none;
+  }
+  /* The clip covers one line, so a long renamed heading must not wrap. */
+  & .plus-menu-section,
+  &[data-plus-heading]::after {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  & .plus-menu-dock::before,
+  & .plus-menu-section[data-stuck]::after {
+    content: none;
+  }
+  & :is(.plus-menu-section, .plus-menu-footer, .plus-menu-empty) {
+    color: var(--plus-description);
+  }
+  & [role="menuitem"]:not(.text-primary, .plus-customize-btn) {
+    color: var(--popover-foreground);
+  }
 }
 /* Its fill is pinned (layered !important) to a surface resolved on <html>. */
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {
