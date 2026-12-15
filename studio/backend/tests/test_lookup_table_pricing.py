@@ -1151,6 +1151,20 @@ class TestEstimate:
         monkeypatch.setattr(type(live), "is_loaded", property(lambda self: live_child))
         assert breakdown().lookup_table_on_disk is on_disk
 
+    @pytest.mark.parametrize("live_gib", [60, 20])
+    def test_a_live_child_does_not_shrink_its_own_carve_out_credit(
+        self, breakdown, monkeypatch, igpu, live_gib
+    ):
+        _gpus(monkeypatch, (0, 100 * 1024, 0))
+        _static(monkeypatch, "_total_system_memory_mib", lambda: 64 * 1024)
+        _ram(monkeypatch, live_gib)
+        live = ri.get_llama_cpp_backend()
+        monkeypatch.setattr(
+            live, "_launch_host_reading", (60 * 1024, {0: 100 * 1024}), raising = False
+        )
+        monkeypatch.setattr(type(live), "is_loaded", property(lambda self: True))
+        assert breakdown().lookup_table_on_disk is False
+
     def test_the_loaded_model_does_not_move_the_paging_preflight(
         self, breakdown, monkeypatch, carve_out
     ):

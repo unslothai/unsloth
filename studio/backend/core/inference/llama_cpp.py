@@ -21150,10 +21150,16 @@ class LlamaCppBackend:
         return gpus
 
     @staticmethod
-    def _igpu_backed_free_mib(free_mib: int, headroom_mib: int = 0) -> int:
+    def _igpu_backed_free_mib(
+        free_mib: int,
+        headroom_mib: int = 0,
+        avail_mib: Optional[int] = None,
+    ) -> int:
         """Bounds a raw iGPU free reading by host RAM; not applicable on WSL, whose VM and adapter
         disagree."""
-        available = LlamaCppBackend._available_system_memory_mib()
+        available = (
+            LlamaCppBackend._available_system_memory_mib() if avail_mib is None else avail_mib
+        )
         total_ram = LlamaCppBackend._total_system_memory_mib()
         if available is None or total_ram is None:
             return free_mib
@@ -21162,13 +21168,13 @@ class LlamaCppBackend:
         return min(free_mib, unseen + host_backed)
 
     @staticmethod
-    def _igpu_backed_usable_mib(usable_mib: int) -> int:
+    def _igpu_backed_usable_mib(usable_mib: int, avail_mib: Optional[int] = None) -> int:
         """Post-reserve iGPU admission bound; placement keeps raw reading to avoid demotion."""
         if usable_mib <= 0:
             return 0
         raw_free_mib = usable_mib + _IGPU_HOST_RESERVE_MIB
         backed_mib = LlamaCppBackend._igpu_backed_free_mib(
-            raw_free_mib, headroom_mib = _HOST_RAM_HEADROOM_MIB
+            raw_free_mib, headroom_mib = _HOST_RAM_HEADROOM_MIB, avail_mib = avail_mib
         )
         return min(usable_mib, backed_mib)
 
@@ -21401,6 +21407,7 @@ class LlamaCppBackend:
         model_bytes: int,
         argv: list[str],
         env: Optional[Mapping[str, str]] = None,
+        avail_mib: Optional[int] = None,
     ) -> tuple[int, int]:
         """Largest shared iGPU pool only, when a pin names it or unpinned with no discrete card; selected discrete cards reduce its bytes."""
         rows = [(row[0], max(0, row[1])) for row in gpus]
@@ -21438,7 +21445,11 @@ class LlamaCppBackend:
             for idx, free in rows:
                 if idx not in shared_gpu_ids or idx not in reachable:
                     continue
-                backed = self._igpu_backed_usable_mib(free)
+                backed = (
+                    self._igpu_backed_usable_mib(free)
+                    if avail_mib is None
+                    else self._igpu_backed_usable_mib(free, avail_mib)
+                )
                 if fit_margin is not None:
                     backed = min(backed, max(0, int(free + _IGPU_HOST_RESERVE_MIB - fit_margin)))
                 if backed < free:
@@ -21518,7 +21529,9 @@ class LlamaCppBackend:
         except Exception as e:  # noqa: BLE001 -- unverified discount: price the whole file
             logger.debug("Lazy-read discount skipped in the host preflight: %s", e)
         free_vram_mib = sum(max(0, row[1]) for row in gpus if row[0] not in shared)
-        heap_free_mib, heap_bytes = self._shared_heap_budget(gpus, shared, model_bytes, argv, _env)
+        heap_free_mib, heap_bytes = self._shared_heap_budget(
+            gpus, shared, model_bytes, argv, _env, avail_mib = avail_mib
+        )
         avail = self._available_system_memory_mib() if avail_mib is None else avail_mib
         moe_cache_expert_bytes = 0
         _lowram_fixed = _moe_cache_lowram_fixed_on()
