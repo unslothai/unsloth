@@ -10674,11 +10674,32 @@ class TorchAOConfig:
     prequantization_transform: Optional[Callable[[torch.nn.Module], None]] = None
 
 
+def _untie_config_embeddings(config) -> bool:
+    """Clear `tie_word_embeddings` on `config` and nested text configs; True if any was tied."""
+    if config is None:
+        return False
+    thinker = getattr(config, "thinker_config", None)
+    seen = set()
+    untied = False
+    for cfg in (
+        config,
+        getattr(config, "text_config", None),
+        thinker,
+        getattr(thinker, "text_config", None),
+    ):
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        if getattr(cfg, "tie_word_embeddings", False):
+            cfg.tie_word_embeddings = False
+            untied = True
+    return untied
+
+
 def _untie_input_output_embeddings(model: torch.nn.Module) -> None:
     """Untie input/output embeddings in a HuggingFace model, in-place, so they can be quantized differently."""
 
-    if hasattr(model.config, "tie_word_embeddings"):
-        model.config.tie_word_embeddings = False
+    _untie_config_embeddings(getattr(model, "config", None))
 
     in_emb = model.get_input_embeddings()
     out_proj = model.get_output_embeddings() or getattr(model, "lm_head", None)
@@ -11441,12 +11462,19 @@ def _convert_torchao_model(model):
 
     in_emb = model.get_input_embeddings()
     out_proj = model.get_output_embeddings() or getattr(model, "lm_head", None)
+    in_emb_quantized = in_emb is not None and isinstance(in_emb.weight, TorchAOBaseTensor)
+    out_proj_quantized = out_proj is not None and isinstance(out_proj.weight, TorchAOBaseTensor)
     kwargs = {}
-    if isinstance(in_emb.weight, TorchAOBaseTensor) or (
-        out_proj is not None and isinstance(out_proj.weight, TorchAOBaseTensor)
-    ):
+    if in_emb_quantized or out_proj_quantized:
         kwargs["include_input_output_embeddings"] = True
         kwargs["modules_to_not_convert"] = []
+        # Quantizing lm_head (or embed_tokens) into a TorchAOBaseTensor breaks weight sharing; leaving
+        # tie_word_embeddings = True makes transformers' tie_weights() run torch.equal() on the subclass
+        # during from_pretrained() and crash with NotImplementedError (aten.equal).
+        if _untie_config_embeddings(getattr(model, "config", None)):
+            import inspect
+            if "untie_embedding_weights" in inspect.signature(TorchAoConfig.__init__).parameters:
+                kwargs["untie_embedding_weights"] = True
 
     quant_config = ModuleFqnToConfig(module_to_fqn_dict)
     quantization_config = TorchAoConfig(quant_type = quant_config, **kwargs)
