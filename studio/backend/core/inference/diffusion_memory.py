@@ -7296,27 +7296,20 @@ def _set_decode_recalls(pipe: Any, count: int) -> None:
 def _keep_recalled_lend_streamed(
     pipe: Any, restore: Callable[[], None], logger: Any
 ) -> Callable[[], None]:
-    """A decode of the size the lend was planned for that calls lent encoder groups back does so on every render:
-    re-pinning them after it is a synchronous host-to-device copy of the lend per image, slower than the encode
-    streaming them. After ``_DECODE_RECALLS_TO_KEEP`` such decodes in a row the groups stay streamed for this load
-    and the lend ends (the returned restore is a no-op): the load then runs as the placement without a lend, as the
-    first load before the decode phase was learned. Denoiser groups always re-pin."""
+    """Planned-size decodes call lent encoder groups back on every render, and re-pinning them after is a synchronous
+    host-to-device copy per image. After ``_DECODE_RECALLS_TO_KEEP`` in a row they stay streamed (no-op restore). The
+    lend itself stays, so an oversized decode still streams the groups left resident. Denoiser groups always re-pin."""
     if _env_off(DECODE_LEND_KEEP_STREAMED_ENV) or not getattr(restore, "encoders_only", False):
         return restore
     count = int(getattr(pipe, _DECODE_RECALLS_ATTR, 0) or 0) + 1
+    _set_decode_recalls(pipe, 0 if count >= _DECODE_RECALLS_TO_KEEP else count)
     if count < _DECODE_RECALLS_TO_KEEP:
-        _set_decode_recalls(pipe, count)
-        return restore
-    _set_decode_recalls(pipe, 0)
-    try:
-        setattr(pipe, DECODE_LEND_ATTR, None)
-    except Exception:  # noqa: BLE001 - the lend stays: re-pin as before
         return restore
     released = int(getattr(restore, "released_mib", 0) or 0)
     if logger is not None:
         logger.info(
             "diffusion.memory: the VAE decode called back %d MiB of lent encoder groups on %d renders of the size "
-            "it was planned for; they stay streamed and the lend ends for this load (%s=0 re-pins them after every decode)",
+            "it was planned for; they stay streamed for this load (%s=0 re-pins them after every decode)",
             released,
             count,
             DECODE_LEND_KEEP_STREAMED_ENV,

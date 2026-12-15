@@ -113,10 +113,10 @@ def test_second_process_stops_streaming_a_lend_every_planned_decode_calls_back(m
     pipe = card.pipe(_LEND)  # learned peak persisted: the lend
     for _ in range(6):
         card.render(pipe)
-    # two decodes in a row call it back, then the lend ends: no stream / re-pin round trip on the other four
+    # two decodes in a row call it back, then it stays streamed: no stream / re-pin round trip on the other four
     assert len(card.released) == 2
     assert len(card.repinned) == 1
-    assert getattr(pipe, dm.DECODE_LEND_ATTR) is None
+    assert getattr(pipe, dm.DECODE_LEND_ATTR) == _LEND
     if rocm:
         assert card.released == [_LEND[0]] * 2  # the full-lend floor
 
@@ -148,6 +148,16 @@ def test_oversized_requests_always_re_pin(monkeypatch):
         card.render(pipe, width = 2048, height = 2048)
     assert len(card.released) == 4 and len(card.repinned) == 4
     assert getattr(pipe, dm.DECODE_LEND_ATTR) == _LEND
+
+
+def test_an_oversized_request_after_the_lend_stays_streamed_still_releases(monkeypatch):
+    card = _Card(monkeypatch, rocm = False, free_mib = 3_000)
+    pipe = card.pipe(_LEND)
+    for _ in range(3):
+        card.render(pipe)
+    assert len(card.released) == 2 and len(card.repinned) == 1
+    card.render(pipe, width = 2048, height = 2048)
+    assert len(card.released) == 3 and len(card.repinned) == 2
 
 
 def test_a_release_reaching_the_denoiser_always_re_pins(monkeypatch):
