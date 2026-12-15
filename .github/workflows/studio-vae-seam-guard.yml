@@ -11,6 +11,7 @@ on:
       - 'studio/backend/vendor/diffusers_minimax_h3_image/**'
       - 'studio/backend/tests/test_video_minimax_h3_vae.py'
       - 'studio/backend/tests/test_video_batch_decode_cancel.py'
+      - 'studio/backend/tests/test_video_batch.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -32,6 +33,7 @@ on:
       - 'studio/backend/vendor/diffusers_minimax_h3_image/**'
       - 'studio/backend/tests/test_video_minimax_h3_vae.py'
       - 'studio/backend/tests/test_video_batch_decode_cancel.py'
+      - 'studio/backend/tests/test_video_batch.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -103,13 +105,6 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_autoopt_parity.py -q -rxXs --tb=short --timeout=600
 
-      # The video batch decode-cancel tests build their fake pipe on diffusers' VaeImageProcessor; Backend CI skips them.
-      - name: Video batch skips decoding clips stopped mid-denoise
-        working-directory: studio/backend
-        env:
-          UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE: '1'
-        run: python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
-
       # The vendored MiniMax-H3-Image VAE imports diffusers; Backend CI skips this test, so it must run here.
       - name: MiniMax-H3-Image VAE reuses the fast ViT decoder blocks
         working-directory: studio/backend
@@ -136,3 +131,11 @@ jobs:
           python -m pip install "$(grep -m1 -E '^transformers==' requirements/extras-no-deps.txt | cut -d';' -f1)" \
             "$(grep -m1 -E '^accelerate' requirements/no-torch-runtime.txt)"
           python -m pytest tests/test_diffusion_ideogram4_6.py -q -rxXs --tb=short --timeout=600
+
+      # Backend CI lacks diffusers, so the video batch decode-cancel tests run here; after the Ideogram step, since the
+      # real-Wan cases need its transformers install.
+      - name: Video batch skips decoding clips stopped mid-denoise
+        working-directory: studio/backend
+        env:
+          UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE: '1'
+        run: python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600

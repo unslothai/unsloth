@@ -245,6 +245,13 @@ def _pair_with_stop(
 
     if kill_switch:
         monkeypatch.setenv(video_batch.SKIP_CANCELLED_DECODE_ENV, "0")
+    if os.environ.get("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE") == "1":
+        try:
+            _vb._wan_classes()
+        except pytest.skip.Exception as exc:
+            pytest.fail(
+                f"UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE=1 but the tiny Wan pipeline cannot load: {exc}"
+            )
     backend = _vb._backend(monkeypatch)
     vae = backend._state.pipe.vae
     real_decode = type(vae).decode
