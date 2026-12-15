@@ -353,9 +353,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         # Several undos may land between imports, and a later /undo walks backward to smaller ids:
         # encode MAX, MIN and COUNT so each new undo changes the revision and re-bases at inherited.
         transcript.revision = (
-            f"undo{undone[0]}"
-            if undone[2] == 1
-            else f"undo{undone[0]}-{undone[1]}-{undone[2]}"
+            f"undo{undone[0]}" if undone[2] == 1 else f"undo{undone[0]}-{undone[1]}-{undone[2]}"
         )
         transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone[1] and turn[2])
     return transcript
