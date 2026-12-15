@@ -1966,14 +1966,16 @@ def test_codex_a_session_of_only_shell_commands_imports(codex_home):
     assert studio_db.get_chat_thread(thread_id_for(codex.SOURCE, "only"))["title"] == "Explain it"
 
 
-@pytest.mark.parametrize("variant", ["tag_prefix", "record_then_question", "tagged_record"])
+@pytest.mark.parametrize(
+    "variant",
+    ["tag_prefix", "record_then_question", "tagged_record", "untagged_record", "untagged_item"],
+)
 def test_codex_a_typed_shell_tag_stays_one_prompt(codex_home, variant):
     record = _shell("echo hi", "hi\n")["payload"]["content"][0]["text"]
     text = {
         "tag_prefix": "<user_shell_command> why is this here?",
         "record_then_question": f"{record}\nCan you explain this?",
-        "tagged_record": record,
-    }[variant]
+    }.get(variant, record)
     content = [{"type": "input_text", "text": text}]
     prompt = {"type": "message", "role": "user", "content": content}
     event = {"type": "user_message", "message": text}
@@ -1987,9 +1989,13 @@ def test_codex_a_typed_shell_tag_stays_one_prompt(codex_home, variant):
             "internal_chat_message_metadata_passthrough": kinds,
         }
         event["images"] = ["shot.png"]
-    _rollout(
-        codex_home, sid = "typed", body = [x_line("response_item", prompt), x_line("event_msg", event)]
+    # Older rollouts carry no content kinds; only the prompt's own event tells a paste apart.
+    said = (
+        _completed("UserMessage", text)
+        if variant == "untagged_item"
+        else x_line("event_msg", event)
     )
+    _rollout(codex_home, sid = "typed", body = [x_line("response_item", prompt), said])
 
     assert run_import(codex.SOURCE).messages == 1
     [message] = _messages(codex.SOURCE, "typed")
