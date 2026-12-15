@@ -238,8 +238,8 @@ def test_hermes_skips_attachment_paths_that_are_not_bounded_files(home, tmp_path
     assert _chat(hermes.SOURCE, "d")[1][0]["content"] == [{"type": "text", "text": text}]
 
 
-@pytest.mark.parametrize("deleted", [1, 2])
-def test_hermes_undo_replay_keeps_images_whose_file_is_gone(home, tmp_path, deleted):
+@pytest.mark.parametrize("change", ["one_gone", "both_gone", "overwritten"])
+def test_hermes_undo_replay_keeps_imported_images(home, tmp_path, change):
     shots = [tmp_path / "a.png", tmp_path / "b.png"]
     for shot in shots:
         shot.write_bytes(base64.b64decode(PNG))
@@ -251,8 +251,11 @@ def test_hermes_undo_replay_keeps_images_whose_file_is_gone(home, tmp_path, dele
     _message(conn, "u", "assistant", "Temp", 4.0)
     conn.commit()
     run_import(hermes.SOURCE)
-    for shot in shots[:deleted]:
-        shot.unlink()
+    if change == "overwritten":
+        shots[0].write_bytes(base64.b64decode(PNG) + b"changed")
+    else:
+        for shot in shots[: 1 if change == "one_gone" else 2]:
+            shot.unlink()
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'Temp'")
     _message(conn, "u", "assistant", "A red square.", 5.0)
     conn.commit()

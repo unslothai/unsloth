@@ -516,17 +516,16 @@ def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[di
     ]
 
 
-def _images(content: list[dict]) -> int:
-    return sum(part.get("type") == "image" for part in content)
+def _has_image(content: list[dict]) -> bool:
+    return any(part.get("type") == "image" for part in content)
 
 
 def _keep_stored_images(pending: list[dict], stored_rows: list[dict]) -> list[dict]:
-    # A replay re-reads the source; an attachment whose file is gone must not drop the stored image.
+    # A replay re-reads attachment files, which may since be gone or overwritten: keep what was imported.
     stored = {m["id"]: m for m in stored_rows}
     return [
         {**message, "content": stored[message["id"]]["content"]}
-        if message["id"] in stored
-        and _images(stored[message["id"]]["content"]) > _images(message["content"])
+        if message["id"] in stored and _has_image(stored[message["id"]]["content"])
         else message
         for message in pending
     ]
