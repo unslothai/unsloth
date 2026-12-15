@@ -3,6 +3,7 @@
 
 """Source builds configure llama.cpp examples in before building the DiffusionGemma visual server."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -33,7 +34,13 @@ def _sh_calls(configure_rc: int) -> list[str]:
     return out.stdout.splitlines()
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason = "bash unavailable")
+_needs_bash = pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason = "setup.sh never runs on Windows, whose PATH bash may be the WSL stub",
+)
+
+
+@_needs_bash
 def test_setup_sh_configures_examples_before_building_the_target():
     calls = _sh_calls(0)
     assert calls[0] == "cmake -S /src -B /src/build -DLLAMA_BUILD_EXAMPLES=ON"
@@ -41,7 +48,7 @@ def test_setup_sh_configures_examples_before_building_the_target():
     assert calls[2] == "done"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason = "bash unavailable")
+@_needs_bash
 def test_setup_sh_skips_the_target_when_examples_fail_to_configure():
     assert _sh_calls(1) == ["cmake -S /src -B /src/build -DLLAMA_BUILD_EXAMPLES=ON", "done"]
 
