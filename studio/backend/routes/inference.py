@@ -16931,7 +16931,6 @@ def _gguf_memory_breakdown(
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
     lazy_table_bytes = lookup_table_bytes
-    # The GGUF bytes llama-server reads, for the launch's host-RAM preflight; None reads the file.
     _lt_file_bytes = None
     if engram_table_bytes is not None:
         delta = engram_table_bytes - lookup_table_bytes
@@ -16943,12 +16942,10 @@ def _gguf_memory_breakdown(
         lazy_table_bytes = lazy_read_bytes(
             _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
         )
-    # On an iGPU auto keeps the table resident, but a load host RAM cannot hold is mapped with
-    # --lazy-mode on at launch (paged), which leaves the table on disk.
+    # iGPU auto keeps the table resident; a load RAM cannot hold launches mapped, --lazy-mode on.
     _lt_paged = False
     if lazy_table_bytes:
-        # Manual layers launch as --gpu-layers N --fit off [--n-cpu-moe K]; Auto's flags come
-        # from its plan.
+        # As the manual launch emits them; Auto's flags come from its plan.
         _lt_placement: list[str] = []
         if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0:
             _lt_placement = ["--gpu-layers", str(gpu_layers), "--fit", "off"]

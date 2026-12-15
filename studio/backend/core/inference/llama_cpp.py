@@ -16393,12 +16393,11 @@ class LlamaCppBackend:
     ) -> tuple[bool, bool]:
         """``(on_disk, paged)`` for this model's lazily read lookup tables at launch.
 
-        ``paged``: auto keeps them resident on this GPU, but the load outgrows host RAM, so the
-        launch maps it and appends ``--lazy-mode on`` (``_page_an_oversized_unmapped_load``).
-        Without ``model_path`` only the default answer. ``load_mode`` is the request's Load Mode,
-        ``file_bytes`` / ``lazy_table_bytes`` the GGUF size and lazily read table bytes with a
-        swapped Engram table, ``placement_args`` the layer flags Studio emits. Call it on a
-        backend that read ``model_path``'s metadata: the preflight reads its block count."""
+        ``paged``: auto keeps them resident, but the load outgrows host RAM, so the launch maps it
+        with ``--lazy-mode on`` (``_page_an_oversized_unmapped_load``). Without ``model_path`` only
+        the default answer. ``file_bytes`` / ``lazy_table_bytes`` override the scan for a swapped
+        Engram table. Call it on a backend that read ``model_path``'s metadata: the preflight reads
+        its block count."""
         _env = dict(os.environ if env is None else env)
         try:
             binary = self._find_llama_server_binary()
