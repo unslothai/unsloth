@@ -771,6 +771,50 @@ def test_hermes_app_adds_unsloth_to_the_active_profile(studio):
     assert "--max-seq-length 65536" in result.output
 
 
+def test_set_app_values_yaml_avoids_duplicate_keys_with_blank_lines_or_no_trailing_newline():
+    yaml = pytest.importorskip("yaml")
+    update = [(("providers", "unsloth-studio"), {"base_url": f"{BASE}/v1"})]
+
+    with_blank_line = (
+        "# my hermes config\n"
+        "providers:\n"
+        "  openai:\n"
+        "    api_key: sk-openai\n"
+        "\n"
+        "  anthropic:\n"
+        "    api_key: sk-anthropic\n"
+        "\n"
+        "# model section\n"
+        "model:\n"
+        "  default: openrouter/kimi-k3\n"
+    )
+    out1 = start._set_app_values(with_blank_line, Path("config.yaml"), update)
+    assert out1.count("anthropic:") == 1
+    assert out1.count("providers:") == 1
+    assert "# my hermes config" in out1
+    assert "# model section" in out1
+    assert set(yaml.safe_load(out1)["providers"]) == {"openai", "anthropic", "unsloth-studio"}
+
+    no_newline = "# my hermes config\nproviders: {}"
+    out2 = start._set_app_values(no_newline, Path("config.yaml"), update)
+    assert out2.count("providers:") == 1
+    assert "# my hermes config" in out2
+    assert set(yaml.safe_load(out2)["providers"]) == {"unsloth-studio"}
+
+    # Unindented column-0 comment inside the block triggers duplicate-key fallback safely.
+    column0_comment = (
+        "providers:\n"
+        "  openai:\n"
+        "    api_key: sk-openai\n"
+        "# column-0 comment inside providers\n"
+        "  anthropic:\n"
+        "    api_key: sk-anthropic\n"
+    )
+    out3 = start._set_app_values(column0_comment, Path("config.yaml"), update)
+    assert out3.count("anthropic:") == 1
+    assert set(yaml.safe_load(out3)["providers"]) == {"openai", "anthropic", "unsloth-studio"}
+
+
 def test_app_refuses_a_config_it_cannot_parse(studio):
     config = studio["home"] / ".openclaw" / "openclaw.json"
     config.parent.mkdir()

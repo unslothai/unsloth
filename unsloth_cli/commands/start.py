@@ -7800,17 +7800,45 @@ def _set_app_values(
         return json.dumps(config, indent = 2, ensure_ascii = False) + "\n"
     import yaml
 
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_unique_mapping(loader, node, deep = False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = loader.construct_object(key_node, deep = deep)
+            if key in seen:
+                raise ValueError(f"Duplicate YAML key: {key!r}")
+            seen.add(key)
+        return loader.construct_mapping(node, deep = deep)
+
+    _UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+    )
+
     # Rewrite only the touched top-level blocks so the rest of the file keeps its comments.
     candidate = text or ""
+    if candidate and not candidate.endswith("\n"):
+        candidate += "\n"
     for top in dict.fromkeys(keys[0] for keys, _ in updates):
-        block = yaml.safe_dump({top: config[top]}, sort_keys = False, allow_unicode = True)
-        match = re.search(rf"(?m)^{re.escape(top)}:[^\n]*\n(?:[ \t]+[^\n]*\n)*", candidate)
+        block = (
+            yaml.safe_dump({top: config[top]}, sort_keys = False, allow_unicode = True)
+            if top in config
+            else ""
+        )
+        # Include blank lines followed by indented lines in the block, while stopping before
+        # trailing blank lines or column-0 comments introducing the next top-level block.
+        match = re.search(
+            rf"(?m)^{re.escape(top)}:[ \t]*[^\n]*\n(?:(?:[ \t]*\n)*[ \t]+[^\n]*\n)*",
+            candidate,
+        )
         if match:
             candidate = candidate[: match.start()] + block + candidate[match.end() :]
-        else:
-            candidate += ("\n" if candidate and not candidate.endswith("\n") else "") + block
+        elif block:
+            candidate += block
     with contextlib.suppress(Exception):
-        if _load_app_config(path, candidate) == config:
+        parsed = yaml.load(candidate, Loader = _UniqueKeyLoader)
+        if (parsed if parsed is not None else {}) == config:
             return candidate
     return yaml.safe_dump(config, sort_keys = False, allow_unicode = True)
 
