@@ -279,6 +279,12 @@ def _validate_destination_dir(
         raise HTTPException(
             status_code = 400, detail = "Destination folder does not exist or is not a directory"
         )
+    if local_inventory._is_model_directory_for_scan(
+        dst, entry_limit = local_inventory._MAX_CUSTOM_FOLDER_ENTRIES
+    ):
+        raise HTTPException(
+            status_code = 400, detail = "Choose a destination folder that is not itself a model."
+        )
     if not os.access(dst, os.W_OK):
         raise HTTPException(status_code = 400, detail = "Destination folder is not writable")
     return dst
@@ -938,6 +944,13 @@ def _check_cache_destination(row: LocalModelInfo, dst_parent: Path) -> None:
     from hub.utils.hf_cache_state import hf_cache_roots
 
     repo_id = row.model_id
+    if _identity(dst_parent) == _identity(active_hf_hub_cache()):
+        return
+    if deletion._companion_share_blocks_delete(repo_id):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Other installed models need these shared files. Select 'Leave a symlink in the original folder' to keep them available.",
+        )
     if is_decision_api_model(repo_id):
         roots = [active_hf_hub_cache()]
     elif is_selected_embedder(repo_id):
@@ -1099,6 +1112,19 @@ def _prepare_move_plan(
     raise HTTPException(status_code = 404, detail = "Model not found on device")
 
 
+def _publish_snapshot_blob(blob: Path, entry: Path, active_cache: bool) -> None:
+    # Local media loaders require GGUF files to resolve inside the snapshot.
+    if not active_cache and entry.suffix.lower() == ".gguf":
+        try:
+            os.link(blob, entry)
+        except OSError as exc:
+            if exc.errno not in _NO_HARDLINK_ERRNOS:
+                raise
+            shutil.copy2(blob, entry)
+    else:
+        os.symlink(os.path.relpath(blob, entry.parent), entry)
+
+
 def _stage_hf_repo_blocking(
     src_repo: Path, dst_parent: Path
 ) -> tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]:
@@ -1108,6 +1134,9 @@ def _stage_hf_repo_blocking(
         raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
 
     dst_repo = dst_parent / src_repo.name
+    active_cache = _identity(dst_parent) == _identity(
+        local_inventory._local_inventory_sources().hf_cache_dir
+    )
     src_repo_real = src_repo.resolve()
     staging = dst_parent / f"{MOVE_STAGING_PREFIX}{src_repo.name}-{secrets.token_hex(6)}"
     staged_blob_by_inode: dict[tuple[int, int], str] = {}
@@ -1190,12 +1219,16 @@ def _stage_hf_repo_blocking(
                                 shutil.copy2(target, dst_blobs / blob_name)
                                 staged_blob_by_inode[inode_key] = blob_name
                                 used_blob_names.add(blob_name)
-                            rel_target = os.path.relpath(dst_blobs / blob_name, dst_root)
-                            os.symlink(rel_target, dst_file)
+                            _publish_snapshot_blob(dst_blobs / blob_name, dst_file, active_cache)
                         else:
                             os.symlink(os.readlink(src_file), dst_file)
                     else:
-                        shutil.copy2(src_file, dst_file)
+                        st = src_file.stat()
+                        blob_name = staged_blob_by_inode.get((st.st_dev, st.st_ino))
+                        if blob_name is not None:
+                            _publish_snapshot_blob(dst_blobs / blob_name, dst_file, active_cache)
+                        else:
+                            shutil.copy2(src_file, dst_file)
 
         for entry in src_repo.iterdir():
             if entry.name in ("blobs", "snapshots"):

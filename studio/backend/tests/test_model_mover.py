@@ -1439,3 +1439,46 @@ def test_move_keeps_shared_speculative_drafter(move_env, directory, split):
     assert detect_mtp_file(str(sibling)) == str(root / names[0])
     for name in names:
         assert (dst / name).read_bytes() == b"draft"
+
+
+def test_moved_cache_gguf_opens_as_local_media(move_env):
+    from core.inference.media_model_index import _loader_can_open
+
+    repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--video")
+    filename = "Wan2.1-Q4_K_M.gguf"
+    (repo / "snapshots" / "rev1" / "model.safetensors").rename(
+        repo / "snapshots" / "rev1" / filename
+    )
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/video"))
+    dst = move_env["folder_b"]
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    snapshot = dst / repo.name / "snapshots" / "rev1"
+    assert _loader_can_open(str(snapshot), filename)
+    assert (snapshot / filename).read_bytes() == b"weights-payload"
+
+
+def test_shared_pipeline_assets_require_cache_link(move_env, monkeypatch):
+    from hub.services.models import companion_cleanup
+
+    repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--pipeline")
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/pipeline"))
+    monkeypatch.setattr(companion_cleanup, "companion_dependents", lambda *a, **kw: ["org/video"])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(move_env["folder_b"])))
+    assert exc.value.status_code == 409
+    assert repo.is_dir()
+
+
+def test_move_rejects_destination_that_is_a_model(move_env):
+    src = move_env["folder_a"] / "model"
+    dst = move_env["folder_b"]
+    src.mkdir()
+    for path in (src, dst):
+        (path / "config.json").write_text("{}")
+        (path / "model.safetensors").write_bytes(b"weights")
+    assert local_inventory.nested_scan_roots(dst) == []
+    move_env["rows"].append(_row(src, "custom"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    assert exc.value.status_code == 400
+    assert src.is_dir()
