@@ -1343,3 +1343,56 @@ def test_move_guards_dictation_aliases(monkeypatch, engine, model, repo):
     monkeypatch.setattr(stt_registry, "resident", lambda: {"engine": engine, "model": model})
     assert model_mover._stt_blocks_move(repo)
     assert not model_mover._stt_blocks_move("other/model")
+
+
+@pytest.mark.parametrize("kind", ["decision", "embedder"])
+def test_cache_bound_models_need_a_compatibility_link(move_env, monkeypatch, kind):
+    from utils import hidden_models, hf_cache_settings
+    from utils.utils import _hf_cache_roots
+
+    hub, dst = move_env["hf_cache"], move_env["folder_b"]
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(hub))
+    repo_id = (
+        next(iter(hidden_models.decision_api_repo_ids())) if kind == "decision" else "org/embedding"
+    )
+    monkeypatch.setattr(hidden_models, "is_selected_embedder", lambda repo: repo == "org/embedding")
+    assert dst not in _hf_cache_roots()
+    repo, _ = _write_hf_repo(hub, "models--" + repo_id.replace("/", "--"))
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = repo_id))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert exc.value.status_code == 409
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst), leave_symlink = True))
+    assert (repo / "snapshots" / "rev1" / "model.safetensors").read_bytes() == b"weights-payload"
+
+
+@pytest.mark.parametrize("expert", ["high", "low"])
+def test_move_both_video_experts(move_env, expert):
+    src, dst = move_env["folder_a"], move_env["folder_b"]
+    files = {key: src / f"Wan2.2-A14B-{key}_noise-Q4_K_M.gguf" for key in ("high", "low")}
+    for key, path in files.items():
+        path.write_bytes(key.encode())
+    move_env["rows"].append(_row(files[expert], "custom"))
+    asyncio.run(model_mover.move_local_model_response(str(files[expert]), str(dst)))
+    for key, path in files.items():
+        assert (dst / path.name).read_bytes() == key.encode()
+        assert not path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX permission bits")
+def test_private_weights_stay_private_during_copy(move_env, monkeypatch):
+    src = move_env["folder_a"] / "private.gguf"
+    src.write_bytes(b"weights")
+    src.chmod(0o600)
+    dst = move_env["folder_b"]
+    real_copy = model_mover.shutil.copyfile
+    modes = []
+
+    def observe(*args, **kwargs):
+        target = real_copy(*args, **kwargs)
+        modes.append(Path(target).stat().st_mode & 0o777)
+        return target
+
+    monkeypatch.setattr(model_mover.shutil, "copyfile", observe)
+    model_mover._stage_files_blocking(((src, dst / src.name),), dst)
+    assert modes == [0o600]
