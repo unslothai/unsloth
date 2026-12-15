@@ -1951,37 +1951,22 @@ def check_tokenizer(
             bad_indices = list(added_tokens_fast.keys())[j:]
             bad_tokens = list(added_tokens_fast.values())[j:]
             if not _reload:
-                added_tokens = [str(x) for x in tokenizer.added_tokens_decoder.values()]
                 # special_tokens_map drops the extra special tokens on transformers 5.x
                 special_tokens = frozenset(str(x) for x in tokenizer.all_special_tokens)
-                can_be_removed1 = [x for x in bad_tokens if x not in special_tokens]
-                can_be_removed2 = [
-                    x for x in can_be_removed1 if x in tokenizer.added_tokens_encoder.keys()
+                # dir(tokenizer) misses the *_token attributes on transformers 5.x
+                generic_tokens = [
+                    (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
                 ]
-
-                can_be_removed = (len(can_be_removed1) == len(bad_tokens)) and (
-                    len(can_be_removed2) == len(bad_tokens)
+                # One token can fill several slots (pad_token == sep_token): clear all of them.
+                slots_by_token = {
+                    token: [name for name, check in generic_tokens if check == token]
+                    for token in bad_tokens
+                }
+                can_be_removed = all(
+                    token in tokenizer.added_tokens_encoder
+                    and (token not in special_tokens or slots_by_token[token])
+                    for token in bad_tokens
                 )
-
-                remove_generic = False
-                try_mapper = []
-                if not can_be_removed:
-                    # dir(tokenizer) misses the *_token attributes on transformers 5.x
-                    generic_tokens = [
-                        (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
-                    ]
-
-                    try_removal = []
-                    for token in bad_tokens:
-                        for name_token, check_token in generic_tokens:
-                            if check_token == token:
-                                try_removal.append(token)
-                                try_mapper.append(name_token)
-
-                    can_be_removed = len(try_removal) == len(bad_tokens)
-                    if can_be_removed:
-                        remove_generic = True
-                    can_be_removed1 = bad_tokens
 
                 if can_be_removed:
                     if getattr(tokenizer, "is_fast", False):
@@ -1990,18 +1975,26 @@ def check_tokenizer(
 
                         state = json.loads(tokenizer._tokenizer.to_str())
                         state["added_tokens"] = [
-                            x for x in state["added_tokens"] if x["content"] not in can_be_removed1
+                            x for x in state["added_tokens"] if x["content"] not in bad_tokens
                         ]
                         tokenizer._tokenizer = tokenizer._tokenizer.from_str(json.dumps(state))
                     else:
-                        for bad_token in can_be_removed1:
+                        for bad_token in bad_tokens:
                             remove_id = tokenizer._added_tokens_encoder[bad_token]
                             del tokenizer._added_tokens_decoder[remove_id]
                             del tokenizer._added_tokens_encoder[bad_token]
-                    for j, bad_token in enumerate(can_be_removed1):
-                        if remove_generic and (try_removal[j] == bad_token):
-                            setattr(tokenizer, try_mapper[j], None)
-                            setattr(tokenizer, try_mapper[j] + "_id", None)
+                        # Slow tokenizers split text on a trie of added tokens, so rebuild it without them.
+                        if hasattr(tokenizer, "_update_trie"):
+                            tokenizer.tokens_trie = type(tokenizer.tokens_trie)()
+                            tokenizer._update_trie()
+                        if hasattr(tokenizer, "_update_total_vocab_size"):
+                            tokenizer._update_total_vocab_size()
+                    for bad_token in bad_tokens:
+                        for name_token in slots_by_token[bad_token]:
+                            setattr(tokenizer, name_token, None)
+                            setattr(tokenizer, name_token + "_id", None)
+                    # A token also listed as an extra special token outlives its cleared slots and comes back on reload.
+                    still_special = frozenset(str(x) for x in tokenizer.all_special_tokens)
                     # Ids left in the base vocab or emitted by a post-processor template must fit too.
                     probe_ids = [max(tokenizer.get_vocab().values(), default = -1)]
                     probe_ids += tokenizer("a").input_ids
@@ -2009,7 +2002,10 @@ def check_tokenizer(
                         probe_ids += tokenizer("a", "a").input_ids
                     except Exception:
                         pass
-                    if max(probe_ids, default = -1) < max_embedding_size:
+                    probe_ok = max(probe_ids, default = -1) < max_embedding_size and not any(
+                        token in still_special for token in bad_tokens
+                    )
+                    if probe_ok:
                         logger.warning_once(
                             f"Unsloth loaded a broken tokenizer `{model_name}`, but managed to repair it!\n"
                             f"Tokens {bad_tokens} with ids {bad_indices} exceeds the max vocab size of {max_embedding_size}.\n"
