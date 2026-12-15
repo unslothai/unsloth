@@ -413,8 +413,13 @@ def resolve_release_asset(
     return pool[0] if pool else None
 
 
-def cudart_asset_for(asset_names: Sequence[str], bundle: str) -> Optional[str]:
-    """The Windows CUDA runtime matching the bundle's architecture and CUDA line."""
+def cudart_asset_for(
+    asset_names: Sequence[str],
+    bundle: str,
+    kind: str = "cudart",
+) -> Optional[str]:
+    """The Windows CUDA runtime zip matching the bundle's architecture and CUDA line: ``kind``
+    "cudart" (cudart, cuBLAS, cuFFT) or "cufft" (cuFFT alone)."""
     host = re.search(r"-bin-(?:windows|win)-([^-]+)-", bundle, re.IGNORECASE)
     arch = _ARCH_TOKENS.get(host.group(1).lower()) if host else None
     if host is None or arch is None:
@@ -424,7 +429,7 @@ def cudart_asset_for(asset_names: Sequence[str], bundle: str) -> Optional[str]:
         return None
     line = match.group(0)[1:]
     for name in asset_names:
-        runtime = re.search(r"-cudart-(?:windows|win)-([^-]+)-", name, re.IGNORECASE)
+        runtime = re.search(rf"-{kind}-(?:windows|win)-([^-]+)-", name, re.IGNORECASE)
         if (
             runtime is not None
             and _ARCH_TOKENS.get(runtime.group(1).lower()) == arch
@@ -454,6 +459,51 @@ def torch_provides_cuda_runtime(cuda_major: int) -> bool:
         return False
     needed = (f"cudart64_{cuda_major}*.dll", f"cublas64_{cuda_major}*.dll", "cufft64_*.dll")
     return all(glob.glob(str(lib / pattern)) for pattern in needed)
+
+
+def _llama_cpp_install() -> tuple[Optional[int], Optional[Path]]:
+    """CUDA major and bin dir of the managed llama.cpp install, whose CUDA runtime audio.cpp shares."""
+    try:
+        if __package__:
+            from . import install_llama_prebuilt as llama
+        else:
+            import install_llama_prebuilt as llama  # type: ignore[no-redef]
+        root = llama.default_managed_llama_dir()
+        line = str((llama.load_prebuilt_metadata(root) or {}).get("runtime_line") or "")
+        runtime = llama.installed_llama_runtime(root)
+    except Exception:  # noqa: BLE001 - no llama.cpp install to share with
+        return None, None
+    match = re.fullmatch(r"cuda(\d+)", line)
+    if match is None or runtime is None:
+        return None, None
+    return int(match.group(1)), runtime[0]
+
+
+def preferred_cuda_major() -> Optional[int]:
+    """torch's CUDA line, else llama.cpp's: a bundle on that line loads the runtime already installed."""
+    major = torch_cuda_major()
+    return major if major is not None else _llama_cpp_install()[0]
+
+
+def _llama_runtime_dlls(bin_dir: Optional[Path], major: Optional[int]) -> list[Path]:
+    """llama.cpp's vendored cudart / cuBLAS / cuBLASLt for ``major`` (its Windows ARM64 bundle ships them)."""
+    if bin_dir is None or major is None:
+        return []
+    found = [bin_dir / f"{name}64_{major}.dll" for name in ("cudart", "cublas", "cublasLt")]
+    return found if all(p.is_file() for p in found) else []
+
+
+def _link_shared_dlls(dlls: Sequence[Path], dest: Path) -> list[Path]:
+    """Hard links (copies across volumes) of ``dlls`` in ``dest``, so the runtime is on disk once."""
+    made = []
+    for src in dlls:
+        out = dest / src.name
+        try:
+            os.link(src, out)
+        except OSError:
+            shutil.copy2(src, out)
+        made.append(out)
+    return made
 
 
 def _fetch_release(
@@ -599,7 +649,7 @@ def resolve(
     pin = explicit or _pinned_tag()
     want = pin or _latest_tag_via_download_host(repo)
     driver = nvidia_driver_cuda_version() if accelerator == "cuda" else None
-    prefer = torch_cuda_major()
+    prefer = preferred_cuda_major()
     try:
         release = _release_index(
             repo,
@@ -1108,18 +1158,53 @@ def _windows_wheel_runtime_present(major: int, *, cufft: bool = True) -> bool:
     return all(any(any(d.glob(pattern)) for d in dirs) for pattern in patterns)
 
 
+def _llama_windows_runtime_wheels(major: int) -> tuple[str, ...]:
+    """llama.cpp's own cudart + cuBLAS wheels (and pins) for this line, so both engines share one copy."""
+    try:
+        if __package__:
+            from .install_llama_prebuilt import _CUDA_RUNTIME_WHEELS
+        else:
+            from install_llama_prebuilt import _CUDA_RUNTIME_WHEELS  # type: ignore[no-redef]
+        return tuple(_CUDA_RUNTIME_WHEELS[("windows-cuda", major)])
+    except Exception:  # noqa: BLE001
+        return _LINUX_CUDA_RUNTIME_WHEELS[major][:2]
+
+
+def _windows_wheel_route(major: Optional[int]) -> bool:
+    """Windows x64 without torch: the CUDA runtime comes from NVIDIA's wheels, never a cudart zip."""
+    return (
+        major in _WINDOWS_CUFFT_WHEELS
+        and sys.platform == "win32"
+        and platform.machine().lower() in ("amd64", "x86_64")
+        and torch_cuda_major() is None
+    )
+
+
+def shared_runtime_asset(asset_names: Sequence[str], bundle: str) -> Optional[str]:
+    """The runtime zip a Windows CUDA install of ``bundle`` downloads now: None when torch or the
+    wheels carry the runtime, the cuFFT-only zip when llama.cpp's DLLs can be shared, else the full one."""
+    cudart = cudart_asset_for(asset_names, bundle)
+    match = _CUDA_LINE.search(bundle)
+    major = int(match.group(1)) if match else None
+    if not cudart or not major or torch_provides_cuda_runtime(major) or _windows_wheel_route(major):
+        return None
+    cufft = cudart_asset_for(asset_names, bundle, kind = "cufft")
+    llama_major, llama_bin = _llama_cpp_install()
+    if cufft and llama_major == major and _llama_runtime_dlls(llama_bin, major):
+        return cufft
+    return cudart
+
+
 def _windows_runtime_from_wheels(major: Optional[int]) -> bool:
-    """True when llama.cpp's wheels for this line plus cuFFT replace the cudart archive. Never raises."""
-    if (
-        major not in _WINDOWS_CUFFT_WHEELS
-        or sys.platform != "win32"
-        or platform.machine().lower() not in ("amd64", "x86_64")
-        or torch_cuda_major() is not None
-        or not _windows_wheel_runtime_present(major, cufft = False)
-    ):
+    """True when NVIDIA's wheels carry this line's cudart, cuBLAS and cuFFT; installs the missing
+    ones (llama.cpp's cudart + cuBLAS, then cuFFT) rather than a second copy from a cudart zip. Never raises."""
+    if not _windows_wheel_route(major):
         return False
     if not _windows_wheel_runtime_present(major):
-        _pip_install_wheels((_WINDOWS_CUFFT_WHEELS[major],), f"cuFFT for CUDA {major}")
+        wheels: tuple[str, ...] = (_WINDOWS_CUFFT_WHEELS[major],)
+        if not _windows_wheel_runtime_present(major, cufft = False):
+            wheels = (*_llama_windows_runtime_wheels(major), *wheels)
+        _pip_install_wheels(wheels, f"CUDA {major} runtime")
     return _windows_wheel_runtime_present(major)
 
 
@@ -1402,15 +1487,22 @@ def _install_locked(
     cudart = cudart_asset_for(list(assets), chosen)
     cuda_match = _CUDA_LINE.search(chosen)
     cuda_major = int(cuda_match.group(1)) if cuda_match else None
-    torch_runtime = bool(cudart and cuda_major and torch_provides_cuda_runtime(cuda_major))
-    if cudart and not torch_runtime and _windows_runtime_from_wheels(cuda_major):
-        print(
-            f"audio.cpp: CUDA runtime from this env's nvidia wheels; skipping {cudart}", flush = True
-        )
+    torch_runtime = bool(cuda_major and torch_provides_cuda_runtime(cuda_major))
+    if cuda_major and not torch_runtime and _windows_runtime_from_wheels(cuda_major):
+        skipped = f"; skipping {cudart}" if cudart else ""
+        print(f"audio.cpp: CUDA runtime from this env's nvidia wheels{skipped}", flush = True)
         cudart = None
-    cudart_expected = (
-        _expected_sha256(release, assets[cudart]) if cudart and not torch_runtime else None
-    )
+    # Windows ARM64 has no wheel runtime: share llama.cpp's vendored cudart / cuBLAS, fetch cuFFT alone.
+    full_cudart, shared_dlls = None, []
+    cufft_only = cudart_asset_for(list(assets), chosen, kind = "cufft") if cudart else None
+    if cufft_only and not torch_runtime:
+        llama_major, llama_bin = _llama_cpp_install()
+        if llama_major == cuda_major:
+            shared_dlls = _llama_runtime_dlls(llama_bin, cuda_major)
+        if shared_dlls:
+            full_cudart, cudart = cudart, cufft_only
+    if cudart and not torch_runtime:
+        _expected_sha256(release, assets[cudart])
     old_glibc = _glibc_below(asset.get("min_os"))
     if old_glibc:
         raise RuntimeError(
@@ -1435,24 +1527,53 @@ def _install_locked(
         if server is None:
             raise RuntimeError(f"{chosen} contains no {SERVER_NAME}")
         cudart_used = None
-        if cudart and not torch_runtime:
-            print(f"audio.cpp: downloading CUDA runtime {cudart}", flush = True)
-            rt_archive = staging / cudart
-            _download(assets[cudart]["browser_download_url"], rt_archive)
-            _verify(rt_archive, cudart_expected)
+
+        def fetch_runtime(name: str) -> None:
+            print(f"audio.cpp: downloading CUDA runtime {name}", flush = True)
+            rt_archive = staging / name
+            _download(assets[name]["browser_download_url"], rt_archive)
+            _verify(rt_archive, _expected_sha256(release, assets[name]))
             with zipfile.ZipFile(rt_archive) as zf:
                 _safe_extractall(zf, server.parent)
             rt_archive.unlink()
+
+        linked: list[Path] = []
+        if cudart and not torch_runtime:
+            fetch_runtime(cudart)
             cudart_used = cudart
+            if shared_dlls:
+                print(
+                    f"audio.cpp: sharing llama.cpp's CUDA runtime in {shared_dlls[0].parent}",
+                    flush = True,
+                )
+                linked = _link_shared_dlls(shared_dlls, server.parent)
         if sys.platform != "win32":
             server.chmod(server.stat().st_mode | 0o111)
         backend = _backend_of(chosen)
-        version = smoke_test_staged_server(
-            server,
-            backend = backend,
-            extra_dirs = _cuda_runtime_dirs(backend),
-            require_vulkan_device = requested == "auto" and backend == "vulkan",
-        )
+
+        def smoke() -> Optional[str]:
+            return smoke_test_staged_server(
+                server,
+                backend = backend,
+                extra_dirs = _cuda_runtime_dirs(backend),
+                require_vulkan_device = requested == "auto" and backend == "vulkan",
+            )
+
+        try:
+            version = smoke()
+        except RuntimeError as exc:
+            if not linked:
+                raise
+            # Unlink first: extracting over a hard link would rewrite llama.cpp's own DLL.
+            print(
+                f"audio.cpp: llama.cpp's CUDA runtime did not load ({exc}); using {full_cudart}",
+                flush = True,
+            )
+            for p in linked:
+                p.unlink()
+            fetch_runtime(full_cudart)
+            cudart_used = full_cudart
+            version = smoke()
         # Beside the server (bin/ on Windows), where Studio reads it; a failed fetch never fails the install.
         source_commit = release.get("source_commit")
         if _fetch_model_specs(repo, source_commit, server.parent):
