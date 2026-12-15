@@ -8,13 +8,13 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
-from pathlib import Path
 import threading
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-
 from hub.routes import inventory as inventory_routes
 from hub.schemas.inventory import LocalModelInfo, LocalModelListResponse
 from hub.services.models import (
@@ -24,6 +24,10 @@ from hub.services.models import (
     local_inventory,
     local_model_actions,
     model_mover,
+    move_cache,
+    move_plan,
+    move_storage,
+    move_transaction,
 )
 
 
@@ -310,7 +314,7 @@ def test_move_cleans_up_staging_on_copy_failure_and_keeps_source(move_env, monke
     def boom(*_args, **_kwargs):
         raise OSError(errno.ENOSPC, "disk full")
 
-    monkeypatch.setattr(model_mover.shutil, "copy2", boom)
+    monkeypatch.setattr(move_storage.shutil, "copy2", boom)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(model_mover.move_local_model_response(str(repo_dir), str(folder_b)))
     assert exc.value.status_code == 500
@@ -385,18 +389,22 @@ def test_move_file_collision_is_atomic_same_device_and_cross_device(move_env, mo
     move_env["rows"].append(_row(xdev_src, "custom"))
     monkeypatch.setattr(model_mover, "_check_load_guards", real_check)
 
-    def force_exdev(_pairs):
+    publish = move_storage._publish_file_no_replace
+
+    def force_exdev(src, dst):
+        if src != xdev_src:
+            return publish(src, dst)
         raise OSError(errno.EXDEV, "cross-device link")
 
-    monkeypatch.setattr(model_mover, "_move_same_device_files_no_replace", force_exdev)
-    real_stage_files = model_mover._stage_files_blocking
+    monkeypatch.setattr(move_storage, "_publish_file_no_replace", force_exdev)
+    real_stage_files = move_storage._stage_files_blocking
 
     def stage_then_collide(pairs, dst_parent):
         staged = real_stage_files(pairs, dst_parent)
         (folder_b / "collide-xdev.gguf").write_bytes(b"existing-xdev")
         return staged
 
-    monkeypatch.setattr(model_mover, "_stage_files_blocking", stage_then_collide)
+    monkeypatch.setattr(move_storage, "_stage_files_blocking", stage_then_collide)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(model_mover.move_local_model_response(str(xdev_src), str(folder_b)))
     assert exc.value.status_code == 409
@@ -423,15 +431,15 @@ def test_concurrent_moves_into_same_destination_return_409_without_overwriting(
 
     entered = threading.Event()
     release = threading.Event()
-    real_commit = model_mover._commit_same_device_files_blocking
+    real_commit = move_transaction.MoveTransaction.commit
 
     def blocked_first_commit(pairs, *args, **kwargs):
-        if pairs[0][0] == src_1:
+        if pairs.source == src_1:
             entered.set()
             assert release.wait(5)
         return real_commit(pairs, *args, **kwargs)
 
-    monkeypatch.setattr(model_mover, "_commit_same_device_files_blocking", blocked_first_commit)
+    monkeypatch.setattr(move_transaction.MoveTransaction, "commit", blocked_first_commit)
 
     outcome: list[object] = []
 
@@ -473,7 +481,7 @@ def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypat
     move_env["rows"].append(_row(dir_model, "custom"))
 
     observed_locks: list[tuple[bool, bool, bool]] = []
-    real_publish_dir = model_mover._publish_dir_no_replace
+    real_publish_dir = move_storage._publish_dir_no_replace
 
     def spy_publish_dir(src_dir, dst_dir):
         observed_locks.append(
@@ -485,7 +493,7 @@ def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypat
         )
         return real_publish_dir(src_dir, dst_dir)
 
-    monkeypatch.setattr(model_mover, "_publish_dir_no_replace", spy_publish_dir)
+    monkeypatch.setattr(move_storage, "_publish_dir_no_replace", spy_publish_dir)
     res = asyncio.run(model_mover.move_local_model_response(str(dir_model), str(folder_b)))
     assert res.status == "moved"
     assert observed_locks == [(True, True, True)]
@@ -494,11 +502,11 @@ def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypat
     assert not stt_registry._load_lock.locked()
 
     # If a load becomes active during HF staging, Phase 2 re-check under the gates aborts cleanly.
-    monkeypatch.setattr(model_mover, "_publish_dir_no_replace", real_publish_dir)
+    monkeypatch.setattr(move_storage, "_publish_dir_no_replace", real_publish_dir)
     hf_repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--race")
     move_env["rows"].append(_row(hf_repo, "hf_cache", model_id = "org/race", load_id = str(hf_repo)))
 
-    real_stage_hf = model_mover._stage_hf_repo_blocking
+    real_stage_hf = move_cache._stage_hf_repo_blocking
 
     def stage_then_activate_load(src_repo, dst_parent):
         staged = real_stage_hf(src_repo, dst_parent)
@@ -509,7 +517,7 @@ def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypat
         )
         return staged
 
-    monkeypatch.setattr(model_mover, "_stage_hf_repo_blocking", stage_then_activate_load)
+    monkeypatch.setattr(move_cache, "_stage_hf_repo_blocking", stage_then_activate_load)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(model_mover.move_local_model_response(str(hf_repo), str(folder_b)))
     assert exc.value.status_code == 409
@@ -648,21 +656,15 @@ def test_move_dir_rebases_external_relative_and_internal_absolute_symlinks(move_
 
     # Cross-device staging path
     src_xdev = _make_symlinked_dir("symlinked-xdev")
-    real_prepare = model_mover._prepare_move_plan
+    real_prepare = move_plan._prepare_move_plan
 
     def force_cross_device_dir(row, source_target, dst_parent, protected):
         plan = real_prepare(row, source_target, dst_parent, protected)
         if source_target == src_xdev:
-            return model_mover._MovePlan(
-                kind = plan.kind,
-                sources = plan.sources,
-                destinations = plan.destinations,
-                primary_destination = plan.primary_destination,
-                same_device = False,
-            )
+            return replace(plan, same_device = False)
         return plan
 
-    monkeypatch.setattr(model_mover, "_prepare_move_plan", force_cross_device_dir)
+    monkeypatch.setattr(move_plan, "_prepare_move_plan", force_cross_device_dir)
     res_xdev = asyncio.run(model_mover.move_local_model_response(str(src_xdev), str(folder_b)))
     assert res_xdev.status == "moved"
     dst_xdev = folder_b / "symlinked-xdev"
@@ -674,7 +676,7 @@ def test_move_dir_rebases_external_relative_and_internal_absolute_symlinks(move_
     assert Path(os.readlink(dst_xdev / "external_rel.bin")).resolve() == sibling.resolve()
 
     # Same-device move path
-    monkeypatch.setattr(model_mover, "_prepare_move_plan", real_prepare)
+    monkeypatch.setattr(move_plan, "_prepare_move_plan", real_prepare)
     src_same = _make_symlinked_dir("symlinked-same")
     res_same = asyncio.run(model_mover.move_local_model_response(str(src_same), str(folder_b)))
     assert res_same.status == "moved"
@@ -712,7 +714,7 @@ def test_move_leave_symlink_preflights_and_handles_post_move_symlink_error(move_
     assert not (folder_b / "preflight-fail.gguf").exists()
     assert not any(p.name.startswith(".unsloth-symlink-probe-") for p in folder_a.iterdir())
 
-    # 2. Post-commit symlink failure degrades cleanly without 500 or losing the moved model.
+    # A failed requested alias must undo publication, even after a successful probe.
     moved_file = folder_a / "postmove-fail.gguf"
     moved_file.write_bytes(b"moved-payload")
     move_env["rows"].append(_row(moved_file, "custom"))
@@ -723,14 +725,15 @@ def test_move_leave_symlink_preflights_and_handles_post_move_symlink_error(move_
         raise OSError(errno.EPERM, "post-commit link failed")
 
     monkeypatch.setattr(model_mover.os, "symlink", fail_real_compat_link)
-    res = asyncio.run(
-        model_mover.move_local_model_response(str(moved_file), str(folder_b), leave_symlink = True)
-    )
-    assert res.status == "moved"
-    assert res.destination_path == str(folder_b / "postmove-fail.gguf")
-    assert res.symlink_created is False
-    assert (folder_b / "postmove-fail.gguf").read_bytes() == b"moved-payload"
-    assert not moved_file.exists()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            model_mover.move_local_model_response(
+                str(moved_file), str(folder_b), leave_symlink = True
+            )
+        )
+    assert exc.value.status_code == 409
+    assert moved_file.read_bytes() == b"moved-payload"
+    assert not (folder_b / moved_file.name).exists()
 
 
 def test_cross_device_staging_dir_excluded_from_inventory_scans(move_env, monkeypatch):
@@ -788,23 +791,18 @@ def test_cross_device_staging_dir_excluded_from_inventory_scans(move_env, monkey
     (src_xdev / "model.safetensors").write_bytes(b"moving-weights")
     move_env["rows"].append(_row(src_xdev, "custom"))
 
-    real_prepare = model_mover._prepare_move_plan
-    real_commit_staged = model_mover._commit_staged_dir_blocking
+    real_prepare = move_plan._prepare_move_plan
+    real_commit_staged = move_transaction.MoveTransaction.commit
     observed_during_commit: dict[str, object] = {}
 
     def force_cross_device_dir(row, source_target, dst_parent, protected):
         plan = real_prepare(row, source_target, dst_parent, protected)
         if source_target == src_xdev:
-            return model_mover._MovePlan(
-                kind = plan.kind,
-                sources = plan.sources,
-                destinations = plan.destinations,
-                primary_destination = plan.primary_destination,
-                same_device = False,
-            )
+            return replace(plan, same_device = False)
         return plan
 
-    def spy_commit_staged(src_target, staging, dst_dir, protected, leave_symlink):
+    def spy_commit_staged(transaction):
+        staging = transaction.staged[transaction.plan.primary_destination]
         observed_during_commit["staging_exists"] = staging.is_dir()
         observed_during_commit["staging_name"] = staging.name
         observed_during_commit["models_dir_names"] = {
@@ -813,10 +811,10 @@ def test_cross_device_staging_dir_excluded_from_inventory_scans(move_env, monkey
         observed_during_commit["custom_names"] = {
             Path(row.path).name for row in local_inventory._scan_custom_folder(folder_b)
         }
-        return real_commit_staged(src_target, staging, dst_dir, protected, leave_symlink)
+        return real_commit_staged(transaction)
 
-    monkeypatch.setattr(model_mover, "_prepare_move_plan", force_cross_device_dir)
-    monkeypatch.setattr(model_mover, "_commit_staged_dir_blocking", spy_commit_staged)
+    monkeypatch.setattr(move_plan, "_prepare_move_plan", force_cross_device_dir)
+    monkeypatch.setattr(move_transaction.MoveTransaction, "commit", spy_commit_staged)
 
     res = asyncio.run(model_mover.move_local_model_response(str(src_xdev), str(folder_b)))
     assert res.status == "moved"
@@ -874,7 +872,7 @@ def test_move_hf_repo_preserves_external_blob_when_peer_scan_incomplete(move_env
     # Dangling symlink in peer still returns a set (ENOENT cannot reference a live blob).
     dangling_peer_repo, _ = _write_hf_repo(hf_cache, "models--org--dangling-peer")
     (dangling_peer_repo / "snapshots" / "rev1" / "broken.bin").symlink_to("does-not-exist")
-    assert isinstance(model_mover._collect_other_hub_inodes(moving_repo.resolve()), set)
+    assert isinstance(move_cache._collect_other_hub_inodes(moving_repo.resolve()), set)
 
     # Non-ENOENT stat failure on a peer file returns None.
     real_stat = model_mover.os.stat
@@ -886,7 +884,7 @@ def test_move_hf_repo_preserves_external_blob_when_peer_scan_incomplete(move_env
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(model_mover.os, "stat", stat_denied)
-    assert model_mover._collect_other_hub_inodes(moving_repo.resolve()) is None
+    assert move_cache._collect_other_hub_inodes(moving_repo.resolve()) is None
 
     # Unreadable hub_dir.iterdir() returns None.
     monkeypatch.setattr(model_mover.os, "stat", real_stat)
@@ -898,7 +896,7 @@ def test_move_hf_repo_preserves_external_blob_when_peer_scan_incomplete(move_env
         return real_iterdir(self)
 
     monkeypatch.setattr(Path, "iterdir", iterdir_denied)
-    assert model_mover._collect_other_hub_inodes(moving_repo.resolve()) is None
+    assert move_cache._collect_other_hub_inodes(moving_repo.resolve()) is None
 
 
 def test_move_same_device_dir_preflights_and_rolls_back_symlink_rewrites(move_env, monkeypatch):
@@ -995,7 +993,7 @@ def test_move_gguf_preserves_mmproj_when_sibling_inspection_fails(move_env, monk
             raise OSError(errno.EACCES, "unreadable sibling")
         return None
 
-    monkeypatch.setattr(model_mover, "detect_mmproj_file", inspect_companion)
+    monkeypatch.setattr(move_plan, "detect_mmproj_file", inspect_companion)
     res = asyncio.run(model_mover.move_local_model_response(str(moving), str(folder_b)))
     assert res.status == "moved"
     assert (folder_b / moving.name).read_bytes() == b"q4-payload"
@@ -1011,7 +1009,7 @@ def test_move_gguf_preserves_mmproj_when_sibling_inspection_fails(move_env, monk
         return real_iterdir(self)
 
     monkeypatch.setattr(Path, "iterdir", iterdir_denied)
-    assert model_mover._companion_used_by_sibling_gguf(mmproj, (moving,)) is True
+    assert move_plan._companion_used_by_sibling_gguf(mmproj, (moving,)) is True
 
 
 @pytest.mark.parametrize("hf_cache", [False, True])
@@ -1035,7 +1033,7 @@ def test_move_aborts_on_unreadable_subtree(move_env, monkeypatch, hf_cache):
         return scandir(path)
 
     monkeypatch.setattr(os, "scandir", fail_once)
-    stage = model_mover._stage_hf_repo_blocking if hf_cache else model_mover._stage_dir_blocking
+    stage = move_cache._stage_hf_repo_blocking if hf_cache else move_storage._stage_dir_blocking
     with pytest.raises(OSError, match = "temporary read error"):
         stage(src, dst)
     assert payload.read_bytes() == b"part"
@@ -1058,7 +1056,7 @@ def test_peer_stat_failure_disables_blob_cleanup(move_env, monkeypatch, relative
     # Python 3.14 returns False for inaccessible directories.
     monkeypatch.setattr(Path, "stat", stat)
     monkeypatch.setattr(Path, "is_dir", lambda p: p != denied and real_is_dir(p))
-    assert model_mover._collect_other_hub_inodes(hub / "models--org--demo") is None
+    assert move_cache._collect_other_hub_inodes(hub / "models--org--demo") is None
 
 
 @pytest.mark.parametrize("cross_device", [False, True])
@@ -1077,11 +1075,14 @@ def test_move_quant_directory_keeps_shared_projector(move_env, monkeypatch, cros
     assert detect_mmproj_file(str(weight), search_root = str(root)) == str(projector)
     move_env["rows"].append(_row(src, "custom"))
     if cross_device:
+        publish = move_storage._publish_dir_no_replace
 
-        def force_exdev(*args):
-            raise OSError(errno.EXDEV, "cross-device")
+        def force_exdev(source, destination):
+            if source == src:
+                raise OSError(errno.EXDEV, "cross-device")
+            return publish(source, destination)
 
-        monkeypatch.setattr(model_mover, "_commit_same_device_dir_blocking", force_exdev)
+        monkeypatch.setattr(move_storage, "_publish_dir_no_replace", force_exdev)
 
     asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
     moved = dst / src.name / weight.name
@@ -1124,7 +1125,7 @@ def test_move_loose_weight_preserves_quant_directory_projector(move_env):
 
     asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
     assert (dst / projector.name).read_bytes() == b"shared"
-    assert model_mover.detect_mmproj_file(str(sibling), search_root = str(root)) == str(projector)
+    assert move_plan.detect_mmproj_file(str(sibling), search_root = str(root)) == str(projector)
 
 
 def test_move_keeps_symlinked_projector_filename(move_env):
@@ -1138,7 +1139,7 @@ def test_move_keeps_symlinked_projector_filename(move_env):
     move_env["rows"].append(_row(weight, "custom"))
 
     asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
-    assert model_mover.detect_mmproj_file(str(dst / weight.name)) == str(dst / projector.name)
+    assert move_plan.detect_mmproj_file(str(dst / weight.name)) == str(dst / projector.name)
     assert (dst / projector.name).read_bytes() == projector.read_bytes()
 
 
@@ -1168,9 +1169,9 @@ def test_move_removes_partial_staging_file(move_env, monkeypatch):
         target.write_bytes(b"partial")
         raise OSError(errno.ENOSPC, "full")
 
-    monkeypatch.setattr(model_mover.shutil, "copy2", fail_copy)
+    monkeypatch.setattr(move_storage.shutil, "copy2", fail_copy)
     with pytest.raises(OSError, match = "full"):
-        model_mover._stage_files_blocking(((src, dst / src.name),), dst)
+        move_storage._stage_files_blocking(((src, dst / src.name),), dst)
     assert not list(dst.iterdir())
     assert src.read_bytes() == b"weights"
 
@@ -1216,9 +1217,9 @@ def test_stage_preserves_private_directory_modes(move_env, hf_cache):
     src.chmod(0o700)
     (src / sub).chmod(0o750)
     if hf_cache:
-        staged = model_mover._stage_hf_repo_blocking(src, dst)[0]
+        staged = move_cache._stage_hf_repo_blocking(src, dst)[0]
     else:
-        staged = model_mover._stage_dir_blocking(src, dst)
+        staged = move_storage._stage_dir_blocking(src, dst)
     assert staged.stat().st_mode & 0o777 == 0o700
     assert (staged / sub).stat().st_mode & 0o777 == 0o750
 
@@ -1244,6 +1245,7 @@ def test_move_hf_sweeps_verified_shared_store_blob(move_env):
 @pytest.mark.parametrize("move_base", [False, True])
 def test_move_refuses_to_separate_loose_lora_from_local_base(move_env, move_base):
     import struct
+
     from utils.models.gguf_lora import resolve_gguf_lora
 
     src, dst = move_env["folder_a"], move_env["folder_b"]
@@ -1300,7 +1302,7 @@ def test_move_preserves_snapshot_selection(move_env):
     first, second = snapshots.iterdir()
     os.utime(first, (200000, 200000))
     os.utime(second, (100000, 100000))
-    staged = model_mover._stage_hf_repo_blocking(src, move_env["folder_b"])[0]
+    staged = move_cache._stage_hf_repo_blocking(src, move_env["folder_b"])[0]
     assert latest_snapshot_dir(staged).name == latest_snapshot_dir(src).name
     assert (staged / "snapshots" / first.name).stat().st_mtime == first.stat().st_mtime
 
@@ -1348,7 +1350,7 @@ def test_move_guards_dictation_aliases(monkeypatch, engine, model, repo):
 
 @pytest.mark.parametrize("kind", ["decision", "embedder"])
 def test_cache_bound_models_need_a_compatibility_link(move_env, monkeypatch, kind):
-    from utils import hidden_models, hf_cache_settings
+    from utils import hf_cache_settings, hidden_models
     from utils.utils import _hf_cache_roots
 
     hub, dst = move_env["hf_cache"], move_env["folder_b"]
@@ -1386,7 +1388,7 @@ def test_private_weights_stay_private_during_copy(move_env, monkeypatch):
     src.write_bytes(b"weights")
     src.chmod(0o600)
     dst = move_env["folder_b"]
-    real_copy = model_mover.shutil.copyfile
+    real_copy = move_storage.shutil.copyfile
     modes = []
 
     def observe(*args, **kwargs):
@@ -1394,8 +1396,8 @@ def test_private_weights_stay_private_during_copy(move_env, monkeypatch):
         modes.append(Path(target).stat().st_mode & 0o777)
         return target
 
-    monkeypatch.setattr(model_mover.shutil, "copyfile", observe)
-    model_mover._stage_files_blocking(((src, dst / src.name),), dst)
+    monkeypatch.setattr(move_storage.shutil, "copyfile", observe)
+    move_storage._stage_files_blocking(((src, dst / src.name),), dst)
     assert modes == [0o600]
 
 
@@ -1492,7 +1494,7 @@ def test_cancelled_move_holds_gates_until_commit_worker_finishes(move_env, monke
     src.mkdir()
     move_env["rows"].append(_row(src, "custom"))
     entered, release = threading.Event(), threading.Event()
-    publish = model_mover._publish_dir_no_replace
+    publish = move_storage._publish_dir_no_replace
     locked = []
 
     def delayed_publish(source, target):
@@ -1510,7 +1512,7 @@ def test_cancelled_move_holds_gates_until_commit_worker_finishes(move_env, monke
         )
         publish(source, target)
 
-    monkeypatch.setattr(model_mover, "_publish_dir_no_replace", delayed_publish)
+    monkeypatch.setattr(move_storage, "_publish_dir_no_replace", delayed_publish)
 
     async def run():
         task = asyncio.create_task(
@@ -1571,14 +1573,14 @@ def test_move_holds_exclusive_repository_ownership(move_env, monkeypatch):
     monkeypatch.setattr(downloads, "registry", registry)
     repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
     move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
-    stage = model_mover._stage_hf_repo_blocking
+    stage = move_cache._stage_hf_repo_blocking
     claims = []
 
     def during_move(*args):
         claims.append(registry.begin_delete("org/demo"))
         return stage(*args)
 
-    monkeypatch.setattr(model_mover, "_stage_hf_repo_blocking", during_move)
+    monkeypatch.setattr(move_cache, "_stage_hf_repo_blocking", during_move)
     asyncio.run(model_mover.move_local_model_response(str(repo), str(move_env["folder_b"])))
     assert claims == [False]
     assert registry.begin_delete("org/demo")
@@ -1586,6 +1588,7 @@ def test_move_holds_exclusive_repository_ownership(move_env, monkeypatch):
 
 def test_move_refuses_to_split_audio_package(move_env, monkeypatch):
     import json
+
     from core.inference import audio_cpp_models
 
     specs = json.loads(
@@ -1606,6 +1609,7 @@ def test_move_refuses_to_split_audio_package(move_env, monkeypatch):
 
 def test_move_peft_with_internal_absolute_base_requires_link(move_env):
     import json
+
     from utils.models.model_config import get_base_model_from_lora
 
     src, dst = move_env["folder_a"] / "adapter", move_env["folder_b"]
@@ -1619,3 +1623,151 @@ def test_move_peft_with_internal_absolute_base_requires_link(move_env):
     assert exc.value.status_code == 409
     asyncio.run(model_mover.move_local_model_response(str(src), str(dst), leave_symlink = True))
     assert Path(get_base_model_from_lora(str(dst / src.name))).is_dir()
+
+
+@pytest.mark.parametrize("kind", ["hf_cache", "dir", "files"])
+def test_requested_alias_failure_restores_the_whole_move(move_env, monkeypatch, kind):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    if kind == "hf_cache":
+        src, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+        row = _row(src, "hf_cache", model_id = "org/demo")
+        contents = [src / "snapshots" / "rev1" / "model.safetensors"]
+    elif kind == "dir":
+        src = root / "demo"
+        src.mkdir()
+        contents = [src / "weights.bin"]
+        contents[0].write_bytes(b"weights")
+        (src / "link").symlink_to(contents[0])
+        row = _row(src, "custom")
+    else:
+        contents = [root / f"demo-0000{i}-of-00002.gguf" for i in (1, 2)]
+        for item in contents:
+            item.write_bytes(item.name.encode())
+        src = contents[0]
+        row = _row(src, "custom")
+    move_env["rows"].append(row)
+    expected = {path: path.read_bytes() for path in contents}
+    fail_at = contents[-1] if kind == "files" else src
+    original = os.symlink
+
+    def fail_final_link(target, link, **kwargs):
+        if Path(link) == fail_at:
+            raise PermissionError(errno.EPERM, "cannot create link")
+        original(target, link, **kwargs)
+
+    monkeypatch.setattr(os, "symlink", fail_final_link)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst), leave_symlink = True))
+    assert exc.value.status_code == 409
+    assert not src.is_symlink()
+    assert {path: path.read_bytes() for path in contents} == expected
+    assert not list(dst.iterdir())
+    assert not any(p.name.startswith(".unsloth-move-") for p in src.parent.iterdir())
+    if kind == "dir":
+        assert os.readlink(src / "link") == str(contents[0])
+
+
+def test_changed_source_cancels_staged_move(move_env, monkeypatch):
+    src, blob = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+    move_env["rows"].append(_row(src, "hf_cache", model_id = "org/demo"))
+    dst = move_env["folder_b"]
+    stage = move_cache._stage_hf_repo_blocking
+
+    def change_during_copy(*args):
+        result = stage(*args)
+        blob.write_bytes(b"replaced while copying")
+        return result
+
+    monkeypatch.setattr(move_cache, "_stage_hf_repo_blocking", change_during_copy)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    assert exc.value.status_code == 409
+    assert blob.read_bytes() == b"replaced while copying"
+    assert not list(dst.iterdir())
+
+
+def test_short_copy_cannot_replace_the_source(move_env, monkeypatch):
+    src, blob = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+    move_env["rows"].append(_row(src, "hf_cache", model_id = "org/demo"))
+    dst = move_env["folder_b"]
+    monkeypatch.setattr(move_storage.shutil, "copy2", lambda src, dst: dst.write_bytes(b"x"))
+    with pytest.raises(HTTPException):
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    assert blob.read_bytes() == b"weights-payload"
+    assert not list(dst.iterdir())
+
+
+def test_reservations_exclude_ancestor_and_descendant_moves(tmp_path):
+    model = tmp_path / "model"
+    child = model / "weights.gguf"
+    for first, second in ((model, child), (child, model)):
+        with model_mover._reserve_move_paths([first]):
+            with pytest.raises(HTTPException) as exc, model_mover._reserve_move_paths([second]):
+                pytest.fail("conflicting reservation")
+            assert exc.value.status_code == 409
+            with model_mover._reserve_move_paths([tmp_path / "model2"]):
+                pass
+
+
+@pytest.mark.parametrize("fail_staged", [True, False])
+def test_second_shard_exdev_rolls_back_before_staging(move_env, monkeypatch, fail_staged):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    shards = [root / f"demo-0000{i}-of-00002.gguf" for i in (1, 2)]
+    for path in shards:
+        path.write_bytes(path.name.encode())
+    move_env["rows"].append(_row(shards[0], "custom"))
+    publish = move_storage._publish_file_no_replace
+    attempts = []
+
+    def interrupt_second(src, target):
+        attempts.append(target.name)
+        if len(attempts) == 2:
+            assert not shards[0].exists()
+            raise OSError(errno.EXDEV, "cross-device link")
+        if len(attempts) == 3:
+            assert all(path.exists() for path in shards)
+            assert not (dst / shards[0].name).exists()
+        if len(attempts) == 4 and fail_staged:
+            raise OSError(errno.ENOSPC, "disk full")
+        publish(src, target)
+
+    monkeypatch.setattr(move_storage, "_publish_file_no_replace", interrupt_second)
+    request = model_mover.move_local_model_response(str(shards[0]), str(dst))
+    if fail_staged:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(request)
+        assert exc.value.status_code == 500
+    else:
+        asyncio.run(request)
+    assert attempts == [path.name for path in shards] * 2
+    kept, empty = (root, dst) if fail_staged else (dst, root)
+    assert not list(empty.iterdir())
+    assert {path.name: path.read_bytes() for path in kept.iterdir()} == {
+        path.name: path.name.encode() for path in shards
+    }
+
+
+def test_reused_projector_must_still_match_at_commit(move_env, monkeypatch):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    src = root / "Q4_K_M"
+    src.mkdir()
+    weight = src / "demo-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    projector = root / "mmproj-demo-F16.gguf"
+    existing = dst / projector.name
+    for path in (projector, existing):
+        path.write_bytes(b"projector")
+    move_env["rows"].append(_row(src, "custom"))
+    stage = move_transaction.MoveTransaction.stage
+
+    def replace_existing(transaction):
+        stage(transaction)
+        existing.write_bytes(b"other model")
+
+    monkeypatch.setattr(move_transaction.MoveTransaction, "stage", replace_existing)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    assert exc.value.status_code == 409
+    assert weight.read_bytes() == b"weights"
+    assert existing.read_bytes() == b"other model"
+    assert not (dst / src.name).exists()
