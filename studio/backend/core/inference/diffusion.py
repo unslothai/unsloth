@@ -546,6 +546,7 @@ from .diffusion_mask import (
     blur_mask,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
+    klein_crop_inputs,
     mask_is_empty,
     overlay_with_mask,
     resolve_padding,
@@ -19343,13 +19344,14 @@ class DiffusionBackend:
                         and "padding_mask_crop" not in call_params
                     ):
                         raise ValueError(ONLY_MASKED_UNSUPPORTED_MSG)
-                    if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
-                        # diffusers' crop box needs a nonzero pixel; with none this is a plain inpaint.
-                        inpaint_padding_applied = None
                     if mask_blur:
                         # After the snap/resize above, so the radius is in source-image pixels.
                         mask_pil = blur_mask(mask_pil, mask_blur)
                         mask_blur_applied = int(mask_blur)
+                    # A blur can round a small mark down to zero.
+                    if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
+                        inpaint_padding_applied = None
+                    if mask_blur:
                         # The pipeline binarizes the mask, so the blur only reaches the picture through this
                         # overlay. padding_mask_crop already overlays with the blurred mask.
                         if inpaint_padding_applied is None and init_pil is not None:
@@ -19432,6 +19434,10 @@ class DiffusionBackend:
                         kwargs["padding_mask_crop"] = inpaint_padding_applied
                         # FLUX.2 klein on diffusers < #15186 centre crops the render into the box.
                         fix_crop_overlay_scale(pipe)
+                        if fam.inpaint_pipeline_class == "Flux2KleinInpaintPipeline":
+                            kwargs["image"], kwargs["mask_image"] = klein_crop_inputs(
+                                init_pil, mask_pil, blurred = bool(mask_blur)
+                            )
                     if strength is not None and "strength" in call_params:
                         kwargs["strength"] = strength
                     if _hires_pass is not None and _hires_pass.latent_from is not None:
