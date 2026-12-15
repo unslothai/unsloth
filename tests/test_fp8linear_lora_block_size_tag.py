@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A transformers FP8Linear with a non 128 x 128 block_size must hand that block size to the fused LoRA kernels."""
-
 import inspect
 from pathlib import Path
 
@@ -61,12 +59,12 @@ def test_non_128_block_size_reaches_the_kernels(getter, block):
     W, W_quant = getattr(utils, getter)(proj)[:2]
     assert getattr(W, "block_size", None) == block
     assert getattr(W_quant, "block_size", None) == block
-    # LoRA_MLP backward multiplies by W.t(): the dequantized product must use the layer's blocks.
+    # Mirrors LoRA_MLP backward, which multiplies by W.t().
     X = torch.randn(4, ref.shape[0], dtype = torch.bfloat16, device = device)
     out = fp8_linear(X, W.t(), W_quant)
     torch.testing.assert_close(out.float(), X.float() @ ref, rtol = 2e-2, atol = 2e-2)
     if device == "cuda":
-        # The forward runs the block kernel, which also quantizes X to FP8: compare relative norms.
+        # The block kernel also quantizes X to FP8, so compare relative norms.
         X = torch.randn(4, ref.shape[1], dtype = torch.bfloat16, device = device)
         out = fp8_linear(X, W, W_quant).float()
         expected = X.float() @ ref.t()
@@ -75,7 +73,7 @@ def test_non_128_block_size_reaches_the_kernels(getter, block):
 
 @pytest.mark.parametrize("getter", ["get_lora_parameters", "get_lora_parameters_bias"])
 def test_128_block_size_stays_untagged(getter):
-    # The default needs no tag, and a tag would only add a torch.compile guard on the hot path.
+    # Tagging the default would only add a torch.compile guard on the hot path.
     from unsloth.kernels import utils
 
     proj, _ = _lora_proj([128, 128])

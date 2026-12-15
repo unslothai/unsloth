@@ -576,8 +576,7 @@ def get_lora_parameters(proj):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # FP8Linear keeps block_size on the module, which the kernels never see: carry a non 128 x 128 block
-        # (the kernels assume 128 x 128) and any one-column grid (else it reads as per-row).
+        # Kernels assume 128 x 128: tag other block sizes and multi-row one-column grids (else read as per-row).
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
         and (
@@ -653,8 +652,7 @@ def get_lora_parameters_bias(proj, _master = False):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # FP8Linear keeps block_size on the module, which the kernels never see: carry a non 128 x 128 block
-        # (the kernels assume 128 x 128) and any one-column grid (else it reads as per-row).
+        # Kernels assume 128 x 128: tag other block sizes and multi-row one-column grids (else read as per-row).
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
         and (
