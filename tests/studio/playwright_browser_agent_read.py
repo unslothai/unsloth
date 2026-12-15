@@ -155,6 +155,32 @@ def test_boxless_wrapper_in_code_keeps_its_text(page):
     )
 
 
+@pytest.mark.parametrize("full_page", [False, True])
+@pytest.mark.parametrize("gap", ["", "\n    "])
+def test_line_breaks_keep_lines_apart(page, full_page, gap):
+    html = f"<p>Unit 12<br>{gap}3 Station Road<br><br>{gap}Total due: 45<br>{gap}10% off</p><p>After</p>"
+    assert page(html, fullPage = full_page).splitlines() == [
+        "Unit 12",
+        "3 Station Road",
+        "Total due: 45",
+        "10% off",
+        "After",
+    ]
+
+
+def test_line_break_in_code_keeps_its_line(page):
+    html = "<pre><code>def total(items):<br>    return sum(items)</code></pre><pre>one\ntwo<br>three</pre>"
+    assert (
+        page(html)
+        == "```\ndef total(items):\n    return sum(items)\n```\n```\none\ntwo\nthree\n```"
+    )
+
+
+def test_hidden_line_break_joins_nothing(page):
+    html = "<style>br { display: none }</style><p>Free shipping<br> on every order</p>"
+    assert page(html) == "Free shipping on every order"
+
+
 CARD = (
     '<a href="/p/boots" style="display: block"><h3>Trail boots for wet weather walking</h3>'
     "<p>Full grain leather upper with a breathable waterproof membrane and a Vibram outsole.</p>"

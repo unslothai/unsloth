@@ -15,6 +15,7 @@ import contextlib
 import functools
 import importlib
 import importlib.util
+import inspect
 import json
 import sys
 import types
@@ -514,10 +515,54 @@ def load_ideogram46_pipeline(
         repo_id,
         classes_source(),
     )
-    return pipe_cls(
+    pipe = pipe_cls(
         scheduler = scheduler,
         vae = vae,
         text_encoder = text_encoder,
         tokenizer = tokenizer,
         transformer = transformer,
     )
+    track_packed_scopes(pipe)
+    return pipe
+
+
+def track_packed_scopes(pipe: Any) -> None:
+    """Label each render's denoiser calls with its canvas (requested size + reference image sizes).
+
+    The transformer's ``hidden_states`` is [conditioning][image] (cond_len + grid_h * grid_w), so its length alone
+    follows the prompt; CUDA graphs seal a new prompt length per canvas (diffusion_cuda_graph._image_scope). The label
+    comes from ``check_inputs``, which every call runs first; ``encode_prompt`` is skipped on a prompt cache hit."""
+    from .diffusion_cuda_graph import PACKED_CANVAS_ATTR
+
+    transformer = getattr(pipe, "transformer", None)
+    original = getattr(pipe, "check_inputs", None)
+    if (
+        transformer is None
+        or original is None
+        or getattr(original, "_unsloth_packed_canvas", False)
+    ):
+        return
+
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        signature = None
+
+    @functools.wraps(original)
+    def check_inputs(*args: Any, **kwargs: Any) -> Any:
+        label = None
+        try:
+            # Keyword or positional: an unbindable call stays unlabelled (keys on its full shape, as before).
+            bound = signature.bind_partial(*args, **kwargs).arguments
+            refs = tuple(
+                tuple(tuple(getattr(image, "size", ())) for image in sample)
+                for sample in (bound.get("reference_images") or ())
+            )
+            label = (bound.get("height"), bound.get("width"), refs)
+        except Exception:  # noqa: BLE001
+            label = None
+        object.__setattr__(transformer, PACKED_CANVAS_ATTR, label)
+        return original(*args, **kwargs)
+
+    check_inputs._unsloth_packed_canvas = True
+    pipe.check_inputs = check_inputs

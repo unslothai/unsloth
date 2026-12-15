@@ -501,23 +501,39 @@ export function usePlusMenuSearch(
           viewport.scrollHeight > viewport.clientHeight + 1,
         );
         const top = viewport.getBoundingClientRect().top;
-        for (const heading of viewport.querySelectorAll<HTMLElement>(
+        let pinned: HTMLElement | undefined;
+        const headings = viewport.querySelectorAll<HTMLElement>(
           ".plus-menu-section",
-        )) {
-          heading.toggleAttribute(
-            "data-stuck",
+        );
+        let sticky = false;
+        for (const heading of headings) {
+          const stuck =
             viewport.scrollTop > 0 &&
-              heading.getBoundingClientRect().top <= top + 1,
-          );
+            heading.getBoundingClientRect().top <= top + 1;
+          heading.toggleAttribute("data-stuck", stuck);
+          // The image picker's static labels scroll away, so they are never copied.
+          if (getComputedStyle(heading).position !== "sticky") continue;
+          sticky = true;
+          if (stuck) pinned = heading;
+        }
+        content.toggleAttribute("data-plus-sections", sticky);
+        const label = pinned?.textContent ?? undefined;
+        if (content.dataset.plusHeading !== label) {
+          if (label) content.dataset.plusHeading = label;
+          else delete content.dataset.plusHeading;
         }
       };
       update();
       viewport.addEventListener("scroll", update, { passive: true });
       const observer = new ResizeObserver(update);
       observer.observe(viewport);
+      // Swapping in the image picker keeps the viewport's size and scroll, so no other update runs.
+      const swapped = new MutationObserver(update);
+      swapped.observe(viewport, { childList: true });
       detach = () => {
         viewport.removeEventListener("scroll", update);
         observer.disconnect();
+        swapped.disconnect();
       };
     };
     attach();

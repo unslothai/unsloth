@@ -402,3 +402,17 @@ test("+ menu search also matches each row's label in the UI language, in both co
     assert.match(readSrc(file), /matchesPlusQuery\(key, query, searchLabel\(key\)\)/, file);
   }
 });
+
+test("the Glass + menu's copied heading follows the panel and fits its one-line clip", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.match(parts, /new MutationObserver\(update\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
+  assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
+  assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /className="plus-menu-section"\s*style=\{\{ position: "static" \}\}/);
+  const css = readSrc("index.css");
+  const start = css.indexOf("html[data-glass][data-glass-menus] .composer-plus-menu[data-slot],");
+  assert.notEqual(start, -1);
+  const block = css.slice(start, css.indexOf("\n}\n", start));
+  assert.ok(!/:has\([^)]*\)\s*[>+~ ]/.test(block), "a :has() before a combinator restyles the whole thread");
+  assert.match(block, /&\[data-plus-sections\] > \[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar-track/);
+  assert.match(block, /& \.plus-menu-section,\s*&\[data-plus-heading\]::after \{[^}]*white-space: nowrap;/);
+});
