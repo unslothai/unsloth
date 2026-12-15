@@ -37,6 +37,14 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "LoRA rank (r) if applicable",
     )
+    adapter_params: Optional[int] = Field(
+        None,
+        description = "Parameter count of the adapter weights (safetensors header); None if unknown",
+    )
+    adapter_bytes: Optional[int] = Field(
+        None,
+        description = "On-disk size of the adapter weights file; None if unknown",
+    )
     is_quantized: bool = Field(
         False,
         description = "Whether the model uses BNB quantization (e.g. bnb-4bit)",
@@ -52,6 +60,11 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
         "and quant; None otherwise.",
+    )
+    qat_scheme: Optional[str] = Field(
+        None,
+        description = "QAT scheme a Studio LoRA run trained with (e.g. 'int4'); its checkpoints can be "
+        "exported quantized in it. None otherwise.",
     )
 
 
@@ -178,6 +191,12 @@ class LoRAInfo(BaseModel):
         "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
         "to this base.",
     )
+    gguf_adapter: Optional[str] = Field(
+        None,
+        description = "Absolute path of the LoRA adapter GGUF this row holds (a GGUF training "
+        "run or a LoRA Only > GGUF export), whether or not its base was found. Chat can attach "
+        "it to a matching base GGUF with llama-server --lora.",
+    )
 
 
 class LoRAScanResponse(BaseModel):
@@ -206,6 +225,7 @@ class EngramTableDetail(BaseModel):
 class GgufVariantDetail(BaseModel):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
+    is_strata_ple: bool = False
     filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
     quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
     cache_path: Optional[str] = Field(
@@ -327,6 +347,7 @@ LocalModelSource = Literal[
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")

@@ -154,8 +154,11 @@ def test_a_reset_keeps_the_system_turn_and_the_newest_user_turn():
     assert truncation["fits"] is True
     assert truncation["checkpoint"] is True
     assert truncation["checkpoint_started"] is True
-    assert [m["role"] for m in fitted] == ["system", "user"]
+    # The previous turn is restated: "continue" points at it.
+    assert [m["role"] for m in fitted] == ["system", "user", "assistant", "user"]
+    assert fitted[1:3] == messages[-3:-1] and fitted[1] is not messages[-3]
     assert fitted[-1]["content"] == "continue"
+    assert truncation["kept_turns"] == 1
 
 
 def test_the_standing_instruction_survives_the_reset_in_the_system_turn():
@@ -249,6 +252,14 @@ def _exchange(index, result):
     ]
 
 
+def _restated(request, exchange, answer):
+    """A tool turn as a reset restates it: request, newest exchange (long output elided), answer."""
+    call, result = exchange
+    if len(result["content"]) > checkpoint._RESTATED_RESULT_CHARS:
+        result = {**result, "content": checkpoint._RESTATED_RESULT}
+    return [request, call, result, answer]
+
+
 def _mid_turn(*results):
     """Mid-tool-loop thread: older history, newest user message, one exchange per result."""
     messages = _thread() + [{"role": "user", "content": "Read main.py and apply your changes."}]
@@ -258,19 +269,19 @@ def _mid_turn(*results):
 
 
 @pytest.mark.parametrize(
-    ("results", "kept"),
+    ("results", "kept", "restated"),
     [
         # Everything the turn has done fits beside the reset, so all of it stays.
-        (["MAIN-PY " * 100, "ls output"], [0, 1]),
+        (["MAIN-PY " * 100, "ls output"], [0, 1], True),
         # Every exchange before the newest is held, not just the one before it.
-        (["MAIN-PY " * 50, "ls output", "git status"], [0, 1, 2]),
-        # Only the oldest exchange has to go for the rest to fit.
-        (["A" * 2400, "B" * 1600, "ls output"], [1, 2]),
+        (["MAIN-PY " * 50, "ls output", "git status"], [0, 1, 2], True),
+        # Only the oldest exchange has to go for the rest to fit; the turn in progress outranks the recap.
+        (["A" * 2400, "B" * 1600, "ls output"], [1, 2], False),
         # Nothing fits but the newest, as on main.
-        (["A" * 2400, "B" * 2400, "C" * 1600], [2]),
+        (["A" * 2400, "B" * 2400, "C" * 1600], [2], False),
     ],
 )
-def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
+def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept, restated):
     """A reset mid-turn evicted every tool exchange of the turn in progress except the last,
     so the file the model had just read with `cat` was gone and it read it again."""
     messages = _mid_turn(*results)
@@ -280,10 +291,10 @@ def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
     assert truncation["fits"] is True
     assert truncation["checkpoint_started"] is True
     assert count(fitted) <= 1000
-    # Still a reset, not a rolling trim.
-    assert [m["content"] for m in fitted if m["role"] == "user"] == [
-        "Read main.py and apply your changes."
-    ]
+    users = [m["content"] for m in fitted if m["role"] == "user"]
+    assert users[-1] == "Read main.py and apply your changes."
+    assert users[:-1] == [messages[-2 * len(results) - 3]["content"]] * restated
+    assert truncation["kept_turns"] == restated
     assert [m["content"] for m in fitted if m["role"] == "tool"] == [results[i] for i in kept]
     # Each kept result still follows its own call, which strict templates require.
     calls = [m["tool_calls"][0]["id"] for m in fitted if m.get("tool_calls")]
@@ -308,14 +319,16 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         answer,
         followup,
     ]
+    turn = _restated(request, _exchange(2, "search results " * 1000), answer)
 
     fitted, reset = _fit(messages)
     assert reset["checkpoint_started"]
-    assert fitted[-3:] == [request, answer, followup]
+    # The newest exchange stays, so the answer still reads as computed; its long output does not.
+    assert fitted[-5:] == [*turn, followup]
     boundary = llama_cpp._boundary_metadata(fitted, messages)
     assert boundary["boundary_anchor"] == followup["content"]
     recorded = boundary["boundary_messages"]
-    assert recorded == reset["dropped_messages"] == 6
+    assert recorded == reset["dropped_messages"] == 8 and reset["kept_turns"] == 1
     assert reset["prompt_tokens_after"] == count(fitted)
 
     reply = {"role": "assistant", "content": "Jobs migrated."}
@@ -324,32 +337,54 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     saved = {**reset, **boundary}
     details = lambda: llama_cpp._sticky_compaction_details("t1", later, context_policy = "checkpoint")
     _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": saved}}])
-    depth, is_checkpoint, manual, tool_answer = details()
-    assert depth == recorded and is_checkpoint and not manual
-    saved.pop("boundary_tool_answer")
-    assert details()[3] is False
-    assert _fit(later, sticky_dropped = depth)[0][1:] == [followup, reply, next_user]
-    expected = [request, answer, followup, reply, next_user]
+    depth, is_checkpoint, manual = details()
+    assert depth == recorded - (2 if delete_older_turn else 0) and is_checkpoint and not manual
+    expected = [*turn, followup, reply, next_user]
     for replay_only in (True, False):
-        replayed, report = _fit(
-            later, sticky_dropped = depth, sticky_tool_answer = tool_answer, replay_only = replay_only
-        )
+        replayed, report = _fit(later, sticky_dropped = depth, replay_only = replay_only)
         assert [m for m in replayed if m["role"] != "system"] == expected
         assert not any(
             request["content"] in m["content"] for m in replayed if m["role"] == "system"
         )
         if not delete_older_turn:
             assert replayed[0] == fitted[0] and fitted[0]["role"] == "system"
-        assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
+        assert report["dropped_messages"] == depth and report["kept_turns"] == 1
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
-        assert tool_answer is True and report["boundary_tool_answer"] is True
 
-    replayed, report = _fit(
-        later, sticky_dropped = depth, sticky_tool_answer = True, reserve_tokens = 740
-    )
-    assert answer not in replayed and report["fits"] and not report["checkpoint_started"]
-    assert report["boundary_tool_answer"] is False
+    # A replay keeps the answer while the window has room; the recall reserve only binds a reset.
+    replayed, report = _fit(later, sticky_dropped = depth, reserve_tokens = 740)
+    assert answer in replayed and report["fits"] and not report["checkpoint_started"]
+
+
+def test_a_boundary_saved_with_the_retired_tool_answer_flag_replays_the_same_prompt():
+    """Rows saved by #20309 count into the tool turn; the replay restates the same pair."""
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    reply = {"role": "assistant", "content": "Jobs migrated."}
+    next_user = {"role": "user", "content": "Now switch the reader."}
+    later = [
+        {"role": "user", "content": "Hi."},
+        {"role": "assistant", "content": "Hello."},
+        request,
+        *_exchange(1, "file contents " * 1000),
+        *_exchange(2, "search results " * 1000),
+        answer,
+        followup,
+        reply,
+        next_user,
+    ]
+
+    replayed, report = _fit(later, sticky_dropped = 6)
+
+    assert [m for m in replayed if m["role"] != "system"] == [
+        *_restated(request, _exchange(2, "search results " * 1000), answer),
+        followup,
+        reply,
+        next_user,
+    ]
+    assert report["fits"] and report["kept_turns"] == 1 and not report["checkpoint_started"]
 
 
 @pytest.mark.parametrize("instructed, chars, headroom", [(False, 2600, 0.25), (True, 3500, 0.0)])
@@ -359,8 +394,9 @@ def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, head
     followup = {"role": "user", "content": "Continue. " + "x" * chars}
     opening = [{"role": "user", "content": INSTRUCTION}, {"role": "assistant", "content": "Done."}]
     branch = [*opening[: 2 * instructed], request, *_exchange(1, "log " * 2000), answer, followup]
+    turn = _restated(request, _exchange(1, "log " * 2000), answer)
     fitted, reset = _fit(branch, checkpoint_source = branch, headroom_ratio = headroom)
-    assert reset["carried_forward_chars"] == 0 and fitted == [request, answer, followup]
+    assert reset["carried_forward_chars"] == 0 and fitted == [*turn, followup]
 
     from core.inference import llama_cpp
 
@@ -370,12 +406,34 @@ def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, head
         replayed, report = _fit(
             [*branch, reply, next_user],
             sticky_dropped = depth,
-            sticky_tool_answer = True,
             headroom_ratio = headroom,
             replay_only = replay_only,
         )
-        assert replayed == [request, answer, followup, reply, next_user]
+        assert replayed == [*turn, followup, reply, next_user]
         assert report["fits"] and not report["checkpoint_started"]
+
+
+def test_a_tool_turn_too_large_to_restate_whole_keeps_its_request_and_answer():
+    import json
+
+    request = {"role": "user", "content": "Check the pending jobs and propose a rollout."}
+    call, result = _exchange(1, "3 jobs pending.")
+    call["tool_calls"][0]["function"] = {
+        "name": "get_jobs",
+        "arguments": json.dumps({"ids": list(range(1000))}),
+    }
+    answer = {"role": "assistant", "content": "Roll out with ID ZQX-9915."}
+    followup = {"role": "user", "content": "Implement that plan."}
+
+    fitted, reset = _fit(
+        [*_thread()[:-1], request, call, result, answer, followup],
+        count_tokens = lambda rows: sum(len(json.dumps(m)) // 4 for m in rows),
+    )
+
+    assert reset["checkpoint_started"] and reset["kept_turns"] == 1
+    assert fitted[-3:] == [request, answer, followup] and call["tool_calls"][0]["id"] not in str(
+        fitted
+    )
 
 
 @pytest.mark.parametrize("variant", ["plain", "deferred_nudge", "inline_recall", "copied_source"])
@@ -396,9 +454,10 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):
     followup = {"role": "user", "content": "Implement that plan."}
     branch = [request, *_exchange(1, "log " * 5000), answer, followup]
     limits = {"context_length": 4096, "max_tokens": 1024}
+    turn = _restated(request, _exchange(1, "log " * 5000), answer)
     fitted, first = _fit(branch, **limits, count_tokens = price, protected_message_ids = {id(followup)})
-    assert first["checkpoint_started"] and first["boundary_tool_answer"] is True
-    assert fitted[-3:] == [request, answer, followup]
+    assert first["checkpoint_started"] and first["kept_turns"] == 1
+    assert fitted[-5:] == [*turn, followup]
     if variant == "inline_recall":
         followup = llama_cpp._prefix_user_text(followup, "Recalled: the queue was drained.\n")
         fitted[-1] = followup
@@ -434,11 +493,11 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):
     if variant in ("deferred_nudge", "copied_source"):
         assert fitted[-1] is before[-1]
         at = next(index for index, message in enumerate(fitted) if message is followup)
-        assert fitted[at - 2 : at] == [request, answer]
+        assert fitted[at - 4 : at] == turn
     else:
-        assert fitted[-5:] == [request, answer, followup, call, result]
-    assert second["boundary_tool_answer"] == first["boundary_tool_answer"]
-    assert llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"] == 2
+        assert fitted[-7:] == [*turn, followup, call, result]
+    assert second["kept_turns"] == first["kept_turns"] == 1
+    assert llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"] == 4
 
 
 @pytest.mark.parametrize(
@@ -455,7 +514,7 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):
         "pinned_request",
     ],
 )
-def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_survive(case):
+def test_a_reset_restates_the_previous_turn_only_when_it_can(case):
     request = {"role": "user", "content": "Inspect the repository."}
     answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
     messages = [request, *_exchange(1, "log " * 2000), answer]
@@ -481,8 +540,8 @@ def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_sur
         ]
 
     def render(candidate):
-        has_tools = any(m["role"] == "tool" for m in candidate)
-        if case == "template" and answer in candidate and not has_tools:
+        restated = any(m.get("content") == checkpoint._RESTATED_RESULT for m in candidate)
+        if case == "template" and restated:
             raise RuntimeError("llama-server tokenizer failed")
         return count(candidate)
 
@@ -498,9 +557,19 @@ def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_sur
     assert reset["checkpoint_started"]
     if case == "pinned_request":
         kept = [m for m in fitted if m is request or m is answer or m is followup]
-        assert kept == [request, followup]
+        assert kept == [request, followup] and answer not in fitted
+    elif case == "newer_plain_turn":
+        assert [m for m in fitted if m["role"] != "system"] == [*messages[-2:], followup]
+    elif case in ("media", "reserve"):
+        # Recall takes the room the reset leaves, not room held back from the restated turn.
+        turn = _restated(request, _exchange(1, "log " * 2000), answer)
+        assert [m for m in fitted if m["role"] != "system"] == [*turn, followup]
+    elif case == "template":
+        # The template rejects the restated exchange, not the bare request and answer.
+        assert [m for m in fitted if m["role"] != "system"] == [request, answer, followup]
     else:
         assert [m for m in fitted if m["role"] != "system"] == [followup]
+    assert reset["kept_turns"] == (case in ("newer_plain_turn", "media", "reserve", "template"))
 
 
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
@@ -528,14 +597,15 @@ def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_
     followup = {"role": "user", "content": "Shorten that."}
     messages = _thread() + previous + [followup]
 
-    fitted, truncation = _fit(messages, keep_previous_plain = True)
+    fitted, truncation = _fit(messages)
 
     assert truncation["checkpoint_started"]
     assert fitted[1:] == [*previous, followup]
-    assert all(fitted[index + 1] is previous[index] for index in range(2))
+    assert not any(fitted[index + 1] is previous[index] for index in range(2))
     assert previous[0]["content"] not in fitted[0]["content"]
     boundary = llama_cpp._boundary_metadata(fitted, messages)
-    assert boundary["boundary_anchor"] == previous[0]["content"]
+    assert boundary["boundary_anchor"] == followup["content"]
+    assert boundary["boundary_messages"] == len(messages) - 2
 
     response = {"role": "assistant", "content": "Thursday workshop."}
     next_user = {"role": "user", "content": "Add the location."}
@@ -563,21 +633,129 @@ def test_previous_plain_exchange_is_not_partially_kept(reason):
             {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
         ]
 
-    fitted, truncation = _fit(
-        _thread() + previous + [followup],
-        keep_previous_plain = True,
-        force_reset = reason == "manual",
-    )
+    fitted, truncation = _fit(_thread() + previous + [followup], force_reset = reason == "manual")
 
     assert truncation["fits"]
     if reason == "tool_result":
-        assert truncation["boundary_tool_answer"]
-        assert fitted[1:] == [previous[0], previous[-1], followup]
+        assert truncation["kept_turns"] == 1
+        assert fitted[1:] == [*previous, followup]
     else:
+        assert truncation["kept_turns"] == 0
         assert fitted[1:] == [followup]
 
 
-def test_a_refit_leaves_a_reduced_tool_turn_to_the_tool_answer_restore():
+def test_a_growing_epoch_starts_anew_rather_than_replay_without_its_instructions():
+    from core.inference import llama_cpp
+
+    messages = _thread()
+    fitted, _ = _fit(messages)
+    depth = llama_cpp._boundary_metadata(fitted, messages)["boundary_messages"]
+    reports = []
+    for index in range(20):
+        messages += [
+            {"role": "assistant", "content": f"Reply {index}. " + "y" * 300},
+            {"role": "user", "content": f"Next {index}."},
+        ]
+        reports.append(_fit(messages, sticky_dropped = depth)[1])
+        if reports[-1]["checkpoint_started"]:
+            break
+
+    assert reports[-1]["checkpoint_started"] and len(reports) > 2
+    assert all(report["carried_forward_chars"] for report in reports)
+
+
+def test_an_epoch_begun_without_x_beside_a_pinned_turn_keeps_replaying():
+    from core.inference import llama_cpp
+
+    pinned = {"role": "user", "content": "Use the deploy skill."}
+    branch = [
+        {"role": "system", "content": "you are helpful"},
+        pinned,
+        {"role": "assistant", "content": "Skill loaded."},
+        *_thread()[1:-1],
+        {"role": "user", "content": "Review this. " + "x" * 3400},
+    ]
+    kwargs = dict(headroom_ratio = 0.0, protected_message_ids = {id(pinned)})
+    fitted, reset = _fit(branch, **kwargs)
+    assert reset["checkpoint_started"] and reset["carried_forward_chars"] == 0 and pinned in fitted
+
+    later = [*branch, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Next."}]
+    depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+    replayed, report = _fit(later, sticky_dropped = depth, **kwargs)
+
+    assert report["fits"] and not report["checkpoint_started"] and branch[-1] in replayed
+
+
+@pytest.mark.parametrize(
+    "case", ["repeated", "picture_only", "notice", "nudged", "picture_nudged", "picture_both"]
+)
+def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
+    from core.inference import llama_cpp
+
+    followup = {"role": "user", "content": "continue"}
+    if case.startswith("picture"):
+        followup["content"] = [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
+        ]
+    if case == "notice":
+        followup["content"] = "plan."
+    branch = [
+        *_thread()[:-1],
+        {"role": "user", "content": "continue"},
+        {"role": "assistant", "content": "Part 1: build."},
+        {"role": "user", "content": "continue"},
+        {"role": "assistant", "content": "Part 2: deploy."},
+        followup,
+    ]
+    recalled = llama_cpp._prefix_user_text(
+        followup, "<recalled_conversation>\n</recalled_conversation>\n\n"
+    )
+    if case == "nudged":
+        # The external loop merges its nudge into a trailing user turn.
+        recalled = {**followup, "content": "continue\n\nFinish with a final answer."}
+    if case in ("picture_nudged", "picture_both"):
+        base = recalled if case == "picture_both" else followup
+        nudge = {"type": "text", "text": "\n\nFinish now."}
+        recalled = {**followup, "content": [*base["content"], nudge, nudge]}
+    conversation = [*branch[:-1], recalled]
+    if case == "notice":
+        conversation += [
+            *_exchange(1, "ok"),
+            {"role": "user", "content": "Call screenshot or click to act; do not only plan."},
+        ]
+
+    fitted, report = _fit(
+        conversation, checkpoint_source = branch, protected_message_ids = {id(recalled)}
+    )
+
+    at = next(index for index, message in enumerate(fitted) if message is recalled)
+    assert report["kept_turns"] == 1 and fitted[at - 2 : at] == branch[-3:-1]
+
+
+def test_a_reset_later_in_a_tool_loop_restates_the_previous_plain_turn():
+    """A later reset in a tool loop must not read the loop's own notice as the newest user turn."""
+    from core.inference.tool_loop_controller import append_deferred_nudges
+
+    previous = [
+        {"role": "user", "content": "Draft the invitation."},
+        {"role": "assistant", "content": "Join the workshop on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Check the calendar, then shorten that."}
+    branch = [*_thread()[1:], *previous, followup]
+    conversation = [*branch, *_exchange(1, "A" * 1200), *_exchange(2, "B" * 400)]
+    append_deferred_nudges(conversation, [{"content": "Finish with a final answer."}])
+
+    fitted, report = _fit(
+        conversation, checkpoint_source = branch, protected_message_ids = {id(followup)}
+    )
+
+    assert report["checkpoint_started"] and report["kept_turns"] == 1
+    at = next(index for index, message in enumerate(fitted) if message is followup)
+    assert fitted[at - 2 : at] == previous
+    assert fitted[-1] is conversation[-1]
+
+
+def test_a_refit_restates_a_tool_turn_an_earlier_fit_already_reduced():
     older = [
         {"role": "user", "content": "Old notes. " + "x" * 5000},
         {"role": "assistant", "content": "Noted."},
@@ -588,13 +766,10 @@ def test_a_refit_leaves_a_reduced_tool_turn_to_the_tool_answer_restore():
     system = {"role": "system", "content": "you are helpful"}
     branch = [system, *older, request, *_exchange(1, "deploy ok"), answer, followup]
 
-    fitted, report = _fit(
-        [system, *older, request, answer, followup],
-        keep_previous_plain = True,
-        checkpoint_source = branch,
-    )
+    fitted, report = _fit([system, *older, request, answer, followup], checkpoint_source = branch)
 
-    assert report["checkpoint_started"] and report["boundary_tool_answer"] is True
+    assert report["checkpoint_started"] and report["kept_turns"] == 1
+    # The earlier fit already dropped the exchange; the refit restates what it was given.
     assert fitted[-3:] == [request, answer, followup]
 
 
@@ -3288,8 +3463,10 @@ def test_the_carried_opening_pair_survives_the_next_compaction():
     assert truncation["fits"] is True
     assert correction in items, "the correction must not be dropped while the opening stays"
     assert items.index(opening) < items.index(correction)
-    assert items[-1] == increments[-1]
-    assert increments[0] not in items
+    assert truncation["kept_turns"] == 1 and fitted[1]["content"] == increments[-1]
+    assert items[-1] == increments[-2]
+    # Freed by the restated turn, the block's room now reaches back to the oldest increment.
+    assert items == [opening, correction, *increments[:-1]]
 
 
 def test_the_merged_recap_abandons_the_pair_the_same_way_the_fresh_walk_does():
@@ -3682,7 +3859,7 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
     def priced_count(messages):
         return count(messages_with_priced_images(messages, lambda _part: 35))
 
-    fitted, truncation = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
+    fitted, truncation = _fit(messages, count_tokens = priced_count)
 
     assert truncation["checkpoint_started"]
     assert image in fitted
@@ -3693,7 +3870,6 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
     next_user = {"role": "user", "content": "And what color was it?"}
     replayed, details = _fit(
         [*messages, {"role": "assistant", "content": "731"}, next_user],
-        keep_previous_image = True,
         count_tokens = priced_count,
         sticky_dropped = boundary["boundary_messages"],
     )
@@ -3701,6 +3877,216 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
     assert image in replayed
     assert older not in replayed
     assert replayed[-1] is next_user
+
+
+def test_a_picture_sent_without_its_own_answer_is_restated():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The diagram.", payload = 2)
+    messages = [
+        _thread()[0],
+        image,
+        {"role": "user", "content": "Also here are the logs."},
+        {"role": "assistant", "content": "Got the logs."},
+        *_thread()[1:-1],
+        {"role": "user", "content": "Compare the logs with the diagram."},
+    ]
+
+    fitted, truncation = _fit(
+        messages, count_tokens = lambda rows: count(messages_with_priced_images(rows, lambda _: 35))
+    )
+
+    assert truncation["checkpoint_started"] and image in fitted
+    assert [m["role"] for m in fitted] == ["system", "user", "assistant", "user"]
+
+
+def test_an_older_picture_comes_back_with_the_reply_right_after_it():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The wiring diagram.", payload = 2)
+    reply = {"role": "assistant", "content": "The diagram shows three relays."}
+    messages = [
+        _thread()[0],
+        image,
+        reply,
+        *_exchange(1, "relay status"),
+        *_thread()[1:-1],
+        {"role": "user", "content": "Which relay was on the left in the diagram?"},
+    ]
+
+    fitted, truncation = _fit(
+        messages, count_tokens = lambda rows: count(messages_with_priced_images(rows, lambda _: 35))
+    )
+
+    assert truncation["checkpoint_started"] and image in fitted
+    assert fitted[fitted.index(image) + 1] == reply
+
+
+def test_an_unusable_newer_picture_turn_does_not_hide_an_older_one():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("Diagram A.", payload = 2)
+    with_audio = _image_turn("Diagram B, narrated.", payload = 2)
+    with_audio["content"].append(
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
+    )
+    messages = [
+        _thread()[0],
+        image,
+        {"role": "assistant", "content": "Diagram A shows the flow."},
+        *_thread()[1:-1],
+        with_audio,
+        {"role": "assistant", "content": "Diagram B shows the stack."},
+        {"role": "user", "content": "What was in Diagram A?"},
+    ]
+
+    fitted, truncation = _fit(
+        messages, count_tokens = lambda rows: count(messages_with_priced_images(rows, lambda _: 35))
+    )
+
+    assert truncation["checkpoint_started"] and truncation["kept_turns"] == 1
+    assert image in fitted and with_audio not in fitted
+
+
+def test_an_oversized_previous_reply_does_not_cost_the_screenshot_its_recap():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The depot sign.", payload = 2)
+    report = {"role": "assistant", "content": "Report. " + "z" * 3000}
+    followup = {"role": "user", "content": "What number was on the depot sign?"}
+    messages = [
+        image,
+        {"role": "assistant", "content": "Image received."},
+        *_thread()[1:],
+        {"role": "user", "content": "Write the full report."},
+        report,
+        followup,
+    ]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    fitted, truncation = _fit(messages, count_tokens = priced_count)
+
+    assert truncation["checkpoint_started"] and truncation["kept_turns"] == 1
+    assert image in fitted and report not in fitted
+    assert fitted[-1] is followup
+
+
+@pytest.mark.parametrize("reply_chars", [0, 2400])
+def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notice(reply_chars):
+    from core.inference.context_window import messages_with_priced_images
+
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "shot",
+                "type": "function",
+                "function": {"name": "screenshot", "arguments": "{}"},
+            }
+        ],
+    }
+    screenshot = _image_turn("Screenshot from the tool call above.", payload = 2)
+    notice = {"role": "user", "content": "Call screenshot or click to act; do not only plan."}
+    request = {"role": "user", "content": "Open the settings page and enable dark mode."}
+    messages = [
+        *_thread(),
+        request,
+        call,
+        {"role": "tool", "tool_call_id": "shot", "content": "Captured."},
+        screenshot,
+        {"role": "assistant", "content": "I will click the toggle next." + "z" * reply_chars},
+        notice,
+    ]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    # The loop anchors its request, as `_rolling_anchor_ids` does.
+    fitted, truncation = _fit(
+        messages,
+        count_tokens = priced_count,
+        checkpoint_source = messages[: len(_thread()) + 1],
+        protected_message_ids = {id(request)},
+    )
+
+    assert truncation["checkpoint_started"]
+    assert request in fitted and screenshot in fitted and fitted[-1] is notice
+    # Its reply comes along unless it is too long to; the picture stays either way.
+    assert (messages[-2] in fitted) is not bool(reply_chars)
+    roles = [m["role"] for m in fitted]
+    assert ("user", "user") not in zip(roles, roles[1:])
+
+
+@pytest.mark.parametrize("into_nudge", [False, True])
+def test_a_tool_image_turn_is_not_taken_for_a_picture_only_request(into_nudge):
+    from core.inference.mcp_image import note_attached_image
+    from core.inference.mcp_images import append_placeholder_turn, placeholder_turn
+
+    photo = {"role": "user", "content": [{"type": "image"}]}
+    branch = [*_thread(), photo]
+    loop = note_attached_image(branch, [("mcp_example", "image")])
+    # Promotion puts an older tool's pictures in a turn of their own, which the branch lacks.
+    loop.insert(4, placeholder_turn(1))
+    active = loop[-1]
+    tool_result = {"role": "tool", "tool_call_id": "call-1", "content": "Captured."}
+    loop += [_exchange(1, "")[0], tool_result]
+    if into_nudge:
+        loop.append({"role": "user", "content": "Tool call limit reached; answer now."})
+    # The markers equal the request's; merged into a nudge, the turn reads as the user's.
+    append_placeholder_turn(loop, 3)
+    shot = loop[-1]
+    reply = {"role": "assistant", "content": "I will click next."}
+    notice = {"role": "user", "content": "Call screenshot or click to act; do not only plan."}
+    loop += [reply, notice]
+
+    def priced_count(messages):
+        images = sum(
+            part.get("type") == "image"
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for part in message["content"]
+        )
+        return count(messages) + 35 * images
+
+    fitted, report = _fit(
+        loop,
+        count_tokens = priced_count,
+        checkpoint_source = branch,
+        protected_message_ids = {id(active), id(tool_result)},
+    )
+
+    at = fitted.index(active)
+    assert report["kept_turns"] == 2 and fitted[at - 2 : at] == branch[-3:-1]
+    assert fitted[-3:] == [shot, reply, notice]
+
+
+def test_a_refit_with_fewer_user_turns_than_the_branch_still_finds_the_request():
+    questions = [{"role": "user", "content": f"Question {index}."} for index in range(3)]
+    answer = {"role": "assistant", "content": "Answer 1."}
+    branch = [
+        questions[0],
+        {"role": "assistant", "content": "Answer 0."},
+        questions[1],
+        answer,
+        questions[2],
+    ]
+    request = {**questions[2]}
+    notices = [{"role": "user", "content": f"Notice {index}."} for index in range(2)]
+    # An earlier reset in the loop cut the first turn; the loop has since added its notices.
+    messages = [
+        questions[1],
+        answer,
+        request,
+        *_exchange(1, "ok"),
+        notices[0],
+        *_exchange(2, "ok"),
+        notices[1],
+    ]
+
+    assert checkpoint._followup_index(messages, branch) == 2
 
 
 def test_a_later_screenshot_does_not_move_the_saved_boundary():
@@ -3714,7 +4100,7 @@ def test_a_later_screenshot_does_not_move_the_saved_boundary():
     def priced_count(messages):
         return count(messages_with_priced_images(messages, lambda _part: 35))
 
-    fitted, truncation = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
+    fitted, truncation = _fit(messages, count_tokens = priced_count)
 
     assert truncation["checkpoint_started"]
     assert first in fitted
@@ -3724,14 +4110,14 @@ def test_a_later_screenshot_does_not_move_the_saved_boundary():
     next_user = {"role": "user", "content": "What number was on the depot sign?"}
     replayed, details = _fit(
         [*messages, {"role": "assistant", "content": "Both received."}, next_user],
-        keep_previous_image = True,
         count_tokens = priced_count,
         sticky_dropped = boundary["boundary_messages"],
     )
 
     assert not details["checkpoint_started"]
     assert first in replayed and second in replayed
-    assert not any("Section" in str(message.get("content")) for message in replayed)
+    restated = [m["content"] for m in replayed if "Section" in str(m["content"])]
+    assert len(restated) == 2 and all(text.startswith("Section 7") for text in restated)
 
 
 def test_a_boundary_saved_without_a_screenshot_replays_without_evicting_live_turns():
@@ -3757,7 +4143,6 @@ def test_a_boundary_saved_without_a_screenshot_replays_without_evicting_live_tur
 
     replayed, details = _fit(
         [*messages, answer, next_user],
-        keep_previous_image = True,
         count_tokens = priced_count,
         sticky_dropped = boundary["boundary_messages"],
     )
@@ -3778,7 +4163,6 @@ def test_checkpoint_still_drops_screenshots_when_they_cannot_be_kept(manual, ima
 
     fitted, truncation = _fit(
         messages,
-        keep_previous_image = True,
         force_reset = manual,
         count_tokens = lambda rows: count(
             messages_with_priced_images(rows, lambda _part: image_price)
@@ -3812,7 +4196,6 @@ def test_a_kept_screenshot_never_displaces_the_saved_tool_answer(replay, image_p
 
     fitted, report = _fit(
         branch,
-        keep_previous_image = True,
         count_tokens = priced_count,
         checkpoint_source = branch,
         reserve_tokens = reserve,
@@ -3821,13 +4204,11 @@ def test_a_kept_screenshot_never_displaces_the_saved_tool_answer(replay, image_p
         depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
         fitted, report = _fit(
             [*branch, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Next."}],
-            keep_previous_image = True,
             count_tokens = priced_count,
             sticky_dropped = depth,
-            sticky_tool_answer = True,
         )
 
-    assert report["fits"] and report["boundary_tool_answer"] is True
+    assert report["fits"] and report["kept_turns"] == 2
     assert request in fitted and answer in fitted
     assert report["prompt_tokens_after"] == priced_count(fitted)
 
@@ -3847,7 +4228,7 @@ def test_a_screenshot_is_not_restored_beside_a_video(replay, video_in_newest_tur
     def priced_count(rows):
         return count(messages_with_priced_images(rows, lambda _part: 35))
 
-    fitted, report = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
+    fitted, report = _fit(messages, count_tokens = priced_count)
     assert report["checkpoint_started"]
     if replay:
         depth = llama_cpp._boundary_metadata(fitted, messages)["boundary_messages"]
@@ -3857,7 +4238,6 @@ def test_a_screenshot_is_not_restored_beside_a_video(replay, video_in_newest_tur
                 {"role": "assistant", "content": "731"},
                 {"role": "user", "content": "And?"},
             ],
-            keep_previous_image = True,
             count_tokens = priced_count,
             sticky_dropped = depth,
         )
@@ -4202,3 +4582,111 @@ def test_a_thread_opened_with_a_document_still_names_its_task_after_a_reset():
     assert truncation["checkpoint_started"] is True
     assert INSTRUCTION in fitted[0]["content"]
     assert "thirty days" not in fitted[0]["content"]
+
+
+def test_sticky_checkpoint_replay_never_recounts_the_untrimmed_long_history():
+    messages = _thread(pad = 8, chars = 2500) + [{"role": "user", "content": "continue"}]
+    prompt_target = 1200 - 200
+    dropped_prefix_chars = sum(len(str(m.get("content", ""))) for m in messages[:16])
+    assert dropped_prefix_chars > prompt_target * 16
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 16,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert "<carried_forward>" in fitted[0]["content"]
+    assert truncation["fits"] is True
+    assert truncation["checkpoint_started"] is False
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_manual_checkpoint_replay_of_a_fitting_chat_reports_its_real_size():
+    messages = [{"role": "system", "content": "sys"}]
+    for index in range(3):
+        messages += [
+            {"role": "user", "content": f"question {index}"},
+            {"role": "assistant", "content": f"answer {index}"},
+        ]
+    messages.append({"role": "user", "content": "latest"})
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    _fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 2,
+        sticky_manual = True,
+    )
+
+    # A history that may fit is counted, never guessed: its count is cheap and exact.
+    assert truncation["prompt_tokens_before"] == count(messages)
+    assert truncation["fits"] is True
+    assert truncation["manual"] is True
+
+
+def test_checkpoint_rollback_counts_and_restores_a_history_that_now_fits():
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "latest"},
+    ]
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 2,
+    )
+
+    assert len(messages) in call_sizes
+    assert truncation is None
+    assert fitted is messages
+
+
+def test_initial_checkpoint_compaction_never_recounts_the_untrimmed_long_history():
+    messages = _thread(pad = 8, chars = 2500) + [{"role": "user", "content": "continue"}]
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return count(candidate)
+
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        can_reset = True,
+        sticky_dropped = 0,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert "<carried_forward>" in fitted[0]["content"]
+    assert truncation["fits"] is True
+    assert truncation["checkpoint_started"] is True
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]

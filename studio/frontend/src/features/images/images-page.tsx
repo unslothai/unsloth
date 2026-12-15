@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useIsAccountOwner } from "@/features/auth";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
@@ -41,6 +46,7 @@ import {
   UndoIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
+import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -308,6 +314,7 @@ import {
   familyPresetsWithin,
   inputImageWord,
   matchSizeChoosable,
+  matchSizeOmitted,
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
@@ -439,6 +446,14 @@ import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, loraRelo
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
+import {
+  JSON_CAPTION_GUIDE_URL,
+  JSON_CAPTION_HINT,
+  JSON_CAPTION_INVALID_HINT,
+  JSON_CAPTION_UNFILLED_HINT,
+  jsonCaptionNote,
+  jsonCaptionTemplate,
+} from "./lib/json-caption";
 import {
   AUTOMATIC_SCHEDULE,
   DEFAULT_SAMPLER,
@@ -1699,14 +1714,18 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
-    toast.error(MULTI_MODEL_REFUSAL_TITLE, { description: text || fallback, action: modelMemorySettingsAction() });
+    trackLoadFailureToast(toast.error(MULTI_MODEL_REFUSAL_TITLE, {
+      description: text || fallback,
+      action: modelMemorySettingsAction(),
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
   if (text && isPrecisionRefusal(text)) {
-    toast.error(PRECISION_REFUSAL_TITLE, { description: text });
+    trackLoadFailureToast(toast.error(PRECISION_REFUSAL_TITLE, { description: text, duration: LOAD_FAILURE_TOAST_DURATION }));
     return;
   }
-  modelErrorToast(text || fallback);
+  trackLoadFailureToast(modelErrorToast(text || fallback, { duration: LOAD_FAILURE_TOAST_DURATION }));
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
@@ -2553,6 +2572,7 @@ export function ImagesPage({
   // An INT8 / FP8 build that did not bake this selection: Generate reloads with it first instead of a refused run.
   const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
+  const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
   const prevLoraFamilyRef = useRef<string | null | undefined>(undefined);
   const bakedLorasOnLoad = useRef(false);
   useEffect(() => {
@@ -3762,6 +3782,7 @@ export function ImagesPage({
         }
         const evicted = pendingEvicted.current;
         pendingEvicted.current = [];
+        dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
@@ -5932,6 +5953,7 @@ export function ImagesPage({
     const sent = unifiedEditRun ? editSize : fitSize(width, height, sizeLimits);
     const w = sent.width;
     const h = sent.height;
+    const omitSize = unifiedEditRun && editSizing === "source" && matchSizeOmitted(loadedFamily);
     if (!unifiedEditRun || editSizing === "custom") {
       if (w !== width) setWidth(w);
       if (h !== height) setHeight(h);
@@ -5958,8 +5980,8 @@ export function ImagesPage({
         prompt: prompt.trim(),
         // Only send a negative prompt when guidance uses it, so the recipe does not record one the model ignored.
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
-        width: w,
-        height: h,
+        width: omitSize ? undefined : w,
+        height: omitSize ? undefined : h,
         steps,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
@@ -6192,7 +6214,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions]);
+  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -7471,6 +7493,38 @@ export function ImagesPage({
                 }}
               />
             </Field>
+            {jsonNote && (
+              <div
+                data-testid="json-caption-note"
+                className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+              >
+                <p>
+                  {jsonNote === "invalid"
+                    ? JSON_CAPTION_INVALID_HINT
+                    : jsonNote === "unfilled"
+                      ? JSON_CAPTION_UNFILLED_HINT
+                      : JSON_CAPTION_HINT}{" "}
+                  <a
+                    href={JSON_CAPTION_GUIDE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    Prompting guide
+                  </a>
+                </p>
+                {jsonNote === "plain" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="text-xs"
+                    onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
+                  >
+                    Use JSON template
+                  </Button>
+                )}
+              </div>
+            )}
             {upsamplerCapability.supported && (
               <EnhancePromptControls
                 enabled={enhanceOn}
@@ -8141,7 +8195,7 @@ export function ImagesPage({
                         title="Full-resolution download failed. Retry downloading."
                         onClick={() => void ensureSrc(selected)}
                       >
-                        <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                        <HugeiconsIcon icon={ReloadIcon} className="size-4" />
                         Retry download
                       </Button>
                     </>

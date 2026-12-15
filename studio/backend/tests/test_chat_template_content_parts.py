@@ -32,6 +32,35 @@ _IDEFICS3_TEMPLATE = """
 """
 
 
+_MISTRAL_V03_TEMPLATE = """
+{%- if messages[0]['role'] == 'system' %}
+{%- set system_message = messages[0]['content'] %}
+{%- set loop_messages = messages[1:] %}
+{%- else %}
+{%- set loop_messages = messages %}
+{%- endif %}
+{%- for message in loop_messages %}
+{%- if message['role'] == 'user' and loop.last and system_message is defined %}
+{{- '[INST] ' + system_message + '\\n\\n' + message['content'] + '[/INST]' }}
+{%- elif message['role'] == 'user' %}
+{{- '[INST] ' + message['content'] + '[/INST]' }}
+{%- else %}
+{{- ' ' + message['content'] + '</s>' }}
+{%- endif %}
+{%- endfor %}
+"""
+
+_NORMALIZED_SYSTEM_TEMPLATE = """
+{%- for message in messages %}
+{%- if message['role'] == 'system' %}
+{{- '<system>' + message['content'] | replace('\\n', ' ') + '</system>' }}
+{%- else %}
+{{- '<' + message['role'] + '>' + message['content'] + '</' + message['role'] + '>' }}
+{%- endif %}
+{%- endfor %}
+"""
+
+
 class _JinjaTokenizer:
     eos_token = ""
 
@@ -135,6 +164,105 @@ def test_native_alpaca_keeps_text_for_list_only_templates(tokenizer_class):
 
     assert result["success"] is True
     assert result["dataset"][0]["text"] == "system:Be brief.user:Say hi\n\nin Frenchassistant:Salut"
+
+
+def test_native_alpaca_keeps_a_system_prompt_the_template_drops():
+    dataset = Dataset.from_list(
+        [{"system": "Answer in French.", "instruction": "Name a color.", "output": "Rouge."}]
+    )
+    result = format_and_template_dataset(
+        dataset,
+        model_name = "unsloth/mistral-7b-instruct-v0.3",
+        tokenizer = _JinjaTokenizer(_MISTRAL_V03_TEMPLATE),
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["success"] is True
+    assert (
+        result["dataset"][0]["text"]
+        == "[INST] Answer in French.\n\nName a color.[/INST] Rouge.</s>"
+    )
+
+
+def test_native_alpaca_keeps_a_dropped_system_prompt_the_instruction_repeats():
+    dataset = Dataset.from_list(
+        [
+            {
+                "system": "Answer in French.",
+                "instruction": "Answer in French. Name a color.",
+                "output": "Rouge.",
+            }
+        ]
+    )
+    result = format_and_template_dataset(
+        dataset,
+        model_name = "unsloth/mistral-7b-instruct-v0.3",
+        tokenizer = _JinjaTokenizer(_MISTRAL_V03_TEMPLATE),
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["success"] is True
+    assert result["dataset"][0]["text"] == (
+        "[INST] Answer in French.\n\nAnswer in French. Name a color.[/INST] Rouge.</s>"
+    )
+
+
+def test_native_alpaca_keeps_a_system_turn_the_template_normalizes():
+    dataset = Dataset.from_list(
+        [{"system": "Be brief.\nUse French.", "instruction": "Say hi", "output": "Salut"}]
+    )
+    result = format_and_template_dataset(
+        dataset,
+        model_name = "unsloth/normalized-system",
+        tokenizer = _JinjaTokenizer(_NORMALIZED_SYSTEM_TEMPLATE),
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["success"] is True
+    assert result["dataset"][0]["text"] == (
+        "<system>Be brief. Use French.</system><user>Say hi</user><assistant>Salut</assistant>"
+    )
+
+
+class _NoSystemRoleTokenizer(_JinjaTokenizer):
+    def __init__(self):
+        super().__init__(_LLAMA3_TEMPLATE)
+        self.system_renders = 0
+
+    def apply_chat_template(self, conversation, *args, **kwargs):
+        if any(message["role"] == "system" for message in conversation):
+            self.system_renders += 1
+            raise ValueError("System role not supported")
+        return super().apply_chat_template(conversation, *args, **kwargs)
+
+
+def test_native_alpaca_probes_a_template_without_a_system_role_once():
+    system_renders = []
+    for n_rows in (1, 3):
+        tokenizer = _NoSystemRoleTokenizer()
+        dataset = Dataset.from_list(
+            [{"system": "Be brief.", "instruction": "Say hi", "output": "Salut"}] * n_rows
+        )
+        result = format_and_template_dataset(
+            dataset,
+            model_name = "unsloth/gemma-2-2b-it",
+            tokenizer = tokenizer,
+            prefer_native_alpaca = True,
+            num_proc = 1,
+        )
+
+        assert result["success"] is True
+        assert result["dataset"][0]["text"] == (
+            "<|start_header_id|>user<|end_header_id|>\n\nBe brief.\n\nSay hi<|eot_id|>"
+            "<|start_header_id|>assistant<|end_header_id|>\n\nSalut<|eot_id|>"
+        )
+        system_renders.append(tokenizer.system_renders)
+
+    assert system_renders[0] > 0
+    assert system_renders[1] == system_renders[0]
 
 
 @pytest.mark.parametrize("template_adds_eos", [True, False])

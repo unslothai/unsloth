@@ -5,7 +5,10 @@ import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
   DatasetSource,
+  FullFinetuningPrecision,
   GgufInt8Base,
+  LoraBasePrecision,
+  QatScheme,
   GradientCheckpointing,
   ModelType,
   S3Config,
@@ -65,7 +68,7 @@ export interface TrainingMethodProvenance {
 export type DatasetManualMapping = Record<string, string>;
 
 /** "auto" retrains a native MTP head when the model has one, else trains an EAGLE-3 drafter. */
-export type DrafterStrategy = "auto" | "mtp" | "eagle3";
+export type DrafterStrategy = "auto" | "mtp" | "eagle3" | "dspark";
 /** "dataset" trains on the dataset's answers; "regenerate" on the fine-tuned model's own answers. */
 export type DrafterDataSource = "dataset" | "regenerate";
 
@@ -149,10 +152,18 @@ export interface TrainingConfigState {
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
   ggufInt8Base: GgufInt8Base;
+  loraBasePrecision: LoraBasePrecision;
+  qatScheme: QatScheme;
+  /** QAT distillation weight (0 = off): (1 - w) * CE + w * KD from the 16-bit base. LoRA with a QAT scheme only. */
+  qatDistill: number;
+  fullFinetuningPrecision: FullFinetuningPrecision;
+  offloadOptimizerState: boolean;
+  asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
   offloadVramGbPerDevice: Record<string, number | null>;
+  offloadExpertLoraLowerRank: boolean;
   prefetchDepth: PrefetchDepth;
   randomSeed: number;
   enableWandb: boolean;
@@ -305,9 +316,16 @@ export interface TrainingConfigActions {
   setTrainOnCompletions: (value: boolean) => void;
   setGradientCheckpointing: (value: GradientCheckpointing) => void;
   setGgufInt8Base: (value: GgufInt8Base) => void;
+  setLoraBasePrecision: (value: LoraBasePrecision) => void;
+  setQatScheme: (value: QatScheme) => void;
+  setQatDistill: (value: number) => void;
+  setFullFinetuningPrecision: (value: FullFinetuningPrecision) => void;
+  setOffloadOptimizerState: (value: boolean) => void;
+  setAsyncCheckpoint: (value: boolean) => void;
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;
+  setOffloadExpertLoraLowerRank: (value: boolean) => void;
   setPrefetchDepth: (value: PrefetchDepth) => void;
   setRandomSeed: (value: number) => void;
   setEnableWandb: (value: boolean) => void;

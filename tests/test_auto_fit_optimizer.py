@@ -300,6 +300,24 @@ def test_measuring_pass_gives_the_exact_global_coefficient(af):
     assert abs(wrapper._prev_total.item() ** 0.5 - norm) < 1e-9
 
 
+@pytest.mark.parametrize("mode", ["estimate", "exact", "lagged"])
+def test_a_non_finite_previous_norm_is_no_reference(af, mode):
+    shapes, steps = _clip_case(scales = (1.0, 1.0))
+    steps[0][0][0] = steps[0][0][0] * 1e20
+    steps = [([g.float() for g in grads], batches) for grads, batches in steps]
+    params = [torch.nn.Parameter(torch.zeros(s)) for s in shapes]
+    wrapper = af.InBackwardOptimizer(
+        torch.optim.SGD(params, lr = 1.0), max_grad_norm = 1.0, clip = mode, batch_bytes = 1 << 30
+    )
+    _clip_step(wrapper, params, *steps[0])
+    assert not torch.isfinite(wrapper._prev_total)
+    got = _clip_step(wrapper, params, *steps[1])
+    assert all(torch.isfinite(p).all() for p in params)
+    want = _oracle([steps[1]], 1.0, "estimate")[0]
+    assert max(abs(a - b) / b for a, b in zip(got, want)) < 1e-5, (got, want)
+    assert torch.isfinite(wrapper._prev_total)
+
+
 @pytest.mark.parametrize("mode", ["estimate", "exact", "lagged", "per_tensor"])
 def test_clipping_below_max_grad_norm_is_bitwise_the_unclipped_step(af, mode):
     shapes, steps = _clip_case(scales = (1e-3, 2e-3, 5e-4))
@@ -519,6 +537,45 @@ def test_measuring_pass_restores_buffers_the_forward_updates(af, sr, monkeypatch
     assert torch.allclose(head.norm.running_mean, standard.norm.running_mean, atol = 1e-6)
     assert torch.allclose(head.norm.running_var, standard.norm.running_var, atol = 1e-6)
     assert _max_diff(standard, head) < 1e-5
+
+
+@pytest.mark.parametrize("warmup_length, sequence_length", [(8, 64), (64, 8)])
+def test_measuring_pass_restores_dynamic_rope_cache(af, warmup_length, sequence_length):
+    from types import SimpleNamespace
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(12)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            max_position_embeddings = 16,
+            rope_scaling = {"rope_type": "dynamic", "factor": 2.0},
+            use_cache = False,
+        )
+    )
+    model(input_ids = torch.randint(0, 64, (2, warmup_length)))
+    reference = copy.deepcopy(model)
+    ids = torch.randint(0, 64, (2, sequence_length))
+    rotary = model.model.rotary_emb
+    cached_length = rotary.max_seq_len_cached
+    frequencies = rotary.inv_freq.clone()
+    with af._repeatable(SimpleNamespace(), model):
+        model(input_ids = ids, labels = ids).loss.backward()
+    model.zero_grad(set_to_none = True)
+    assert rotary.max_seq_len_cached == cached_length
+    assert torch.equal(rotary.inv_freq, frequencies)
+    actual = model(input_ids = ids, labels = ids)
+    expected = reference(input_ids = ids, labels = ids)
+    assert torch.equal(actual.logits, expected.logits)
+    actual.loss.backward()
+    expected.loss.backward()
+    for got, want in zip(model.parameters(), reference.parameters()):
+        assert torch.equal(got.grad, want.grad)
 
 
 def _lora_model():
@@ -788,7 +845,9 @@ def test_planner_is_per_rank_under_fsdp2(af, monkeypatch):
     sharded = af.plan_auto_fit(
         SimpleNamespace(args = _Args(), optimizer_cls_and_kwargs = None), model, usable_bytes = 0
     )
-    assert sharded["grads"] == single["grads"] // 4 and sharded["states"] == single["states"] // 4
+    assert sharded["grads"] == single["grads"] // 4
+    # Partial absmax blocks per rank: 8-bit state runs a little over a quarter.
+    assert single["states"] // 4 <= sharded["states"] <= single["states"] // 4 * 1.01
     assert sharded["in_backward"] < sharded["standard"] < single["standard"]
     # Gradient accumulation: the earlier micro-batches' gradients are held in every tier (shards when reduced each
     # micro-batch, else FSDP2's whole accumulators under no_sync).
@@ -1696,7 +1755,14 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     elif optim == "adamw_4bit_unsloth":
         A = _load("_test_auto_fit_adamw_4bit", "unsloth/optimizers/adamw_4bit.py")
         args = {"optim": "adamw_torch", "optim_args": "unsloth_adamw_4bit=1"}
-        make = lambda m: A.AdamW4bit(m.parameters(), lr = 1e-3)
+
+        def make(m):
+            # The Trainer's optim name path: embeddings matched by element count keep 8-bit state.
+            A.AdamW4bitFromTrainer._embedding_numels = (m.get_input_embeddings().weight.numel(),)
+            try:
+                return A.AdamW4bitFromTrainer([{"params": list(m.parameters())}], lr = 1e-3)
+            finally:
+                A.AdamW4bitFromTrainer._embedding_numels = ()
     else:
         torchao_optim = pytest.importorskip("torchao.optim")
         cls = torchao_optim.AdamW8bit if optim == "adamw_torch_8bit" else torchao_optim.AdamW4bit
@@ -1712,12 +1778,95 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     assert real < two_moments
 
 
+@pytest.mark.parametrize("name", ["AdamW8bit", "Adam8bit", "AdamW4bit", "AdamWFp8", "AdamFp8"])
+def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
+    torchao_optim = pytest.importorskip("torchao.optim")
+    cls = getattr(torchao_optim, name)
+    model = _PricedModel()
+    try:
+        real = _real_state_bytes(lambda m: cls(m.parameters(), lr = 1e-3), model)
+    except (RuntimeError, NotImplementedError) as error:
+        pytest.skip(f"{name} cannot step on CPU here ({error})")
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (cls, {"lr": 1e-3})
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real, (name, plan["states"], real)
+
+
+@pytest.mark.parametrize(
+    "module, expected",
+    [
+        ("torchao.optim.adam", "adamw_torch_8bit"),
+        ("torchao.prototype.low_bit_optim.adam", "adamw_torch_8bit"),
+        ("bitsandbytes.optim.adamw", "adamw_torch adamw8bit bnb"),
+    ],
+)
+def test_torchao_class_label_follows_its_module(af, module, expected):
+    cls = type("AdamW8bit", (), {"__module__": module})
+    assert af._optimizer_label("adamw_torch", cls) == expected
+
+
+def _qwen3_4b_meta():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.Qwen3Config(
+        vocab_size = 151936,
+        hidden_size = 2560,
+        intermediate_size = 9728,
+        num_hidden_layers = 36,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+        head_dim = 128,
+        tie_word_embeddings = True,
+        torch_dtype = torch.bfloat16,
+    )
+    with torch.device("meta"):
+        model = transformers.Qwen3ForCausalLM(config).to(torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model
+
+
+def _torchao_formula(params, block, code_bytes, qmap):
+    # Mirrors torchao.optim.adam._AdamBase._new_buffer.
+    total = 0
+    for p in params:
+        n = p.numel()
+        if n >= 4096 and n % block == 0:
+            total += 2 * (int(n * code_bytes) + (n // block) * 4 + qmap * 4)
+        else:
+            total += 2 * n * p.element_size()
+    return total
+
+
+@pytest.mark.parametrize(
+    "name, layout",
+    [("AdamW8bit", (256, 1, 256)), ("AdamW4bit", (128, 0.5, 16)), ("AdamWFp8", (256, 1, 0))],
+)
+def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
+    torchao_optim = pytest.importorskip("torchao.optim")
+    model = _qwen3_4b_meta()
+    params = [p for p in model.parameters() if p.requires_grad]
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (getattr(torchao_optim, name), {"lr": 1e-3})
+    expected = _torchao_formula(params, *layout)
+    states = af._state_bytes("", getattr(torchao_optim, name), params, model)
+    assert states == expected, (name, states / GB, expected / GB)
+    assert af._optimizer_label("adamw_torch", getattr(torchao_optim, name)).startswith(
+        "adamw_torch_"
+    )
+
+
+@pytest.mark.parametrize(
+    "embedding", ["embedding_32bit=true", "embedding_bits=8", "embedding_bits=4", ""]
+)
 @pytest.mark.parametrize("min_4bit_numel", [4096, 65537])
-def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
-    """embedding_32bit / min_4bit_numel keep those weights' moments in float32; the plan must charge them so."""
+def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel, embedding):
+    """embedding_32bit / min_4bit_numel keep those weights' moments in float32, embeddings default to 8-bit state;
+    the plan must charge them so."""
     A = _load("_test_auto_fit_adamw_4bit_args", "unsloth/optimizers/adamw_4bit.py")
     model = _PricedModel()
-    optim_args = f"unsloth_adamw_4bit=1,embedding_32bit=true,min_4bit_numel={min_4bit_numel}"
+    optim_args = ",".join(
+        x for x in ("unsloth_adamw_4bit=1", embedding, f"min_4bit_numel={min_4bit_numel}") if x
+    )
     hf = dict(learning_rate = 1e-3, adam_beta1 = 0.9, adam_beta2 = 0.999, adam_epsilon = 1e-8)
     cls, kwargs = A.get_adamw_4bit_cls_and_kwargs(
         _Args(optim = "adamw_torch", optim_args = optim_args, **hf)
@@ -1734,13 +1883,16 @@ def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
 
 
 def test_sharded_state_is_priced_per_local_shard():
-    """torchao / Unsloth 4-bit pick their layout from the FSDP2 shard: an 8192-element weight over 4 ranks is
-    2048-element shards, under the 4096-element threshold, so each keeps two full moments."""
+    """torchao picks its layout from the FSDP2 shard: an 8192-element weight over 4 ranks is 2048-element shards,
+    under the 4096-element threshold, so each keeps two full moments. Unsloth's AdamW4bit picks 4-bit on the full
+    weight (AdamW4bit._bits) and only needs each shard to be whole 128-element blocks."""
     S = _load("_test_state_size_shard", "unsloth/optimizers/state_size.py")
     w = torch.nn.Parameter(torch.zeros(64, 128))
-    for name in ("adamw_torch_8bit", "adamw_torch_4bit", "adamw_4bit_unsloth"):
+    for name in ("adamw_torch_8bit", "adamw_torch_4bit"):
         assert S.state_bytes_fn(name, world = 4)(w) == 4 * 2 * 2048 * 4, name
         assert S.state_bytes_fn(name, world = 1)(w) < 2 * 8192 * 4, name
+    # Per shard: 2048 code bytes, two float32 scales per 128 elements, 128 float32 column scales.
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 4)(w) == 4 * (2048 + 2 * 16 * 4 + 128 * 4)
     big = torch.nn.Parameter(torch.zeros(256, 256))
     # torchao 8-bit: each of 4 shards (16384 elements) keeps its own codes, scales and 256-entry code map.
     assert S.state_bytes_fn("adamw_torch_8bit", world = 4)(big) == 4 * 2 * (16384 + 64 * 4 + 256 * 4)
@@ -1769,11 +1921,12 @@ def test_muon_plan_budgets_the_newton_schulz_workspace(af):
 
 def test_uneven_shards_are_priced_by_the_costliest_rank():
     """63 x 128 over 2 ranks: a 4096-element shard (quantized) and a 3968-element one under torchao's threshold,
-    which keeps two dense float32 moments (31744 B). Every rank is charged that."""
+    which keeps two dense float32 moments (31744 B). Every rank is charged that. Unsloth's AdamW4bit quantizes both
+    (the full weight is above its threshold, both shards are whole blocks): the 4096-element shard costs most."""
     S = _load("_test_state_size_uneven", "unsloth/optimizers/state_size.py")
     w = torch.nn.Parameter(torch.zeros(63, 128))
     assert S.state_bytes_fn("adamw_torch_4bit", world = 2)(w) == 2 * 31744
-    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 2)(w) == 2 * 8 * 3968
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 2)(w) == 2 * (4096 + 2 * 32 * 4 + 128 * 4)
 
 
 def test_planned_state_honours_optimizer_cls_and_kwargs(af):
@@ -1898,3 +2051,32 @@ def test_in_backward_steps_low_bit_adamw(af, sr, monkeypatch, optim, sr_on, tmp_
         a = [h["loss"] for h in reference.state.log_history if "loss" in h]
         b = [h["loss"] for h in trainer.state.log_history if "loss" in h]
         assert len(a) == len(b) == 4 and max(abs(x - y) for x, y in zip(a, b)) < 0.05, (a, b)
+
+
+def test_adamw_bf16_state_is_priced_as_its_float32_moments(af, monkeypatch):
+    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq for bfloat16 weights: 8 bytes per weight, not the 4 bytes
+    # torch AdamW's parameter-dtype moments take; and its one-pass kernel holds no moment-sized step temporary.
+    bf16_adamw = _load("_test_auto_fit_bf16_adamw", "unsloth/optimizers/bf16_adamw.py")
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(
+        *[torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16) for _ in range(4)]
+    )
+    model._unsloth_full_finetuning = True
+    trainer = _Trainer(bf16 = True, optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (bf16_adamw.AdamWBF16, {"lr": 1e-3})
+    optimizer = bf16_adamw.AdamWBF16(model.parameters(), lr = 1e-3)
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    optimizer.step()
+    real = sum(
+        v.numel() * v.element_size()
+        for state in optimizer.state.values()
+        for k, v in state.items()
+        if k in ("exp_avg", "exp_avg_sq")
+    )
+    plans = {}
+    for rounding in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", rounding)
+        plans[rounding] = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plans["1"]["states"] == real == 8 * sum(p.numel() for p in model.parameters())
+    assert plans["0"]["standard"] == plans["1"]["standard"]

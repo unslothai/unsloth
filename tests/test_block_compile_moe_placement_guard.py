@@ -21,7 +21,8 @@ _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_blo
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for key in ("UNSLOTH_BLOCK_MOE", "UNSLOTH_BLOCK_COMPILE"):
+    # The CPU CI shards export UNSLOTH_COMPILE_DISABLE=1, which turns block compile off before any layer is seen.
+    for key in ("UNSLOTH_BLOCK_MOE", "UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE"):
         monkeypatch.delenv(key, raising = False)
     torch._dynamo.reset()
     yield
@@ -215,3 +216,202 @@ def test_outside_class_unpickles_in_a_fresh_interpreter(tmp_path):
 
     out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 300)
     assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-2000:]
+
+
+def test_split_raises_the_shared_cache_limit_before_torch_2_13(monkeypatch):
+    """torch < 2.13 has one recompile limit per code object, sized 4 per layer kind at install. A
+    placement split doubles each kind's entries (a 2-kind hybrid MoE such as Qwen4 hit 8 / 8 on its
+    second length and fell back to eager), so the split raises the limit to 8 per kind."""
+    transformers = pytest.importorskip("transformers")
+    base = transformers.modeling_layers.GradientCheckpointingLayer
+    M = _load()
+    monkeypatch.setattr(M, "_ISOLATE_RECOMPILES", False)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 8)
+
+    class LinearAttn(nn.Linear):
+        pass
+
+    class FullAttn(nn.Linear):
+        pass
+
+    class HybridMoeDecoderLayer(base):
+        def __init__(self, linear):
+            base.__init__(self)
+            if linear:
+                self.linear_attn = LinearAttn(16, 16)
+            else:
+                self.self_attn = FullAttn(16, 16)
+            self.mlp = ToyMoeBlock()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            return hidden_states + self.mlp(hidden_states)
+
+    text = nn.Module()
+    text.embed_tokens = nn.Embedding(16, 16)
+    text.layers = nn.ModuleList([HybridMoeDecoderLayer(i % 2) for i in range(4)])
+    model = nn.Module()
+    model.model = text
+    assert M.patch_block_compile(model) == ["HybridMoeDecoderLayer"]
+    assert getattr(config, name) == 8  # 2 kinds x 4: install keeps the default
+    _move_out(M, monkeypatch, text.layers[2])
+    assert getattr(config, name) >= 16
+    _move_out(M, monkeypatch, text.layers[3])
+    assert getattr(config, name) >= 16
+
+
+def _torch_2_12_limits():
+    # torch 2.12: per-call recompile_limit without isolate_recompiles, Dynamo config per context.
+    import inspect
+    params = inspect.signature(torch.compile).parameters
+    return "recompile_limit" in params and "isolate_recompiles" not in params
+
+
+def _counted_compile(monkeypatch):
+    from torch._dynamo.testing import CompileCounter
+
+    counter = CompileCounter()
+    real_compile = torch.compile
+
+    def compile_counted(fn, **kwargs):
+        kwargs.pop("options", None)
+        return real_compile(fn, backend = counter, **kwargs)
+
+    monkeypatch.setattr(torch, "compile", compile_counted)
+    return counter
+
+
+def _run_variants(layer, variants, thread):
+    """One guard per tag value: each variant compiles a new frame until the recompile limit."""
+
+    def run():
+        for index in range(variants):
+            layer.tag = "a" * (index + 1)
+            x = torch.ones(2, 5, 16, requires_grad = True)
+            out = layer(x)
+            with torch.no_grad():
+                want = x + layer.mlp(x) + (index + 1)
+            torch.testing.assert_close(out, want)
+            out.sum().backward()
+
+    if not thread:
+        return run()
+    import threading
+
+    errors = []
+
+    def guarded():
+        try:
+            run()
+        except BaseException as error:
+            errors.append(error)
+
+    worker = threading.Thread(target = guarded)
+    worker.start()
+    worker.join()
+    if errors:
+        raise errors[0]
+
+
+@pytest.mark.parametrize("moe", [True, False])
+def test_torch_2_12_region_limit_follows_a_later_hybrid_on_another_thread(monkeypatch, moe):
+    """torch 2.12 keeps Dynamo config per context: a reentrant checkpoint's recompute on the CUDA autograd thread
+    sees the default 8, not a global raise. The class region was wrapped by the first model, so its limit must
+    follow the kinds a later hybrid model of the same class adds (2 kinds, split-ready for MoE)."""
+    if not _torch_2_12_limits():
+        pytest.skip(
+            reason = "torch 2.12 only: per-context Dynamo config with a per-call recompile_limit"
+        )
+    transformers = pytest.importorskip("transformers")
+    base = transformers.modeling_layers.GradientCheckpointingLayer
+    M = _load()
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    cuda_available = torch.cuda.is_available
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setenv("UNSLOTH_BLOCK_MOE", "inside")
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", raising = False)
+    counter = _counted_compile(monkeypatch)
+    monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
+
+    class LinearAttn(nn.Linear):
+        pass
+
+    class FullAttn(nn.Linear):
+        pass
+
+    class HybridDecoderLayer(base):
+        def __init__(self, linear):
+            base.__init__(self)
+            if linear:
+                self.linear_attn = LinearAttn(16, 16)
+            else:
+                self.self_attn = FullAttn(16, 16)
+            self.mlp = ToyMoeBlock() if moe else nn.Linear(16, 16)
+            self.tag = "a"
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            return hidden_states + self.mlp(hidden_states) + len(self.tag)
+
+    def build(kinds):
+        text = nn.Module()
+        text.embed_tokens = nn.Embedding(16, 16)
+        text.layers = nn.ModuleList([HybridDecoderLayer(kind) for kind in kinds])
+        model = nn.Module()
+        model.model = text
+        return model
+
+    # One-kind model first installs the class region, then a hybrid of the same class.
+    assert M.patch_block_compile(build([False, False])) == ["HybridDecoderLayer"]
+    hybrid = build([False, True, False, True])
+    M.patch_block_compile(hybrid)
+    assert M._CLASS_KINDS[HybridDecoderLayer] == 2
+    monkeypatch.setattr(
+        torch.cuda, "is_available", cuda_available
+    )  # install gate only; the run is on CPU
+    layer = hybrid.model.layers[1].train()
+    _run_variants(layer, 20, thread = True)
+    assert counter.frame_count == (16 if moe else 8)
+
+
+def test_torch_2_12_recompile_limit_raised_after_install_is_kept(monkeypatch):
+    """A Dynamo recompile_limit the user raises after the class is wrapped still applies to the region."""
+    M = _load()
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", raising = False)
+    counter = _counted_compile(monkeypatch)
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 8)
+
+    class LateLimitDecoderLayer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mlp = nn.Linear(16, 16)
+            self.tag = "a"
+
+        def forward(self, hidden_states):
+            return hidden_states + self.mlp(hidden_states) + len(self.tag)
+
+    M._wrap(LateLimitDecoderLayer, {})
+    layer = LateLimitDecoderLayer().train()
+    with config.patch(**{name: 24}):
+        _run_variants(layer, 12, thread = False)
+    assert counter.frame_count == 12
+    assert M.get_block_compile_stats()["LateLimitDecoderLayer"]["recompile_limit"] == 0

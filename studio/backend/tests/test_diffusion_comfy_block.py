@@ -358,7 +358,11 @@ def _convert(checkpoint = None, **_kwargs):
 
 @pytest.fixture
 def block_file(tmp_path, monkeypatch):
-    def make(fmt, drop_input_scale = False):
+    def make(
+        fmt,
+        drop_input_scale = False,
+        full_precision = False,
+    ):
         monkeypatch.setattr(
             cq,
             "_mapping",
@@ -386,7 +390,11 @@ def block_file(tmp_path, monkeypatch):
                 if drop_input_scale:
                     t.pop("input_scale", None)
                 tensors.update({f"{name}.{k}": v for k, v in t.items()})
-                tensors[f"{name}.comfy_quant"] = _conf(format = fmt)
+                tensors[f"{name}.comfy_quant"] = (
+                    _conf(format = fmt, full_precision_matrix_mult = True)
+                    if full_precision
+                    else _conf(format = fmt)
+                )
                 ref = reference(t)
                 if name.endswith(".qkv"):
                     for part, chunk in zip(("to_q", "to_k", "to_v"), ref.chunk(3)):
@@ -1087,3 +1095,44 @@ def test_a_compact_storage_load_holds_block_layers_at_their_file_size(block_file
             compact.get_submodule(name).weight.view(torch.int16),
             dense.get_submodule(name).weight.view(torch.int16),
         ), name
+
+
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_full_precision_block_layers_stay_packed_and_widen_per_forward(
+    block_file, fmt, monkeypatch
+):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    import core.inference.diffusion_packed_block as pb
+
+    built = []
+
+    def refuse(*args, **kwargs):
+        built.append(args[0])
+        raise AssertionError("a block runtime Linear was built for a full-precision layer")
+
+    monkeypatch.setattr(cb, "build_runtime_linear", refuse)
+    monkeypatch.setattr(pb, "packed_block_runs_on", lambda fmt, target = None: True)
+    monkeypatch.setattr(pb, "packed_block_enabled", lambda: True)
+    path, _tensors, _expected = block_file(fmt, full_precision = True)
+    model = _load(path, dtype = torch.bfloat16, **{f"{fmt}_backend": "kept"})
+    info = model._unsloth_comfy_quant
+    assert built == [] and info.get(fmt, 0) == 0 and info["full_precision_mm"] == 8
+    assert info[f"{fmt}_packed"] == 8 and info["dequantized"] == 0
+    widened = _load(path, dtype = torch.bfloat16)
+    x = torch.randn(5, DIM, dtype = torch.bfloat16)
+    for b in range(2):
+        for leaf in ("to_q", "to_k", "to_v", "to_out"):
+            got = getattr(model.blocks[b], leaf)(x)
+            want = getattr(widened.blocks[b], leaf)(x)
+            assert torch.allclose(got.float(), want.float(), atol = 2e-2, rtol = 2e-2), (b, leaf)
+
+
+def test_full_precision_mxfp8_keeps_its_runtime_where_nothing_packed_runs(block_file, monkeypatch):
+    """No compact form to widen from: widening at load would raise resident memory, so the runtime keeps it."""
+    import core.inference.diffusion_packed_block as pb
+
+    monkeypatch.setattr(pb, "packed_block_runs_on", lambda fmt, target = None: False)
+    path, _tensors, _expected = block_file("mxfp8", full_precision = True)
+    model = _load(path, dtype = torch.bfloat16, mxfp8_backend = "kept")
+    assert model._unsloth_comfy_quant["mxfp8"] == 8
+    assert "full_precision_mm" not in model._unsloth_comfy_quant

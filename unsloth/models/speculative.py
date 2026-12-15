@@ -80,7 +80,13 @@ def get_mtp_head(
         from ..save import _attached_mtp_head
         attached = _attached_mtp_head(model)
         if attached is not None:
-            return attached if dtype is None else attached.to(dtype = dtype)
+            if dtype is None:
+                return attached
+            # A plain .to(dtype) would round the fp32 rope frequencies and MoE router biases build_mtp_head keeps.
+            from unsloth_zoo.speculative import mtp
+
+            cast = getattr(mtp, "cast_mtp_head", None)
+            return cast(attached, dtype) if cast is not None else attached.to(dtype = dtype)
     speculative = _zoo_speculative()
     from unsloth_zoo.speculative.mtp import build_mtp_head, load_mtp_state_dict
 
@@ -216,6 +222,54 @@ def _drop_stale_head(folder):
         os.remove(stale)
 
 
+def _save_head_beside_fresh_adapters(
+    model,
+    save_directory,
+    started,
+    selected = None,
+):
+    """Head files written beside the adapters this save wrote, or None when it wrote no adapter."""
+    from ..save import _save_mtp_head_beside_adapter
+
+    adapter_dirs = _fresh_adapter_dirs(model, save_directory, started, selected)
+    if not adapter_dirs:
+        return None
+    files = []
+    active = _active_adapters(model) if getattr(model, "peft_config", None) else None
+    combined = active is not None and len(active) > 1
+    if combined:
+        print(
+            f"Unsloth: adapters {sorted(active)} are active together, so the trained MTP head "
+            "belongs to their combination and is not saved beside any single adapter."
+        )
+    for name, folder in adapter_dirs:
+        if combined or (active is not None and name not in active):
+            _drop_stale_head(os.path.join(save_directory, folder))
+            continue
+        if _save_mtp_head_beside_adapter(model, os.path.join(save_directory, folder)):
+            files.append(
+                "/".join(filter(None, (folder.replace(os.sep, "/"), "mtp_head.safetensors")))
+            )
+    return files
+
+
+def _push_repo_id(save_directory, kwargs):
+    """The repo transformers pushes to: `repo_id`, else the folder name under the token's user."""
+    repo_id = kwargs.get("repo_id") or os.path.basename(
+        os.path.normpath(os.fspath(save_directory))
+    )
+    if "/" not in repo_id:
+        try:
+            from huggingface_hub import whoami
+
+            username = whoami(token = kwargs.get("token")).get("name")
+        except Exception:
+            username = None
+        if username:
+            repo_id = f"{username}/{repo_id}"
+    return repo_id
+
+
 def _wrap_save_pretrained(model):
     original = model.save_pretrained
     if getattr(original, "_unsloth_saves_mtp_head", False):
@@ -226,7 +280,7 @@ def _wrap_save_pretrained(model):
         from ..save import (
             _INTERNAL_MTP_SAVE,
             _refuse_mtp_variant,
-            _save_mtp_head_beside_adapter,
+            _refuse_private_push_to_public_repo,
             _stitch_mtp_head,
         )
 
@@ -242,6 +296,11 @@ def _wrap_save_pretrained(model):
         push = bool(kwargs.get("push_to_hub")) and _takes_push_to_hub(original)
         if not internal:
             _refuse_mtp_variant(model, kwargs.get("variant"))
+            if push and kwargs.get("private"):
+                # transformers' create_repo(private = True) keeps an existing public repo public.
+                _refuse_private_push_to_public_repo(
+                    _push_repo_id(save_directory, kwargs), True, token = kwargs.get("token")
+                )
             if push and kwargs.get("create_pr"):
                 # transformers opens the PR and keeps its ref; a second upload would open another.
                 raise ValueError(
@@ -255,53 +314,23 @@ def _wrap_save_pretrained(model):
         selected = _selected_adapters(original, save_directory, args, kwargs)
         if selected is not None and not list(selected):
             return result
-        adapter_dirs = _fresh_adapter_dirs(model, save_directory, started, selected)
-        if adapter_dirs:
-            files = []
-            active = _active_adapters(model) if getattr(model, "peft_config", None) else None
-            combined = active is not None and len(active) > 1
-            if combined:
-                print(
-                    f"Unsloth: adapters {sorted(active)} are active together, so the trained MTP head "
-                    "belongs to their combination and is not saved beside any single adapter."
-                )
-            for name, folder in adapter_dirs:
-                if combined or (active is not None and name not in active):
-                    _drop_stale_head(os.path.join(save_directory, folder))
-                    continue
-                if _save_mtp_head_beside_adapter(model, os.path.join(save_directory, folder)):
-                    files.append(
-                        "/".join(
-                            filter(None, (folder.replace(os.sep, "/"), "mtp_head.safetensors"))
-                        )
-                    )
-        else:
+        files = _save_head_beside_fresh_adapters(model, save_directory, started, selected)
+        if files is None:
             report = _stitch_mtp_head(model, save_directory)
             files = list(report["files_touched"]) if report else []
         if push and files:
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
 
-            repo_id = kwargs.get("repo_id") or os.path.basename(
-                os.path.normpath(os.fspath(save_directory))
-            )
-            api = HfApi(token = kwargs.get("token"))
-            if "/" not in repo_id:
-                try:
-                    username = api.whoami().get("name")
-                except Exception:
-                    username = None
-                if username:
-                    repo_id = f"{username}/{repo_id}"
             upload_kwargs = {
-                "repo_id": repo_id,
+                "repo_id": _push_repo_id(save_directory, kwargs),
                 "folder_path": save_directory,
                 "allow_patterns": files,
                 "commit_message": "Add the trained MTP head",
             }
             if kwargs.get("revision") is not None:
                 upload_kwargs["revision"] = kwargs["revision"]
-            api.upload_folder(**upload_kwargs)
+            HfApi(token = kwargs.get("token")).upload_folder(**upload_kwargs)
         return result
 
     save_pretrained._unsloth_saves_mtp_head = True

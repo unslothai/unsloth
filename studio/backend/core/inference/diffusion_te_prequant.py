@@ -61,6 +61,14 @@ TE_INT8_CONVROT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
             "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors",
         ),
     },
+    # Ideogram 4.6 dev's bf16 encoder is Qwen-Image-2.1's, byte for byte (_TE_EQUIVALENT_BASES): the same file, run
+    # as its Qwen3VLModel (diffusion_ideogram4_6.unwrap_text_encoder).
+    "ideogram-4.6": {
+        "text_encoder": (
+            "unsloth/Qwen-Image-2.1-FP8",
+            "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors",
+        ),
+    },
     # Qwen3-4B (Qwen3ForCausalLM, ``model.layers``), stock weights: the same build as above on a text-only Qwen3. The
     # distilled and base 4B repos ship identical bytes, so one file serves both.
     "flux.2-klein": {
@@ -162,6 +170,15 @@ TE_INT8_CONVROT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
 # model from the family base's (FLUX.2 klein 9B: Qwen3-8B, not Qwen3-4B). Looked up by the base the family view
 # carries (``te_prequant_sources_for_base`` swaps it in), so the family base keeps the table above.
 TE_INT8_CONVROT_VARIANT_FILES: dict[str, dict[str, dict[str, tuple[str, str]]]] = {
+    # The 4.6 fp8 repo's encoder is Ideogram 4 fp8's, byte for byte (_TE_EQUIVALENT_BASES).
+    "ideogram-4.6": {
+        "ideogram-ai/ideogram-4.6-dev-fp8": {
+            "text_encoder": (
+                "unsloth/ideogram-4-FP8",
+                "ideogram-4-text_encoder-INT8-ConvRot.safetensors",
+            ),
+        },
+    },
     "flux.2-klein": {
         "black-forest-labs/flux.2-klein-9b": {
             "text_encoder": (
@@ -696,11 +713,22 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
             "hunyuanvideo-community/hunyuanimage-2.1-diffusers",
         }
     ),
+    # Ideogram 4 fp8 and Ideogram 4.6 dev fp8 ship the same per-row fp8 Qwen3-VL-8B encoder: all 1117 tensors
+    # byte-identical (compared 2026-12-14). The 4.6 bf16 / nf4 repos carry other bytes and stay out.
+    frozenset(
+        {
+            "ideogram-ai/ideogram-4-fp8",
+            "ideogram-ai/ideogram-4.6-dev-fp8",
+        }
+    ),
     # Qwen3-VL-8B: one file vs four shards, but all 750 tensors byte-identical (compared 2026-10-09).
     frozenset(
         {
             "qwen/qwen-image-2.1",
             "qwen/qwen-image-2.1-turbo",
+            # Ideogram 4.6 dev's text_encoder/: the same 749 Qwen3VLModel tensors byte for byte (Qwen-Image-2.1 adds
+            # lm_head; compared on Colab 2026-12-14). Its fp8 / nf4 repos carry other bytes and stay out.
+            "ideogram-ai/ideogram-4.6-dev",
         }
     ),
     # UMT5-XXL: Wan2.2 and Wan2.1 shards are byte-identical per pair; Wan2.1 fp32 rounds to Wan2.2
@@ -1420,6 +1448,25 @@ def load_prequant_text_encoder(
     pipeline itself assembles from, which a cache-only load may have resolved under another cache root. ``base``
     stays the canonical id the checkpoint is validated against. ``drop_vision`` builds the encoder without its vision
     tower and never reads the tower's tensors (``diffusion_te_vision``), for a family that never runs it."""
+    import functools
+
+    # The same read without the load-time tail skip, for a probe that does not confirm it (diffusion_te_preload).
+    reload_whole = functools.partial(
+        load_prequant_text_encoder,
+        base,
+        component,
+        source,
+        dtype = dtype,
+        hf_token = hf_token,
+        scheme = scheme,
+        logger = logger,
+        config_subfolder = config_subfolder,
+        config_overrides = config_overrides,
+        local_files_only = local_files_only,
+        trim_lm_head = trim_lm_head,
+        config_source = config_source,
+        drop_vision = drop_vision,
+    )
     try:
         if source.kind == "path" and not _local_prequant_path_allowed(source.location):
             _warn(
@@ -1467,21 +1514,30 @@ def load_prequant_text_encoder(
             vision_tower_skipped,
         )
 
+        from .diffusion_te_preload import direct_build, tail_checkpoint_names
+
         te_class = None
         skip = ()
+        tail: set = set()
         if is_safetensors_checkpoint(path):
             if trim_lm_head:
                 te_class = _safetensors_te_class(path)
             skip = (LM_HEAD_KEY,) if trim_lm_head and class_trims_lm_head(te_class) else ()
+            # Decoder layers past the deepest hidden state the family reads are never read (diffusion_te_preload).
+            tail = _safetensors_tail_names(path, component)
             ckpt = load_plain_prequant_safetensors(
                 path,
-                skip_names = skip,
+                skip_names = skip + tuple(sorted(tail)),
                 skip_prefixes = VISION_TOWER_PREFIXES if drop_vision else (),
             )
         else:
             ckpt = torch.load(path, weights_only = True, map_location = "cpu")
             if drop_vision and isinstance(ckpt, dict) and isinstance(ckpt.get("state_dict"), dict):
                 for key in [k for k in ckpt["state_dict"] if is_vision_tower_key(k)]:
+                    del ckpt["state_dict"][key]
+            if isinstance(ckpt, dict) and isinstance(ckpt.get("state_dict"), dict):
+                tail = tail_checkpoint_names(list(ckpt["state_dict"]), None, component)
+                for key in tail:
                     del ckpt["state_dict"][key]
         # By format tag: an int8 request accepts its fp8 fallback; an fp8 request never accepts an int8 file.
         file_scheme = (
@@ -1532,11 +1588,14 @@ def load_prequant_text_encoder(
         for key, value in (config_overrides or {}).items():
             setattr(config, key, value)
         if file_scheme == "int8":
-            encoder = _build_int8_convrot_encoder(
-                encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision
-            )
+            # The module skips its tail slots exactly when the checkpoint read above dropped their tensors.
+            with direct_build(bool(tail)):
+                encoder = _build_int8_convrot_encoder(
+                    encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision
+                )
             setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "int8")
             _tag_weight_files(encoder, path)
+            _tag_full_reload(encoder, reload_whole)
             if logger is not None:
                 logger.info(
                     "diffusion.te_prequant: loaded %s int8 ConvRot weight-only checkpoint (%s)",
@@ -1555,7 +1614,7 @@ def load_prequant_text_encoder(
             state_dict.pop(LM_HEAD_KEY, None)
         from accelerate import init_empty_weights
 
-        with init_empty_weights():
+        with init_empty_weights(), direct_build(bool(tail)):
             encoder = encoder_cls(config)
         if trim:
             trim_text_encoder(encoder)
@@ -1565,7 +1624,7 @@ def load_prequant_text_encoder(
         encoder.load_state_dict(state_dict, strict = True, assign = True)
         if _has_meta_tensors(encoder):
             # Non-persistent buffers stay on meta: rebuild on CPU, then re-assign cast weights.
-            with vision_tower_skipped(drop_vision):
+            with vision_tower_skipped(drop_vision), direct_build(bool(tail)):
                 encoder = encoder_cls(config)
             if trim:
                 trim_text_encoder(encoder)
@@ -1589,6 +1648,7 @@ def load_prequant_text_encoder(
         _cast_fp8(encoder, target)
         setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "fp8")
         _tag_weight_files(encoder, path)
+        _tag_full_reload(encoder, reload_whole)
         if logger is not None:
             # The FILE's scheme, not the request's (an fp8 fallback used to log int8).
             logger.info(
@@ -1790,8 +1850,10 @@ def _te_prequant_pipe_kwargs(
                     failures[-1],
                     source,
                     hf_token,
-                    downloading = source.kind == "repo"
+                    downloading = not local_files_only
+                    and source.kind == "repo"
                     and not _held_locally(source.location, source.filename, hf_token),
+                    local_files_only = local_files_only,
                 )
                 if full is not None:
                     disk_full[component] = full
@@ -2195,6 +2257,33 @@ def _build_int8_convrot_encoder(
     return encoder
 
 
+def _safetensors_tail_names(path: str, component: str) -> set:
+    """Dead-tail tensor names of a single-file encoder, from its header alone; empty outside a load-time skip scope."""
+    from .diffusion_te_preload import family_read_depth, tail_checkpoint_names, _active
+
+    frame = _active()
+    if frame is None or family_read_depth(frame.get("family"), component) is None:
+        return set()
+    from safetensors import safe_open
+
+    with safe_open(path, framework = "pt", device = "cpu") as handle:
+        names = list(handle.keys())
+    return tail_checkpoint_names(names, None, component)
+
+
+def _tag_full_reload(encoder: Any, reload_whole: Any) -> None:
+    from .diffusion_te_preload import RELOAD_ATTR, preloaded, suspended
+
+    if preloaded(encoder) is None:
+        return
+
+    def reload() -> Any:
+        with suspended():
+            return reload_whole()
+
+    setattr(encoder, RELOAD_ATTR, reload)
+
+
 def _tag_weight_files(encoder: Any, path: Any) -> None:
     """Record the source file so a release reloads matching tensors from it instead of snapshotting."""
     from .diffusion_te_release import WEIGHT_FILES_ATTR
@@ -2472,13 +2561,25 @@ def disk_full_detail(
     hf_token: Optional[str] = None,
     *,
     downloading: bool = False,
+    local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
-    """Note when ``failure`` is a full disk; ``downloading``: short free space counts (hf_xet: "receiver dropped")."""
+    """Note when ``failure`` is a full disk; ``downloading`` also counts short free space (hf_xet: "receiver dropped")."""
     matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
     if not matched and not downloading:
         return None
+    if local_files_only is None:
+        try:
+            from .diffusion_prequant import _LOCAL_FILES_ONLY
+            local_files_only = bool(_LOCAL_FILES_ONLY.get())
+        except Exception:  # noqa: BLE001
+            local_files_only = False
     need: Optional[int] = None
-    if getattr(source, "kind", None) == "repo" and getattr(source, "filename", None):
+    if (
+        not local_files_only
+        and not _hub_offline()
+        and getattr(source, "kind", None) == "repo"
+        and getattr(source, "filename", None)
+    ):
         try:
             from huggingface_hub import HfApi
             infos = HfApi().get_paths_info(

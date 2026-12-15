@@ -362,3 +362,27 @@ def test_in_place_4bit_merge_keeps_resolving_the_recorded_base(monkeypatch):
     monkeypatch.setenv("UNSLOTH_USE_MODELSCOPE", "1")
     assert resolver(True) is sentinels["get_model_name"]
     assert resolver(False) is sentinels["_modelscope_base_model_name"]
+
+
+@pytest.mark.parametrize("model_type", ["inkling2", "inkling2_loop"])
+def test_released_checkpoint_names_transformers_minimum(monkeypatch, model_type):
+    from types import SimpleNamespace
+
+    from unsloth.models import inkling2 as ink
+
+    quant = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: False)
+    config = SimpleNamespace(model_type = model_type, quantization_config = dict(quant))
+    with pytest.raises(ImportError, match = r"does not support Inkling 2(.|\n)*>=5\.24\.0"):
+        loader_utils.check_and_disable_bitsandbytes_loading(
+            config, load_in_4bit = True, verbose = False
+        )
+    assert config.quantization_config == quant  # raised before the marker was dropped
+
+    monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: True)
+    monkeypatch.setattr(ink, "register_inkling2_expert_dequantization", lambda: True)
+    out = loader_utils.check_and_disable_bitsandbytes_loading(
+        config, load_in_4bit = True, verbose = False
+    )
+    assert out == (True, False, None)
+    assert getattr(config, "quantization_config", None) is None

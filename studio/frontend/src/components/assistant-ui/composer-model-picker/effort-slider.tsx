@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import {
   type KeyboardEvent,
@@ -22,6 +27,7 @@ export function EffortSlider({
   onChange,
   title,
   accessory,
+  hint,
   disabled = false,
 }: {
   levels: readonly SliderLevel[];
@@ -29,8 +35,10 @@ export function EffortSlider({
   onChange: (value: string) => void;
   title: string;
   accessory?: ReactNode;
+  hint?: ReactNode;
   disabled?: boolean;
 }) {
+  const [hintOpen, setHintOpen] = useState(false);
   const trackRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
@@ -119,7 +127,7 @@ export function EffortSlider({
     </span>
   );
 
-  return (
+  const body = (
     <div className="flex w-full flex-col gap-2">
       {accessory ? (
         <div className="flex items-center gap-2">
@@ -127,7 +135,14 @@ export function EffortSlider({
             {titleLabel}
             {levelLabel}
           </div>
-          {accessory}
+          {/* Keeps the hint from opening beside the accessory's own. */}
+          <div
+            className="flex shrink-0"
+            onPointerMove={(event) => event.stopPropagation()}
+            onPointerEnter={() => setHintOpen(false)}
+          >
+            {accessory}
+          </div>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2">
@@ -217,5 +232,20 @@ export function EffortSlider({
         ) : null}
       </div>
     </div>
+  );
+
+  if (!hint) {
+    return body;
+  }
+  return (
+    <Tooltip delayDuration={400} open={hintOpen} onOpenChange={setHintOpen}>
+      <TooltipTrigger asChild={true}>{body}</TooltipTrigger>
+      <TooltipContent
+        side="top"
+        className="tooltip-compact flex items-center gap-1.5"
+      >
+        {hint}
+      </TooltipContent>
+    </Tooltip>
   );
 }

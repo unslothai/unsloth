@@ -83,6 +83,7 @@ from core.training.diffusion_train_common import (
     bucket_groups,
     discover_image_caption_pairs,
     dit_fp16_dense_reason,
+    dit_fp16_compile_ok,
     dit_fp16_fallback,
     has_functional_torchao,
     flow_bf16_trainable,
@@ -213,6 +214,8 @@ class _FamilySpec:
     training_mu: Optional[Callable[..., Optional[float]]] = None
     # Timestep density scheme; "none" (uniform) where the reference trainer draws u uniformly (FLUX.3).
     timestep_density: str = "logit_normal"
+    # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
+    after_adapter: Optional[Callable[..., Any]] = None
 
 
 def _gather_sigmas(sigma_table, indices, device, dtype, n_dim):
@@ -2257,6 +2260,102 @@ def _flux3_load_transformer(cfg, device, weight_dtype, base_precision):
     return transformer
 
 
+# Text-to-image training never passes image_cond_hidden_states, so the image_cond stream never runs; =1 keeps it.
+FLUX3_TRAIN_IMAGE_COND_ENV = "UNSLOTH_FLUX3_TRAIN_IMAGE_COND"
+_FLUX3_IMAGE_COND_DICTS = (
+    "x_embedders",
+    "early_stream_modulations",
+    "single_stream_modulations",
+    "mode_blocks",
+)
+
+
+def _flux3_keeps_image_cond() -> bool:
+    return (os.environ.get(FLUX3_TRAIN_IMAGE_COND_ENV) or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _resume_bundle_keeps(cfg, marker: str) -> bool:
+    """True when a resumed bundle may hold ``marker`` params (recorded, unknown or unreadable); its state needs them."""
+    path = getattr(cfg, "resume_from_checkpoint", None) if cfg is not None else None
+    if not path:
+        return False
+    try:
+        from core.training.diffusion_checkpoint import (
+            checkpoint_step,
+            iter_valid_checkpoints,
+            read_checkpoint,
+            resolve_resume_dir,
+        )
+
+        root = resolve_resume_dir(path)
+        explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
+        manifests = (
+            [explicit] if explicit is not None else [m for _p, m in iter_valid_checkpoints(root)]
+        )
+    except Exception:  # noqa: BLE001
+        return True
+    for manifest in manifests:
+        names = manifest.get("optimizer_param_names") if isinstance(manifest, dict) else None
+        if not isinstance(names, list) or not names or any(marker in str(n) for n in names):
+            return True
+    return False
+
+
+def _flux3_drop_image_cond(transformer, cfg = None) -> int:
+    import torch
+
+    if _flux3_keeps_image_cond() or _resume_bundle_keeps(cfg, ".image_cond."):
+        return 0
+
+    class RemovedImageCond(torch.nn.Module):
+        def _refuse(self, *args, **kwargs):
+            raise RuntimeError(
+                "FLUX.3 text-to-image training dropped the reference-image (image_cond) stream; set "
+                f"{FLUX3_TRAIN_IMAGE_COND_ENV}=1 to keep it"
+            )
+
+        forward = _refuse
+        __iter__ = _refuse
+
+    dropped = 0
+    for dict_name in _FLUX3_IMAGE_COND_DICTS:
+        modules = getattr(transformer, dict_name, None)
+        if modules is None or "image_cond" not in modules:
+            continue
+        mod = modules["image_cond"]
+        if type(mod).__name__ == "RemovedImageCond":
+            continue
+        dropped += sum(p.numel() for p in mod.parameters())
+        modules["image_cond"] = RemovedImageCond()
+    if dropped:
+        # Pin target_modules to the kept layers: state_dict loaders ignore exclude_modules and warn about it.
+        adapted = {n for n, m in transformer.named_modules() if hasattr(m, "lora_A")}
+        for config in (getattr(transformer, "peft_config", None) or {}).values():
+            config.target_modules = set(adapted)
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif hasattr(torch, "xpu") and torch.xpu.is_available():
+                torch.xpu.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        import logging
+
+        logging.getLogger(__name__).info(
+            "flux.3: text-to-image training, %.2fB image_cond parameters dropped (%s=1 keeps them)",
+            dropped / 1e9,
+            FLUX3_TRAIN_IMAGE_COND_ENV,
+        )
+    transformer._unsloth_image_cond_dropped = dropped
+    return dropped
+
+
 def _flux3_encode_prompts(pipe, captions, device):
     import torch
 
@@ -3335,6 +3434,7 @@ _SPECS: dict[str, _FamilySpec] = {
         training_scheduler = _flux3_training_scheduler,
         save_takes_metadata = True,
         timestep_density = "none",
+        after_adapter = _flux3_drop_image_cond,
     ),
     "moss-image": _FamilySpec(
         family = "moss-image",
@@ -4486,6 +4586,8 @@ def _train_dit(
         )
 
     transformer.add_adapter(_lora_config())
+    if spec.after_adapter is not None:
+        spec.after_adapter(transformer, cfg)
     scaled_mm_calls0 = 0
     if fp16_amp:
         from core.training.diffusion_dit_fp16 import scaled_mm_stats
@@ -4577,6 +4679,8 @@ def _train_dit(
             base_precision, base_is_bnb = "nf4", True
             transformer.requires_grad_(False)
             transformer.add_adapter(_lora_config())
+            if spec.after_adapter is not None:
+                spec.after_adapter(transformer, cfg)
             gc_budget = None
             if cfg.gradient_checkpointing:
                 gc_budget = enable_budgeted_checkpointing(transformer, device)
@@ -4605,13 +4709,14 @@ def _train_dit(
     # LoRA EMA shadows ONLY the trainable adapter params; initialised after the precision conversions so it tracks the final fp32 objects.
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
 
-    # nf4 compile break-even on remaining steps; fp32 islands unmeasured under regional compile
-    if fp16_amp:
+    # fp16 compile measured only on the nf4 base (T4, FLUX.2 klein); the fp16 W8A8 int8 base stays eager.
+    fp16_compile = fp16_amp and base_precision == "nf4" and dit_fp16_compile_ok(spec.family)
+    if fp16_amp and not fp16_compile:
         _warn_fp16_compile_declined(cfg, on_event)
     compiled = (
         False
         # The torchao weight-only int8 fallback cannot trace in training, whatever the W8A8 setting asked for.
-        if fp16_amp or (base_precision == "int8" and not w8a8_on)
+        if (fp16_amp and not fp16_compile) or (base_precision == "int8" and not w8a8_on)
         else _maybe_compile_transformer(
             transformer,
             cfg,
@@ -4667,6 +4772,7 @@ def _train_dit(
         cache_vram_handler,
         set_vram_request_handler,
         fast_lora_enabled,
+        fast_lora_lowp_layers,
         fast_lora_stats,
         install_fast_lora,
         mark_lora_updated,
@@ -4676,12 +4782,15 @@ def _train_dit(
     # Eager only: a compiled graph already fuses PEFT's casts. The dequant cache needs CUDA's free-memory probe.
     dequant_cache = None
     fast_lora_layers = 0
+    # LoRA linears on the fast path over a frozen W8A8 int8 / fp8 base (UNSLOTH_DIFFUSION_FAST_LORA_LOWP=0: none).
+    fast_lora_lowp = {}
     fast_lora_hooks = ()
     if not compiled and device in ("cuda", "xpu") and fast_lora_enabled():
         int8_cache = base_precision == "int8" and not w8a8_on
         if _dequant_cache_wanted(base_is_bnb, device, fp16_amp, int8_base = int8_cache):
             dequant_cache = Nf4DequantCache()
         fast_lora_layers = install_fast_lora(transformer, dequant_cache, int8 = int8_cache)
+        fast_lora_lowp = fast_lora_lowp_layers(transformer)
         if fast_lora_layers:
             # After each optimizer step: recast the bf16 masters; after step 1: size the dequant cache.
             fast_lora_hooks = attach_training_hooks(
@@ -4706,6 +4815,7 @@ def _train_dit(
         compiled = compiled,
         base_precision = base_precision,
         fast_lora_layers = fast_lora_layers,
+        fast_lora_lowp_layers = sum(fast_lora_lowp.values()),
         **(_fp16_load_fields(fp16_report) if fp16_amp else {}),
     )
     # Read the commit after the base is on disk: an earlier identity says unresolved, so resume cannot detect a moved repo. Record the repo actually fetched.
@@ -5202,6 +5312,9 @@ def _train_dit(
             _emit(on_event, "fp16_stats", **fp16_stats)
     if fast_lora_layers:
         stats = {**fast_lora_stats(), **fp16_stats}
+        if fast_lora_lowp:
+            stats["fast_lora_lowp_layers"] = sum(fast_lora_lowp.values())
+            stats["fast_lora_lowp_by_kind"] = dict(fast_lora_lowp)
         if dequant_cache is not None:
             stats["dequant"] = dequant_cache.stats()
             set_vram_request_handler(None)
@@ -5327,8 +5440,8 @@ def _plan_after_first_step(
 
 
 FP16_COMPILE_DECLINED = (
-    "torch.compile is not used on the fp16 path (GPUs without bf16); compile_transformer='on' is "
-    "ignored and this run trains eager."
+    "torch.compile is not used on this GPU's fp16 path (GPUs without bf16) for this model; "
+    "compile_transformer='on' is ignored and this run trains eager."
 )
 
 

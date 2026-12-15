@@ -375,8 +375,10 @@ class TileGraphs:
             CAPTURE_MODE,
             CaptureRefused,
             _capturing,
+            capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         while len(self.replicas) < n and self.failed is None:
@@ -398,6 +400,7 @@ class TileGraphs:
                 # A private pool per replica: replicas replay concurrently, so they must not share memory.
                 pool = torch.cuda.graph_pool_handle()
                 with torch.cuda.stream(stream), _capturing():
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         graph.capture_begin(pool = pool, capture_error_mode = CAPTURE_MODE)
                         try:
@@ -405,7 +408,7 @@ class TileGraphs:
                         finally:
                             graph.capture_end()
                     except BaseException as exc:
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         graph = None
                         raise
                 main.wait_stream(stream)
@@ -429,6 +432,10 @@ class TileGraphs:
                 # Another thread is recording, or replica work did not drain: nothing recorded, retry later.
                 return None
             except Exception as exc:  # noqa: BLE001 - the decode stays eager
+                if "already recording" not in str(exc):
+                    settle_after_failed_capture(
+                        self.device
+                    )  # before the eager decode, as GraphedForward
                 self.failed = f"{type(exc).__name__}: {exc}"[:200]
                 self.drop()
                 return False

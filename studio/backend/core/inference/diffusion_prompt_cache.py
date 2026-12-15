@@ -216,6 +216,15 @@ class PromptCache:
             stored = entry[0]
         return _map_tensors(stored, lambda t: _fresh(t, device))
 
+    def take_host(self, key: str) -> Any:
+        with self._lock:
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return None
+            self.bytes -= entry[1]
+            self.stats["hits"] += 1
+            return entry[0]
+
     def put(self, key: str, result: Any) -> bool:
         if _idle_race_render():
             # Its synthetic prompts would evict users' entries from the shared budget (salting would not help).
@@ -616,6 +625,14 @@ def _per_text_method(pipe: Any) -> Optional[str]:
     return None
 
 
+# text encodes the cache ran (misses, bypasses): the INT8 render check compares renders that encoded alike
+_ENCODES = [0]
+
+
+def encode_count() -> int:
+    return _ENCODES[0]
+
+
 def _wrap_encode_prompt(
     pipe: Any,
     cache: PromptCache,
@@ -625,13 +642,18 @@ def _wrap_encode_prompt(
     *,
     name: str = "encode_prompt",
 ) -> bool:
-    encode = getattr(pipe, name, None)
-    if not callable(encode):
+    original = getattr(pipe, name, None)
+    if not callable(original):
         return False
     try:
-        signature = inspect.signature(encode)
+        signature = inspect.signature(original)
     except (TypeError, ValueError):
         return False
+
+    def encode(*args: Any, **kwargs: Any) -> Any:
+        _ENCODES[0] += 1
+        return original(*args, **kwargs)
+
     try:
         skips_denoisers = _encode_skips_denoisers(type(pipe), name, pipe)
     except Exception:  # noqa: BLE001 - unprovable: the full LoRA key
@@ -737,8 +759,18 @@ def _wrap_encode_prompt(
             _warn(logger, "store", exc)
         return result
 
+    def is_cached(*args: Any, **kwargs: Any) -> bool:
+        """Whether a call with these arguments is answered here, without reaching the encoder."""
+        if fresh_only():
+            return False
+        try:
+            return cache.contains(make_key(args, kwargs)[0])
+        except Exception:  # noqa: BLE001 - unkeyable calls reach the encoder
+            return False
+
     cached_encode_prompt.__signature__ = signature
-    cached_encode_prompt.__wrapped__ = encode
+    cached_encode_prompt.__wrapped__ = original
+    cached_encode_prompt.is_cached = is_cached
     setattr(pipe, name, cached_encode_prompt)
     return True
 

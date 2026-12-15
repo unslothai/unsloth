@@ -72,12 +72,14 @@ def h3_diffusers_vram_base_gb(
     text_encoder_gb: Optional[float] = None,
     transformer_gb: Optional[float] = None,
     transformer_pinned: bool = False,
+    vae_gb: Optional[float] = None,
 ) -> float:
-    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin, not the request."""
+    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin; vae_gb caps the pinned VAE term."""
     text_encoder = H3_TEXT_ENCODER_BF16_GB if text_encoder_gb is None else float(text_encoder_gb)
     transformer = H3_TRANSFORMER_BF16_GB if transformer_gb is None else float(transformer_gb)
     if transformer_pinned:
-        offloaded = max(text_encoder, H3_VAE_RESIDENT_GB)
+        vae = H3_VAE_RESIDENT_GB if vae_gb is None else min(H3_VAE_RESIDENT_GB, float(vae_gb))
+        offloaded = max(text_encoder, vae)
         return transformer + offloaded + H3_DIFFUSERS_VRAM_PINNED_OVERHEAD_GB
     return max(text_encoder, transformer) + H3_DIFFUSERS_VRAM_OVERHEAD_GB
 
@@ -93,6 +95,7 @@ def estimate_h3_diffusers_vram_gb(
     transformer_streamed: bool = False,
     text_encoder_streamed: bool = False,
     activation_gb_per_mpixel_frame: Optional[float] = None,
+    vae_gb: Optional[float] = None,
 ) -> float:
     """Measured VRAM floor for H3 Diffusers; unset sizes keep released bf16 floor; streamed transformer means no two large components are ever resident together."""
     volume_mpixel_frames = width * height * num_frames / 1_000_000
@@ -128,6 +131,7 @@ def estimate_h3_diffusers_vram_gb(
         text_encoder_gb = text_encoder_gb,
         transformer_gb = transformer_gb,
         transformer_pinned = transformer_pinned,
+        vae_gb = vae_gb,
     )
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
@@ -936,12 +940,23 @@ def _fit_h3_video_frame(
     return image, fitted_size
 
 
+def _h3_video_track(container: Any) -> int:
+    videos = container.streams.video
+    if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
+        for index, stream in enumerate(videos):
+            flags = getattr(stream, "disposition", 0) or 0
+            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
+                return index
+    return 0
+
+
 def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Optional[float]]:
     """Preserve the existing whole-file rate-based behavior and its 15-second refusal."""
     with _open_reference_media(av, blob) as container:
         if not container.streams.video:
             raise ValueError("That reference file carries no video track.")
-        stream = container.streams.video[0]
+        track = _h3_video_track(container)
+        stream = container.streams.video[track]
         timeline_start = _stream_start_seconds(stream)
         source_fps = float(stream.average_rate or stream.guessed_rate or H3_FPS)
         if source_fps <= 0:
@@ -951,7 +966,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = 0)):
+        for source_index, frame in enumerate(container.decode(video = track)):
             decoded_count = source_index + 1
             if decoded_count > max_source_frames:
                 raise ValueError(
@@ -975,6 +990,29 @@ def _decode_h3_video_by_timestamp(
     blob: bytes, av: Any, trim: Optional[tuple[float, float]]
 ) -> tuple[list, Optional[float], float]:
     """Select pictures on the media timeline and return the selected duration."""
+    try:
+        return _read_h3_video_timestamps(blob, av, trim, seek_lead = 0.0)
+    except _H3LateVideoSeek:
+        pass
+    lead = H3_LATE_SEEK_FIRST_LEAD_SECONDS
+    while trim is not None and lead < trim[0]:
+        try:
+            return _read_h3_video_timestamps(blob, av, trim, seek_lead = lead)
+        except _H3LateVideoSeek:
+            lead *= 4
+    return _read_h3_video_timestamps(blob, av, trim, seek_lead = None)
+
+
+H3_LATE_SEEK_FIRST_LEAD_SECONDS = 1.0
+
+
+class _H3LateVideoSeek(Exception):
+    """A backwards seek yielded no decodable picture at or before the requested start."""
+
+
+def _read_h3_video_timestamps(
+    blob: bytes, av: Any, trim: Optional[tuple[float, float]], *, seek_lead: Optional[float]
+) -> tuple[list, Optional[float], float]:
     whole_clip = trim is None
     start, end = trim or (0.0, H3_REF_VIDEO_MAX_SECONDS)
     target_count = int(round((end - start) * H3_FPS))
@@ -986,7 +1024,8 @@ def _decode_h3_video_by_timestamp(
     with _open_reference_media(av, blob) as container:
         if not container.streams.video:
             raise ValueError("That reference file carries no video track.")
-        stream = container.streams.video[0]
+        track = _h3_video_track(container)
+        stream = container.streams.video[track]
         timeline_start = _stream_start_seconds(stream)
         stream_time_base = getattr(stream, "time_base", None)
         duration_ticks = getattr(stream, "duration", None)
@@ -1004,14 +1043,19 @@ def _decode_h3_video_by_timestamp(
         max_source_frames = math.ceil(
             end * max(source_fps, float(stream.average_rate or 0), H3_FPS) * 2
         )
-        if timeline_start is not None and start > 0:
-            _seek_media(container, stream, timeline_start + start, label = "video")
+        check_seek = False
+        if seek_lead is not None and timeline_start is not None and start > 0:
+            target = timeline_start + max(0.0, start - seek_lead)
+            did_seek = _seek_media(container, stream, target, label = "video")
+            check_seek = did_seek and os.environ.get("UNSLOTH_H3_RETRY_LATE_SEEK", "1") != "0"
 
         frames = []
         fitted_size = None
         candidate = None
         last_relative = None
         last_duration = None
+
+        correct_rounding = os.environ.get("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", "1") != "0"
 
         def _fill_until(relative_limit: float) -> None:
             nonlocal fitted_size
@@ -1026,7 +1070,7 @@ def _decode_h3_video_by_timestamp(
             image, fitted_size = _fit_h3_video_frame(candidate, fitted_size)
             frames.extend([image] * (wanted - len(frames)))
 
-        for decoded_count, frame in enumerate(container.decode(video = 0), 1):
+        for decoded_count, frame in enumerate(container.decode(video = track), 1):
             if whole_clip and decoded_count > max_source_frames:
                 raise _H3MediaTimestampsUnavailable
             timestamp = _frame_timestamp_seconds(frame)
@@ -1036,18 +1080,21 @@ def _decode_h3_video_by_timestamp(
                 # Without a declared start or seek, the first frame is the timeline origin.
                 timeline_start = timestamp
             relative = timestamp - timeline_start
+            if check_seek and candidate is None and relative > start + 1e-6:
+                raise _H3LateVideoSeek
             if whole_clip and relative - 1e-6 > end:
                 raise ValueError(too_long)
             if last_relative is not None and relative < last_relative:
                 raise _H3MediaTimestampsUnavailable
             time_base = getattr(frame, "time_base", None)
             if candidate is not None:
-                # At the target rate, a rounded timestamp can fall just after its output slot.
-                tolerance = (
-                    min(float(time_base), 1 / H3_FPS) / 2
-                    if whole_clip and source_fps == H3_FPS and time_base
-                    else 0.0
-                )
+                # Matroska/WebM store 1/24 s as 42 ms: half a tick of slack, only on nominal source frames.
+                tolerance = 0.0
+                if time_base and (correct_rounding or (whole_clip and source_fps == H3_FPS)):
+                    slot = round((relative - start) * H3_FPS)
+                    source_frame = (start + slot / H3_FPS) * source_fps
+                    if abs(source_frame - round(source_frame)) <= 1e-6:
+                        tolerance = min(float(time_base), 1 / H3_FPS) / 2
                 _fill_until(relative - tolerance)
                 if not whole_clip and len(frames) >= target_count:
                     return frames, timeline_start, end - start
@@ -1061,6 +1108,8 @@ def _decode_h3_video_by_timestamp(
             )
 
         if candidate is None or last_relative is None:
+            if check_seek:
+                raise _H3LateVideoSeek
             raise ValueError("That reference video decoded to no frames in the selected range.")
         source_end = declared_duration or (last_relative + (last_duration or 1 / source_fps))
         if whole_clip:
@@ -1088,7 +1137,8 @@ def _decode_h3_video_trim_by_ordinal(
     with _open_reference_media(av, blob) as container:
         if not container.streams.video:
             raise ValueError("That reference file carries no video track.")
-        stream = container.streams.video[0]
+        track = _h3_video_track(container)
+        stream = container.streams.video[track]
         source_fps = float(stream.average_rate or stream.guessed_rate or H3_FPS)
         if source_fps <= 0:
             source_fps = float(H3_FPS)
@@ -1096,25 +1146,28 @@ def _decode_h3_video_trim_by_ordinal(
         start_source_frame = math.floor(trim[0] * source_fps + 1e-6)
         end_source_frame = math.ceil(trim[1] * source_fps - 1e-6)
         target_count = int(round((trim[1] - trim[0]) * H3_FPS))
+        keep_phase = os.environ.get("UNSLOTH_H3_ORDINAL_TRIM_PHASE", "1") != "0"
+
+        def _source_frame(slot: int) -> int:
+            # Round once on the source clock; separate floors lose the fractional frame at mixed rates.
+            if keep_phase:
+                return math.floor((trim[0] + slot / H3_FPS) * source_fps + 1e-6)
+            return start_source_frame + int(slot * source_fps / H3_FPS)
+
         frames = []
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = 0)):
+        for source_index, frame in enumerate(container.decode(video = track)):
             decoded_count = source_index + 1
             if source_index < start_source_frame:
                 continue
             if source_index >= end_source_frame:
                 break
-            selected_index = source_index - start_source_frame
-            target_source = int(next_target * source_fps / H3_FPS)
-            if target_source > selected_index:
+            if _source_frame(next_target) > source_index:
                 continue
             image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
-            while (
-                len(frames) < target_count
-                and int(next_target * source_fps / H3_FPS) <= selected_index
-            ):
+            while len(frames) < target_count and _source_frame(next_target) <= source_index:
                 frames.append(image)
                 next_target += 1
         slack_frames = math.ceil(H3_REF_TRIM_COVERAGE_SLACK_SECONDS * source_fps)
@@ -1158,11 +1211,13 @@ def _decode_audio_stream(
     timeline_start_seconds: Optional[float] = None,
     untrimmed_duration_seconds: Optional[float] = None,
 ) -> tuple[Optional[Any], Optional[int]]:
-    """Decode first audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
+    """Decode the default audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
     import av
 
+    from core.inference.audio_inputs import default_audio_stream
+
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
-    stream = container.streams.audio[0]
+    stream = default_audio_stream(container)
     sample_rate = int(stream.codec_context.sample_rate or 48_000)
     if trim is not None:
         try:
@@ -1221,7 +1276,7 @@ def _decode_audio_stream(
         return end_sample is not None and block_end >= end_sample
 
     stopped = False
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True
@@ -1291,7 +1346,7 @@ def _decode_audio_trim_by_timestamp(
             copied_any = True
         return next_sample >= target_count
 
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True

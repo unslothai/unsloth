@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import importlib.util
 import sys
 import types
@@ -376,6 +377,115 @@ def test_fused_matches_trl_chunked_loss_and_fp64_oracle(
         )
 
 
+@pytest.mark.parametrize("tail", [False, True])
+def test_entropy_metric_rides_the_score_pass(tmp_path, zoo_kernel, monkeypatch, tail):
+    import inspect
+
+    if "return_score_entropy" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_entropy")
+    calls = zoo_kernel.__globals__["CALLS"]
+    case = _inputs(seed = 11, head_grad = True, bias = True)
+    kw = dict(beta = 0.5, tail = tail, scale = 0.9, softcap = 4.0, temperature = 0.8)
+    results = {}
+    for join in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_ASYNC_DISTILL_JOIN_ENTROPY", join)
+        _, head = _patched(tmp_path, zoo_kernel, name = f"fake_trl_join_{join}_{int(tail)}")
+        before = calls["logprobs"]
+        results[join] = _run(head, case, torch.float32, **kw)
+        # The separate metric pass is the only plain log-prob call: joined, it is gone.
+        assert calls["logprobs"] - before == (0 if join == "1" else 1), join
+    stock = _trl_copy(tmp_path, f"fake_trl_join_stock_{int(tail)}")
+    oracle = _run(stock, case, torch.float64, **kw)
+    joined, separate = results["1"], results["0"]
+    for name, a, b in zip(
+        ("loss", "jsd", "teacher_entropy", "per_teacher"),
+        (joined[0][i] for i in (0, 1, 3, 4)),
+        (separate[0][i] for i in (0, 1, 3, 4)),
+    ):
+        assert torch.equal(a, b), name
+    torch.testing.assert_close(joined[0][2], separate[0][2], rtol = 2e-5, atol = 2e-5)
+    assert _rel(joined[0][2], oracle[0][2]) < 1e-5
+    for a, b in zip(joined[1:], separate[1:]):
+        assert torch.equal(a, b), _rel(a, b)
+    # A row without a valid candidate is skipped by the score pass: that batch keeps the separate metric pass.
+    case["ids"][3] = -1
+    case["mask"][3] = False
+    case["t"][3] = float("-inf")
+    monkeypatch.setenv("UNSLOTH_ASYNC_DISTILL_JOIN_ENTROPY", "1")
+    _, head = _patched(tmp_path, zoo_kernel, name = f"fake_trl_join_empty_{int(tail)}")
+    before = calls["logprobs"]
+    _run(head, case, torch.float32, **kw)
+    assert calls["logprobs"] - before == 1
+
+
+@pytest.mark.parametrize("beta", [0.0, 0.5])
+def test_confident_student_tail_matches_fp64(tmp_path, zoo_kernel, beta):
+    # The candidates hold all but 5e-11 .. 2e-4 of the student's mass: TRL's fp32 log(1 - sum p) cancels.
+    import inspect
+
+    if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_tail")
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(n = 40, seed = 5)
+    h, w = case["h"], case["w"].clone()
+    k = case["ids"].shape[-1]
+    w[: h.shape[0]] += h * 24.0 / h.norm(dim = -1, keepdim = True) ** 2  # row r's top id is r
+    ids = (h @ w.t()).topk(k, -1).indices
+    t = torch.log_softmax(
+        torch.randn(ids.shape, generator = torch.Generator().manual_seed(1), dtype = torch.float64), -1
+    ) + math.log(0.95)
+    case.update(w = w, ids = ids, t = t, mask = torch.ones_like(ids, dtype = torch.bool))
+    tail = torch.log_softmax(h @ w.t(), -1).scatter(-1, ids, float("-inf")).logsumexp(-1).exp()
+    assert 1e-12 < float(tail.min()) and float(tail.max()) < 1e-3, (tail.min(), tail.max())
+    # fp64 oracle: TRL's loss with an fp64 head matmul and without its 1 - 1e-7 clamp (fp64 resolves these tails).
+    source = TRL_SOURCE.replace("max=-1e-7", "max=-1e-300")
+    source = source.replace(
+        "hidden_chunk.float() @ lm_head_weight.float().t()", "hidden_chunk @ lm_head_weight.t()"
+    )
+    assert source.count("-1e-300") == 1 and "hidden_chunk @ lm_head_weight.t()" in source
+    exact = _trl_copy(tmp_path, "fake_trl_fp64", source)
+    kw = dict(beta = beta, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    got = _run(head, case, torch.float32, **kw)
+    oracle = _run(exact, case, torch.float64, **kw)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
+    print(
+        "loss",
+        _rel(got[0][0], oracle[0][0]),
+        _rel(want[0][0], oracle[0][0]),
+        "grad",
+        _rel(got[1], oracle[1]),
+        _rel(want[1], oracle[1]),
+    )
+    assert _rel(got[0][0], oracle[0][0]) < 1e-5, _rel(got[0][0], oracle[0][0])
+    assert _rel(got[1], oracle[1]) < 1e-4, (_rel(got[1], oracle[1]), _rel(want[1], oracle[1]))
+
+
+@pytest.mark.parametrize("k", [1, 2])
+def test_confident_teacher_tail_keeps_trl_floor(tmp_path, zoo_kernel, k):
+    # A teacher logprob of 0.0 (or a support summing to 1) gets TRL's 1e-7 tail floor, not fp32 tiny.
+    import inspect
+
+    if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_tail")
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(n = 40, k = 2, seed = 7)
+    ids = case["ids"][:, :k].clone()
+    ids[ids < 0] = 3
+    if k == 2:
+        ids[:, 1] = (ids[:, 0] + 1) % case["w"].shape[0]
+    t = torch.full(ids.shape, -math.log(k), dtype = torch.float64)
+    case.update(ids = ids, t = t, mask = torch.ones_like(ids, dtype = torch.bool))
+    kw = dict(beta = 1.0, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    got = _run(head, case, torch.float32, **kw)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
+    assert _rel(got[0][0], want[0][0]) < 1e-4, (float(got[0][0]), float(want[0][0]))
+    assert _rel(got[1], want[1]) < 1e-4, _rel(got[1], want[1])
+
+
 def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel, monkeypatch):
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)
@@ -386,7 +496,7 @@ def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel
     want = _run(stock, case, torch.float32, **kw)
     assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}
     for a, b in zip((*got[0], got[1], got[2]), (*want[0], want[1], want[2])):
-        assert torch.equal(a, b)
+        assert torch.equal(a, b), _rel(a, b)
     monkeypatch.delenv("UNSLOTH_ASYNC_DISTILL_FUSED_JSD")
     _run(head, case, torch.float64, **kw)
     _run(head, case, torch.float32, **kw, scale = 0.0)

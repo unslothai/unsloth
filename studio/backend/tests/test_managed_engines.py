@@ -612,6 +612,16 @@ def test_installer_does_not_inherit_base_python_or_secrets(monkeypatch):
     assert env["UV_LINK_MODE"] == "copy"
 
 
+def test_installer_keeps_the_windows_system_variables_installers_need(monkeypatch):
+    for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT"):
+        monkeypatch.setenv(key, key.lower())
+    env = install.install_environment()
+    assert all(
+        env[key] == key.lower()
+        for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT")
+    )
+
+
 def test_only_driver_directories_survive_the_library_path(tmp_path):
     driver, runtime = tmp_path / "lib64-nvidia", tmp_path / "cuda" / "lib64"
     for folder, library in ((driver, "libcuda.so.1"), (runtime, "libcudart.so.13")):
@@ -930,7 +940,8 @@ def test_studio_tool_execution_refuses_a_response_format_it_cannot_honor(monkeyp
     class Backend:
         active_model_name = "m"
         models = {"m": {"engine": "vllm", "context_length": 2048, "supports_tools": True}}
-        _managed_engine = None
+        # The route reads _managed_engine before refusing, so a served vllm model needs one.
+        _managed_engine = ManagedEngine("vllm")
 
         def reset_generation_state(self, caller_cancel_event = None):
             pass
@@ -1283,6 +1294,46 @@ def test_managed_load_launches_the_validated_local_path(monkeypatch):
     )
     assert args[args.index("--model") + 1] == "/mnt/c/models/foo"
     assert args[args.index("--served-model-name") + 1] == "C:\\models\\foo"
+
+
+def test_a_server_engine_gguf_load_records_the_build_it_serves(monkeypatch):
+    import threading as _threading
+    from types import SimpleNamespace
+    from core.inference import managed_engine, worker
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    class Engine:
+        context = 4096
+
+        def __init__(self, name):
+            pass
+
+        def start(self, *args, **kwargs):
+            pass
+
+        def alive(self):
+            return True
+
+    monkeypatch.setattr(managed_engine, "ManagedEngine", Engine)
+    monkeypatch.setattr(worker, "_run_security_gates", lambda *a, **k: True)
+    orchestrator = InferenceOrchestrator.__new__(InferenceOrchestrator)
+    orchestrator._managed_engine = None
+    orchestrator._subprocess_shutdown_lock = _threading.RLock()
+    orchestrator._shutdown_subprocess = lambda *args, **kwargs: True
+    orchestrator.models, orchestrator.loading_models = {}, set()
+    orchestrator.active_model_name, orchestrator.load_generation = None, 0
+    config = SimpleNamespace(
+        identifier = "unsloth/Qwen3.8-Flash-Next-GGUF",
+        path = "/cache/Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf",
+        is_local = True,
+        is_vision = False,
+        gguf_variant = "UD-Q4_K_XL",
+        gguf_hf_repo = "unsloth/Qwen3.8-Flash-Next-GGUF",
+    )
+    assert orchestrator._load_managed_engine("strata", config, 4096, [0], None, None, None, False)
+    entry = orchestrator.models["unsloth/Qwen3.8-Flash-Next-GGUF"]
+    assert entry["gguf_variant"] == "UD-Q4_K_XL"
+    assert entry["gguf_hf_repo"] == "unsloth/Qwen3.8-Flash-Next-GGUF"
 
 
 def test_validate_rejects_engine_settings_before_the_picker_unloads(monkeypatch, tmp_path):
@@ -1895,6 +1946,38 @@ def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
     )
     always = {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1"} if engine == "vllm" else {}
     assert ADAPTERS[engine].environment(size) == {**always, **multi_gpu}
+
+
+@pytest.mark.parametrize(
+    ("parallelism", "expected"), [("tensor", [0]), ("pipeline", [0, 1]), ("data", [0, 1])]
+)
+def test_an_omitted_gpu_pick_is_every_gpu_for_pipeline_and_data(monkeypatch, parallelism, expected):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("vllm")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "vllm", engine_parallelism = parallelism)
+    assert managed_engine.validate_load("vllm", request) == expected
+
+
+def test_strata_keeps_one_gpu_when_sent_a_stack_parallelism(monkeypatch):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("strata")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda _name, _platform, ids: ids)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "strata", engine_parallelism = "pipeline")
+    assert managed_engine.validate_load("strata", request) == [0]
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])

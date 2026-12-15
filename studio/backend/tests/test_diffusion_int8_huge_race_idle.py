@@ -48,8 +48,9 @@ def _scheduled(monkeypatch):
         owner = None,
         drain = True,
         promote_after = 0,
+        pace_after = 0,
     ):
-        calls.append({"units": units, "drain": drain, "owner": owner})
+        calls.append({"units": units, "drain": drain, "owner": owner, "pace_after": pace_after})
 
     monkeypatch.setattr(defer, "schedule", schedule)
     return calls

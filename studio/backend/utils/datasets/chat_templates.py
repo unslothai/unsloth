@@ -742,19 +742,23 @@ def apply_chat_template_to_dataset(
                 except Exception:
                     pass
 
-        def _render_alpaca(prompt, answer, system, parts):
+        def _alpaca_message(role, text, parts):
+            return {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+
+        def _render_alpaca(prompt, answer, system, parts, system_turn = True):
             def message(role, text):
-                return {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+                return _alpaca_message(role, text, parts)
 
             turns = [message("user", prompt), message("assistant", answer)]
             if not (isinstance(system, str) and system.strip()):
                 return _render_messages(tokenizer, turns)
-            try:
-                return _render_messages(tokenizer, [message("system", system), *turns])
-            except Exception:
-                # Templates without a system role carry explicit instructions in the user turn.
-                turns[0] = message("user", system + "\n\n" + prompt)
-                return _render_messages(tokenizer, turns)
+            if system_turn:
+                try:
+                    return _render_messages(tokenizer, [message("system", system), *turns])
+                except Exception:
+                    pass
+            turns[0] = message("user", system + "\n\n" + prompt)
+            return _render_messages(tokenizer, turns)
 
         def _probe_content_parts():
             # A list-only template given strings renders empty turns.
@@ -771,8 +775,25 @@ def apply_chat_template_to_dataset(
 
         alpaca_parts = _probe_content_parts() if native_alpaca else uses_content_parts
 
+        def _probe_system_turn():
+            # Mistral v0.3 and Nemo render the system turn only before a final user turn.
+            probe = "unsloth-studio-alpaca-probe"
+            system_probe = "unsloth-studio-alpaca-system-sentinel"
+            # Render the system turn directly: the user-turn fallback would also contain the sentinel.
+            messages = [
+                _alpaca_message(role, text, alpaca_parts)
+                for role, text in (("system", system_probe), ("user", probe), ("assistant", probe))
+            ]
+            try:
+                text = _render_messages(tokenizer, messages)
+            except Exception:
+                return False
+            return isinstance(text, str) and system_probe in text
+
+        alpaca_system_turn = _probe_system_turn() if native_alpaca else True
+
         def _native_alpaca(prompt, answer, system):
-            text = _render_alpaca(prompt, answer, system, alpaca_parts)
+            text = _render_alpaca(prompt, answer, system, alpaca_parts, alpaca_system_turn)
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("The model's chat template did not render the Alpaca example")
             return text

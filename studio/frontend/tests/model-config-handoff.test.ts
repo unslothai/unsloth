@@ -147,6 +147,23 @@ test("a GGUF handoff preserves its public identity and exact variant", () => {
   assert.equal(target.meta.ggufFilename, "llama-q4_k_m.gguf");
 });
 
+test("an export tag stays apart from the run name so the title cannot clip it", () => {
+  const meta = { source: "local", isLora: false } as const;
+  const run = "unsloth_Qwen3-4B-Instruct-2507_1796914299";
+  const merged = modelConfigTarget("/e/merged", meta, run, "merged");
+  assert.equal(merged.displayName, `${run} · merged`);
+  assert.deepEqual(merged.nameTag, { name: run, tag: "merged" });
+  const gguf = modelConfigTarget(
+    "/e/gguf",
+    { ...meta, ggufVariant: "Q4_K_M" },
+    run,
+    "gguf",
+  );
+  assert.equal(gguf.displayName, `${run} · gguf · Q4_K_M`);
+  assert.deepEqual(gguf.nameTag, { name: run, tag: "gguf · Q4_K_M" });
+  assert.equal(modelConfigTarget("/e/solo", meta, run).nameTag, undefined);
+});
+
 test("configuration residency follows public, loader, variant, and live state", () => {
   const target = modelConfigTarget("Org/Model", {
     source: "hub",

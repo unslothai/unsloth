@@ -48,7 +48,7 @@ def _launches(module) -> list:
     return out
 
 
-@pytest.mark.parametrize("module, count", [(V, 9), (M, 1)])
+@pytest.mark.parametrize("module, count", [(V, 10), (M, 1)])
 def test_every_launch_is_scoped_to_its_card(module, count):
     launches = _launches(module)
     assert len(launches) == count

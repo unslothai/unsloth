@@ -232,6 +232,12 @@ def _no_vae_structural_verdict_cache(monkeypatch):
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
 
 
+@pytest.fixture(autouse = True)
+def _no_stored_vae_decode_plans(monkeypatch):
+    """Kept Wan decode plans persist in Studio's cache root; tests opt in with their own file."""
+    monkeypatch.setenv("UNSLOTH_VIDEO_VAE_PLAN_STORE", "0")
+
+
 def _cuda_device_info_from_the_test_torch():
     """The devices the test's fake torch describes; none for the real torch (never this host's driver)."""
     torch = sys.modules.get("torch")
@@ -489,6 +495,7 @@ def _forget_mcp_discovery_state():
         if client is not None:
             client._tool_cache.clear()
             client._probe_cooloff_until.clear()
+            client._probe_refusals.clear()
             if client._mcp_sessions:
                 try:
                     client.close_mcp_sessions(all_accounts = True)
@@ -706,6 +713,7 @@ _HUB_SETTINGS_ENV = (
     "HF_DATASETS_SERVER",
     "NO_PROXY",
     "no_proxy",
+    "USE_HUB_KERNELS",
 )
 
 
@@ -984,6 +992,9 @@ def _isolate_auth_wal_keeper():
     auth_storage = sys.modules.get("auth.storage")
     if auth_storage is not None and auth_storage._wal_keeper is not before:
         auth_storage.close_wal_keeper()
+    if auth_storage is not None and hasattr(auth_storage, "close_auth_readers"):
+        # Pooled readers hold auth.db open, and Windows cannot delete an open file.
+        auth_storage.close_auth_readers()
 
 
 @pytest.fixture(autouse = True)

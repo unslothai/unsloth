@@ -13,6 +13,7 @@ const QUEUED_SETTING_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
   "reasoningEnabled",
   "reasoningEffort",

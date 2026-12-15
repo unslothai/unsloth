@@ -128,9 +128,11 @@ def _gpu_preprocess(
             raise ValueError("reference image too large for the GPU resize's 32-bit offsets")
     host = torch.from_numpy(np.asarray(src, dtype = np.uint8))
     device = torch.device(device)
+    from .host_pinning import host_pinning_allowed
+
     px = (
         host.pin_memory().to(device, non_blocking = True)
-        if device.type == "cuda"
+        if device.type == "cuda" and host_pinning_allowed(device)
         else host.to(device)
     )
     if isinstance(image, DeferredResize):

@@ -16,6 +16,7 @@ import re
 import sys
 import threading
 import time
+import weakref
 from _thread import get_ident as _thread_ident
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -1221,6 +1222,40 @@ def _capture_armed(module: Any) -> bool:
     )
 
 
+_STANCE_POLL_S = 0.05
+_STANCE_RETRIES = 3
+
+
+def _stance_mark() -> tuple:
+    """(process_stance entries so far, whether one is held now)."""
+    try:
+        from .diffusion_batch_race import stance_mark
+        return stance_mark()
+    except Exception:  # noqa: BLE001
+        return (0, False)
+
+
+# Every armed denoiser, image or video, so a process-wide set_stance can stay off while any of them compiles.
+_INSTANCES: "weakref.WeakSet[BackgroundCompile]" = weakref.WeakSet()
+# A load arms one while a render scans: a WeakSet iterates in Python, so an unlocked add raises mid-scan.
+_INSTANCES_LOCK = threading.Lock()
+
+
+def any_compiling() -> bool:
+    """A background compile thread (any backend) is compiling now: set_stance is process wide."""
+    with _INSTANCES_LOCK:
+        armed = list(_INSTANCES)
+    for bg in armed:
+        try:
+            if getattr(bg, "stopped_while_held", False) and bg._pause_depth:
+                continue
+            if bg.compiling():
+                return True
+        except Exception:  # noqa: BLE001 - unknown: today's call
+            continue
+    return False
+
+
 class BackgroundCompile:
     """One armed denoiser: records eager inputs, then compiles from them on a daemon thread."""
 
@@ -1283,6 +1318,8 @@ class BackgroundCompile:
         self._stopped_how = ""
         # A frozen compile holds dynamo's compile_lock: freeze only once the proxy that thaws it is in place.
         self._lock_proxy = False
+        with _INSTANCES_LOCK:
+            _INSTANCES.add(self)
 
     def yields(self) -> bool:
         return bool(getattr(self.module, "_unsloth_bg_yield", False)) and yield_enabled()
@@ -1752,11 +1789,22 @@ class BackgroundCompile:
                     if device is not None:
                         torch.cuda.set_device(device)
                     args, kwargs = _rebuild(spec, clones)
-                    mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
                     # Past the gate: a frame of this module on the stack refuses every freeze.
                     call = self._gate[1] if self._gate is not None else self.module
-                    with mode:
-                        call(*args, **kwargs)
+                    # Inline (the freeze refuses helper frames): a held stance runs eager; wait it out and redo any overlapped call.
+                    for _attempt in range(_STANCE_RETRIES):
+                        self._wait_out_stance()
+                        before = _stance_mark()
+                        mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
+                        with mode:
+                            call(*args, **kwargs)
+                        after = _stance_mark()
+                        if not after[1] and after[0] == before[0]:
+                            break
+                    else:
+                        raise RuntimeError(
+                            "a torch.compile stance overlapped every compile attempt"
+                        )
                     if torch.cuda.is_available():
                         from .diffusion_cuda_graph import synchronize_outside_capture
                         synchronize_outside_capture()
@@ -1804,6 +1852,21 @@ class BackgroundCompile:
             with self._cv:
                 self._disarm_freeze()
                 self._cv.notify_all()
+
+    def _wait_out_stance(self) -> None:
+        """Parked (a render's pause returns at once) while a stance or a pause is held."""
+        if not _stance_mark()[1]:
+            return
+        with self._cv:
+            self._parked = True
+            self._cv.notify_all()
+        try:
+            while _stance_mark()[1] or self._pause_depth:
+                if self._closed.wait(_STANCE_POLL_S):
+                    raise _Closed()
+        finally:
+            with self._cv:
+                self._parked = False
 
     def _offload(self) -> None:
         """Under model offload nothing else moves the denoiser back before the next render's text encoder loads."""
@@ -1891,7 +1954,12 @@ def select_module(
         modules = _denoiser_modules(pipe)
     except Exception:  # noqa: BLE001
         return None
-    return modules[0] if len(modules) == 1 else None
+    if len(modules) != 1:
+        return None
+    from .diffusion_tp2 import is_installed
+
+    # replays rebuild the prefix KV cache objects TPStack keys its per-card caches on, and share its comm buffers
+    return None if is_installed(modules[0]) else modules[0]
 
 
 def arm(

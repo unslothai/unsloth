@@ -1247,6 +1247,8 @@ pub struct BackendProcess {
     /// Set by the start watchdog, under this mutex, once it commits to server-start-timeout; port
     /// validation then refuses to claim.
     pub start_timed_out: bool,
+    /// Latest `model_loads_in_flight` count; kept apart from `logs`, which evicts old lines.
+    pub model_loads_in_flight: u64,
 }
 
 impl BackendProcess {
@@ -1299,6 +1301,7 @@ pub(crate) fn adopt_verified_backend(
     proc.diagnostics_session = None;
     proc.adopted_watchdog_generation = None;
     proc.start_timed_out = false;
+    proc.model_loads_in_flight = 0;
     proc.owned = Some(OwnedBackendHandle::adopted(
         verified.owner,
         verified.port,
@@ -1527,6 +1530,7 @@ impl Default for BackendProcess {
             diagnostics_session: None,
             adopted_watchdog_generation: None,
             start_timed_out: false,
+            model_loads_in_flight: 0,
         }
     }
 }
@@ -1548,6 +1552,44 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
         end -= 1;
     }
     &bytes[..end]
+}
+
+/// Retry `attempt` while the runtime gate is busy, up to `wait`; any other result returns at once.
+pub(crate) async fn retry_while_runtime_gate_busy<T>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match attempt() {
+            Err(error)
+                if error == STUDIO_RUNTIME_GATE_BUSY && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+/// Join output readers, giving up after `grace`: an inherited pipe can outlive the child (#23086).
+pub(crate) fn join_output_readers(
+    threads: Vec<std::thread::JoinHandle<()>>,
+    grace: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    for handle in threads {
+        while !handle.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = handle.join();
+    }
+    true
 }
 
 /// Longest line handed to `tauri.log`; matches the phase log's cap.
@@ -3464,6 +3506,7 @@ pub fn start_backend(
         proc.diagnostics_session = None;
         proc.adopted_watchdog_generation = None;
         proc.start_timed_out = false;
+        proc.model_loads_in_flight = 0;
         proc.owned = None;
         let generation = proc.generation;
 
@@ -3900,6 +3943,20 @@ fn start_watchdog(
     });
 }
 
+/// The count from a backend `model_loads_in_flight` line, logged on every model load start and end.
+pub(crate) fn model_loads_in_flight_count(line: &str) -> Option<u64> {
+    const EVENT: &str = "\"model_loads_in_flight\"";
+    const COUNT: &str = "\"count\":";
+    let at = line.find(EVENT)?;
+    let count_at = line[at..].find(COUNT)?;
+    let digits: String = line[at + count_at + COUNT.len()..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
 /// Read a child stream; stdout parses TAURI_PORT candidates and emits server-crashed on unexpected close.
 fn read_output_stream<R: std::io::Read>(
     stream: R,
@@ -3957,6 +4014,9 @@ fn read_output_stream<R: std::io::Read>(
                         candidate_port = detected_port;
                         if proc.logs.len() >= MAX_LOG_LINES {
                             proc.logs.pop_front();
+                        }
+                        if let Some(count) = model_loads_in_flight_count(&text) {
+                            proc.model_loads_in_flight = count;
                         }
                         proc.logs.push_back(log_line.clone());
                         true
@@ -4296,18 +4356,156 @@ fn stop_adopted_backend(
 // An accepted shutdown first lets a training run save, within the backend's 120 s default budget.
 const ATTACHED_SHUTDOWN_WAIT: Duration = Duration::from_secs(130);
 
+/// Only a refusal counts as stopped: a busy backend can let a connect time out.
+fn wait_for_attached_port_refusal(port: u16, timeout: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if crate::desktop_backend_owner::port_refuses_connections_blocking(
+            port,
+            crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+        ) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 pub fn stop_attached_backend(port: u16) -> Result<(), String> {
-    if !crate::desktop_backend_owner::port_is_listening_blocking(port, Duration::from_millis(150)) {
+    if crate::desktop_backend_owner::port_refuses_connections_blocking(
+        port,
+        crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+    ) {
         return Ok(());
     }
-    if try_exact_port_http_shutdown(port, "Attached backend")
-        && wait_for_port_disconnect(port, ATTACHED_SHUTDOWN_WAIT)
-    {
+    // Not ours, so it may have been replaced since it was probed: verify on the connection itself.
+    let requested = match crate::desktop_backend_owner::verified_port_http_shutdown_blocking(port) {
+        Ok(()) => {
+            info!("Attached backend exact-port HTTP shutdown requested on port {port}");
+            true
+        }
+        Err(error) => {
+            warn!("Attached backend exact-port HTTP shutdown failed on port {port}: {error}");
+            false
+        }
+    };
+    if requested && wait_for_attached_port_refusal(port, ATTACHED_SHUTDOWN_WAIT) {
         return Ok(());
     }
     Err(format!(
         "The Unsloth server on port {port} did not stop. Stop it from the terminal that started it, then try again."
     ))
+}
+
+#[cfg(test)]
+mod runtime_gate_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_briefly_busy_gate_is_waited_out() {
+        let mut calls = 0;
+        let result = retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 3 {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(result, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_gate_that_stays_busy_still_fails_and_other_errors_are_not_retried() {
+        let started = std::time::Instant::now();
+        let busy: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_millis(600), || {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            })
+            .await;
+        assert_eq!(busy, Err(STUDIO_RUNTIME_GATE_BUSY.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut calls = 0;
+        let other: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+                calls += 1;
+                Err("spawn failed".to_string())
+            })
+            .await;
+        assert_eq!(other, Err("spawn failed".to_string()));
+        assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod output_reader_tests {
+    use super::*;
+    use std::io::Read;
+
+    fn drain_in_thread(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stream.read_to_end(&mut sink);
+        })
+    }
+
+    fn child_leaving_a_pipe_holder() -> Command {
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & exit 0"]);
+            cmd
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -NoNewWindow -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1'",
+            ]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn readers_stop_waiting_when_a_leftover_child_holds_the_pipe() {
+        let mut child = child_leaving_a_pipe_holder()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+
+        let started = std::time::Instant::now();
+        assert!(!join_output_readers(vec![reader], Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn readers_are_joined_once_the_pipe_closes() {
+        #[cfg(unix)]
+        let mut cmd = Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.args(["-c", "echo done"]);
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd.exe");
+        #[cfg(windows)]
+        cmd.args(["/C", "echo done"]);
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+        assert!(join_output_readers(vec![reader], OUTPUT_DRAIN_GRACE));
+    }
 }
 
 #[cfg(test)]
