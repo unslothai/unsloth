@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from datetime import datetime, timezone as dt_timezone
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
@@ -427,11 +428,20 @@ def looks_like_error(text: str) -> bool:
 
 
 # Numbers keep their sign and decimals: "-5%" and "+5%" are different findings.
-_WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+")
+_WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+|[^\w\s]")
+
+
+def _words(text: Optional[str]) -> list[str]:
+    # Symbols count as words ("Deploy: ✅" then "Deploy: ❌" is news); punctuation does not.
+    return [
+        word
+        for word in _WORD.findall((text or "").lower())
+        if len(word) > 1 or word.isalnum() or unicodedata.category(word).startswith("S")
+    ]
 
 
 def is_repeat(message: str, previous: Optional[str]) -> bool:
     """A word-for-word repeat of the last message sent, case and punctuation aside: the model
-    decides what is news, and a changed word or number may be it."""
-    words = _WORD.findall((message or "").lower())
-    return bool(words) and words == _WORD.findall((previous or "").lower())
+    decides what is news, and a changed word, number or status symbol may be it."""
+    words = _words(message)
+    return bool(words) and words == _words(previous)

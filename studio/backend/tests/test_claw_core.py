@@ -880,4 +880,6 @@ def test_only_a_word_for_word_repeat_is_held_back():
     assert not jobs.is_repeat(low.replace("10 GB", "1 GB"), low)
     assert not jobs.is_repeat(low.replace("only", "just"), low)
     assert not jobs.is_repeat("Portfolio change: -5%", "Portfolio change: +5%")
+    assert not jobs.is_repeat("Deployment: ❌", "Deployment: ✅")
+    assert jobs.is_repeat("Deployment: ⚠️!", "deployment ⚠")
     assert not jobs.is_repeat("", "") and not jobs.is_repeat(low, None)
