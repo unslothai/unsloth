@@ -24,7 +24,7 @@ import torch.nn as nn
 
 
 def _resume_torch_load(path, **kwargs):
-    """Refused on torch < 2.6 like Trainer's check_torch_load_is_safe (CVE-2025-32434)."""
+    """Refused on torch < 2.6 like Trainer's check_torch_load_is_safe."""
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
 
     refuse_pickle_checkpoint_on_old_torch(path)

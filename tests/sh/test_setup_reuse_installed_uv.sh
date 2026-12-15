@@ -103,7 +103,7 @@ for shell in sh bash; do
     assert_eq "$shell: ...and with nothing else installed that is a miss" \
         "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$BROKEN" "$shell" "$PROBE")"
 
-    # Below the floor, uv's bundled roots still trust the emSign CAs (GHSA-hq85-5cpj-mr62).
+    # Below the floor, uv's bundled roots still trust the emSign CAs.
     OLD="$CASE/old uv"
     fake_uv "$OLD" 0 0.12.1
     assert_eq "$shell: a uv below the minimum version is not reused" \

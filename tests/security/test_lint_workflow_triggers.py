@@ -1,4 +1,4 @@
-"""Regression tests for scripts/lint_workflow_triggers.py, guarding GHSA-g7cv-rxg3-hmpx vectors."""
+"""Regression tests for scripts/lint_workflow_triggers.py, guarding TanStack compromise vectors."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_lint_rejects_pull_request_target(tmp_path):
     proc = _run(wf)
     assert proc.returncode == 1
     assert "BANNED trigger 'pull_request_target'" in proc.stderr
-    assert "GHSA-g7cv-rxg3-hmpx" in proc.stderr
+    assert "fork PRs run in base-repo context" in proc.stderr
 
 
 def test_lint_rejects_pull_request_target_in_yaml_extension(tmp_path):

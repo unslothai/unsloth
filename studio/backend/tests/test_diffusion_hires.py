@@ -1434,7 +1434,7 @@ def test_a_pickle_drop_in_needs_a_torch_that_refuses_torchscript(tmp_path, monke
     monkeypatch.setattr(ups, "CATALOG", (entry,))
     monkeypatch.setattr(ups, "_CATALOG_BY_ID", {entry.id: entry})
     monkeypatch.setattr(ups, "models_dir", lambda: tmp_path)
-    # torch < 2.6: weights_only = True still runs a TorchScript archive (CVE-2025-32434).
+    # torch < 2.6: weights_only = True still runs a TorchScript archive.
     monkeypatch.setattr(ups, "_weights_only_refuses_torchscript", lambda: False)
     img = Image.new("RGB", (32, 32))
 
