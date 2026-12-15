@@ -947,7 +947,15 @@ def _create_compatibility_symlinks(links: Iterable[tuple[Path, Path, bool]]) -> 
         return False
 
 
-def _check_cache_destination(row: LocalModelInfo, dst_parent: Path) -> None:
+def _has_engram_tables(repo: Path) -> bool:
+    from core.inference.engram_tables import cached_engram_tables
+    snapshots = repo / "snapshots"
+    return _is_dir_if_present(snapshots) and any(
+        cached_engram_tables(snapshot) for snapshot in snapshots.iterdir()
+    )
+
+
+def _check_cache_destination(row: LocalModelInfo, src: Path, dst_parent: Path) -> None:
     from utils.hidden_models import is_decision_api_model, is_selected_embedder
     from utils.hf_cache_settings import active_hf_hub_cache
     from utils.utils import _hf_cache_roots
@@ -966,7 +974,7 @@ def _check_cache_destination(row: LocalModelInfo, dst_parent: Path) -> None:
         roots = [active_hf_hub_cache()]
     elif is_selected_embedder(repo_id):
         roots = _hf_cache_roots()
-    elif not local_inventory._filter_hidden_models([row]):
+    elif not local_inventory._filter_hidden_models([row]) or _has_engram_tables(src):
         roots = hf_cache_roots()
     else:
         return
@@ -1579,7 +1587,7 @@ async def move_local_model_response(
     plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 
     if plan.kind == "hf_cache" and row.model_id and not leave_symlink:
-        await asyncio.to_thread(_check_cache_destination, row, dst_parent)
+        await asyncio.to_thread(_check_cache_destination, row, source_target, dst_parent)
     if plan.kind == "files" and source_target.suffix.lower() == ".gguf" and not leave_symlink:
         await asyncio.to_thread(_check_dependent_adapters, plan.sources)
 
