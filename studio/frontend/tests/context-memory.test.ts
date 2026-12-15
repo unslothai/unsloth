@@ -67,12 +67,16 @@ test("a connection chat lets the backend size memory like the chat request", asy
     providerType: "openrouter",
     providerId: "conn-1",
     model: "vendor/new-model",
+    compactionPercent: 75,
+    contextWindow: 131072,
   });
   const params = urls[0].searchParams;
   assert.equal(params.get("context_length"), null);
   assert.equal(params.get("provider_type"), "openrouter");
   assert.equal(params.get("provider_id"), "conn-1");
   assert.equal(params.get("model"), "vendor/new-model");
+  assert.equal(params.get("compaction_percent"), "75");
+  assert.equal(params.get("context_window"), "131072");
 });
 
 test("distinguishes why a chat has no memory", async () => {

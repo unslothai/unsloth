@@ -229,6 +229,7 @@ class LocalModelInfo(BaseModel):
     is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_native_context_length: Optional[int] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(

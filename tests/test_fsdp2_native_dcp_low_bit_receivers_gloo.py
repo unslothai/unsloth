@@ -77,6 +77,8 @@ def receiver(kind, net):
         opt = bnb.optim.AdamW8bit(params, lr = 1e-3, eps = 1e-6)
         assert localize_bnb_optimizer(opt)
         return opt
+    if kind == "ao4_256":
+        return AO4(params, lr = 1e-3, eps = 1e-6, block_size = 256)
     return {"ao4": AO4, "ao8": AO8}[kind](params, lr = 1e-3, eps = 1e-6)
 
 
@@ -148,8 +150,8 @@ def packed_receivers():
 
 
 def torchao_switch():
-    # 2. torchao AdamW4bit <-> AdamW8bit.
-    for a_kind, b_kind in (("ao4", "ao8"), ("ao8", "ao4")):
+    # 2. Switch bit widths or just the block size (Trainer uses 256, torchao uses 128).
+    for a_kind, b_kind in (("ao4", "ao8"), ("ao8", "ao4"), ("ao4_256", "ao4")):
         row = {}
         net = model()
         src = receiver(a_kind, net)
@@ -180,7 +182,7 @@ def torchao_switch():
             row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         result[a_kind + "->" + b_kind] = row
 
-    # Same-class control: AdamW4bit -> AdamW4bit keeps the saved codes exactly.
+    # Same class and block size keep the saved codes exactly.
     net = model()
     src = receiver("ao4", net)
     train(net, src)
@@ -306,12 +308,12 @@ def test_packed_adamw4bit_dcp_resumes_into_bnb_and_torchao(tmp_path):
 @_skips
 def test_torchao_dcp_resumes_across_4bit_and_8bit(tmp_path):
     for rank, result in enumerate(_run(tmp_path, "switch")):
-        for pair in ("ao4->ao8", "ao8->ao4"):
+        for pair in ("ao4->ao8", "ao8->ao4", "ao4_256->ao4"):
             row = result[pair]
             assert "error" not in row and row.get("stepped"), (rank, pair, row)
             assert row["exact"], (rank, pair, row)
             assert row["vs_source"] < (0.25 if pair.endswith("ao4") else 0.05), (rank, pair, row)
-        # Same class: the saved codes are copied as they are.
+        # Same class and block size: the saved codes are copied as they are.
         assert result["same"][1], (rank, result["same"])
 
 

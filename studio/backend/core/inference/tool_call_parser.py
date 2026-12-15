@@ -199,19 +199,51 @@ NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
 _SENTENCE_END = re.compile(r"[.!?。！？\n]")
 _LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
+_BEFORE_LAST_SENTENCE = re.compile(r"(?s).*(?:[.!?](?=\s)|[。！？\n](?=[^.!?。！？\n]))")
+_HAND_BACK = re.compile(
+    r"(?i)\blet me know\s+(?:if|whether|when|once|how)\b.{0,40}?"
+    r"\b(?:(?:like|want|prefer)\s+me\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b(?!-)"
+    r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
+    r"|\b(?:once|when|if|after|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:confirm|approve|agree|say so|okay|ok|green-?light|sign off|are ready|['’]re ready"
+    r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\b"
+    r"|(?:^\W*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:reply|respond|answer|type|say)\s+(?:with\s+)?[\"'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\b"
+    r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+for\s+you\b"
+    r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
+    r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
+    r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
+)
+# Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
+_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)")
+
+
+def _mask_quote(match: re.Match) -> str:
+    quoted = match.group(0)
+    first = re.match(r"[\w'’-]*", quoted[1:-1]).group()
+    return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS or INTENT_SIGNAL.search(stripped) is None:
         return False
-    # A nudge would answer a question shown to the user as yes (#21660); one left only in reasoning is still nudged.
-    question = _ENDS_WITH_QUESTION.search(stripped) if shown else None
-    if question is not None:
-        last = _SENTENCE_END.split(stripped[: question.start()])[-1]
-        if not (INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last)):
+    # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
+    tail = stripped if shown else ""
+    masked = _QUOTED.sub(_mask_quote, tail)
+    while tail:
+        question = _ENDS_WITH_QUESTION.search(tail)
+        if question is not None:
+            last = _SENTENCE_END.split(tail[: question.start()])[-1]
+            return bool(INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last))
+        head = _BEFORE_LAST_SENTENCE.match(masked)
+        start = head.end() if head else 0
+        if _HAND_BACK.search(masked[start:]):
             return False
-    return INTENT_SIGNAL.search(stripped) is not None
+        if INTENT_SIGNAL.search(tail[start:]):
+            return True
+        tail = tail[:start].rstrip()
+        masked = masked[: len(tail)]
+    return True
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.

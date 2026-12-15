@@ -251,3 +251,140 @@ def test_a_failing_fused_launch_behind_a_stored_winner_falls_back_to_stock(monke
     monkeypatch.setattr(R, "_launch_modulate", oom)
     with pytest.raises(torch.OutOfMemoryError):
         R.modulate(x, t, t, idx)
+
+
+def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_uninstall(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("triton")
+    mod = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
+    hooks = pytest.importorskip("diffusers.hooks")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _minimax_h3_video_tiny as tiny
+    from core.inference import video_minimax_h3_rowmod as R
+
+    torch.manual_seed(7)
+    model = mod.MiniMaxH3Transformer3DModel(**tiny.TINY_TRANSFORMER).eval()
+    blocks = list(model.transformer_blocks)
+    assert blocks
+
+    hooks.apply_group_offloading(
+        model,
+        onload_device = torch.device("cpu"),
+        offload_device = torch.device("cpu"),
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    assert all("forward" in b.__dict__ for b in blocks)
+
+    dim = int(tiny.TINY_TRANSFORMER["attention_head_dim"]) * int(
+        tiny.TINY_TRANSFORMER["num_attention_heads"]
+    )
+    temb_dim = int(blocks[0].adaln_proj.linear.in_features)
+    seq = 6
+    x = torch.randn(1, seq, dim)
+    temb = torch.randn(2, temb_dim)
+    idx = torch.tensor([0, 1, 2, 0, 1, 2], dtype = torch.long)
+    rotary_emb = model.rope(torch.zeros(seq, 3, dtype = torch.long))
+    with torch.no_grad():
+        want = [b(x, temb, idx, rotary_emb).clone() for b in blocks]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    assert R.install(model) == len(blocks)
+    assert all(b.__dict__.get(R._FORWARD_MARK) for b in blocks)
+    assert all(R._HOOK_TARGET_ATTR in b.__dict__ for b in blocks)
+
+    mod_calls = [0]
+    real_modulate = R.modulate
+
+    def spy_modulate(*a, **k):
+        mod_calls[0] += 1
+        return real_modulate(*a, **k)
+
+    monkeypatch.setattr(R, "modulate", spy_modulate)
+    with torch.no_grad():
+        got = [b(x, temb, idx, rotary_emb) for b in blocks]
+    assert mod_calls[0] == 2 * len(blocks)
+    for g, w in zip(got, want):
+        assert torch.equal(g, w)
+
+    assert R.uninstall(model) == len(blocks)
+    assert all(R._FORWARD_MARK not in b.__dict__ for b in blocks)
+    assert all(R._HOOK_TARGET_ATTR not in b.__dict__ for b in blocks)
+    assert all("forward" in b.__dict__ for b in blocks)
+    mod_calls[0] = 0
+    with torch.no_grad():
+        after = [b(x, temb, idx, rotary_emb) for b in blocks]
+    assert mod_calls[0] == 0
+    for a, w in zip(after, want):
+        assert torch.equal(a, w)
+
+    monkeypatch.setenv(R.ROW_MOD_STREAMED_ENV, "0")
+    assert R.install(model) == 0
+    monkeypatch.delenv(R.ROW_MOD_STREAMED_ENV)
+
+    saved_outer = blocks[0].forward
+    blocks[0].forward = lambda *a, **k: saved_outer(*a, **k)
+    assert R.install(model) == len(blocks) - 1
+    assert R._FORWARD_MARK not in blocks[0].__dict__
+    assert R.uninstall(model) == len(blocks) - 1
+
+
+def test_uninstall_after_the_offload_hook_was_removed_leaves_no_row_op_forward(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("triton")
+    mod = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
+    hooks = pytest.importorskip("diffusers.hooks")
+    from diffusers.hooks import group_offloading as go
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _minimax_h3_video_tiny as tiny
+    from core.inference import video_minimax_h3_rowmod as R
+
+    model = mod.MiniMaxH3Transformer3DModel(**tiny.TINY_TRANSFORMER).eval()
+    blocks = list(model.transformer_blocks)
+    hooks.apply_group_offloading(
+        model,
+        onload_device = torch.device("cpu"),
+        offload_device = torch.device("cpu"),
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert R.install(model) == len(blocks)
+    blocks[0]._diffusers_hook.remove_hook(go._GROUP_OFFLOADING, recurse = False)
+    assert getattr(blocks[0].__dict__.get("forward"), "__func__", None) is R._row_mod_block_forward
+    assert R.uninstall(model) == len(blocks)
+    assert "forward" not in blocks[0].__dict__
+    assert all("forward" in b.__dict__ for b in blocks[1:])
+
+
+def test_a_fifty_block_streamed_h3_denoiser_engages_every_block_below_its_hooks(
+    monkeypatch, caplog
+):
+    import logging
+
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("triton")
+    mod = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
+    hooks = pytest.importorskip("diffusers.hooks")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _minimax_h3_video_tiny as tiny
+    from core.inference import video_minimax_h3_rowmod as R
+
+    model = mod.MiniMaxH3Transformer3DModel(**{**tiny.TINY_TRANSFORMER, "num_layers": 50}).eval()
+    hooks.apply_group_offloading(
+        model,
+        onload_device = torch.device("cpu"),
+        offload_device = torch.device("cpu"),
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    log = logging.getLogger("h3_rowmod_test")
+    with caplog.at_level(logging.INFO, logger = "h3_rowmod_test"):
+        assert R.install(model, logger = log) == 50
+    assert "on 50 blocks (50 below offload hooks)" in caplog.text
+    assert R.uninstall(model) == 50
+    monkeypatch.setenv(R.ROW_MOD_STREAMED_ENV, "0")
+    assert R.install(model) == 0
