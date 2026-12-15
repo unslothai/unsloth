@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Codex text: message events or completed items, not response_item (injected context)."""
+"""Codex text: message events or completed items, not response_item (injected context),
+except the user's ``!`` shell records, which exist only there."""
 
 from __future__ import annotations
 
@@ -234,12 +235,15 @@ def _turn(text: str, images: list[str]) -> list[dict]:
     )
 
 
-def _shell(record: str) -> str:
+def _shell(record: str) -> str | None:
     match = _SHELL.fullmatch(record.strip())
     if match is None:
-        return record
+        return None
     command, code, output = match.groups()
-    text = f"!{command}" + (f"\n\n{output.strip(chr(10))}" if output.strip() else "")
+    output = output.strip("\n")
+    # Longer than any backtick run in the output, so the output cannot close it.
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", output)), default = 0))
+    text = f"!{command}" + (f"\n\n{fence}\n{output}\n{fence}" if output.strip() else "")
     return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
 
 
@@ -268,7 +272,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if kind == ("response_item", "message") and payload.get("role") == "user":
             content = [part for part in payload.get("content") or [] if isinstance(part, dict)]
             text = "".join(str(part.get("text") or "") for part in content)
-            if not text.startswith("<user_shell_command>"):
+            meta = payload.get("internal_chat_message_metadata_passthrough")
+            kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
+            # Newer rollouts tag what the user typed, so a pasted shell record stays a prompt.
+            typed = isinstance(kinds, list) and "shell.user_command" not in kinds
+            if typed or (shell := _shell(text)) is None:
                 # The image bytes are only here; the turn's event that follows names just a path.
                 images = [
                     str(part["image_url"])
@@ -277,7 +285,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                     and str(part.get("image_url") or "").startswith("data:image/")
                 ]
                 continue
-            role, parts = "user", _turn(_shell(text), [])
+            # Kept verbatim: blank lines in a command or its output are part of it.
+            role, parts = "user", [{"type": "text", "text": shell}]
             shells.add(message_id)
         elif kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
             role = "user" if payload["type"] == "user_message" else "assistant"
@@ -363,7 +372,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         session_id = session_id,
         thread_id = thread_id,
         title = names[-1] if names else fallback,
-        auto_titles = frozenset({fallback, *names}),
+        # A shell-only chat was titled by its first command until a prompt arrived.
+        auto_titles = frozenset({fallback, title_from(first_user_text(messages), ""), *names}),
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
