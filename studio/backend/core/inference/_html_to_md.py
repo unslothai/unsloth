@@ -734,6 +734,7 @@ class _TableFrame:
     __slots__ = (
         "current_row",
         "cell_parts",
+        "cell_icons",
         "in_cell",
         "cell_seq",
         "header_row_done",
@@ -750,6 +751,7 @@ class _TableFrame:
     def __init__(self, renderer: _MarkdownRenderer):
         self.current_row = renderer._current_row
         self.cell_parts = renderer._cell_parts
+        self.cell_icons = renderer._cell_icons
         self.in_cell = renderer._in_cell
         self.cell_seq = renderer._cell_seq
         self.header_row_done = renderer._header_row_done
@@ -1172,6 +1174,8 @@ class _MarkdownRenderer(HTMLParser):
         self._in_table: bool = False
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
+        self._cell_icons: list[list[str]] = []
+        self._svg_title: list[str] | None = None
         self._in_cell: bool = False
         self._cell_seq: int = 0
         self._next_cell_seq: int = 0
@@ -1381,6 +1385,7 @@ class _MarkdownRenderer(HTMLParser):
         self._in_table = True
         self._current_row = []
         self._cell_parts = []
+        self._cell_icons = []
         self._in_cell = False
         self._header_row_done = False
         self._row_has_th = False
@@ -1404,6 +1409,7 @@ class _MarkdownRenderer(HTMLParser):
         nested = "".join(frame.parts)
         self._current_row = frame.current_row
         self._cell_parts = frame.cell_parts
+        self._cell_icons = frame.cell_icons
         self._in_cell = frame.in_cell
         self._cell_seq = frame.cell_seq
         self._header_row_done = frame.header_row_done
@@ -1421,6 +1427,10 @@ class _MarkdownRenderer(HTMLParser):
             return
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
+        # an empty <i role="img"> leaves only its emphasis markers
+        if self._cell_icons and not cell_text.strip("*"):
+            labels = (_COLLAPSIBLE_RUN.sub(" ", "".join(icon)).strip() for icon in self._cell_icons)
+            cell_text = " ".join(filter(None, labels)) or cell_text
         if not self._table_stack:
             cell_text = cell_text.replace("|", "\\|")
         self._cell_parts = []
@@ -2010,6 +2020,16 @@ class _MarkdownRenderer(HTMLParser):
                 self._math = [[]]
                 self._math_tex = (attr_dict.get("alttext") or "").strip()
                 self._math_block = (attr_dict.get("display") or "").strip().lower() == "block"
+            self._svg_title = None
+            if (
+                tag == "svg"
+                and self._in_cell
+                and not self._text_suppressed()
+                and not _is_hidden_element(attr_dict)
+            ):
+                label = (attr_dict.get("aria-label") or "").strip()
+                self._svg_title = [] if not label else None
+                self._cell_icons.append([label] if label else self._svg_title)
             self._skip_tags.append(tag)
             self._skip_at = {tag: [0]}
             namespace = self._html_start_namespace(tag)
@@ -2066,6 +2086,9 @@ class _MarkdownRenderer(HTMLParser):
                 label = self.order_labels.get(self.getpos(), "")
             if label:
                 self._emit(f"\n\n**{label}**\n\n")
+
+        if self._in_cell and (tag == "img" or _has_role(attr_dict, "img")):
+            self._cell_icons.append([attr_dict.get("aria-label") or attr_dict.get("alt") or ""])
 
         if tag in _HEADING_TAGS:
             level = int(tag[1])
@@ -2168,6 +2191,7 @@ class _MarkdownRenderer(HTMLParser):
         elif tag in ("th", "td"):
             self._finish_cell()
             self._cell_parts = []
+            self._cell_icons = []
             self._in_cell = True
             self._next_cell_seq += 1
             self._cell_seq = self._next_cell_seq
@@ -2378,6 +2402,8 @@ class _MarkdownRenderer(HTMLParser):
         if self._title_scan is not None:
             self._title_scan.data(data)
         if self._skip_tags or self._hidden_marks or self._text_suppressed():
+            if self._svg_title is not None and self._skip_tags[1:] == ["title"]:
+                self._svg_title.append(data)
             if self._math is None:
                 return
             if len(self._skip_tags) - 1 == self._math_tex_at:
