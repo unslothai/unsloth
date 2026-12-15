@@ -235,7 +235,7 @@ export function ImageDownloadConsentDialog({
     >
       <DialogContent
         showCloseButton={false}
-        className="gap-5 max-sm:content-start sm:max-w-[32rem]"
+        className="gap-5 max-sm:content-start sm:max-w-lg"
       >
         <DownloadHeading
           model={model}

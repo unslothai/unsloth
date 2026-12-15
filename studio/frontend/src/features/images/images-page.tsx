@@ -4967,7 +4967,8 @@ export function ImagesPage({
       }
       // An empty or unavailable plan has no approved transfer. Load cached files only, even
       // if the cache changed after the preview or the Hub has since become reachable.
-      return handleLoadRef.current(repoId, opts, { ...advanced, local_files_only: true }, pickToastId);
+      advanced = { ...advanced, local_files_only: true };
+      return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
     [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway],
   );
