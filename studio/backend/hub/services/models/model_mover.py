@@ -16,6 +16,7 @@ from pathlib import Path
 import secrets
 import shutil
 import stat
+import tempfile
 import threading
 from typing import Literal, Optional
 
@@ -899,6 +900,24 @@ def _create_compatibility_symlinks(links: Iterable[tuple[Path, Path, bool]]) -> 
         return False
 
 
+def _check_cache_destination(repo_id: str, dst_parent: Path) -> None:
+    from utils.hidden_models import is_decision_api_model, is_selected_embedder
+    from utils.hf_cache_settings import active_hf_hub_cache
+    from utils.utils import _hf_cache_roots
+
+    if is_decision_api_model(repo_id):
+        roots = [active_hf_hub_cache()]
+    elif is_selected_embedder(repo_id):
+        roots = _hf_cache_roots()
+    else:
+        return
+    if not any(_identity(dst_parent) == _identity(root) for root in roots):
+        raise HTTPException(
+            status_code = 409,
+            detail = "This model loads from the cache. Select 'Leave a symlink in the original folder' to keep it available.",
+        )
+
+
 def _check_download_state(repo: Path, repo_id: str) -> None:
     from hub.utils import download_manifest, hf_cache_state, inventory_scan
 
@@ -1002,6 +1021,12 @@ def _prepare_move_plan(
                     )
         shards, _complete = colocated_split_shards(source_target)
         moving_shards = tuple(shards or [source_target])
+        if source_target.suffix.lower() == ".gguf":
+            from core.inference.video_moe_pair import moe_partner_filename
+            partner_name = moe_partner_filename(source_target.name)
+            if partner_name and (partner := source_target.with_name(partner_name)).is_file():
+                partner_shards, _ = colocated_split_shards(partner)
+                moving_shards += tuple(partner_shards or [partner])
         extra_move_sources, companion_copies, companion_unlinks = _discover_gguf_companions(
             source_target, moving_shards, dst_parent
         )
@@ -1274,10 +1299,11 @@ def _stage_files_blocking(
         for src_file, dst_file in pairs:
             if not src_file.exists() and not src_file.is_symlink():
                 raise HTTPException(status_code = 404, detail = "Model not found on device")
-            staging_file = (
-                dst_parent / f"{MOVE_STAGING_PREFIX}{src_file.name}-{secrets.token_hex(6)}"
-            )
+            # copy2 applies the source mode only after writing the payload.
+            fd, temp_path = tempfile.mkstemp(prefix = MOVE_STAGING_PREFIX, dir = dst_parent)
+            staging_file = Path(temp_path)
             staged.append((src_file, staging_file, dst_file))
+            os.close(fd)
             shutil.copy2(src_file, staging_file)
     except BaseException:
         for _src_file, staging_file, _dst_file in staged:
@@ -1440,6 +1466,8 @@ async def move_local_model_response(
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
     plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 
+    if plan.kind == "hf_cache" and row.model_id and not leave_symlink:
+        await asyncio.to_thread(_check_cache_destination, row.model_id, dst_parent)
     if plan.kind == "files" and source_target.suffix.lower() == ".gguf" and not leave_symlink:
         await asyncio.to_thread(_check_dependent_adapters, plan.sources)
 
