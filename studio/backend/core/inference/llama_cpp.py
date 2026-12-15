@@ -19184,16 +19184,17 @@ class LlamaCppBackend:
             if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
                 return False
             from core.training.worker import _rocm_classify_unified_memory
+            from utils.hardware.hardware import _rocm_props_unified_status
 
             supported = LlamaCppBackend._installed_llama_gfx_archs(binary)
             physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
             found = False
             for ordinal in range(torch.cuda.device_count()):
-                arch, is_unified = _rocm_classify_unified_memory(
-                    torch.cuda.get_device_properties(ordinal)
-                )
+                props = torch.cuda.get_device_properties(ordinal)
+                arch = _rocm_classify_unified_memory(props)[0]
                 base = (arch or "").split(":")[0].strip().lower()
-                if is_unified or not base:
+                # Also knows legacy-HIP APUs (gfx1103 with is_integrated unset); unclassifiable counts as one.
+                if _rocm_props_unified_status(props) is not False or not base:
                     # An APU's pool is host RAM: the blind cap is right for it (#22012).
                     return False
                 if supported is not None and base not in supported:

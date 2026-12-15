@@ -262,6 +262,12 @@ def test_an_apu_keeps_the_blind_cap(counted):
     assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is False
 
 
+def test_a_legacy_hip_apu_keeps_the_blind_cap(counted):
+    # gfx1103 Phoenix on a pre-6.2 runtime: is_integrated unset, the arch-set classifier says discrete.
+    counted["by_ordinal"] = {0: ("gfx1103", False), 1: ("gfx1201", False), 2: ("gfx1201", False)}
+    assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(None) is False
+
+
 def test_an_unreadable_arch_keeps_the_blind_cap(counted, gr33n):
     def _boom(o):
         raise RuntimeError("HIP error")
