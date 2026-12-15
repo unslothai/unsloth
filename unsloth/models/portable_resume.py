@@ -1865,11 +1865,10 @@ def _adam_backend_switch(inner, state_dict):
 
 
 def _resume_full_dcp(trainer, inner, directory):
-    """Read a trusted native FSDP2 Adam checkpoint into whole parameters, once per process."""
+    """Read a trusted native FSDP2 Adam checkpoint into whole parameters."""
     from .fsdp2_native import _SCHEDULER_NAME, _dcp_dir_gaps, _resume_torch_load
 
-    # DCP unpickles metadata and group values. Never switch a weights-only Trainer load
-    # to this reader just because a directory happens to be present.
+    # Never switch a weights-only Trainer load here just because a directory exists.
     if os.environ.get("UNSLOTH_FSDP2_DCP_TO_FULL") != "1":
         raise RuntimeError(
             f"Unsloth: {directory} is a sharded FSDP2 optimizer. Resume under native FSDP2, "
@@ -1884,8 +1883,7 @@ def _resume_full_dcp(trainer, inner, directory):
     gaps = _dcp_dir_gaps(directory)
     if gaps:
         raise RuntimeError(f"Unsloth: incomplete optimizer checkpoint {directory}: {gaps[0]}")
-    # The in-memory part of torch's dcp_to_torch_save. Avoid a second full file and
-    # avoid collectives on DDP ranks, each of which needs all the moments.
+    # In-memory core of dcp_to_torch_save: no second full file, no collectives (DDP ranks need all moments).
     try:
         from torch.distributed.checkpoint import FileSystemReader
         from torch.distributed.checkpoint.default_planner import _EmptyStateDictLoadPlanner
@@ -1902,7 +1900,7 @@ def _resume_full_dcp(trainer, inner, directory):
             planner = _EmptyStateDictLoadPlanner(),
             no_dist = True,
         )
-    # Packed states can need layout-specific decoding. Do not interpret their codes as moments.
+    # Packed states need layout-specific decoding; their codes are not moments.
     required = {"step", "exp_avg", "exp_avg_sq"}
     allowed = required | {"max_exp_avg_sq"}
     dense = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
