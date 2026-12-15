@@ -1119,7 +1119,9 @@ def _stage_files_blocking(
         for src_file, dst_file in pairs:
             if not src_file.exists() and not src_file.is_symlink():
                 raise HTTPException(status_code = 404, detail = "Model not found on device")
-            staging_file = dst_parent / f"{MOVE_STAGING_PREFIX}{src_file.name}-{secrets.token_hex(6)}"
+            staging_file = (
+                dst_parent / f"{MOVE_STAGING_PREFIX}{src_file.name}-{secrets.token_hex(6)}"
+            )
             shutil.copy2(src_file, staging_file)
             staged.append((src_file, staging_file, dst_file))
     except BaseException:
