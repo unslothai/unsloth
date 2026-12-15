@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PP_SIZE=2 with QAT distillation on (qat_distill coef > 0), on a gloo CPU world: Trainer.compute_loss
-mixes the KD term in, the pipeline schedule never calls it, so the Trainer must refuse instead of training plain
-NLL. One process (no pipeline) is the reference that the KD path engages; qat_distill = 0 still trains under PP."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -60,7 +56,6 @@ def _case(rank, world, tmp, ckpt, coef):
     model = tp_env.tensor_parallel_env_peft(peft)(
         tp_env.tensor_parallel_env_load(load)(ckpt, load_in_4bit = False)
     )
-    # What get_peft_model(qat_scheme = ..., qat_distill = coef) stores on the model.
     set_qat_distill(model, coef)
     g = torch.Generator().manual_seed(1)
     data = _Rows(list(torch.randint(0, 1000, (2 * 2 * 2, 9), generator = g)))

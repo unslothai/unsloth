@@ -776,7 +776,6 @@ def pp_trainer_refusals(
             f"Unsloth: {layout.env_vars} (pipeline parallel): Trainer(compute_loss_func = ...) would be skipped, "
             f"the pipeline schedule computes the causal LM loss on `labels`.{hint}"
         )
-    # QAT distillation is mixed in by Trainer.compute_loss (_utils.py), which the schedule never calls.
     from ._qat_distill import qat_distill_config
 
     qad = qat_distill_config(model) or getattr(

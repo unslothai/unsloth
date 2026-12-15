@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallel refuses an active QAT distillation (qat_distill coef > 0): Trainer.compute_loss mixes the KD
-term in, and the pipeline schedule never calls it, so the run would silently train plain NLL."""
-
 import types
 
 import pytest
@@ -25,8 +22,6 @@ class _Tiny(nn.Module):
 
 
 class _Wrapper(nn.Module):
-    """A DDP-style wrapper: the config lives on `.module`."""
-
     def __init__(self, module):
         super().__init__()
         self.module = module
