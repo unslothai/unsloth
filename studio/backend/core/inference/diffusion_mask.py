@@ -47,6 +47,29 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
     return out if mode == "RGB" else out.convert(mode)
 
 
+def klein_crop_inputs(image: Any, mask: Any, *, blurred: bool) -> tuple[Any, Any]:
+    """Keep the mask, crop and overlay on Klein's canvas before its 16 px latent-grid rounding."""
+    import math
+    import os
+
+    w, h = image.size
+    area = 1024 * 1024
+    if w * h <= area or os.environ.get("UNSLOTH_KLEIN_CROP_ALIGN") == "0":
+        return image, mask
+    from PIL import Image
+
+    # Flux2KleinInpaintPipeline otherwise downsizes only the image before get_crop_region.
+    scale = math.sqrt(area / (w * h))
+    size = (int(w * scale), int(h * scale))
+    aligned = mask.resize(size, Image.BILINEAR if blurred else Image.NEAREST)
+    if mask_is_empty(aligned):
+        # A narrow stroke can fall between samples. Never send an empty crop to diffusers.
+        aligned = mask.resize(size, Image.BOX)
+        if mask_is_empty(aligned):
+            raise ValueError("The inpaint mask is empty at the model's resolution.")
+    return image.resize(size, Image.LANCZOS), aligned
+
+
 _OVERLAY_FIX_MARK = "_unsloth_crop_overlay_scaled"
 
 
