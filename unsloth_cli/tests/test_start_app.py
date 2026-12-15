@@ -1520,3 +1520,39 @@ def test_claude_app_keeps_a_large_resident_named_by_its_file(
     CliRunner().invoke(start.start_app, ["claude", "--app", "--model", str(path)])
 
     assert any(load.get("max_seq_length") == 65536 for load in loads) is floored
+
+
+@pytest.mark.parametrize("main_first, refused", [(True, False), (False, True)])
+def test_claude_app_checks_the_listing_when_the_key_cannot_read_status(
+    studio, claude_desktop, monkeypatch, main_first, refused
+):
+    main = {"id": "unsloth/main-GGUF", "context_length": 131072}
+    serve = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        if "/api/inference/status" in url:
+            raise start.urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+        if url.endswith("/api/inference/loaded-models"):
+            listed = [MODEL, main] if main_first else [main, MODEL]
+            return {"object": "list", "data": listed}
+        return serve(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
+
+    assert ("main model" in result.output) is refused, result.output
+
+
+def test_claude_app_keeps_a_large_resident_when_other_load_flags_are_given(
+    studio, claude_desktop, monkeypatch
+):
+    monkeypatch.setitem(MODEL, "context_length", 131072)
+    loads = _record_loads(monkeypatch)
+
+    CliRunner().invoke(
+        start.start_app,
+        ["claude", "--app", "--model", MODEL["id"], "--gpu-memory-mode", "auto"],
+    )
+
+    assert not any(load.get("max_seq_length") == 65536 for load in loads)

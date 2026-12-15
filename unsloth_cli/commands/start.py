@@ -5914,7 +5914,6 @@ def _connect(
         if (
             context_floor
             and server is None
-            and load.overrides() - {"max_seq_length"} <= {"gguf_variant"}
             and _resident_meets_floor(base, key, model, load.gguf_variant, context_floor)
         ):
             load = load._replace(max_seq_length = 0)
@@ -8255,6 +8254,16 @@ def _served_identity(base: str, key: str, model_id: str) -> tuple:
     )
 
 
+def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
+    mine = _served_identity(base, key, model_id)
+    routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
+    if any(mine) and any(routed):
+        return mine == routed
+    # An inference-only key can't read status; the main model is listed first.
+    listed = [m for m in _loaded_models(base, key) if m.get("loaded") is not False]
+    return bool(listed) and listed[0].get("id") == model_id
+
+
 def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
     window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
     if entry.get("connection") or window < _claude_desktop.MIN_CONTEXT:
@@ -8264,9 +8273,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT}."
         )
     # Desktop always sends MODEL_NAME, which Studio routes to its main model, not a kept one.
-    if _served_identity(base, key, entry["id"]) != _served_identity(
-        base, key, _claude_desktop.MODEL_NAME
-    ):
+    if not _desktop_would_use(base, key, entry["id"]):
         _fail(
             f"Claude Desktop can only use the main model loaded in Unsloth, and {entry['id']} is "
             "kept next to it. Unload the other models in Unsloth, then re-run."
