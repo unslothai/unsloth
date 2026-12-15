@@ -10755,6 +10755,20 @@ def _rocm_copies_mapped_experts() -> bool:
     return sys.platform == "win32"
 
 
+# A lazily read lookup table (Qwen4 per-layer n-gram / Engram table, llama.cpp's CPU_Mapped buffer)
+# leaves the host peak, but every token reads it: beside the copy of the routed experts it must stay
+# in RAM too, or the OS pages it from disk (#23388: 32 GB RAM, 11 GB table, 13.5 GB copy, decode
+# 26-38 tok/s vs 50-59 without the copy). "0" prices the copy without the table again.
+_ROCM_COPY_COUNT_TABLE_ENV = "UNSLOTH_ROCM_COPY_COUNT_TABLE"
+
+
+def _rocm_copy_table_bytes(fit_kwargs: Optional[Mapping[str, Any]]) -> int:
+    """Lazily read table bytes that must stay resident beside the ROCm copy of the experts."""
+    if not fit_kwargs or _moe_switch(_ROCM_COPY_COUNT_TABLE_ENV) == "off":
+        return 0
+    return max(0, int(fit_kwargs.get("lazy_read_bytes") or 0))
+
+
 def _rocm_copy_fit(fit_kwargs: Mapping[str, Any], expert_bytes: int) -> dict:
     fit = dict(fit_kwargs)
     fit["model_size"] = max(1, fit["model_size"] - expert_bytes)
@@ -22678,12 +22692,13 @@ class LlamaCppBackend:
         locked: bool,
         avail_mib: int,
         commit_mib: Optional[int] = None,
+        table_bytes: int = 0,
     ) -> Optional[int]:
         def fits(mib: int) -> bool:
             growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
             peak = self._rocm_copy_peak_bytes(fit_kwargs, growth, expert_bytes, locked = locked)
             return peak is not None and self._rocm_expert_copy_fits(
-                peak, expert_bytes, avail_mib, commit_mib, growth
+                peak + table_bytes, expert_bytes, avail_mib, commit_mib, growth
             )
 
         if cache_mib <= 0 or not fits(0):
@@ -42468,8 +42483,11 @@ class LlamaCppBackend:
                             draft_bytes = _rocm_copy_draft
                             + max(0, int(_sidecar_fit_reserve_mib or 0)) * 1024 * 1024,
                         )
+                        # The table every token reads stays in RAM beside the copy (file-backed, so
+                        # it needs RAM, not commit).
+                        _copy_table = _rocm_copy_table_bytes(_rocm_cache_fit)
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak,
+                            _copy_peak + _copy_table,
                             _moe_host_expert_bytes,
                             _copy_budget,
                             _copy_commit,
@@ -42494,6 +42512,7 @@ class LlamaCppBackend:
                                 locked = _locked,
                                 avail_mib = _copy_budget,
                                 commit_mib = _copy_commit,
+                                table_bytes = _copy_table,
                             )
                             if _cache_mib is not None:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
@@ -42528,6 +42547,13 @@ class LlamaCppBackend:
                                     _sized_cache[1],
                                     _cache_mib,
                                 )
+                        if not _copy_allowed and _copy_table:
+                            logger.info(
+                                "MoE cache: no copy of the routed experts; RAM cannot hold it beside "
+                                "the %.1f GB lookup table every token reads (%s=0 ignores the table).",
+                                _copy_table / (1024**3),
+                                _ROCM_COPY_COUNT_TABLE_ENV,
+                            )
                         self._moe_cache_on_rocm_mmap = not _copy_allowed
                     if _copy_allowed and _copy_peak is not None:
                         self._host_peak_estimate_bytes = _copy_peak
