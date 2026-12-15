@@ -5,9 +5,11 @@
 
 import asyncio
 import base64
+import email.utils
 import io
 import json
 import threading
+import time
 
 import httpx
 import pytest
@@ -583,6 +585,57 @@ def test_gemini_persistent_503_surfaces_after_bounded_retries(monkeypatch):
 def test_gemini_retry_after_is_honoured(monkeypatch):
     requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 200], {"Retry-After": "3"})
     assert len(requests) == 2 and sleeps == [3.0]
+    assert '"ok"' in out
+
+
+def test_gemini_http_date_retry_after_is_honoured(monkeypatch):
+    when = email.utils.formatdate(time.time() + 5, usegmt = True)
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 200], {"Retry-After": when})
+    assert len(requests) == 2 and len(sleeps) == 1 and 3.0 <= sleeps[0] <= 5.0
+    assert '"ok"' in out
+
+
+def test_gemini_transient_retry_keeps_the_penalty_rewrite(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
+
+    async def fake_sleep(delay):
+        pass
+
+    monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        if len(bodies) == 1:
+            return httpx.Response(
+                400, json = {"error": {"code": 400, "message": "Penalty is not enabled"}}
+            )
+        if len(bodies) == 2:
+            return httpx.Response(503, json = _HIGH_DEMAND)
+        return httpx.Response(
+            200,
+            content = _gemini_sse([_event([{"text": "ok"}])]),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http(monkeypatch, handler)
+
+    async def run():
+        client = _make_gemini_client()
+        out = [
+            line
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-3.1-pro-preview",
+                presence_penalty = 0.5,
+            )
+        ]
+        await client.close()
+        return "\n".join(out)
+
+    out = _drive(run())
+    assert len(bodies) == 3
+    assert ["presencePenalty" in b["generationConfig"] for b in bodies] == [True, False, False]
     assert '"ok"' in out
 
 

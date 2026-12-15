@@ -20,6 +20,7 @@ import uuid
 import weakref
 import wave
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -1233,10 +1234,14 @@ def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[floa
     """Seconds before resending, or None to surface the error (a longer Retry-After included)."""
     if response.status_code not in _GEMINI_RETRY_STATUSES or attempt >= len(_GEMINI_RETRY_DELAYS_S):
         return None
+    raw = response.headers.get("Retry-After", "").strip()
     try:
-        requested = float(response.headers.get("Retry-After", ""))
+        requested = float(raw)
     except ValueError:
-        requested = math.nan  # Absent, or the HTTP-date form.
+        try:
+            requested = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError, IndexError):
+            requested = math.nan  # Absent or malformed.
     if math.isfinite(requested):
         return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
     return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
@@ -1249,6 +1254,10 @@ async def _gemini_stream_post(
     """Resend transient failures (503 "high demand") on the status alone, before any reply byte is read."""
     attempt = 0
     while True:
+        gen_config = body.get("generationConfig") or {}
+        if model_lc in _gemini_penalty_refused and "presencePenalty" in gen_config:
+            retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+            body = {**body, "generationConfig": retry_config}
         async with _gemini_stream_post_once(http, url, body, model_lc, **kwargs) as response:
             delay = _gemini_retry_delay(response, attempt)
             if delay is None:
