@@ -1312,7 +1312,7 @@ def _trained_layout_moments(
             with _whole_expert_counts(model):
                 try:
                     moved = _from_vanilla(model, moments, adapter)
-                except Exception:  # noqa: BLE001 - left as saved: the shape check below raises
+                except Exception:  # noqa: BLE001 - conversion failed: the moments stay as saved
                     continue
             for n, value in moved.items():
                 if value is not moments[n] and tuple(value.shape) == full_shape(n):
