@@ -218,6 +218,26 @@ def _dtensor_class():
     return DTensor
 
 
+def _from_local_keep_device(local, mesh, placements, shape, stride):
+    """DTensor.from_local, except a local shard off the mesh's device type (FSDP2 CPUOffloadPolicy keeps
+    shards on the host under a GPU mesh) stays where it is; from_local would move it to the mesh device."""
+    DTensor = _dtensor_class()
+    if local.device.type == mesh.device_type:
+        return DTensor.from_local(
+            local, mesh, placements, run_check = False, shape = shape, stride = stride
+        )
+    try:
+        from torch.distributed.tensor._dtensor_spec import DTensorSpec, TensorMeta
+    except ImportError:
+        from torch.distributed._tensor._dtensor_spec import DTensorSpec, TensorMeta
+    spec = DTensorSpec(
+        mesh,
+        tuple(placements),
+        tensor_meta = TensorMeta(torch.Size(shape), tuple(stride), local.dtype),
+    )
+    return DTensor(local, spec, requires_grad = False)
+
+
 def _is_dtensor(t):
     cls = _dtensor_class()
     return cls is not None and isinstance(t, cls)
@@ -358,7 +378,6 @@ def _moment_like(value, p):
         if _is_dtensor(value):
             value = value.full_tensor()
         return value.to(device = p.device, dtype = torch.float32).contiguous()
-    DTensor = _dtensor_class()
     if _is_dtensor(value):
         if value.device_mesh != p.device_mesh or tuple(value.placements) != tuple(p.placements):
             value = value.redistribute(p.device_mesh, p.placements)
@@ -372,9 +391,8 @@ def _moment_like(value, p):
             f"AdamWBF16 state shard has shape {tuple(local.shape)}, but its parameter shard has "
             f"shape {tuple(_local(p).shape)}"
         )
-    return DTensor.from_local(
-        local, p.device_mesh, p.placements, run_check = False, shape = p.shape, stride = p.stride()
-    )
+    # Under CPUOffloadPolicy the shard stays on the host with its parameter (from_local would move it to the GPU).
+    return _from_local_keep_device(local, p.device_mesh, p.placements, p.shape, p.stride())
 
 
 def _loaded_moment(value, p, param_id, state_dict, key):
