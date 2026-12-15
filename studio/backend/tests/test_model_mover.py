@@ -1010,3 +1010,100 @@ def test_move_gguf_preserves_mmproj_when_sibling_inspection_fails(move_env, monk
 
     monkeypatch.setattr(Path, "iterdir", iterdir_denied)
     assert model_mover._companion_used_by_sibling_gguf(mmproj, (moving,)) is True
+
+
+@pytest.mark.parametrize("hf_cache", [False, True])
+def test_move_aborts_on_unreadable_subtree(move_env, monkeypatch, hf_cache):
+    dst = move_env["folder_b"]
+    if hf_cache:
+        src, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+        nested = src / "snapshots" / "rev1"
+    else:
+        src = move_env["folder_a"] / "demo"
+        nested = src / "weights"
+        nested.mkdir(parents = True)
+    payload = nested / "part.bin"
+    payload.write_bytes(b"part")
+    scandir = os.scandir
+
+    def fail_once(path):
+        if path == nested or path == str(nested):
+            monkeypatch.setattr(os, "scandir", scandir)
+            raise OSError(errno.EIO, "temporary read error")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", fail_once)
+    stage = model_mover._stage_hf_repo_blocking if hf_cache else model_mover._stage_dir_blocking
+    with pytest.raises(OSError, match = "temporary read error"):
+        stage(src, dst)
+    assert payload.read_bytes() == b"part"
+    assert not list(dst.iterdir())
+
+
+@pytest.mark.parametrize("relative", [".", "blobs", "snapshots"])
+def test_peer_stat_failure_disables_blob_cleanup(move_env, monkeypatch, relative):
+    hub = move_env["hf_cache"]
+    peer, _ = _write_hf_repo(hub, "models--org--peer")
+    denied = peer / relative
+    real_stat = Path.stat
+    real_is_dir = Path.is_dir
+
+    def stat(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError(errno.EACCES, "unreadable peer")
+        return real_stat(path, *args, **kwargs)
+
+    # Python 3.14 returns False for inaccessible directories.
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "is_dir", lambda p: p != denied and real_is_dir(p))
+    assert model_mover._collect_other_hub_inodes(hub / "models--org--demo") is None
+
+
+@pytest.mark.parametrize("cross_device", [False, True])
+def test_move_quant_directory_keeps_shared_projector(move_env, monkeypatch, cross_device):
+    from utils.models.model_config import detect_mmproj_file
+
+    root = move_env["folder_a"]
+    dst = move_env["folder_b"]
+    src = root / "Q4_K_M"
+    src.mkdir()
+    for index in (1, 2):
+        weight = src / f"demo-Q4_K_M-{index:05d}-of-00002.gguf"
+        weight.write_bytes(b"weights")
+    projector = root / "mmproj-demo-F16.gguf"
+    projector.write_bytes(b"projector")
+    assert detect_mmproj_file(str(weight), search_root = str(root)) == str(projector)
+    move_env["rows"].append(_row(src, "custom"))
+    if cross_device:
+
+        def force_exdev(*args):
+            raise OSError(errno.EXDEV, "cross-device")
+
+        monkeypatch.setattr(model_mover, "_commit_same_device_dir_blocking", force_exdev)
+
+    asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    moved = dst / src.name / weight.name
+    assert moved.read_bytes() == b"weights"
+    assert detect_mmproj_file(str(moved), search_root = str(dst)) == str(dst / projector.name)
+    assert (dst / projector.name).read_bytes() == projector.read_bytes()
+
+
+def test_move_quant_directory_preserves_conflicting_projector(move_env):
+    root = move_env["folder_a"]
+    dst = move_env["folder_b"]
+    src = root / "Q4_K_M"
+    src.mkdir()
+    weight = src / "demo-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    projector = root / "mmproj-demo-F16.gguf"
+    projector.write_bytes(b"projector")
+    conflict = dst / projector.name
+    conflict.write_bytes(b"other")
+    move_env["rows"].append(_row(src, "custom"))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(dst)))
+    assert exc.value.status_code == 409
+    assert conflict.read_bytes() == b"other"
+    assert weight.read_bytes() == b"weights"
+    assert not (dst / src.name).exists()

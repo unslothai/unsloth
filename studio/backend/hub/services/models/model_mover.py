@@ -37,7 +37,9 @@ from hub.utils.paths import normalize_path, resolve_cached_repo_id_case
 from utils.models.model_config import (
     _detect_split_quant_root_mmproj,
     _is_mmproj,
+    _local_gguf_companion_search_root,
     colocated_split_shards,
+    detect_gguf_model,
     detect_mmproj_file,
 )
 from utils.paths.path_utils import MOVE_STAGING_PREFIX
@@ -340,6 +342,18 @@ def _prune_empty_parents(start_parent: Path, protected: set[str]) -> None:
         parent = parent.parent
 
 
+def _is_dir_if_present(path: Path) -> bool:
+    # Path.is_dir() suppresses even permission and I/O errors on Python 3.14.
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def _collect_other_hub_inodes(src_repo_real: Path) -> Optional[set[tuple[int, int]]]:
     hub_dir = src_repo_real.parent
     referenced: set[tuple[int, int]] = set()
@@ -357,14 +371,14 @@ def _collect_other_hub_inodes(src_repo_real: Path) -> Optional[set[tuple[int, in
         if sibling.name == src_repo_real.name or not sibling.name.startswith(_HUB_PREFIXES):
             continue
         try:
-            if not sibling.is_dir():
+            if not _is_dir_if_present(sibling):
                 continue
         except OSError:
             return None
         for sub_name in ("blobs", "snapshots"):
             sub_dir = sibling / sub_name
             try:
-                if not sub_dir.is_dir():
+                if not _is_dir_if_present(sub_dir):
                     continue
             except OSError:
                 return None
@@ -595,6 +609,29 @@ def _discover_gguf_companions(
     return extra_move_sources, companion_copies, companion_unlinks
 
 
+def _directory_companion_copies(src: Path, dst_parent: Path) -> tuple[tuple[Path, Path], ...]:
+    weight = detect_gguf_model(str(src))
+    if not weight:
+        return ()
+    root = _local_gguf_companion_search_root(str(src), weight)
+    found = detect_mmproj_file(weight, search_root = root) or _detect_split_quant_root_mmproj(weight)
+    if not found:
+        return ()
+    # A projector beside a quant directory may serve other quants at the source.
+    companion = Path(found)
+    if companion.parent != src.parent.resolve():
+        return ()
+    dst = dst_parent / companion.name
+    if dst.exists() or dst.is_symlink():
+        if _files_identical(companion, dst):
+            return ()
+        raise HTTPException(
+            status_code = 409,
+            detail = f"A file named '{dst.name}' already exists in the destination",
+        )
+    return ((companion, dst),)
+
+
 def _rebased_symlink_target(
     src_link: Path, src_real: Path, dst_link: Path, dst_root: Path
 ) -> tuple[str, Path]:
@@ -647,7 +684,7 @@ def _copy_dir_rebasing_symlinks(
                     detail = "Destination folder does not support symbolic links required by this model directory",
                 )
 
-    for root, dirs, files in os.walk(src_dir, followlinks = False):
+    for root, dirs, files in os.walk(src_dir, onerror = _raise_walk_error, followlinks = False):
         root_path = Path(root)
         rel_root = root_path.relative_to(src_dir)
         dst_root_dir = dst_dir / rel_root
@@ -678,7 +715,7 @@ def _collect_dir_symlink_rewrites(
 ) -> list[tuple[Path, str, str, bool]]:
     src_real = src_dir.resolve()
     rewrites: list[tuple[Path, str, str, bool]] = []
-    for root, dirs, files in os.walk(src_dir, followlinks = False):
+    for root, dirs, files in os.walk(src_dir, onerror = _raise_walk_error, followlinks = False):
         root_path = Path(root)
         rel_root = root_path.relative_to(src_dir)
         dst_root_dir = dst_dir / rel_root
@@ -851,6 +888,7 @@ def _prepare_move_plan(
             sources = (source_target,),
             destinations = (dst_dir,),
             primary_destination = dst_dir,
+            companion_copies = _directory_companion_copies(source_target, dst_parent),
             same_device = same_device,
         )
 
@@ -912,7 +950,7 @@ def _stage_hf_repo_blocking(
         staging.mkdir(parents = True, exist_ok = False)
         src_blobs = src_repo / "blobs"
         dst_blobs = staging / "blobs"
-        if src_blobs.is_dir():
+        if _is_dir_if_present(src_blobs):
             dst_blobs.mkdir(parents = True, exist_ok = True)
             for entry in src_blobs.iterdir():
                 dst_blob = dst_blobs / entry.name
@@ -942,8 +980,8 @@ def _stage_hf_repo_blocking(
 
         src_snapshots = src_repo / "snapshots"
         dst_snapshots = staging / "snapshots"
-        if src_snapshots.is_dir():
-            for root, dirs, files in os.walk(src_snapshots):
+        if _is_dir_if_present(src_snapshots):
+            for root, dirs, files in os.walk(src_snapshots, onerror = _raise_walk_error):
                 root_path = Path(root)
                 rel_root = root_path.relative_to(src_snapshots)
                 dst_root = dst_snapshots / rel_root
@@ -1150,6 +1188,27 @@ def _publish_companion_copies_blocking(staged_copies: list[tuple[Path, Path, Pat
     return published
 
 
+def _commit_directory_blocking(
+    src: Path,
+    dst: Path,
+    protected: set[str],
+    leave_symlink: bool,
+    staging: Optional[Path],
+    copies: Optional[list[tuple[Path, Path, Path]]],
+) -> tuple[Path, bool]:
+    published = _publish_companion_copies_blocking(copies) if copies else []
+    try:
+        if staging is None:
+            return _commit_same_device_dir_blocking(src, dst, protected, leave_symlink)
+        return _commit_staged_dir_blocking(src, staging, dst, protected, leave_symlink)
+    except BaseException:
+        # Source cleanup can fail after publication. Keep the destination usable.
+        if not dst.exists():
+            for path in published:
+                path.unlink(missing_ok = True)
+        raise
+
+
 def _commit_same_device_files_blocking(
     pairs: tuple[tuple[Path, Path], ...],
     primary_destination: Path,
@@ -1325,15 +1384,12 @@ async def move_local_model_response(
                     staged_dir = await asyncio.to_thread(
                         _stage_dir_blocking, source_target, dst_parent
                     )
-                elif plan.kind == "files":
-                    if not use_same_device:
-                        staged_files = await asyncio.to_thread(
-                            _stage_files_blocking, pairs, dst_parent
-                        )
-                    if plan.companion_copies:
-                        staged_companion_copies = await asyncio.to_thread(
-                            _stage_files_blocking, plan.companion_copies, dst_parent
-                        )
+                elif plan.kind == "files" and not use_same_device:
+                    staged_files = await asyncio.to_thread(_stage_files_blocking, pairs, dst_parent)
+                if plan.companion_copies:
+                    staged_companion_copies = await asyncio.to_thread(
+                        _stage_files_blocking, plan.companion_copies, dst_parent
+                    )
 
                 try:
                     # Hold inference load gates across the final check, atomic commit, and index invalidation
@@ -1355,24 +1411,15 @@ async def move_local_model_response(
                                 leave_symlink,
                             )
                         elif plan.kind == "dir":
-                            if use_same_device:
-                                dst_path, symlink_created = await asyncio.to_thread(
-                                    _commit_same_device_dir_blocking,
-                                    source_target,
-                                    dst_parent / source_target.name,
-                                    protected,
-                                    leave_symlink,
-                                )
-                            else:
-                                assert staged_dir is not None
-                                dst_path, symlink_created = await asyncio.to_thread(
-                                    _commit_staged_dir_blocking,
-                                    source_target,
-                                    staged_dir,
-                                    dst_parent / source_target.name,
-                                    protected,
-                                    leave_symlink,
-                                )
+                            dst_path, symlink_created = await asyncio.to_thread(
+                                _commit_directory_blocking,
+                                source_target,
+                                plan.primary_destination,
+                                protected,
+                                leave_symlink,
+                                staged_dir,
+                                staged_companion_copies,
+                            )
                         else:
                             if use_same_device:
                                 dst_path, symlink_created = await asyncio.to_thread(
