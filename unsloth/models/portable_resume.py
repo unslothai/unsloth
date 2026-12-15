@@ -1865,6 +1865,7 @@ def _adam_backend_switch(inner, state_dict):
 
 
 def _resume_full_dcp(trainer, inner, directory):
+    """Read a trusted native FSDP2 Adam checkpoint into whole parameters."""
     from .fsdp2_native import _SCHEDULER_NAME, _dcp_dir_gaps, _resume_torch_load
 
     # Never switch a weights-only Trainer load here just because a directory exists.
