@@ -140,12 +140,12 @@ def test_appearance_check(base, mode, fails, monkeypatch):
 # runs; scrolls pause the Glass blur (glass-motion.ts), so worst readings fell from 8.3x (thread)
 # and 14.0x (Settings) to at most 4.9x in local and runner runs.
 RUNNER_READINGS = [
-    ("blurred", "thread_scroll", 4.9),
-    (am.GLASS, "reasoning_toggle", 7.8),
-    ("blurred", "settings_scroll", 4.9),
-    ("frosted", "settings_scroll", 4.9),
-    # Before keys and presses paused the blur (main runner, Frontend CI 42610880257).
-    ("liquid", "type", 4.9),
+    ("liquid", "thread_scroll", 2.8),
+    ("blurred", "settings_scroll", 2.9),
+    ("liquid", "type", 3.3),
+    (am.GLASS, "message_click", 4.0),
+    ("liquid", "message_click", 3.5),
+    (am.GLASS, "api_monitor", 1.8),
 ]
 
 
@@ -174,6 +174,27 @@ def test_shipped_ceilings_clear_runner_noise_but_not_a_real_regression(
     assert verdict(
         ratio * 1.5
     ), f"{mode}:{area} at 1.5x main's worst reading still passes; the ceiling catches nothing"
+
+
+def test_glass_ceilings_are_named_per_area_and_hold_the_api_monitor_fix(monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    limits = am.known_limits(am.KNOWN_DEFAULT)
+    assert not [
+        k for k in limits if k[1] == "*"
+    ], "a wildcard ceiling hides every area's glass cost"
+    for mode in ("frosted", "blurred", "liquid", am.GLASS):
+        pages = {
+            (am.SHORT, "default"): _page({"api_monitor": {"elements": 10, "cpu_ms": 80}}),
+            # The fade coming back: 240 ms, 3x the default's 80 ms.
+            (am.SHORT, mode): _page({"api_monitor": {"elements": 10, "cpu_ms": 240}}),
+        }
+        result = {**_result(pages), "areas": ["api_monitor"]}
+        [row] = [
+            v
+            for v in am.judge(result, known = am.KNOWN_DEFAULT)
+            if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+        ]
+        assert row["fail"], f"{mode}: the API monitor's fade coming back passes the gate"
 
 
 def test_an_area_that_stops_running_fails():
@@ -292,6 +313,30 @@ def test_settings_tabs_area_fails_when_a_panel_is_not_measured(got, ok, words):
     page.page, page.last_error = _FakePage(got), ""
     assert page.act(("tabs", None)) is ok
     assert words in page.last_error
+
+
+@pytest.mark.parametrize(
+    "where, moved, ok",
+    [
+        ("thread", am.SCROLL_PX, True),
+        ("thread", 343, False),  # a 1-turn chat: idle frames, not a scroll
+        ("thread", None, False),
+        ("dialog", 300, True),  # Settings scrolls what it has
+    ],
+)
+def test_a_thread_scroll_that_cannot_scroll_the_whole_distance_is_not_a_reading(where, moved, ok):
+    page = object.__new__(am.Page)
+    page.page, page.last_error = _FakePage(moved), ""
+    assert page.act(("scroll", where)) is ok
+    assert page.scrolled == moved
+
+
+def test_the_webkit_leg_judges_scroll_distance_itself():
+    import _webkit_leg as wk
+
+    page = object.__new__(wk.WebKitPage)
+    page.page, page.last_error = _FakePage(343), ""
+    assert page.act(("scroll", "thread")) is True and page.scrolled == 343
 
 
 class _Closed(Exception):

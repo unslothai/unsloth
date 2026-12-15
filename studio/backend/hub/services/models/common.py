@@ -505,6 +505,11 @@ def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
         return "This GGUF could not be read."
 
 
+PRECISION_FOLDERS_TRAIN_BLOCK_REASON = (
+    "This download holds only MLX precision folders; training needs the root checkpoint."
+)
+
+
 def _capabilities_for_format(
     model_format: ModelFormat,
     source: str,

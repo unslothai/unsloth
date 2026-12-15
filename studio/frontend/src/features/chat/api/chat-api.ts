@@ -701,6 +701,8 @@ export interface CachedGgufRepo {
 
 export interface CachedRepoCapabilities {
   can_chat?: boolean;
+  /** Only precision folders are cached: a load must name one. */
+  requires_variant?: boolean;
 }
 
 export async function getGgufDownloadProgress(
@@ -2355,6 +2357,10 @@ export async function* streamChatCompletions(
         }
         if ("type" in parsed && parsed.type === "skill_load") {
           yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;
+          continue;
+        }
+        if ("type" in parsed && parsed.type === "admission_status") {
+          yield { _admissionStatus: parsed } as unknown as OpenAIChatChunk;
           continue;
         }
         if ("type" in parsed && parsed.type === "tool_status") {

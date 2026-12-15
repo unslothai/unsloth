@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { errorMessage } from "@/lib/error-message";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { COMPOSER_INPUT_SELECTOR, triggerShortcut } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, ArrowDataTransferHorizontalIcon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { chatModelIsResident, chatModelLoadedTarget } from "@/features/chat/components/chat-model-notice-switch";
+import { modelLabel } from "../assistant-model";
+import { speakerModelOf } from "../speaker-model";
 import { PlayIcon } from "@/lib/play-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -32,6 +38,8 @@ export function CharacterSpeakerBar() {
   const thread = useCharacterChat();
   const threadId = thread?.threadId ?? null;
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
+  const variant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   // Every composer mounts this bar; in an ordinary chat its selectors do no work per token.
   const active = thread !== null;
   const running = useAuiState(({ thread: state }) => active && state.isRunning);
@@ -43,12 +51,56 @@ export function CharacterSpeakerBar() {
     return meta?.kind === "reply" ? meta.speakerId : null;
   });
   const suggestions = useCharacterPreferences((s) => s.replySuggestions);
+  const started = useAuiState(({ thread: state }) =>
+    active && state.messages.some((m) => m.role === "user" && roleplayMetaOf(m) === null),
+  );
   const hasDraft = useAuiState(({ composer }) => active && composer.text.length > 0);
   const ask = useAskToReply();
   const [writing, setWriting] = useState(false);
   const abort = useRef<AbortController | null>(null);
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
+  if (thread?.soloAssistant) {
+    const settings = thread.soloAssistant.assistant;
+    const starters = settings?.starters ?? [];
+    // A model loaded beside the chat's answers on its own, so only suggest one not loaded at all.
+    const chosen = speakerModelOf(thread.soloAssistant)?.model;
+    const wanted = chosen && !isExternalModelId(chosen.id) ? { modelId: chosen.id, ggufVariant: chosen.variant ?? null } : null;
+    const suggested =
+      wanted && !chatModelIsResident(wanted, checkpoint, variant ?? null) && !chatModelLoadedTarget(wanted, loadedModels)
+        ? wanted.modelId
+        : null;
+    if (starters.length === 0 && !suggested) return null;
+    return (
+      <div className="flex min-w-0 items-start gap-1.5">
+        <div className="min-w-0 flex-1">
+          {starters.length ? (
+            <AssistantStarters
+              starters={starters}
+              collapsed={started}
+              faded={hasDraft}
+              onPick={(text) => {
+                aui.composer().setText(text);
+                document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+              }}
+            />
+          ) : null}
+        </div>
+        {suggested ? (
+          <button
+            type="button"
+            onClick={() => triggerShortcut("openModelPicker")}
+            className={cn(CHIP, "mb-1.5 max-w-64 shrink-0 px-3 transition-opacity", hasDraft && "pointer-events-none opacity-0")}
+            title={t("characters.assistants.suggestModelHint", { model: suggested })}
+            data-testid="preferred-model"
+          >
+            <HugeiconsIcon icon={ArrowDataTransferHorizontalIcon} strokeWidth={1.8} className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t("characters.assistants.suggestModel", { model: modelLabel(suggested) })}</span>
+          </button>
+        ) : null}
+      </div>
+    );
+  }
   if (!thread || !threadId || !suggestions) return null;
   // Typing fades the row but keeps its space, so the composer never changes height; a running draft keeps it.
   const faded = hasDraft && !writing;
@@ -162,6 +214,65 @@ export function CharacterSpeakerBar() {
           </span>
         </button>
       ) : null}
+    </div>
+  );
+}
+
+function AssistantStarters({
+  starters,
+  collapsed,
+  faded,
+  onPick,
+}: {
+  starters: string[];
+  collapsed: boolean;
+  faded: boolean;
+  onPick: (text: string) => void;
+}) {
+  const t = useT();
+  if (collapsed) {
+    return (
+      <div
+        className={cn("flex min-w-0 items-center px-0.5 pb-1.5 transition-opacity duration-150", faded && "pointer-events-none opacity-0")}
+        aria-hidden={faded || undefined}
+        inert={faded || undefined}
+        data-testid="assistant-starters-menu"
+      >
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild={true}>
+            <button type="button" className={cn(CHIP, "px-3")}>
+              <HugeiconsIcon icon={BubbleChatQuestionIcon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
+              {t("characters.assistants.starters")}
+              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top" className="w-80 max-w-[calc(100vw-2rem)]">
+            {starters.map((starter) => (
+              <DropdownMenuItem key={starter} onSelect={() => onPick(starter)} className="whitespace-normal">
+                {starter}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 overflow-x-auto px-0.5 pb-1.5 transition-opacity duration-150 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!",
+        faded && "pointer-events-none opacity-0",
+      )}
+      aria-label={t("characters.assistants.starters")}
+      aria-hidden={faded || undefined}
+      inert={faded || undefined}
+      data-testid="assistant-starters"
+    >
+      {starters.map((starter) => (
+        <button key={starter} type="button" onClick={() => onPick(starter)} className={cn(CHIP, "max-w-72 px-3")} title={starter}>
+          <span className="truncate">{starter}</span>
+        </button>
+      ))}
     </div>
   );
 }

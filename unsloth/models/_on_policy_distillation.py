@@ -543,6 +543,10 @@ def _vocab_parallel_route(model):
         or getattr(head, "_backward_pre_hooks", None)
     ):
         return None
+    # The sharded scorer normalizes over every row, padding included: score a padded head from the gathered logits.
+    rows = head.__dict__["_unsloth_vocab_rows"][2]
+    if _logical_head_vocab(model, rows) < rows:
+        return None
     transforms = _unsloth_pref_logit_transforms(unwrapped)
     if transforms is None:
         return None
@@ -672,6 +676,8 @@ def score_completion_logps(
     if callable(get_head):
         head = get_head()
     vocab = getattr(getattr(head, "weight", None), "shape", (None,))[0]
+    # A head padded past unpadded_vocab_size: the padding rows are not tokens, so scores normalize over the logical vocab.
+    logical = _logical_head_vocab(model, vocab)
     # Only the columns from each chunk's earliest predicting position on reach the head (logits_to_keep), so the
     # teacher's logits memory and head FLOPs scale with the completion, not the prompt. The chunk size stays sized by
     # the full length, so a chunk's peak never exceeds a full-width one's even when its rows are all long.
@@ -754,14 +760,19 @@ def score_completion_logps(
                     SCORING_ROUTES["hidden_states"] += 1
                     del hidden, token
                     continue
-                token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)
                     is_terminal = torch.isin(targets, ids_t) & keep_mask
-                    merged = torch.zeros_like(token)
+                    # TP-replicated inputs keep every rank on the same branch below, so the collectives match.
+                    token = (
+                        torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                        if terminal_gap
+                        else _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                    )
                     if bool(is_terminal.any()):
                         # Only the stop positions need the set's log-probs: one small kernel call per terminal id.
                         h_t = hidden[is_terminal]
+                        ones = torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device)
                         per_id = [
                             _hidden_state_logps(
                                 route,
@@ -772,26 +783,31 @@ def score_completion_logps(
                                     dtype = targets.dtype,
                                     device = targets.device,
                                 ),
-                                torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device),
+                                ones,
                                 temperature,
                             )
                             for t in ids_t.tolist()
                         ]
-                        merged[is_terminal] = torch.logsumexp(
-                            torch.stack(per_id, dim = -1), dim = -1
-                        ).to(merged.device)
-                    if terminal_gap:
-                        token = torch.where(is_terminal, merged - token, torch.zeros_like(token))
-                    else:
-                        token = torch.where(is_terminal, merged, token)
+                        merged = torch.logsumexp(torch.stack(per_id, dim = -1), dim = -1)
+                        if terminal_gap:
+                            own = _hidden_state_logps(
+                                route, h_t, targets[is_terminal], ones, temperature
+                            )
+                            merged = merged - own
+                        token[is_terminal] = merged.to(token.device, token.dtype)
+                else:
+                    token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 out[rows] = token.to(out.device)
                 SCORING_ROUTES["hidden_states"] += 1
                 del hidden, token
                 continue
             SCORING_ROUTES["logits"] += 1
-            if vocab is not None and logits.shape[-1] != vocab:
+            if logical != vocab and logits.shape[-1] == vocab:
+                # The forward kept the padding columns: drop them before log_softmax (a view, no copy).
+                logits = logits[..., :logical]
+            if vocab is not None and logits.shape[-1] != logical:
                 raise RuntimeError(
-                    f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
+                    f"Unsloth: distillation scoring expected logits over {logical} tokens, but the forward "
                     f"returned a last dimension of {logits.shape[-1]}."
                 )
             # A forward ignoring logits_to_keep returns all span columns: index from the real width.
@@ -848,15 +864,37 @@ def _autocast_dtype(trainer):
     return None
 
 
-def _vocab_size(model):
+def _logical_head_vocab(model, rows):
+    """``rows`` (the head's output rows), or ``unpadded_vocab_size`` when the head is padded past it."""
+    if rows is None:
+        return None
+    # teacher_model = "base" holds no modules: its config is the student's.
+    config, text_config = _configs(
+        _unwrap(getattr(model, "__dict__", {}).get("_unsloth_student", model))
+    )
+    for holder in (config, text_config):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < rows:
+            return unpadded
+    return rows
+
+
+def _configs(model):
+    """``(config, text config)`` of ``model``; either may be None."""
     config = getattr(model, "config", None)
     if config is None:
         # A PEFT model forwards its config; read the causal LM it wraps when the wrapper does not.
         config = getattr(getattr(getattr(model, "base_model", None), "model", None), "config", None)
     try:
-        return config.get_text_config().vocab_size
+        return config, config.get_text_config()
     except Exception:
-        return getattr(config, "vocab_size", None)
+        return config, config
+
+
+def _vocab_size(model):
+    """The logical vocab size: ``unpadded_vocab_size`` when the config pads the head past it, else ``vocab_size``."""
+    vocab = getattr(_configs(model)[1], "vocab_size", None)
+    return _logical_head_vocab(model, vocab) if type(vocab) is int else vocab
 
 
 def grpo_check_sampler_kl(trainer):

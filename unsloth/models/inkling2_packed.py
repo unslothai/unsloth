@@ -279,12 +279,41 @@ def _read_stack(item, stack, cut, files):
     return proj, fmt, codes, scales, (amax / denominator).reshape(n, 1)
 
 
+_DEINTERLEAVE_CHUNK_BYTES = 256 * 1024**2
+
+
+def _to_device_deinterleaved(t, device):
+    """`_deinterleave_rows(t)` on `device`, copied over a few experts at a time: the device holds the result plus one
+    chunk, not the interleaved stack and its reordered copy at once (648 MiB each for Inkling-2-Mini's MXFP8 w13)."""
+    if torch.device(device).type == "cpu":
+        return _deinterleave_rows(t)
+    per_expert = max(1, t[0].numel() * t.element_size())
+    return _deinterleave_chunked(t, device, max(1, _DEINTERLEAVE_CHUNK_BYTES // per_expert))
+
+
+def _deinterleave_chunked(t, device, step):
+    t = t.contiguous()
+    E, N = t.shape[:2]
+    out = torch.empty(t.shape, dtype = t.dtype, device = device)
+    tail = t.shape[2:]
+    for start in range(0, E, step):
+        chunk = t[start : start + step].to(device)
+        n = chunk.shape[0]
+        out[start : start + n].view(n, 2, N // 2, *tail).copy_(
+            chunk.view(n, N // 2, 2, *tail).transpose(1, 2)
+        )
+        del chunk
+    return out
+
+
 def _build_from(read, dtype, device):
     pe = _zoo()
     proj, fmt, codes, scales, glob = read
-    codes, scales = codes.to(device), scales.to(device)
     if proj == "w13":
-        codes, scales = _deinterleave_rows(codes), _deinterleave_rows(scales)
+        codes = _to_device_deinterleaved(codes, device)
+        scales = _to_device_deinterleaved(scales, device)
+    else:
+        codes, scales = codes.to(device), scales.to(device)
     codes, scales = codes.contiguous(), scales.contiguous()
     if fmt == "mxfp8":
         return pe.Mxfp8ExpertParam(codes, packed_scales = scales, packed_dtype = dtype)
@@ -553,6 +582,8 @@ def _module_packed_to_nf4(
             del dense
             module._parameters[name] = q
     if is_handled(module):
+        # These bare NF4 stacks have no quantization config to reload by: a full save writes them dequantized.
+        module._unsloth_inkling2_nf4_experts = True
         return len(stacks), 0
     for name, param in stacks:
         module._parameters[name] = param
@@ -561,6 +592,46 @@ def _module_packed_to_nf4(
     if not had_quant_state:
         module.__dict__.pop("quant_state", None)
     return 0, len(stacks)
+
+
+def is_inkling2_nf4_experts(module) -> bool:
+    """An Inkling 2 experts module whose stacks the experts-only NF4 load converted."""
+    return bool(getattr(module, "__dict__", {}).get("_unsloth_inkling2_nf4_experts", False))
+
+
+def inkling2_nf4_expert_dense(param, device = "cpu"):
+    """The 16-bit stack an experts-only NF4 `Params4bit` decodes to in the forward, in its logical (E, rows, cols)
+    shape, on `device`. Full saves and merged exports write this instead of the NF4 bytes."""
+    quant_state = param.quant_state
+    dtype = getattr(quant_state, "dtype", None) or torch.bfloat16
+    dense = None
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils_bnb4bit import (
+            _dequantize_bnb4bit_expert_weights,
+        )
+        dense = _dequantize_bnb4bit_expert_weights(param, dtype)
+    except ImportError:
+        pass
+    if dense is None:
+        from bitsandbytes.functional import dequantize_4bit
+        dense = dequantize_4bit(param.data, quant_state).to(dtype)
+    shape = getattr(param, "_original_shape", None) or getattr(quant_state, "shape", None)
+    if shape is not None and tuple(dense.shape) != tuple(shape):
+        dense = dense.reshape(shape)
+    return dense.to(device)
+
+
+def inkling2_nf4_expert_stacks(model) -> dict:
+    """{parameter name: Params4bit} for every expert stack an experts-only NF4 load converted."""
+    out = {}
+    for name, module in model.named_modules():
+        if not is_inkling2_nf4_experts(module):
+            continue
+        for stack in ("gate_up_proj", "down_proj"):
+            param = module._parameters.get(stack)
+            if param is not None and getattr(param, "quant_state", None) is not None:
+                out[f"{name}.{stack}" if name else stack] = param
+    return out
 
 
 def _print_nf4_conversion(converted, kept):

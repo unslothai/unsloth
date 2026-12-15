@@ -47,6 +47,11 @@ def fresh(monkeypatch):
     return monkeypatch
 
 
+def _compiled(t):
+    state = ref._CPU_DECODERS[t][1]
+    return isinstance(state, dict) and bool(state) and all(callable(f) for f in state.values())
+
+
 def _compiles():
     try:
         torch.compile(lambda t: t * 2, dynamic = True)(torch.ones(4))
@@ -67,7 +72,7 @@ def test_compiled_decode_is_bitwise_equal(fresh, name, dtype):
         eager = ref.dequantize_gguf(packed, t, (rows, cols), dtype)
         fast = ref.dequantize_gguf(packed, t, (rows, cols), dtype, fast_cpu = True)
         assert torch.equal(eager, fast), (name, rows, cols)
-    assert callable(ref._CPU_DECODERS[t][1])
+    assert _compiled(t)
 
 
 def test_single_block_stays_eager_and_keeps_the_compiled_decoder(fresh):
@@ -82,7 +87,7 @@ def test_single_block_stays_eager_and_keeps_the_compiled_decoder(fresh):
         eager = ref.dequantize_gguf(packed, t, (rows, 256), torch.float32)
         fast = ref.dequantize_gguf(packed, t, (rows, 256), torch.float32, fast_cpu = True)
         assert torch.equal(eager, fast), rows
-    assert callable(ref._CPU_DECODERS[t][1])
+    assert _compiled(t)
 
 
 def test_default_slices_match_eager(monkeypatch):
@@ -97,7 +102,7 @@ def test_default_slices_match_eager(monkeypatch):
         eager = ref.dequantize_gguf(packed, t, (rows, cols), torch.bfloat16)
         fast = ref.dequantize_gguf(packed, t, (rows, cols), torch.bfloat16, fast_cpu = True)
         assert torch.equal(eager, fast), (rows, cols)
-    assert callable(ref._CPU_DECODERS[t][1])
+    assert _compiled(t)
 
 
 def test_compiles_only_after_eager_cost(fresh):
@@ -137,7 +142,101 @@ def test_compile_failure_falls_back_to_eager(fresh):
     packed = _blocks("Q6_K", 4, 256)
     out = ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16, fast_cpu = True)
     assert torch.equal(out, ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16))
-    assert ref._CPU_DECODERS[t][1] is False
+    assert ref._CPU_DECODERS[t][1] == {"_bfloat16": False}
+
+
+def test_compile_construction_failure_falls_back_to_eager_once(fresh):
+    calls = []
+
+    def refuse(fn, **kwargs):
+        calls.append(fn.__code__.co_name)
+        raise RuntimeError("invalid backend")
+
+    fresh.setattr(ref.torch, "compile", refuse)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    eager = ref.dequantize_gguf(packed, t, (8, 256), torch.float32)
+    for _ in range(3):
+        out = ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
+        assert torch.equal(out, eager)
+    assert calls == [f"write_gguf_{t}_float32"]
+    assert ref._CPU_DECODERS[t][1] == {"_float32": False}
+
+
+def test_failing_key_keeps_healthy_compiled_keys(fresh):
+    built = {}
+
+    def fake_compile(fn, **kwargs):
+        name = fn.__code__.co_name
+        if name.endswith("_float32_inference"):
+
+            def broken(*args):
+                raise RuntimeError("backend failed on first call")
+
+            built[name] = broken
+        else:
+
+            def run(*args):
+                run.calls += 1
+                return fn(*args)
+
+            run.calls = 0
+            built[name] = run
+        return built[name]
+
+    fresh.setattr(ref.torch, "compile", fake_compile)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    bf16 = ref.dequantize_gguf(packed, t, (8, 256), torch.bfloat16, fast_cpu = True)
+    healthy = ref._CPU_DECODERS[t][1]["_bfloat16"]
+    with torch.inference_mode():
+        fp32 = ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
+    assert torch.equal(fp32, ref.dequantize_gguf(packed, t, (8, 256), torch.float32))
+    calls = healthy.calls
+    again = ref.dequantize_gguf(packed, t, (8, 256), torch.bfloat16, fast_cpu = True)
+    assert torch.equal(again, bf16)
+    decoders = ref._CPU_DECODERS[t][1]
+    assert decoders["_bfloat16"] is healthy and healthy.calls > calls
+    assert decoders["_float32_inference"] is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError(),
+        RuntimeError("DefaultCPUAllocator: can't allocate memory: you tried to allocate 1 bytes."),
+    ],
+)
+def test_out_of_memory_stays_retryable(fresh, error):
+    state = {"fail": True}
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            if state["fail"]:
+                state["fail"] = False
+                raise error
+            run.calls += 1
+            return fn(*args)
+
+        run.calls = 0
+        return run
+
+    fresh.setattr(ref.torch, "compile", fake_compile)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    eager = ref.dequantize_gguf(packed, t, (8, 256), torch.float32)
+    assert torch.equal(
+        ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True), eager
+    )
+    compiled = ref._CPU_DECODERS[t][1]["_float32"]
+    assert callable(compiled)
+    assert torch.equal(
+        ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True), eager
+    )
+    assert compiled.calls > 0
 
 
 def test_default_reference_dequantize_never_compiles(fresh):
@@ -165,6 +264,7 @@ def test_packed_linear_forward_and_dx_take_the_fast_decode(fresh):
 def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
     # A `with torch.device(...)` / set_default_device elsewhere must not move the decoded CPU weight.
     fresh.setattr(ref.torch, "compile", lambda fn, **kw: fn)
+    fresh.setattr(ref, "_TABLES", {})
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
     t = ref.GGML_TYPE_IDS["Q4_K"]
     packed = _blocks("Q4_K", 64, 256)
@@ -172,3 +272,141 @@ def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
         fast = ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16, fast_cpu = True)
     assert fast.device.type == "cpu"
     assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16))
+
+
+def test_compiled_decoder_writes_into_the_output_slice(fresh):
+    # The compiled graph takes the destination slice: decode, cast and store fuse, no float32 tile per slice.
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            calls.append(tuple(a.dtype for a in args))
+            return fn(*args)
+
+        return run
+
+    fresh.setattr(torch, "compile", fake_compile)
+    name = "Q4_K"
+    t = ref.GGML_TYPE_IDS[name]
+    rows, cols = 64, 512
+    packed = _blocks(name, rows, cols)
+    for dtype in (torch.bfloat16, torch.float32):
+        calls.clear()
+        fast = ref.dequantize_gguf(packed, t, (rows, cols), dtype, fast_cpu = True)
+        assert torch.equal(fast, ref.dequantize_gguf(packed, t, (rows, cols), dtype))
+        assert calls and all(c == (torch.uint8, dtype) for c in calls), calls
+
+
+def test_each_type_compiles_its_own_code_object():
+    # Dynamo keeps graphs per code object: one shared writer for every type hit the recompile limit (8) and sent
+    # later types back to eager decode.
+    fn = ref._DEQUANT[ref.GGML_TYPE_IDS["Q4_K"]]
+    keys = ("", "_bfloat16", "_float32", "_float16_inference")
+    codes = {ref._writer(fn, t, k).__code__ for t in ref._DEQUANT for k in keys}
+    assert len(codes) == len(ref._DEQUANT) * len(keys)
+
+
+def _cache_entries(fn):
+    from torch._dynamo.eval_frame import _debug_get_cache_entry_list
+    return len(_debug_get_cache_entry_list(fn._torchdynamo_orig_callable.__code__))
+
+
+def test_many_types_dtypes_and_modes_stay_compiled(fresh):
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
+    from torch._dynamo.utils import counters
+
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    limit = (
+        getattr(torch._dynamo.config, "recompile_limit", None)
+        or torch._dynamo.config.cache_size_limit
+    )
+    matrix = [
+        (name, dtype, mode, rows)
+        for name in sorted(_F16_FIELDS)
+        for mode in (torch.no_grad, torch.inference_mode)
+        for dtype in (torch.bfloat16, torch.float32, torch.float16)
+        for rows in (64, 33)
+    ]
+    for second in (False, True):
+        frames = counters["frames"]["total"]
+        for name, dtype, mode, rows in matrix:
+            t = ref.GGML_TYPE_IDS[name]
+            packed = _blocks(name, rows, 512, seed = rows)
+            with mode():
+                fast = ref.dequantize_gguf(packed, t, (rows, 512), dtype, fast_cpu = True)
+                assert torch.equal(fast, ref.dequantize_gguf(packed, t, (rows, 512), dtype)), (
+                    name,
+                    dtype,
+                    mode,
+                )
+        for name in _F16_FIELDS:
+            t = ref.GGML_TYPE_IDS[name]
+            assert _compiled(t), name
+            for key, fn in ref._CPU_DECODERS[t][1].items():
+                assert 0 < _cache_entries(fn) < limit, (name, key, _cache_entries(fn))
+        if second:
+            assert counters["frames"]["total"] == frames
+
+
+def test_table_types_return_the_tile_and_store_eagerly(fresh):
+    # IQ4_NL / IQ4_XS decode slower fused with the store: their graph takes only the blocks.
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            calls.append(len(args))
+            return fn(*args)
+
+        return run
+
+    fresh.setattr(torch, "compile", fake_compile)
+    for name, n_args in (("IQ4_XS", 1), ("Q4_K", 2)):
+        t = ref.GGML_TYPE_IDS[name]
+        packed = _blocks(name, 64, 512)
+        calls.clear()
+        fast = ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16, fast_cpu = True)
+        assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16))
+        assert calls and set(calls) == {n_args}, (name, calls)
+
+
+def test_tables_are_built_before_the_first_compile(fresh):
+    # A table built while tracing breaks the graph (torch 2.6 then recompiles the store on every call).
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    fresh.setattr(ref, "_TABLES", {})
+    seen = []
+
+    def fake_compile(fn, **kwargs):
+        seen.append(set(ref._TABLES))
+        return fn
+
+    fresh.setattr(torch, "compile", fake_compile)
+    t = ref.GGML_TYPE_IDS["IQ3_XXS"]
+    packed = _blocks("IQ3_XXS", 64, 512)
+    ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16, fast_cpu = True)
+    cpu = torch.device("cpu")
+    assert seen and {(name, cpu) for name in ref._TABLE_BUILDERS} <= seen[0]
+
+
+def test_fake_trace_neither_caches_fake_tables_nor_drops_the_compiled_decoder(fresh):
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
+    from torch._subclasses.fake_tensor import FakeTensor
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    fresh.setattr(ref, "_TABLES", {})
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    q4k, iq4 = ref.GGML_TYPE_IDS["Q4_K"], ref.GGML_TYPE_IDS["IQ4_XS"]
+    a, b = _blocks("Q4_K", 64, 512), _blocks("IQ4_XS", 64, 512)
+    for warm in (False, True):
+        for packed, t in ((a, q4k), (b, iq4)):
+            graph = make_fx(
+                lambda x: ref.dequantize_gguf(x, t, (64, 512), fast_cpu = True), tracing_mode = "fake"
+            )(packed)
+            assert not any(isinstance(v, FakeTensor) for v in ref._TABLES.values())
+            want = ref.dequantize_gguf(packed, t, (64, 512))
+            assert torch.equal(graph(packed), want)
+            assert torch.equal(ref.dequantize_gguf(packed, t, (64, 512), fast_cpu = True), want)
+            assert _compiled(t), (warm, t)

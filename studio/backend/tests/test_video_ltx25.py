@@ -1126,7 +1126,34 @@ def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
     torch.testing.assert_close(nxt[:, :2], expected)
     assert not torch.allclose(nxt[:, 2:], sample[:, 2:] + (0.725 - 0.85) * out[:, 2:])
     clone = copy.deepcopy(sched)
-    assert clone.noise_generator is gen and clone.keep_tokens == (2, 6)
+    assert clone.noise_generator is gen and sched.keep_tokens == (2, 6)
+    assert clone.keep_tokens is None
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
+    keep = (15 * 11, 15 * 11 * 5)
+    video.keep_tokens = [keep, None] if per_row else keep
+    video.noise_generator = torch.Generator().manual_seed(7)
+    audio = copy.deepcopy(video)
+    control = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    control.noise_generator = torch.Generator().manual_seed(7)
+    sample = torch.zeros(2 if per_row else 1, 825, 4)
+    for sched in (audio, control):
+        sched.set_timesteps(sigmas = [1.0, 0.99375], device = "cpu")
+
+    def step(sched):
+        return sched.step(sample, sched.timesteps[0], sample, return_dict = False)[0]
+
+    assert torch.equal(step(audio), step(control))
+    assert torch.equal(video.noise_generator.get_state(), control.noise_generator.get_state())
+    assert video.keep_tokens == ([keep, None] if per_row else keep)
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):
@@ -1154,6 +1181,9 @@ class _FakePipe:
 
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
+    audio_sampling_rate = 16000
+    audio_hop_length = 160
+    audio_vae_temporal_compression_ratio = 4
 
     def __init__(self, scheduler):
         self.scheduler = scheduler
@@ -1181,6 +1211,7 @@ class _FakePipe:
         audio_guidance_scale = None,
         generator = None,
         frame_rate = None,
+        motion_speed = 1.0,
     ):
         import torch
 
@@ -1197,6 +1228,8 @@ class _FakePipe:
                 keep = getattr(self.scheduler, "keep_tokens", None),
                 stg = stg_scale,
                 audio_cfg = audio_guidance_scale,
+                frame_rate = frame_rate,
+                motion_speed = motion_speed,
             )
         )
         if callback_on_step_end is not None:
@@ -1238,6 +1271,91 @@ def _kwargs():
         guidance_scale = 1.0,
         frame_rate = 24.0,
     )
+
+
+@pytest.mark.parametrize("frames, fps", [(1, 49), (1, 50), (1, 60), (1, 120), (9, 120), (121, 24)])
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_keeps_audio_and_video_timing(monkeypatch, frames, fps, dev):
+    from core.inference.video_families import validate_video_request_shape
+
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    validate_video_request_shape(fam, 1280, 704, frames, fps)
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert kwargs["frame_rate"] == fps and "motion_speed" not in kwargs
+    assert len(pipe.calls) == (1 if dev else 2)
+    for call in pipe.calls:
+        rate = call["frame_rate"]
+        assert rate / call["motion_speed"] == pytest.approx(fps)
+        assert round(frames / rate * 25) == max(1, round(frames / fps * 25))
+        if round(frames / fps * 25):
+            assert rate == fps and call["motion_speed"] == 1.0
+
+
+class _PreMotionSpeedPipe(_FakePipe):
+    def __call__(
+        self,
+        width,
+        height,
+        num_frames,
+        frame_rate,
+        output_type = None,
+        callback_on_step_end = None,
+        **kwargs,
+    ):
+        rate = (
+            self.audio_sampling_rate
+            / self.audio_hop_length
+            / self.audio_vae_temporal_compression_ratio
+        )
+        out = super().__call__(
+            width = width,
+            height = height,
+            output_type = output_type,
+            frame_rate = frame_rate,
+            callback_on_step_end = callback_on_step_end,
+            **kwargs,
+        )
+        self.calls[-1]["audio_tokens"] = round(num_frames / frame_rate * rate)
+        return out
+
+
+@pytest.mark.parametrize("dev, two_stage", [(False, True), (False, False), (True, False)])
+def test_one_frame_before_motion_speed(monkeypatch, dev, two_stage):
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1" if two_stage else "0")
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+    for frames, fps, tokens in [(1, 50, 1), (1, 120, 1), (1, 49, 1), (9, 120, 2), (121, 24, 126)]:
+        pipe.calls.clear()
+        kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+        v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+        assert pipe.audio_hop_length == 160
+        assert [(c["frame_rate"], c["audio_tokens"]) for c in pipe.calls] == [(fps, tokens)] * (
+            2 if two_stage else 1
+        )
+
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert pipe.calls[-1]["audio_tokens"] == 0
+
+
+def test_one_frame_hop_restored_after_interruption(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+
+    def stop(*args):
+        assert pipe.audio_hop_length != 160
+        raise RuntimeError("interrupted")
+
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    with pytest.raises(RuntimeError, match = "interrupted"):
+        v25.render(pipe, kwargs, dev = False, upsampler = _Upsampler(), on_step = stop)
+    assert pipe.audio_hop_length == 160
 
 
 def test_two_stage_t2v_follows_the_reference_recipe():
@@ -1542,6 +1660,34 @@ def test_a_cancel_during_the_upsample_skips_stage_two():
     with pytest.raises(RuntimeError, match = "cancelled"):
         v25.render(pipe, _kwargs(), dev = False, upsampler = _CancellingUpsampler(), cancel = cancel)
     assert len(pipe.calls) == 1
+
+
+def test_upsampler_partial_move_rolls_back_before_retry(monkeypatch):
+    import torch
+
+    class Partial(_OffloadedUpsampler):
+        other = torch.device("meta")
+
+        def to(self, device):
+            super().to(device)
+            if len(self.moves) == 1:
+                raise torch.OutOfMemoryError("second parameter")
+            self.other = self.param.device
+            return self
+
+        def __call__(self, latents):
+            assert self.param.device == self.other == latents.device
+            return super().__call__(latents)
+
+    up = Partial()
+    pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
+    with pytest.raises(torch.OutOfMemoryError, match = "second parameter"):
+        v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 1
+    assert up.param.device == up.other == torch.device("meta")
+    v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 3
+    assert up.moves == [torch.device("cpu"), torch.device("meta")] * 2
 
 
 def test_an_offloaded_upsampler_goes_back_where_it_was():
@@ -2034,6 +2180,129 @@ def test_encoder_worker_is_spawned_on_the_lifetime_thread(monkeypatch):
 def test_encoder_placement_follows_the_plan_tier(policy, stream_te, resident):
     plan = SimpleNamespace(offload_policy = policy, stream_text_encoders = stream_te)
     assert v25.encoder_resident_for_plan(plan) is resident
+
+
+def _balanced_sidecar_plan(
+    fam,
+    total_mib,
+    *,
+    te_gb,
+    mode = "balanced",
+    dit_gb = 13.6,
+):
+    import torch
+
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import (
+        DeviceMemory,
+        estimate_video_runtime_mib,
+        plan_diffusion_memory,
+    )
+
+    mib = 1000.0**3 / 2**20
+    target = SimpleNamespace(
+        device = "cuda",
+        dtype = torch.bfloat16,
+        torch_device = "cuda",
+        ordinal = 0,
+        supports_model_cpu_offload = True,
+        backend = "cuda",
+    )
+    width, height = fam.resolution_presets[0]
+    runtime = estimate_video_runtime_mib(
+        width = width, height = height, num_frames = fam.default_num_frames
+    )
+    te, worker, dit = int(te_gb * mib), int(1.0 * mib), int(dit_gb * mib)
+    vae = int(9.2 * mib) + worker
+    plan = plan_diffusion_memory(
+        target = target,
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", total_mib - 600, total_mib),
+        model_dense_mib = dit + te + vae,
+        runtime_headroom_mib = runtime,
+        companion_dense_mib = te + vae,
+        text_encoder_dense_mib = te,
+        requested_mode = vid.normalize_memory_mode(mode),
+    )
+    plan = vid._video_prefer_whole_module(
+        plan,
+        denoiser_mib = dit,
+        text_encoder_mib = te,
+        vae_mib = vae - worker,
+        runtime_mib = runtime,
+        resident_mib = worker,
+    )
+    return vid._video_sidecar_balanced_fit(fam, vid._video_single_card_for_sidecar(fam, plan))
+
+
+@pytest.mark.parametrize("total_mib", [24560, 24564, 24576, 23034, 16376, 32624])
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
+def test_balanced_streams_the_worker_encoder_when_it_does_not_fit(total_mib, te_gb):
+    """Balanced leaves companions unchecked; the worker would onload all of Gemma 4 and hold it through the denoise."""
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb)
+    est = plan.estimates
+    assert est["group_floor_mib"] > est["safe_device_budget_mib"]
+    assert plan.offload_policy == "group" and plan.stream_transformer
+    assert plan.stream_text_encoders
+    assert v25.encoder_resident_for_plan(plan) is False
+    auto = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb, mode = None, dit_gb = 42.0)
+    assert v25.encoder_resident_for_plan(auto) is False
+
+
+@pytest.mark.parametrize("te_gb", [23.9, 13.1])
+def test_balanced_keeps_the_worker_encoder_resident_when_it_fits(te_gb):
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 49140, te_gb = te_gb)
+    assert plan.estimates["group_floor_mib"] <= plan.estimates["safe_device_budget_mib"]
+    assert plan.offload_policy == "group" and not plan.stream_text_encoders
+    assert v25.encoder_resident_for_plan(plan) is True
+
+
+def test_balanced_fit_leaves_other_families_and_modes_alone():
+    from core.inference import video as vid
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    wan = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    tight = SimpleNamespace(
+        requested_mode = "balanced",
+        offload_policy = "group",
+        stream_text_encoders = False,
+        estimates = {"group_floor_mib": 40000, "safe_device_budget_mib": 20000},
+        reasons = (),
+    )
+    assert vid._video_sidecar_balanced_fit(wan, tight) is tight
+    for other in (
+        SimpleNamespace(**{**vars(tight), "requested_mode": "auto"}),
+        SimpleNamespace(**{**vars(tight), "offload_policy": "model"}),
+        SimpleNamespace(**{**vars(tight), "estimates": {"safe_device_budget_mib": 20000}}),
+        SimpleNamespace(**{**vars(tight), "secondary_ordinal": 1}),
+        SimpleNamespace(**{**vars(tight), "stream_transformer": False}),
+    ):
+        assert vid._video_sidecar_balanced_fit(fam, other) is other
+
+
+def test_balanced_fit_honours_the_fit_check_kill_switch(monkeypatch):
+    from core.inference import video as vid
+    from core.inference.diffusion_memory import BALANCED_FIT_CHECK_ENV
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    plan = _balanced_sidecar_plan(fam, 24576, te_gb = 23.9)
+    assert plan.stream_text_encoders
+    monkeypatch.setenv(BALANCED_FIT_CHECK_ENV, "0")
+    tight = vid.dataclasses.replace(plan, stream_text_encoders = False)
+    assert vid._video_sidecar_balanced_fit(fam, tight) is tight
+
+
+def test_load_plan_runs_the_balanced_fit():
+    import inspect
+
+    from core.inference import video as vid
+
+    src = inspect.getsource(vid)
+    assert (
+        "_video_sidecar_balanced_fit(\n                    fam,\n"
+        "                    _video_single_card_for_sidecar(fam, planned, logger if log else None),"
+    ) in src
 
 
 def test_family_table_prices_the_worker_encoder():
@@ -3442,3 +3711,98 @@ def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(mo
     with pytest.raises(v25.TextEncoderWorkerError):
         client.encode(["r"], 2)
     assert client.stop_if_busy() is False and closed == [True]
+
+
+def _partial_move_model(monkeypatch, fail):
+    """Real ``Module.to`` (float64 = card, float32 = home); ``layers[1]`` raises after earlier modules moved. ``cpu:0``
+    is neither ``"cpu"`` nor a discrete card, so the worker takes the plain ``model.to`` onload as on MPS."""
+    import torch
+
+    model = _stack_model()
+    lang = model.model.language_model
+    events = []
+    armed = [fail]
+    real_apply = type(lang.layers[1])._apply
+
+    def apply(fn, *args, **kwargs):
+        if armed[0] is not None:
+            armed[0], exc = None, armed[0]
+            raise exc
+        return real_apply(lang.layers[1], fn, *args, **kwargs)
+
+    monkeypatch.setattr(lang.layers[1], "_apply", apply)
+
+    def move(device):
+        events.append(f"to:{device}")
+        return torch.nn.Module.to(model, torch.float32 if device == "cpu" else torch.float64)
+
+    real_forward = model.forward
+
+    def forward(*args, **kwargs):
+        events.append("forward")
+        return real_forward(*args, **kwargs)
+
+    monkeypatch.setattr(model, "to", move)
+    monkeypatch.setattr(model, "forward", forward)
+    return model, events
+
+
+@pytest.mark.parametrize("kind", ["oom", "error"])
+def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
+    """A plain ``model.to`` onload failing part way returns every weight home: OOM retries on the CPU, else raises."""
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    fail = (
+        torch.OutOfMemoryError("out of memory during move")
+        if kind == "oom"
+        else ValueError("transfer failed")
+    )
+    model, events = _partial_move_model(monkeypatch, fail)
+    reference = _stack_model()
+    config = {"device": "cpu:0", "resident": False}
+    assert worker._encode_plan(config, model) == ("cpu:0", None)
+
+    if kind == "oom":
+        embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+        assert device == "cpu"
+    else:
+        with pytest.raises(ValueError, match = "transfer failed"):
+            worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert events[:2] == ["to:cpu:0", "to:cpu"]
+    assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+    ref_embeds, ref_mask, _ = worker._encode_on(
+        _FakeTokenizer(), reference, {"device": "cpu", "resident": False}, ["a fox"], 6
+    )
+    if kind == "oom":
+        assert torch.equal(embeds, ref_embeds) and torch.equal(mask, ref_mask)
+    events.clear()
+    again, again_mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
+    assert torch.allclose(again.float(), ref_embeds.float(), atol = 1e-5)
+    assert torch.equal(again_mask, ref_mask)
+
+
+def test_te_whole_move_success_path_order_is_unchanged(monkeypatch):
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model, events = _partial_move_model(monkeypatch, None)
+    config = {"device": "cpu:0", "resident": False}
+    embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox", "b"], 6)
+    assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
+    assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+
+
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_audio_switch_off_keeps_the_request_rate(monkeypatch, dev):
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert [(c["frame_rate"], c["motion_speed"]) for c in pipe.calls] == [(60.0, 1.0)] * (
+        1 if dev else 2
+    )

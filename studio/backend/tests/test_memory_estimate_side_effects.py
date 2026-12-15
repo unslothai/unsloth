@@ -385,6 +385,7 @@ class TestInertProbeFallback:
         ]
         assert set(unguarded_calls) <= {
             "set()",
+            "frozenset()",
             "threading.Lock()",
             "threading.RLock()",
             "threading.Event()",
