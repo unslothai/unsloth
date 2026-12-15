@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Ollama templates end where their ollama.com blobs end, with no extra newline.
-
-Ollama keeps the text between the TEMPLATE triple quotes verbatim, so a newline after the
-last {{- end }} is appended to every prompt: Qwen3-2507 would get "<|im_start|>assistant\\n\\n"
-and Gemma 3 270M "<start_of_turn>model\\n\\n" instead of the single newline they were trained on.
-"""
+"""Ollama appends text after the last {{- end }} to every prompt, so templates must end there."""
 
 import ast
 import os
@@ -72,10 +67,7 @@ def test_generation_prompt_matches_fine_tuning_template(name, hf_template, role_
     )
     assert hf_prompt.endswith(role_marker + "\n")
 
-    # For a last user message Ollama emits the role marker line inside
-    # "{{ if $last }}...{{ end }}", then only the closing {{- end }} actions (which emit
-    # nothing) and the text after the last one, which it keeps verbatim. That text must be
-    # empty, or the prompt ends with an extra newline the model never saw in training.
+    # Ollama ends the prompt with the role marker line plus the text after the last action.
     body = _template_body(OLLAMA_TEMPLATES[name])
     assert role_marker + "\n{{ end }}" in body
     ollama_suffix = body[body.rindex("}}") + 2 :]
