@@ -1295,6 +1295,69 @@ def test_one_frame_keeps_audio_and_video_timing(monkeypatch, frames, fps, dev):
             assert rate == fps and call["motion_speed"] == 1.0
 
 
+class _PreMotionSpeedPipe(_FakePipe):
+    def __call__(
+        self,
+        width,
+        height,
+        num_frames,
+        frame_rate,
+        output_type = None,
+        callback_on_step_end = None,
+        **kwargs,
+    ):
+        rate = (
+            self.audio_sampling_rate
+            / self.audio_hop_length
+            / self.audio_vae_temporal_compression_ratio
+        )
+        out = super().__call__(
+            width = width,
+            height = height,
+            output_type = output_type,
+            frame_rate = frame_rate,
+            callback_on_step_end = callback_on_step_end,
+            **kwargs,
+        )
+        self.calls[-1]["audio_tokens"] = round(num_frames / frame_rate * rate)
+        return out
+
+
+@pytest.mark.parametrize("dev, two_stage", [(False, True), (False, False), (True, False)])
+def test_one_frame_before_motion_speed(monkeypatch, dev, two_stage):
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1" if two_stage else "0")
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+    for frames, fps, tokens in [(1, 50, 1), (1, 120, 1), (1, 49, 1), (9, 120, 2), (121, 24, 126)]:
+        pipe.calls.clear()
+        kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+        v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+        assert pipe.audio_hop_length == 160
+        assert [(c["frame_rate"], c["audio_tokens"]) for c in pipe.calls] == [(fps, tokens)] * (
+            2 if two_stage else 1
+        )
+
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert pipe.calls[-1]["audio_tokens"] == 0
+
+
+def test_one_frame_hop_restored_after_interruption(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+
+    def stop(*args):
+        assert pipe.audio_hop_length != 160
+        raise RuntimeError("interrupted")
+
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    with pytest.raises(RuntimeError, match = "interrupted"):
+        v25.render(pipe, kwargs, dev = False, upsampler = _Upsampler(), on_step = stop)
+    assert pipe.audio_hop_length == 160
+
+
 def test_two_stage_t2v_follows_the_reference_recipe():
     pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
     seen = []

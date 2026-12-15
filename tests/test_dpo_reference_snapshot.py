@@ -20,6 +20,8 @@ def _hooks():
         "_insert_after_docstring",
         "_unsloth_dpo_reference_loadable",
         "_unsloth_dpo_copy_policy_into_reference",
+        "_unsloth_complete_reference_adapter",
+        "_unsloth_resize_reference_vocab",
         "dpo_trainer_reference_snapshot",
     }
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
@@ -100,6 +102,7 @@ def _run(
     namespace = {
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
+        "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
         "create_model_from_path": lambda path, **kwargs: _Policy(out, tied, offload).to(dtype),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
@@ -256,6 +259,7 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
     namespace = {
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
+        "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
         "create_model_from_path": lambda path, **kwargs: _bf16_llama(1),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,

@@ -20,6 +20,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_grpo_rollout_worker.py")
 
 
+def _trl_has_split_generate():
+    # The same probe unsloth/context_parallel.py uses to refuse GRPO context parallelism below TRL 0.24.
+    from trl import GRPOTrainer
+    return hasattr(GRPOTrainer, "_generate")
+
+
 def _free_port():
     from tests._rendezvous_port import free_port
     return free_port()
@@ -70,7 +76,15 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         text = True,
         timeout = 900,
     )
-    assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
+    full_output = proc.stdout + proc.stderr
+    output = full_output[-6000:]
+    if not _trl_has_split_generate():
+        # Below TRL 0.24 (the floor pin is 0.22.2) GRPOTrainer has no `_generate`, so context parallelism
+        # refuses up front instead of training on rollouts it cannot share. Hold it to that refusal.
+        assert proc.returncode != 0, output
+        assert "GRPO context parallelism needs TRL >= 0.24" in full_output, output
+        return
+    assert proc.returncode == 0, output
     a, b = (
         json.loads((tmp_path / f"result_{rank}.json").read_text(encoding = "utf-8"))
         for rank in range(2)
