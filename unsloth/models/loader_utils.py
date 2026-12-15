@@ -256,8 +256,7 @@ def _complete_in_cache(
             return cached("model.safetensors") is not None
         with open(index, encoding = "utf-8") as f:
             shards = set(json.load(f)["weight_map"].values())
-        # The index is the repo's content: a shard named as a share / absolute / parent path would be
-        # joined onto the cache and probed, and on Windows probing a share signs in to it (NTLM).
+        # Shard names come from the repo; probing a share path on Windows signs in to that host.
         if not all(_plain_repo_filename(s) for s in shards):
             return False
         return bool(shards) and all(cached(s) is not None for s in shards)
