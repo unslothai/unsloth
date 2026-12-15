@@ -1160,6 +1160,11 @@ def _saved_hyper(live, saved):
     return saved
 
 
+def _is_adamw_bf16(inner):
+    # optimizers/bf16_adamw.py: float32 exp_avg / exp_avg_sq like torch AdamW, plus a per-parameter sr_seed.
+    return type(inner).__name__ == "AdamWBF16"
+
+
 def _adapt_torchao_adam(inner, saved):
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
@@ -1167,6 +1172,7 @@ def _adapt_torchao_adam(inner, saved):
     if not quantized and not (
         (
             isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or _is_adamw_bf16(inner)
             or isinstance(inner, _adamw_4bit().AdamW4bit)
             or _is_bnb_adam(inner)
         )
@@ -1346,6 +1352,10 @@ def _load_named(
                     raise RuntimeError(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
                     )
+                if not _is_adamw_bf16(inner):
+                    entry.pop(
+                        "sr_seed", None
+                    )  # AdamWBF16's rounding seed: no other optimizer reads it
                 local = _local(p)
                 smap = None if maps is None else maps.get(n)
                 full_shape = tuple(local.shape) if smap is None else tuple(smap[0])
@@ -1687,8 +1697,7 @@ def _written_by_adamw_4bit(saved):
 
 def _prepare_packed_adam(trainer, inner, saved):
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
-    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq like torch Adam, plus its own sr_seed.
-    bf16_adam = type(inner).__name__ == "AdamWBF16"
+    bf16_adam = _is_adamw_bf16(inner)
     # TP rank files: torch Adam decodes AdamW4bit codes per shard in _load_optimizer_local_state;
     # bitsandbytes / torchao would load the replicated embedding / lm_head codes as moments.
     if (torch_adam and saved.get("dtensor")) or not _written_by_adamw_4bit(saved):
@@ -1733,12 +1742,13 @@ def _adam_backend_switch(inner, state_dict):
     if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
         return False
     if _is_bnb(inner):
+        # AdamWBF16 adds a stochastic rounding seed per parameter (dropped on the named load).
         return _is_bnb_adam(inner) and all(
-            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            isinstance(v, dict) and v.keys() - {"sr_seed"} == {"step", "exp_avg", "exp_avg_sq"}
             for v in state.values()
         )
     return (
-        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        (type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner))
         and not any(g.get("amsgrad") for g in inner.param_groups)
         and all(
             isinstance(v, dict)
