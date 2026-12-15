@@ -110,6 +110,7 @@ import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
 import { useApiMonitorOverlayStore } from "./overlay-store";
 import { useSingleLine } from "./use-single-line";
 import { PAYLOAD_SHOW_ALL_MAX_CHARS, payloadPreview } from "./payload-preview";
+import { replyView } from "./reply-view";
 import { ToolbarTooltip } from "./components/toolbar-tooltip";
 import { confirmStopRunningChatsIfNeeded, type StopRunningChatsDecision } from "@/features/chat/utils/confirm-stop-running-chats";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
@@ -715,31 +716,37 @@ function PayloadBlock({
   truncated,
   loading,
   tone,
+  live,
 }: {
   title: string;
   body: string;
   truncated?: boolean;
   loading?: boolean;
   tone?: "error";
+  live?: boolean;
 }): ReactElement {
   const [showAll, setShowAll] = useState(false);
   const preview = payloadPreview(body);
   const canShowAll =
     !truncated && preview !== body && body.length <= PAYLOAD_SHOW_ALL_MAX_CHARS;
   const shown = showAll && canShowAll ? body : preview;
-  const [boxRef, singleLine] = useSingleLine<HTMLPreElement>();
-  const following = useRef(false);
-  const previousBody = useRef<string | null>(null);
+  const [measureRef, singleLine] = useSingleLine<HTMLPreElement>();
+  const box = useRef<HTMLPreElement | null>(null);
+  const boxRef = useCallback(
+    (element: HTMLPreElement | null) => {
+      box.current = element;
+      measureRef(element);
+    },
+    [measureRef],
+  );
+  // Armed for a reply streaming when selected, like Settings > Logs; a ref, as scroll events are hot.
+  const following = useRef(Boolean(live));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: shown is the trigger, not a read
   useLayoutEffect(() => {
-    const box = boxRef.current;
-    if (!box || tone) return;
-    if (previousBody.current === null) {
-      following.current = isFollowingTail(box);
-    } else if (following.current && previousBody.current !== body) {
-      box.scrollTop = box.scrollHeight;
+    if (following.current && box.current) {
+      box.current.scrollTop = box.current.scrollHeight;
     }
-    previousBody.current = body;
-  }, [body, boxRef, tone]);
+  }, [shown]);
   const copyable = Boolean(body) && !truncated;
   return (
     <section className="flex min-w-0 flex-col gap-1.5">
@@ -861,15 +868,8 @@ function RequestDetail({
 }): ReactElement {
   const model = useNpuDisplayNames(false)(entry.model) ?? entry.model;
   useTimeFormat();
-  // Prefer the detail only once it is as fresh as the list row, or the panel rewinds.
-  const detailIsCurrent =
-    detail != null &&
-    detail.status === entry.status &&
-    detail.updated_at >= entry.updated_at;
   const prompt = detail?.prompt ?? entry.prompt_preview;
-  const reply = detailIsCurrent
-    ? (detail.reply ?? entry.reply_preview)
-    : entry.reply_preview;
+  const { reply, truncated: replyTruncated } = replyView(entry, detail);
 
   return (
     <div className="flex min-w-0 flex-col gap-5 p-5">
@@ -973,8 +973,9 @@ function RequestDetail({
         key={`${entry.id}:reply`}
         title="Reply"
         body={reply}
-        truncated={entry.reply_truncated && !detailIsCurrent}
+        truncated={replyTruncated}
         loading={loading}
+        live={entry.status === "running"}
       />
     </div>
   );
