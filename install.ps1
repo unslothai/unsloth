@@ -6466,7 +6466,7 @@ exit 0
 
     # -- Install uv --
     Write-TauriLog "STEP" "Installing uv package manager"
-    # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs (GHSA-hq85-5cpj-mr62).
+    # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs.
     $UvMinVersion = "0.13.4"
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.

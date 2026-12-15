@@ -7381,7 +7381,7 @@ function Find-InstalledUv {
 
 # The floor a found uv has to clear: install.ps1's UvMinVersion, so reuse accepts exactly what
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
-# emSign CAs (GHSA-hq85-5cpj-mr62).
+# emSign CAs.
 $SetupUvMinVersion = "0.13.4"
 
 function Test-SetupUvVersionAtLeast {
