@@ -113,9 +113,11 @@ async def _connect_from_another_machine(url: str, paste) -> dict:
     await _callback_listening(consent.headers["location"])
     await paste(consent.headers["location"])
 
+    probe_id = answer.probe_id
     for _ in range(200):
-        answer = await routes_mcp.get_signin_probe(answer.probe_id)
+        answer = await routes_mcp.get_signin_probe(probe_id)
         if not answer.probe_id:
+            assert await routes_mcp.get_signin_probe(probe_id) == answer
             return answer
         await asyncio.sleep(0.1)
     pytest.fail("Connection check never finished after the sign-in")

@@ -1004,7 +1004,7 @@ async def get_signin_probe(probe_id: str):
         raise HTTPException(status_code = 404, detail = "Connection check not found")
     if not task.done():
         return McpServerProbeResult(ok = False, probe_id = probe_id)
-    _signin_probes.pop(probe_id, None)
+    # Kept until the scheduled expiry: a client retrying a GET whose reply was lost must not get a 404.
     return task.result()
 
 
