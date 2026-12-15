@@ -25,6 +25,11 @@ _BODY = """
                 if ".default." in name:
                     ref_param.data.copy_(param.data)
 """
+# TRL main nests a multi-line `if (` inside the owner, whose `):` the header search must walk past.
+_MAIN_BODY = _BODY.replace(
+    "        if default_config.target_parameters:",
+    "        if (\n            default_config.target_parameters\n        ):",
+)
 _FORMS = {
     # TRL 0.27 - 1.3
     "grpo_old": "    if is_peft_available() and is_peft_model(model) and args.beta != 0.0:" + _BODY,
@@ -36,9 +41,11 @@ _FORMS = {
     "    elif is_peft_model(model):" + _BODY + "    else:\n        log.append('else')\n",
     # TRL main (#8945): a multi-line `if (` condition that also skips a zero-initialized adapter
     "grpo_main": "    if (\n        is_peft_model(model)\n        and args.beta != 0.0\n"
-    "        and (peft_config is None and not is_adapter_zero_initialized(model))\n    ):" + _BODY,
+    "        and (peft_config is None and not is_adapter_zero_initialized(model))\n    ):"
+    + _MAIN_BODY,
     "rloo_main": "    if (\n        is_peft_model(model)  # the policy's adapter\n"
-    "        and (peft_config is None and not is_adapter_zero_initialized(model))\n    ):" + _BODY,
+    "        and (peft_config is None and not is_adapter_zero_initialized(model))\n    ):"
+    + _MAIN_BODY,
 }
 
 
