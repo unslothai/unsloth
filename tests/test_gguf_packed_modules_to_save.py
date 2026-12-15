@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""modules_to_save on packed GGUF linears: PEFT copies the module and unfreezes it, so the uint8 blocks are
-decoded first (a leaf linear, a biased linear, and a composite block holding several)."""
+"""modules_to_save on packed GGUF linears: PEFT copies and unfreezes the module, so blocks are decoded first."""
 
 import numpy as np
 import pytest
@@ -64,7 +63,6 @@ def test_modules_to_save_decodes_packed_linears_and_trains(modules_to_save):
     peft_model = peft.get_peft_model(model, config)
     with torch.no_grad():
         after = peft_model(x)
-    # Decoding is exact: the wrapped model still computes what the packed one did.
     torch.testing.assert_close(after, before, rtol = 0, atol = 1e-5)
     wrapper = peft_model.base_model.model.get_submodule(modules_to_save[0])
     trained = wrapper.modules_to_save["default"]
@@ -72,7 +70,6 @@ def test_modules_to_save_decodes_packed_linears_and_trains(modules_to_save):
     assert params and all(p.is_floating_point() and p.requires_grad for p in params.values())
     assert not any(isinstance(m, gp.UnslothGGUFLinear) for m in trained.modules())
     assert not any(gp._GGUF_PACKED_STATE in m.__dict__ for m in trained.modules())
-    # Untouched linears keep their blocks.
     assert isinstance(peft_model.base_model.model.q.base_layer, gp.UnslothGGUFLinear)
     loss = peft_model(x).square().mean()
     loss.backward()
@@ -102,7 +99,6 @@ def test_modules_to_save_decodes_packed_expert_stacks(tmp_path, monkeypatch):
     experts = model.get_submodule(_EXPERTS)
     assert getattr(experts.down_proj, "packed_format", None) == "gguf"
     ids = torch.tensor([[1, 5, 9, 2]])
-    # Packed experts run in 16-bit (see the load warning); the decoded stacks match a fully decoded model.
     reference = _load_packed(tmp_path)
     assert gp.densify_gguf_packed_model(reference) == 2
     with torch.no_grad():

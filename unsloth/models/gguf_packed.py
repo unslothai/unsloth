@@ -5902,9 +5902,7 @@ def _densify_in_place(module, stash_packed = True):
 
 
 def _densify_packed_for_training(module):
-    """Decode any packed GGUF linear or expert stack under `module` to dense 16-bit in place
-    without stashing `_GGUF_PACKED_STATE` (for PEFT `ModulesToSaveWrapper` / `TrainableTokens*`,
-    which deep-copy `module` and require floating-point parameters to enable gradients)."""
+    """Densify packed GGUF weights under `module` in place, with no packed-state stash, for PEFT wrappers."""
     if not isinstance(module, nn.Module):
         return 0
     has_packed = any(
