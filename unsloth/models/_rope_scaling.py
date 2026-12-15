@@ -107,20 +107,33 @@ def _uses_rope(config):
         return False
 
 
+# FastLanguageModel sends these to FastLlamaModel, the only GPU loader that extends RoPE past the window; the
+# rest (FastModel) keep it, and linear scaling would break their own RoPE (longrope, mrope, per-layer-type).
+_EXTENDED_ROPE_MODEL_TYPES = frozenset(("llama", "mistral", "gemma", "gemma2", "qwen2", "qwen3"))
+
+
+def _per_layer_type_rope(config):
+    """transformers 5 keys rope_parameters by layer type for Gemma 3 style models; a flat rope_scaling would drop that."""
+    rp = getattr(config, "rope_parameters", None)
+    return isinstance(rp, dict) and any(isinstance(v, dict) for v in rp.values())
+
+
 def load_rope_overrides(config, rope_scaling, max_seq_length):
     """from_pretrained overrides the GPU loader gives a RoPE model for (rope_scaling, max_seq_length).
 
     A caller's rope_scaling goes through _user_rope_scaling (rope_type from a legacy "type", the config's
     rope_theta on transformers 5, YaRN's pretraining window). Without one, a max_seq_length past the
-    checkpoint's window gets _extended_rope_scaling's linear factor (native llama3 is kept). Either way
-    max_position_embeddings widens to max_seq_length. The automatic dict is normalized too: transformers'
+    checkpoint's window gets _extended_rope_scaling's linear factor (native llama3 is kept), and
+    max_position_embeddings widens to max_seq_length, for the FastLlamaModel family only. Per-layer-type
+    configs keep the caller's rope_scaling unchanged. The automatic dict is normalized too: transformers'
     own rotary classes read rope_parameters["rope_type"], which a bare "type" does not set on v5."""
     overrides = {}
-    if rope_scaling is not None:
+    if rope_scaling is not None and not _per_layer_type_rope(config):
         overrides["rope_scaling"] = _user_rope_scaling(config, rope_scaling)
     native = getattr(config, "max_position_embeddings", None)
     if (
-        not _uses_rope(config)
+        getattr(config, "model_type", None) not in _EXTENDED_ROPE_MODEL_TYPES
+        or not _uses_rope(config)
         or not isinstance(native, int)
         or isinstance(native, bool)
         or native <= 0

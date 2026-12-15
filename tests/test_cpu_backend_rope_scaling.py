@@ -251,7 +251,9 @@ def test_cpu_from_pretrained_matches_the_gpu_loader_config(tmp_path):
     if probe is None:
         pytest.fail(out.stdout[-2000:] + out.stderr[-4000:])
     if probe.pop("device_type") != "cpu":
-        pytest.skip("this host does not select the CPU backend")
+        pytest.skip(
+            reason = "UNSLOTH_FORCE_GPU_PATH with no visible GPU did not pick the CPU backend on this host"
+        )
     failures = {}
     for name, got in probe.items():
         if not got["ok"] or got["key"] != expected[name][0]:
@@ -266,3 +268,31 @@ def test_cpu_from_pretrained_matches_the_gpu_loader_config(tmp_path):
     assert probe["auto_on_linear_checkpoint"]["inv_freq"] == pytest.approx(
         [f / 4.0 for f in base], rel = 1e-6
     )
+
+
+def test_only_the_fastllamamodel_family_gets_automatic_scaling():
+    # GPU FastModel keeps these checkpoints' RoPE past the window; a flat linear dict would make Phi-3's longrope
+    # config refuse to build and, on transformers 5, drop Gemma 3's per-layer-type rope_theta.
+    import transformers
+
+    rope = _rope_module()
+    longrope = {"type": "longrope", "short_factor": [1.0] * 4, "long_factor": [2.0] * 4}
+    configs = [
+        transformers.Phi3Config(
+            hidden_size = 32,
+            num_attention_heads = 4,
+            max_position_embeddings = 512,
+            original_max_position_embeddings = 256,
+            rope_scaling = longrope,
+        ),
+        transformers.Qwen3MoeConfig(max_position_embeddings = 512),
+        transformers.Gemma3TextConfig(max_position_embeddings = 512),
+    ]
+    for config in configs:
+        assert rope.load_rope_overrides(config, None, 2048) == {}, config.model_type
+    llama = transformers.LlamaConfig(max_position_embeddings = 512)
+    assert rope.load_rope_overrides(llama, None, 2048)["max_position_embeddings"] == 2048
+    gemma3 = transformers.Gemma3TextConfig(max_position_embeddings = 512)
+    if rope._per_layer_type_rope(gemma3):
+        caller = {"rope_type": "linear", "factor": 4.0}
+        assert "rope_scaling" not in rope.load_rope_overrides(gemma3, caller, 256)
