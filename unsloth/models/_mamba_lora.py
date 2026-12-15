@@ -471,7 +471,7 @@ def _patch_class(cls):
         legacy = True
     else:
         # transformers 5: one forward whose fused branch short-circuits unless the kernel returns None.
-        # From 5.25 FalconMambaMixer has no fused branch but still reads dt_proj.weight raw.
+        # FalconMambaMixer (5.25+) and JambaMambaMixer call no fused kernel but read dt_proj.weight raw.
         fused = _calls_fused(forward)
         if not fused and not _reads_raw_weight(forward):
             return False
@@ -517,7 +517,6 @@ def _patch_class(cls):
                     raw.pop()
         names = _gate_module_fns(cls) if fused else []
         modules = {leaf: self._modules[leaf] for leaf in leaves}
-        # No fused kernel: the merged weights still serve the torch path's raw `.weight` reads.
         weights = (
             {leaf: _merged_weight(modules[leaf]) for leaf in leaves} if (names or not fused) else {}
         )
