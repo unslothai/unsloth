@@ -4877,7 +4877,6 @@ export function ImagesPage({
         incompatibleCode = plan.incompatible_code ?? null;
         if (!incompatible && entries.length > 0) {
           if (!downloadOnly) {
-            // An accepted download gets a fresh toast only while this pick still owns the page.
             pickToastId ??= showPickToast();
             pendingStagedLoad.current = {
               repoId,
@@ -4965,8 +4964,7 @@ export function ImagesPage({
         toast.info("No downloads were planned for this selection");
         return true;
       }
-      // An empty or unavailable plan has no approved transfer. Load cached files only, even
-      // if the cache changed after the preview or the Hub has since become reachable.
+      // No approved transfer: load cached files only, even if the Hub is reachable again.
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },

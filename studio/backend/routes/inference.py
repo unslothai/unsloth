@@ -55814,8 +55814,7 @@ async def load_diffusion_model_gated(
     user_initiated: bool = False,
 ):
     """Media auto-switch awaits this so the idle unload can tell API loads from user-picked ones."""
-    # Automatic loads are always cache-only. A manual load can also decline downloads
-    # without giving up its user-selected model or its keep-warm policy.
+    # Automatic loads are cache-only; a manual load opts in with local_files_only.
     allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
     if account_access.managed_account():

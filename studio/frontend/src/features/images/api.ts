@@ -562,7 +562,6 @@ export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<Di
 }
 
 export interface DiffusionDownloadPlan {
-  /** Auto reused the installed encoder instead of downloading the preferred one. */
   reused_text_encoder?: "fp8" | null;
   planned_te_bf16_auto?: boolean;
   plan_failed?: boolean;
