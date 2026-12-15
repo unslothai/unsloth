@@ -202,7 +202,7 @@ _LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|brows
 _BEFORE_LAST_SENTENCE = re.compile(r"(?s).*(?:[.!?](?=\s)|[。！？\n](?=[^.!?。！？\n]))")
 _HAND_BACK = re.compile(
     r"(?i)\blet me know\s+(?:if|whether|when|once|how)\b.{0,40}?"
-    r"\b(?:like|want|prefer|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b"
+    r"\b(?:(?:like|want|prefer)\s+me\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b"
     r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
     r"|\b(?:once|when|if|after|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
     r"(?:confirm|approve|agree|say so|okay|ok|green-?light|sign off|are ready|['’]re ready"

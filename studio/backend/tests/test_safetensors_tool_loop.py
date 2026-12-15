@@ -3478,6 +3478,8 @@ class TestGGUFSafetensorsHealingParity:
             "Let me search for: how do I fix docker port binding?",
             "I'll look up what the latest Python version is?",
             "I'll search the web for that now. Let me know if you need anything else.",
+            "I'll search the web for that now. Let me know if you want more detail afterwards.",
+            "I'll search the docs. Let me know if you'd like a summary too.",
             "Let me search for that. One moment.",
             "I'll check your permission settings first.",
             "I'll search for the latest release to confirm the version.",
