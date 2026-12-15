@@ -1914,11 +1914,15 @@ def _hip_sdk_hipinfo() -> str | None:
     def _sdk(path: str) -> bool:
         return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
 
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        entry = entry.strip().strip('"')
-        found = shutil.which("hipinfo", path = entry) if entry else None
-        if found and _sdk(found):
-            return found
+    found = shutil.which("hipinfo")
+    if found and _sdk(found):
+        return found
+    if found:  # first PATH hit is our own copy: keep looking further down PATH
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            entry = entry.strip().strip('"')
+            found = shutil.which("hipinfo", path = entry) if entry else None
+            if found and _sdk(found):
+                return found
     for _env in ("HIP_PATH", "ROCM_PATH"):
         _root = os.environ.get(_env)
         if _root:

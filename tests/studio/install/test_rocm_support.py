@@ -4907,15 +4907,22 @@ $adapters = @(
         """setup.ps1 activates the venv, so a PATH-wide which("hipinfo") finds its unsigned copy first."""
         import ast
 
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        helper = {
+            id(c)
+            for f in ast.walk(tree)
+            if isinstance(f, ast.FunctionDef) and f.name == "_hip_sdk_hipinfo"
+            for c in ast.walk(f)
+        }
         bare = [
             n.lineno
-            for n in ast.walk(ast.parse(path.read_text(encoding = "utf-8")))
+            for n in ast.walk(tree)
             if isinstance(n, ast.Call)
+            and id(n) not in helper
             and ast.unparse(n.func) == "shutil.which"
             and n.args
             and isinstance(n.args[0], ast.Constant)
             and str(n.args[0].value).lower().startswith("hipinfo")
-            and not any(k.arg == "path" for k in n.keywords)
         ]
         assert bare == [], f"use _hip_sdk_hipinfo() instead of shutil.which at lines {bare}"
 
