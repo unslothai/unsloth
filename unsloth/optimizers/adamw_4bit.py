@@ -659,6 +659,26 @@ class _Seeds:
         return ((int(step) * 0x9E3779B1) & 0x3FFFFFFF) + 2 * int(index)
 
 
+def _from_local_keep_device(local, mesh, placements, shape, stride):
+    """DTensor.from_local, except a local shard off the mesh's device type (FSDP2 CPUOffloadPolicy keeps
+    shards on the host under a GPU mesh) stays where it is; from_local would move it to the mesh device."""
+    DTensor = _dtensor_class()
+    if local.device.type == mesh.device_type:
+        return DTensor.from_local(
+            local, mesh, placements, run_check = False, shape = shape, stride = stride
+        )
+    try:
+        from torch.distributed.tensor._dtensor_spec import DTensorSpec, TensorMeta
+    except ImportError:
+        from torch.distributed._tensor._dtensor_spec import DTensorSpec, TensorMeta
+    spec = DTensorSpec(
+        mesh,
+        tuple(placements),
+        tensor_meta = TensorMeta(torch.Size(shape), tuple(stride), local.dtype),
+    )
+    return DTensor(local, spec, requires_grad = False)
+
+
 class AdamW4bit(torch.optim.Optimizer):
     def __init__(
         self,
@@ -1171,7 +1191,6 @@ class AdamW4bit(torch.optim.Optimizer):
 
     @staticmethod
     def _export_shard(p, raw, group, codebook):
-        DTensor = _dtensor_class()
         local = p._local_tensor
         if "m_codes" in raw:
             m, v = _dequantize_4bit(raw, local.numel(), codebook, group["eps"])
@@ -1182,22 +1201,21 @@ class AdamW4bit(torch.optim.Optimizer):
             m, v = raw["exp_avg"], raw["exp_avg_sq"]
         else:
             m = v = torch.zeros(local.numel(), dtype = torch.float32, device = local.device)
+        # CPUOffloadPolicy keeps shards on the host: from_local would move every moment to the GPU.
         out = {"step": raw["step"]}
         for key, value in (("exp_avg", m), ("exp_avg_sq", v)):
-            out[key] = DTensor.from_local(
+            out[key] = _from_local_keep_device(
                 value.reshape(local.shape).to(local.device),
                 p.device_mesh,
                 p.placements,
-                run_check = False,
-                shape = p.shape,
-                stride = p.stride(),
+                p.shape,
+                p.stride(),
             )
         return out
 
     _unsloth_dcp_per_shard_keys = ("v_col",)
 
     def _export_packed(self, p, raw):
-        DTensor = _dtensor_class()
         local = p._local_tensor
         rows, width = local.shape[0], p.shape[-1]
         mesh = p.device_mesh
@@ -1208,13 +1226,12 @@ class AdamW4bit(torch.optim.Optimizer):
             total_rows = p.shape[0],
             local_rows = rows,
         ):
-            return DTensor.from_local(
+            return _from_local_keep_device(
                 t.reshape(local_rows, cols).to(local.device),
                 mesh,
                 p.placements,
-                run_check = False,
-                shape = torch.Size((total_rows, cols)),
-                stride = (cols, 1),
+                torch.Size((total_rows, cols)),
+                (cols, 1),
             )
 
         out = {k: v for k, v in raw.items() if not torch.is_tensor(v) or k == "step"}

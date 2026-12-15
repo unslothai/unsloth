@@ -10463,6 +10463,14 @@ def test_a_resident_vision_row_resumes_from_the_snapshot_store_and_reports_it(mo
         session.admit({"images": [object()], "generation_progress": True}, gap)
         assert added[-1].prompt_cache_state._store is None
         assert hasattr(added[-1], "prompt_progress") == (gap is None)
+    assert not any(hasattr(row, "logprobs") for row in added)
+    monkeypatch.setattr(
+        engine,
+        "GenerationRequest",
+        type("R", (SimpleNamespace,), {"__dataclass_fields__": ("logprobs",)}),
+    )
+    session.admit({}, "no logprobs")
+    assert added[-1].logprobs is False
 
 
 def _batch_engine(monkeypatch):
