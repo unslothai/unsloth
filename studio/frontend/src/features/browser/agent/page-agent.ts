@@ -433,7 +433,6 @@ export function installPageAgent(): PageAgent {
     let inPre = 0;
     let row: string[] | null = null;
     let cell: string[] | null = null;
-    // Cells a rowspan carries down, per row group; a spanned cell repeats in every column it covers.
     type Carry = { col: number; rows: number; text: string };
     const carries = new Map<Element, Carry[]>();
     let carried: Carry[] = [];
@@ -442,7 +441,7 @@ export function installPageAgent(): PageAgent {
     // Carried text alone does not make an off-screen row worth reading.
     let rowShown = false;
     const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
-    // A row read line by line or hidden (but laid out) still uses up a row of each rowspan over it.
+    // Rows read line by line or hidden (but laid out) still use up a row of each rowspan over them.
     const skipRow = (el: Element) => {
       const group = el.parentElement;
       const pending = group && carries.get(group);
