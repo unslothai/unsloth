@@ -985,7 +985,7 @@ def test_move_gguf_preserves_mmproj_when_sibling_inspection_fails(move_env, monk
     mmproj.write_bytes(b"mmproj-payload")
     move_env["rows"].append(_row(moving, "custom"))
 
-    def inspect_companion(path: str):
+    def inspect_companion(path: str, **kwargs):
         name = Path(path).name
         if name == moving.name:
             return str(mmproj)
@@ -1107,3 +1107,67 @@ def test_move_quant_directory_preserves_conflicting_projector(move_env):
     assert conflict.read_bytes() == b"other"
     assert weight.read_bytes() == b"weights"
     assert not (dst / src.name).exists()
+
+
+def test_move_loose_weight_preserves_quant_directory_projector(move_env):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    weight = root / "demo-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    sibling = root / "Q8_0" / "demo-Q8_0.gguf"
+    sibling.parent.mkdir()
+    sibling.write_bytes(b"other")
+    projector = root / "mmproj-demo-F16.gguf"
+    projector.write_bytes(b"shared")
+    move_env["rows"].append(_row(weight, "custom"))
+
+    asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
+    assert (dst / projector.name).read_bytes() == b"shared"
+    assert model_mover.detect_mmproj_file(str(sibling), search_root = str(root)) == str(projector)
+
+
+def test_move_keeps_symlinked_projector_filename(move_env):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    weight = root / "demo-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    blob = root.parent / "deadbeef"
+    blob.write_bytes(b"shared")
+    projector = root / "mmproj-demo-F16.gguf"
+    projector.symlink_to(blob)
+    move_env["rows"].append(_row(weight, "custom"))
+
+    asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
+    assert model_mover.detect_mmproj_file(str(dst / weight.name)) == str(dst / projector.name)
+    assert (dst / projector.name).read_bytes() == projector.read_bytes()
+
+
+def test_move_relative_symlink_shard(move_env):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    src = root / "quant"
+    src.mkdir()
+    first = src / "demo-00001-of-00002.gguf"
+    second = src / "demo-00002-of-00002.gguf"
+    first.write_bytes(b"first")
+    blob = root / "part2"
+    blob.write_bytes(b"second")
+    second.symlink_to("../part2")
+    move_env["rows"].append(_row(first, "custom"))
+
+    asyncio.run(model_mover.move_local_model_response(str(first), str(dst)))
+    assert (dst / first.name).read_bytes() == b"first"
+    assert (dst / second.name).read_bytes() == blob.read_bytes()
+
+
+def test_move_removes_partial_staging_file(move_env, monkeypatch):
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    src = root / "model.gguf"
+    src.write_bytes(b"weights")
+
+    def fail_copy(source, target):
+        target.write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(model_mover.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match = "full"):
+        model_mover._stage_files_blocking(((src, dst / src.name),), dst)
+    assert not list(dst.iterdir())
+    assert src.read_bytes() == b"weights"

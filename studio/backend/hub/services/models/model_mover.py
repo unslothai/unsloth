@@ -546,7 +546,14 @@ def _companion_used_by_sibling_gguf(companion: Path, moving_sources: tuple[Path,
         return True
     for entry in entries:
         try:
-            if entry.is_dir() or entry.suffix.lower() != ".gguf":
+            if _is_dir_if_present(entry):
+                weight = detect_gguf_model(str(entry))
+                if weight:
+                    detected = _projector_entry(entry, weight)
+                    if detected and _identity(detected) == comp_id:
+                        return True
+                continue
+            if entry.suffix.lower() != ".gguf":
                 continue
         except OSError:
             return True
@@ -561,6 +568,13 @@ def _companion_used_by_sibling_gguf(companion: Path, moving_sources: tuple[Path,
     return False
 
 
+def _projector_entry(selected: Path, weight: str) -> Optional[str]:
+    root = _local_gguf_companion_search_root(str(selected), weight)
+    return detect_mmproj_file(
+        weight, search_root = root, preserve_entry = True
+    ) or _detect_split_quant_root_mmproj(weight, preserve_entry = True)
+
+
 def _discover_gguf_companions(
     source_target: Path, moving_shards: tuple[Path, ...], dst_parent: Path
 ) -> tuple[list[Path], list[tuple[Path, Path]], list[Path]]:
@@ -571,9 +585,7 @@ def _discover_gguf_companions(
         return extra_move_sources, companion_copies, companion_unlinks
 
     try:
-        found = detect_mmproj_file(str(source_target)) or _detect_split_quant_root_mmproj(
-            str(source_target)
-        )
+        found = _projector_entry(source_target, str(source_target))
     except Exception:  # noqa: BLE001 -- do not fail weight move if optional companion probe errors
         found = None
     if not found:
@@ -613,8 +625,7 @@ def _directory_companion_copies(src: Path, dst_parent: Path) -> tuple[tuple[Path
     weight = detect_gguf_model(str(src))
     if not weight:
         return ()
-    root = _local_gguf_companion_search_root(str(src), weight)
-    found = detect_mmproj_file(weight, search_root = root) or _detect_split_quant_root_mmproj(weight)
+    found = _projector_entry(src, weight)
     if not found:
         return ()
     # A projector beside a quant directory may serve other quants at the source.
@@ -907,7 +918,10 @@ def _prepare_move_plan(
                     detail = f"A file named '{dst_file.name}' already exists in the destination",
                 )
         try:
-            same_device = os.stat(source_target.parent).st_dev == os.stat(dst_parent).st_dev
+            # Staging materializes linked shards whose relative targets would break on rename.
+            same_device = os.stat(source_target.parent).st_dev == os.stat(
+                dst_parent
+            ).st_dev and not any(shard.is_symlink() for shard in moving_shards)
         except OSError:
             same_device = False
         return _MovePlan(
@@ -1163,8 +1177,8 @@ def _stage_files_blocking(
             staging_file = (
                 dst_parent / f"{MOVE_STAGING_PREFIX}{src_file.name}-{secrets.token_hex(6)}"
             )
-            shutil.copy2(src_file, staging_file)
             staged.append((src_file, staging_file, dst_file))
+            shutil.copy2(src_file, staging_file)
     except BaseException:
         for _src_file, staging_file, _dst_file in staged:
             staging_file.unlink(missing_ok = True)
