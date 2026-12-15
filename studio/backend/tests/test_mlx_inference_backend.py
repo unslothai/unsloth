@@ -5482,6 +5482,10 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
         mlx_inference, "_make_seeded_mlx_sampler", lambda *a, **k: seeded.append((a, k)) or "S"
     )
     penalties = dict(repetition_penalty = 1.1, presence_penalty = 0.5, frequency_penalty = 0.2)
+    sample_utils = types.ModuleType("mlx_lm.sample_utils")
+    sample_utils.make_logits_processors = lambda **_k: [SimpleNamespace()]
+    monkeypatch.setitem(sys.modules, "mlx_lm", types.ModuleType("mlx_lm"))
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", sample_utils)
     list(
         backend.generate_audio_input_response(
             **args, **knobs, **penalties, seed = 7, logit_bias = {1: 1.0}
