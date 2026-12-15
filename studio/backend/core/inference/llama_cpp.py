@@ -11313,6 +11313,11 @@ _GPU_MEMORY_SKIP_TORCH: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "_GPU_MEMORY_SKIP_TORCH", default = False
 )
 
+# Set by the torch arm when a device's memory read raised, so _get_gpu_memory asks llama.cpp instead.
+_TORCH_GPU_READ_FAILED: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "_TORCH_GPU_READ_FAILED", default = False
+)
+
 
 def _gpu_device_node_present() -> bool:
     """Whether this host exposes a GPU device node (ROCm, NVIDIA, WSL)."""
@@ -19477,6 +19482,41 @@ class LlamaCppBackend:
             return 0
 
     @staticmethod
+    def _rocm_counts_unsized_discrete_gpu(binary: Optional[str]) -> bool:
+        """ROCm torch counts a discrete card the prebuilt covers but nothing could size it: GPU
+        known, memory unknown, so --fit sizes the native window on the card (no blind host cap).
+        False for an APU, an unreadable arch, or a card the build lacks (gfx1010)."""
+        try:
+            import torch
+
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                return False
+            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+                return False
+            from core.training.worker import _rocm_classify_unified_memory
+            from utils.hardware.hardware import _rocm_props_unified_status
+
+            supported = LlamaCppBackend._installed_llama_gfx_archs(binary)
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+            found = False
+            for ordinal in range(torch.cuda.device_count()):
+                props = torch.cuda.get_device_properties(ordinal)
+                arch = _rocm_classify_unified_memory(props)[0]
+                base = (arch or "").split(":")[0].strip().lower()
+                # Also knows legacy-HIP APUs (gfx1103 with is_integrated unset); unclassifiable counts as one.
+                if _rocm_props_unified_status(props) is not False or not base:
+                    # An APU's pool is host RAM: the blind cap is right for it (#22012).
+                    return False
+                if supported is not None and base not in supported:
+                    continue
+                if physical_ids is not None and ordinal >= len(physical_ids):
+                    continue
+                found = True
+            return found
+        except Exception:
+            return False
+
+    @staticmethod
     def _gpu_device_ordinal_active() -> bool:
         """Whether GPU_DEVICE_ORDINAL filters devices; treated as a mask, as AMD and clr disagree on HIP."""
         return bool(os.environ.get("GPU_DEVICE_ORDINAL", "").strip())
@@ -20344,11 +20384,20 @@ class LlamaCppBackend:
             return rocm_gpus
 
         # ── Torch fallback (covers AMD ROCm and missing nvidia-smi) ──
+        _TORCH_GPU_READ_FAILED.set(False)
         gpus = (
             []
             if _GPU_MEMORY_SKIP_TORCH.get()
             else LlamaCppBackend._get_gpu_memory_torch(binary, for_llama_server)
         )
+        if _TORCH_GPU_READ_FAILED.get():
+            # A read that raised left cards unsized; an empty list would size Auto to host RAM.
+            listed = LlamaCppBackend._get_gpu_memory_hip_after_torch_failure(
+                binary, for_llama_server
+            )
+            # Fill only the cards torch could not read: listing drops APUs, whose torch rows must stay.
+            read_ids = {g[0] for g in gpus}
+            gpus = sorted(gpus + [g for g in listed if g[0] not in read_ids])
         if not gpus and not _GPU_MEMORY_SKIP_TORCH.get():
             # No ROCm torch to ask (chat-only install): the HIP build enumerates its own cards (#22093).
             gpus = LlamaCppBackend._get_gpu_memory_hip_list_devices(binary)
@@ -20394,7 +20443,12 @@ class LlamaCppBackend:
         """The torch arm of ``_get_gpu_memory``."""
         try:
             import torch
-
+        except Exception as e:
+            # No torch (chat-only) or a broken native lib: not a read failure, #22093's inventory covers it.
+            if not isinstance(e, ImportError):
+                logger.warning(f"torch GPU probe failed: {type(e).__name__}: {e}")
+            return []
+        try:
             if not hasattr(torch, "cuda") or not torch.cuda.is_available():
                 return []
             if not hasattr(torch.cuda, "mem_get_info"):
@@ -20415,13 +20469,20 @@ class LlamaCppBackend:
             from utils.hardware import trusted_mem_get_info
 
             for ordinal in range(torch.cuda.device_count()):
-                free_bytes, total_bytes = trusted_mem_get_info(ordinal)
                 idx = (
                     physical_ids[ordinal]
                     if physical_ids is not None and ordinal < len(physical_ids)
                     else ordinal
                 )
                 if not arch_keeps(idx):
+                    continue
+                try:
+                    free_bytes, total_bytes = trusted_mem_get_info(ordinal)
+                except Exception as e:
+                    _TORCH_GPU_READ_FAILED.set(True)
+                    logger.warning(
+                        f"torch could not read GPU {idx}'s memory: {type(e).__name__}: {e}"
+                    )
                     continue
                 shared = idx in unified_ids
                 integrated = idx in integrated_ids
@@ -20474,7 +20535,8 @@ class LlamaCppBackend:
             # Match the nvidia-smi path's docstring guarantee of sorted-by-id.
             return sorted(gpus, key = lambda g: g[0])
         except Exception as e:
-            logger.debug(f"torch GPU probe failed: {e}")
+            _TORCH_GPU_READ_FAILED.set(True)
+            logger.warning(f"torch GPU probe failed: {type(e).__name__}: {e}")
             return []
 
     @staticmethod
@@ -20491,6 +20553,132 @@ class LlamaCppBackend:
             + ", ".join(f"ROCm{r['index']}={r['free_mib']}MiB" for r in rows)
         )
         return [(r["index"], r["free_mib"], r["total_mib"]) for r in rows]
+
+    @staticmethod
+    def _hip_listed_discrete_rows(listed: Optional[list[tuple[str, str]]]) -> list[dict]:
+        """Discrete ROCm rows from ``--list-devices`` output, sorted by HIP ordinal; APUs dropped."""
+        from types import SimpleNamespace
+
+        from core.training.worker import _rocm_classify_unified_memory
+
+        rows: list[dict] = []
+        for ident, description in listed or ():
+            id_match = _LISTED_ROCM_ID_RE.match(ident)
+            mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
+            if not id_match or not mem_match:
+                continue
+            name = mem_match.group(1).strip()
+            total_mib = int(mem_match.group(2))
+            free_mib = min(int(mem_match.group(3)), total_mib)
+            if total_mib <= 0:
+                continue
+            if _rocm_classify_unified_memory(SimpleNamespace(name = name))[1]:
+                # An APU's listed total is a carve-out, not its pool: leave it to the unsized path.
+                continue
+            rows.append(
+                {
+                    "index": int(id_match.group(1)),
+                    "name": name or ident,
+                    "free_mib": free_mib,
+                    "total_mib": total_mib,
+                }
+            )
+        rows.sort(key = lambda row: row["index"])
+        return rows
+
+    @staticmethod
+    def _get_gpu_memory_hip_after_torch_failure(
+        binary: Optional[str], for_llama_server: bool
+    ) -> list[tuple[int, int, int]]:
+        """ROCm torch counted cards but could not read their memory (a HIP context gone bad in a
+        long-lived backend): size them from the HIP build's own ``--list-devices``, which runs in a
+        fresh process. Physical ids and the same arch gate as the torch arm; [] when it cannot."""
+        if os.environ.get("UNSLOTH_LLAMA_HIP_LIST_DEVICES", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return []
+        try:
+            import torch
+
+            binary = binary or LlamaCppBackend._find_llama_server_binary()
+            if not binary or "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+                return []
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                return []
+            # The child inherits the mask, so its ordinals are torch's: map them the same way.
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+            if physical_ids is None and any(
+                os.environ.get(name) is not None for name in _HIP_ORDINAL_MASK_ENV
+            ):
+                return []
+            # GPU_DEVICE_ORDINAL renumbers HIP on top of the mask: the ids would be unprovable.
+            if (
+                LlamaCppBackend._rocm_visibility_masks_are_stacked()
+                or LlamaCppBackend._gpu_device_ordinal_active()
+            ):
+                return []
+            from utils.hardware import rocm_windows_free_is_untrusted
+            from utils.hardware.hardware import (
+                _rocm_props_unified_status,
+                rocm_linux_kernel_free_mib,
+            )
+
+            cap_by_reserved = rocm_windows_free_is_untrusted()
+            # One spawn per load: placement asks _get_gpu_memory several times.
+            rows = _load_probe_memo_get("hip_list_devices_rocm_torch", binary)
+            if rows is None:
+                rows = LlamaCppBackend._hip_listed_discrete_rows(
+                    LlamaCppBackend._run_list_device_rows(binary)
+                )
+                _load_probe_memo_put("hip_list_devices_rocm_torch", binary, rows)
+            arch_keeps = LlamaCppBackend._rocm_arch_gate_keep(binary, torch, for_llama_server)
+            # Windows lists some APUs as a bare "AMD Radeon(TM) Graphics"; torch's classifier still knows them.
+            unified_ids = LlamaCppBackend._rocm_unified_memory_gpu_ids()
+            gpus: list[tuple[int, int, int]] = []
+            for row in rows:
+                ordinal = row["index"]
+                if physical_ids is not None:
+                    if ordinal >= len(physical_ids):
+                        continue
+                    idx = physical_ids[ordinal]
+                else:
+                    idx = ordinal
+                if idx in unified_ids or not arch_keeps(idx):
+                    continue
+                try:
+                    # Legacy-HIP APUs (gfx1103 with is_integrated unset) miss the arch-set classifier.
+                    if _rocm_props_unified_status(torch.cuda.get_device_properties(ordinal)):
+                        continue
+                except Exception:
+                    pass
+                free_mib = row["free_mib"]
+                # Linux: DRM free also counts the desktop and Vulkan users HIP misses (None elsewhere).
+                kernel_free_mib = rocm_linux_kernel_free_mib(
+                    ordinal, total_bytes = row["total_mib"] * 1024 * 1024
+                )
+                if kernel_free_mib is not None:
+                    free_mib = min(free_mib, kernel_free_mib)
+                if cap_by_reserved:
+                    # A fresh child's WDDM free misses what this process holds: cap as trusted_mem_get_info does.
+                    try:
+                        reserved_mib = int(torch.cuda.memory_reserved(ordinal)) // (1024 * 1024)
+                        free_mib = min(free_mib, max(0, row["total_mib"] - reserved_mib))
+                    except Exception as e:
+                        logger.debug(f"memory_reserved({ordinal}) failed: {e}")
+                gpus.append((idx, free_mib, row["total_mib"]))
+        except Exception as e:
+            logger.warning(f"llama-server --list-devices fallback failed: {type(e).__name__}: {e}")
+            return []
+        if gpus:
+            LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
+            logger.warning(
+                "ROCm GPU memory from llama-server --list-devices (torch could not read it): "
+                + ", ".join(f"GPU {idx}={free}MiB" for idx, free, _total in gpus)
+            )
+        return sorted(gpus)
 
     @staticmethod
     def hip_device_inventory(binary: Optional[str] = None, *, display: bool = False) -> list[dict]:
@@ -20542,34 +20730,8 @@ class LlamaCppBackend:
                 and entry[1] == generation
             ):
                 return [dict(row) for row in entry[2]]
-        from types import SimpleNamespace
-
-        from core.training.worker import _rocm_classify_unified_memory
-
         listed = LlamaCppBackend._run_list_device_rows(binary)
-        rows: list[dict] = []
-        for ident, description in listed or ():
-            id_match = _LISTED_ROCM_ID_RE.match(ident)
-            mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
-            if not id_match or not mem_match:
-                continue
-            name = mem_match.group(1).strip()
-            total_mib = int(mem_match.group(2))
-            free_mib = min(int(mem_match.group(3)), total_mib)
-            if total_mib <= 0:
-                continue
-            if _rocm_classify_unified_memory(SimpleNamespace(name = name))[1]:
-                # An APU's listed total is a carve-out, not its pool: leave it to the unsized path.
-                continue
-            rows.append(
-                {
-                    "index": int(id_match.group(1)),
-                    "name": name or ident,
-                    "free_mib": free_mib,
-                    "total_mib": total_mib,
-                }
-            )
-        rows.sort(key = lambda row: row["index"])
+        rows = LlamaCppBackend._hip_listed_discrete_rows(listed)
         _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
         # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
         with _hip_inventory_lock:
@@ -35854,6 +36016,7 @@ class LlamaCppBackend:
                         and not _metal_capable_host()
                         and _blind_plan_ctx_cap_enabled()
                         and not self._is_sycl_only_backend(binary)
+                        and not self._rocm_counts_unsized_discrete_gpu(binary)
                     )
                     _blind_host_ctx_sized = False
                     if tensor_parallel and tp_gpus:
