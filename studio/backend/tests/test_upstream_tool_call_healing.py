@@ -376,7 +376,13 @@ def test_healing_uses_the_effort_sent_in_the_external_request(
         lambda pid: {**row, "provider_type": provider, "reasoning_config": contract},
     )
     monkeypatch.setattr(inf, "ExternalProviderClient", upstream.ExternalProviderClient)
-    for cache in ("_served_engines", "_served_templates", "_served_versions", "_served_windows"):
+    for cache in (
+        "_served_engines",
+        "_served_health",
+        "_served_templates",
+        "_served_versions",
+        "_served_windows",
+    ):
         monkeypatch.setattr(upstream, cache, {})
     sent = []
 
@@ -424,7 +430,13 @@ def test_healing_probes_the_sanitized_external_request(v1, monkeypatch, thinking
         inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": "vllm"}
     )
     monkeypatch.setattr(inf, "ExternalProviderClient", upstream.ExternalProviderClient)
-    for cache in ("_served_engines", "_served_templates", "_served_versions", "_served_windows"):
+    for cache in (
+        "_served_engines",
+        "_served_health",
+        "_served_templates",
+        "_served_versions",
+        "_served_windows",
+    ):
         monkeypatch.setattr(upstream, cache, {})
     sent = []
 

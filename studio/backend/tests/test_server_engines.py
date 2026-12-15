@@ -423,6 +423,7 @@ def _probing_client(
     monkeypatch.setattr(external_provider, "_client", lambda: http)
     monkeypatch.setattr(external_provider, "_loopback_http_client", http)
     external_provider._served_engines.clear()
+    external_provider._served_health.clear()
     client = external_provider.ExternalProviderClient(
         "custom",
         "http://127.0.0.1:5000/v1",

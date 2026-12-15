@@ -187,54 +187,85 @@ def test_a_local_gguf_with_the_same_window_does_not_price_the_listing(monkeypatc
 
 
 def _custom_server(
-    health_status: int,
-    health: dict,
-    delay: float = 0.0,
+    models: dict | None,
+    health: dict | None,
+    delay: dict | None = None,
+    hits: list | None = None,
 ):
+    """A custom server: ``None`` for a path answers 404, ``delay`` maps a path to a stall in seconds."""
+    delay = delay or {}
+
     async def respond(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(delay)
-        if request.url.path == "/v1/models":
-            # The listing carries no window.
-            return httpx.Response(200, json = {"data": [{"id": "qwen4", "owned_by": "strata"}]})
-        if request.url.path == "/health":
-            return httpx.Response(health_status, json = health)
-        return httpx.Response(404, json = {})
+        path = request.url.path
+        if hits is not None:
+            hits.append(path)
+        await asyncio.sleep(delay.get(path, 0.0))
+        body = {"/v1/models": models, "/health": health}.get(path)
+        return httpx.Response(200 if body is not None else 404, json = body or {})
 
     return lambda: httpx.AsyncClient(transport = httpx.MockTransport(respond))
 
 
-def _served_window(
-    monkeypatch,
-    health_status,
-    health,
-    delay = 0.0,
-):
-    for cache in (ep_mod._served_windows, ep_mod._listed_windows, ep_mod._served_engines):
+def _strata_client(monkeypatch, **server):
+    for cache in (
+        ep_mod._served_windows,
+        ep_mod._listed_windows,
+        ep_mod._served_engines,
+        ep_mod._served_health,
+    ):
         cache.clear()
-    monkeypatch.setattr(ep_mod, "_client", _custom_server(health_status, health, delay))
-    client = ep_mod.ExternalProviderClient("custom", "http://127.0.0.1:9/v1", "")
-    return _drive(client.served_context_window("qwen4"))
+    monkeypatch.setattr(ep_mod, "_client", _custom_server(**server))
+    return ep_mod.ExternalProviderClient("custom", "http://127.0.0.1:9/v1", "")
 
 
+_LISTING = {"data": [{"id": "qwen4", "owned_by": "strata"}]}
 _STRATA_HEALTH = {"service": "strata", "status": "ok", "loaded": True, "max_context": 262_144}
 
 
-def test_a_strata_connection_reports_its_health_window(monkeypatch):
-    assert _served_window(monkeypatch, 200, _STRATA_HEALTH) == 262_144
+@pytest.mark.parametrize(
+    "models",
+    [_LISTING, None, {"data": []}],
+    ids = ["listing without a window", "no /models", "empty /models"],
+)
+def test_a_strata_connection_reports_its_health_window(monkeypatch, models):
+    client = _strata_client(monkeypatch, models = models, health = _STRATA_HEALTH)
+    assert _drive(client.served_context_window("qwen4")) == 262_144
 
 
 def test_an_unrecognised_custom_server_has_no_window(monkeypatch):
-    assert _served_window(monkeypatch, 404, {}) is None
+    client = _strata_client(monkeypatch, models = _LISTING, health = None)
+    assert _drive(client.served_context_window("qwen4")) is None
 
 
-def test_a_hung_server_costs_one_deadline_not_one_per_probe(monkeypatch):
-    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.2)
+def test_a_stalled_template_read_does_not_hold_back_the_window(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.5)
+    client = _strata_client(
+        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/props": 5.0}
+    )
     started = time.monotonic()
-    assert _served_window(monkeypatch, 200, _STRATA_HEALTH, delay = 2.0) is None
+    assert _drive(client.served_context_window("qwen4")) == 262_144
+    assert time.monotonic() - started < 0.5
+
+
+def test_a_stalled_health_is_probed_once_per_request(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.2)
+    hits = []
+    client = _strata_client(
+        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/health": 5.0}, hits = hits
+    )
+
+    async def window_then_template():
+        # The order the external route reads them in.
+        return await client.served_context_window("qwen4"), await client.served_engine("qwen4")
+
+    started = time.monotonic()
+    window, (engine, _template) = _drive(window_then_template())
+    assert (window, engine) == (None, None)
+    assert hits.count("/health") == 1
     assert time.monotonic() - started < 1.0
 
 
-def test_an_expired_engine_window_is_not_reused_when_the_refresh_fails(monkeypatch):
+def test_an_expired_health_window_is_not_reused_when_the_refresh_fails(monkeypatch):
     def refuse(request):
         raise httpx.ConnectError("refused", request = request)
 
@@ -243,6 +274,6 @@ def test_an_expired_engine_window_is_not_reused_when_the_refresh_fails(monkeypat
     )
     client = ep_mod.ExternalProviderClient("custom", "http://127.0.0.1:9/v1", "")
     key = (client.base_url, client._credential_digest(), "qwen4")
-    ep_mod._served_engines.clear()
-    ep_mod._served_engines[key] = (time.monotonic() - 1, "strata", None, 262_144)
+    ep_mod._served_health.clear()
+    ep_mod._served_health[key] = (time.monotonic() - 1, "strata", 262_144)
     assert _drive(client.served_engine_window("qwen4")) is None
