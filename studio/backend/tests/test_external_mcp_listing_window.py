@@ -265,6 +265,36 @@ def test_a_stalled_health_is_probed_once_per_request(monkeypatch):
     assert time.monotonic() - started < 1.0
 
 
+def test_a_stalled_listing_does_not_hold_back_the_health_window(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.3)
+    client = _strata_client(
+        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/v1/models": 5.0}
+    )
+    started = time.monotonic()
+    assert _drive(client.served_context_window("qwen4")) == 262_144
+    assert time.monotonic() - started < 1.0
+    # The window is what gets cached, so the next request defers too without probing again.
+    assert _drive(client.served_context_window("qwen4")) == 262_144
+
+
+def test_a_cancelled_request_does_not_hide_the_window_from_the_next(monkeypatch):
+    hits = []
+    client = _strata_client(
+        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/health": 0.3}, hits = hits
+    )
+
+    async def cancel_then_retry():
+        first = asyncio.ensure_future(client.served_context_window("qwen4"))
+        while "/health" not in hits:
+            await asyncio.sleep(0.01)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        return await client.served_context_window("qwen4")
+
+    assert _drive(cancel_then_retry()) == 262_144
+
+
 def test_an_expired_health_window_is_not_reused_when_the_refresh_fails(monkeypatch):
     def refuse(request):
         raise httpx.ConnectError("refused", request = request)
