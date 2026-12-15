@@ -31,19 +31,19 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     training_type: Literal["lora", "full"] = "lora"
-    max_seq_length: int = Field(2048, ge = 1)
+    max_seq_length: int = Field(2048, ge = 1, le = 2_000_000)
     load_in_4bit: bool = True
     trust_remote_code: bool = False
     output_dir: Path = Path("./outputs")
-    num_epochs: int = Field(3, ge = 0)
+    num_epochs: int = Field(3, ge = 0, le = 1000)
     learning_rate: float = Field(2e-4, gt = 0, lt = 1)
-    batch_size: int = Field(2, ge = 1)
-    gradient_accumulation_steps: int = Field(4, ge = 1)
-    warmup_steps: int = Field(5, ge = 0)
-    max_steps: int = Field(0, ge = 0)
-    save_steps: int = Field(0, ge = 0)
-    weight_decay: float = Field(0.01, ge = 0)
-    random_seed: int = Field(3407, ge = 0)
+    batch_size: int = Field(2, ge = 1, le = 4096)
+    gradient_accumulation_steps: int = Field(4, ge = 1, le = 4096)
+    warmup_steps: int = Field(5, ge = 0, le = 1_000_000)
+    max_steps: int = Field(0, ge = 0, le = 1_000_000)
+    save_steps: int = Field(0, ge = 0, le = 1_000_000)
+    weight_decay: float = Field(0.01, ge = 0, le = 10)
+    random_seed: int = Field(3407, ge = 0, le = 2**32 - 1)
     packing: bool = False
     train_on_completions: bool = False
     gradient_checkpointing: Literal["unsloth", "true", "none"] = "unsloth"
@@ -69,8 +69,8 @@ class TrainingConfig(BaseModel):
 class LoraConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
-    lora_r: int = Field(64, ge = 1)
-    lora_alpha: int = Field(16, ge = 1)
+    lora_r: int = Field(64, ge = 1, le = 16_384)
+    lora_alpha: int = Field(16, ge = 1, le = 32_768)
     lora_dropout: float = Field(0.0, ge = 0, lt = 1)
     target_modules: str = "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
     vision_all_linear: bool = False
