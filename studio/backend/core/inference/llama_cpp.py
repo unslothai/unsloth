@@ -5185,6 +5185,51 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
 
 
+def _windows_cuda_fit_extra_mib(
+    total_mib: int,
+    device_free_mib: int,
+    reserved_delta_mib: float,
+    extra_args: Optional[Iterable[str]],
+    pending_mib: float = 0,
+) -> float:
+    """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    if (
+        total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB
+        # Even a fully free CUDA view cannot raise the existing margin.
+        or not 0 < device_free_mib < total_mib - reserved_delta_mib
+        or _placement_is_fitter_proof(extra_args, env = os.environ)
+        or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+        or _user_fit_disabled(extra_args)
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or _extra_args_device(extra_args, {"--device", "-dev", "--rpc"})
+        or os.environ.get("LLAMA_ARG_DEVICE")
+        or os.environ.get("LLAMA_ARG_RPC")
+    ):
+        return 0.0
+    try:
+        from utils.hardware import nvidia
+
+        # The child sees the fitter's free memory without pinning a context here.
+        free = nvidia.get_cuda_free_mib()
+    except Exception as exc:  # An unavailable probe must not prevent loading.
+        logger.debug("Windows CUDA free memory probe failed: %s", exc)
+        return 0.0
+    if (
+        not isinstance(free, list)
+        or len(free) != 1
+        or type(free[0]) is not int
+        or not 0 < free[0] <= total_mib
+    ):
+        return 0.0
+    # Leave llama.cpp's default 1024 MiB free in the device-wide view. The
+    # Windows floor or a lower VRAM slider may already cover part of the gap.
+    gap = free[0] - device_free_mib - reserved_delta_mib
+    # At extreme pressure the full gap would ask for more than CUDA has free.
+    # Preserve existing reservations and leave at least the floor for placement.
+    margin = _LLAMA_FIT_TARGET_DEFAULT_MIB + reserved_delta_mib + pending_mib
+    return max(0.0, min(gap, free[0] - margin - _VRAM_FLOOR_RESERVE_MIB))
+
+
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
 _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
 # Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
@@ -32425,6 +32470,7 @@ class LlamaCppBackend:
 
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
+            _windows_fit_probe: Optional[tuple[int, int, float]] = None
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -33702,11 +33748,11 @@ class LlamaCppBackend:
                     # After the download, so the launch reuses fresh rows instead of re-probing (15 s).
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
-                    _gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
+                    _probed_gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
-                        _gpu_mem, _held_by_others, self._media_unallocated_vram_mib()
+                        _probed_gpu_mem, _held_by_others, self._media_unallocated_vram_mib()
                     )
                     # Every device gated out (#7624): --fit on runs with gpu_indices None, so no
                     # mask is written and child dies; retry cannot help (needs truthy gpu_indices);
@@ -34082,6 +34128,27 @@ class LlamaCppBackend:
                                 )
                             ):
                                 _fit_target_delta_by_idx = dict(_raised_by_idx)
+
+                        # Keep the device-wide reading from before other models' reservations.
+                        # CUDA ordinal 0 and the SMI row must describe the same single card.
+                        # A commit-capped row already has a separate correction below.
+                        if (
+                            gpu_memory_mode == "auto"
+                            and server_caps.get("supports_fit_target")
+                            and len(_probed_gpu_mem) == 1
+                            and _probed_gpu_mem[0][0] == 0
+                            and self._GPU_IDS_ARE_PCI_INDICES is True
+                            and self._SMI_MIG_INDICES == frozenset()
+                            and 0 not in self._WINDOWS_COMMIT_FREE_MIB
+                            and len(self._SMI_UUID_ROWS) == 1
+                            and self._SMI_UUID_ROWS[0][0] == 0
+                            and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
+                        ):
+                            _windows_fit_probe = (
+                                _probed_gpu_mem[0][2],
+                                _probed_gpu_mem[0][1],
+                                _raised_by_idx[0],
+                            )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
@@ -41349,6 +41416,23 @@ class LlamaCppBackend:
                         _regrowth_mib,
                         _regrowth_of[1],
                     )
+                # Only the fitter sees CUDA's higher free figure. The planner already
+                # priced context, expert placement and host RAM against device-wide free.
+                if _placed_by_fitter and _windows_fit_probe is not None:
+                    _extra_mib = _windows_cuda_fit_extra_mib(
+                        *_windows_fit_probe,
+                        extra_args,
+                        pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2]),
+                    )
+                    if _extra_mib:
+                        _fit_target_delta_mib += _extra_mib
+                        if _fit_target_delta_by_idx:
+                            _fit_target_delta_by_idx[0] += _extra_mib
+                        logger.info(
+                            "Windows CUDA: raising --fit-target by %.0f MiB to account for "
+                            "VRAM in use outside llama.cpp.",
+                            _extra_mib,
+                        )
                 _integrity_args = (
                     n_parallel,
                     use_fit,
