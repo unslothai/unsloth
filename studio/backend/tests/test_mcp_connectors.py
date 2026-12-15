@@ -113,7 +113,11 @@ def _whoami(url: str, kwargs: dict) -> str:
     return mcp_client.call_tool_sync(url, None, "whoami", {}, timeout = 60, use_oauth = True, **kwargs)
 
 
-def _approve(authorization_url: str, base: str, allow: bool = True) -> dict:
+def _approve(
+    authorization_url: str,
+    base: str,
+    allow: bool = True,
+) -> dict:
     with httpx.Client(follow_redirects = False, timeout = 10) as client:
         consent = client.get(authorization_url).headers["location"]
         request_id = parse_qs(urlsplit(consent).query)["request"][0]
@@ -130,7 +134,11 @@ async def _start(server_id: str, fresh: bool = False) -> dict:
     return await routes.start_oauth_sign_in(server_id, payload, current_subject = "u")
 
 
-async def _finish(flow: dict, base: str, allow: bool = True):
+async def _finish(
+    flow: dict,
+    base: str,
+    allow: bool = True,
+):
     params = await asyncio.to_thread(_approve, flow["authorization_url"], base, allow)
     live = mcp_connectors.get_flow(flow["flow_id"])
     mcp_connectors.complete_callback(live, params)
@@ -138,14 +146,23 @@ async def _finish(flow: dict, base: str, allow: bool = True):
     return live
 
 
-async def _sign_in(server_id: str, base: str, allow: bool = True, fresh: bool = False):
+async def _sign_in(
+    server_id: str,
+    base: str,
+    allow: bool = True,
+    fresh: bool = False,
+):
     flow = await _start(server_id, fresh = fresh)
     assert flow["status"] == "waiting"
     assert urlsplit(flow["authorization_url"]).query
     return await _finish(flow, base, allow)
 
 
-def _fake_client(monkeypatch, names, call = None):
+def _fake_client(
+    monkeypatch,
+    names,
+    call = None,
+):
     class Client:
         async def list_tools(self):
             return [Tool(name = name, inputSchema = {"type": "object"}) for name in names]
@@ -281,7 +298,10 @@ def test_callback_security_and_cancel(studio, oauth_server):
     with pytest.raises(HTTPException) as caught:
         asyncio.run(
             routes.start_oauth_sign_in(
-                server_id, McpOAuthStart(callback_url = CALLBACK), current_subject = "u", via_api_key = True
+                server_id,
+                McpOAuthStart(callback_url = CALLBACK),
+                current_subject = "u",
+                via_api_key = True,
             )
         )
     assert caught.value.status_code == 403
