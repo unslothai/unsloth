@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Remote Unsloth: another Studio serving its own speech models over /v1/audio/speech.
 const SELF_HOSTED_TYPES = new Set(["custom", "vllm", "llama_cpp", "lemonade", "unsloth_studio"]);
 const SPEECH_MODEL_ID =
   /kokoro|tts|speech|orpheus|piper|chatterbox|parler|zonos|cosyvoice|(?:^|[\W_])(?:f5|csm|dia|bark|melo|sesame)(?:[\W_\d]|$)/i;

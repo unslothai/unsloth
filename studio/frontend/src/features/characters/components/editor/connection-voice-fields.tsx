@@ -45,7 +45,6 @@ export function ConnectionVoiceFields({
       <EditorField label={t("characters.voice.connection")} hint={connections.length ? t("characters.voice.connectionHint") : t("characters.voice.connectionEmpty")}>
         <Select
           value={voice.providerId ?? SAME}
-          // Models and voices belong to a connection, so switching clears them.
           onValueChange={(value) =>
             update({ providerId: value === SAME ? undefined : value, providerModel: undefined, providerVoice: undefined })
           }

@@ -261,7 +261,6 @@ _MAX_LISTED_VOICES = 500
 
 
 def parse_voice_listing(data: Any) -> list[dict[str, str]]:
-    """Read a voice list (bare, or under "voices") into [{id, name}]; any other shape lists nothing."""
     entries = data.get("voices") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         return []

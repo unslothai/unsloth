@@ -91,7 +91,6 @@ test("read aloud honours a per-message voice, and character chats register one",
     /generateStudioTtsAudio\(chunk, signal, voice\?\.studioVoiceId, voice\?\.studioModel \? \{ path: voice\.studioModel, variant: voice\.studioModelVariant, automatic \} : undefined\)/,
   );
   assert.match(adapter, /generateCustomTtsAudio\(chunk, signal, voice\?\.providerVoice, voice\)/);
-  // The Settings voice is inherited only on the Settings connection and model.
   assert.match(adapter, /const inheritsVoice = !ownConnection && model === settings\.ttsProviderModel\.trim\(\);/);
   assert.match(adapter, /\(inheritsVoice \? settings\.ttsProviderVoice\.trim\(\) : ""\)/);
   assert.match(adapter, /createConfiguredUtterance\(spoken, lang, voice\)/);

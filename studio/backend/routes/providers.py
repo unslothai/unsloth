@@ -1948,7 +1948,6 @@ async def list_connection_voices(
     model: Optional[str] = Query(None, max_length = 1000),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Voices a saved connection offers for read aloud, as suggestions beside a typed name."""
     require_ui_session(via_api_key)
     config = await asyncio.to_thread(providers_db.get_provider, provider_id)
     if config is None:

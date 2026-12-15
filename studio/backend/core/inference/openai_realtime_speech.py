@@ -42,8 +42,6 @@ _REALTIME_URL = f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_SPEECH
 _SAMPLE_RATE = 24000
 
 
-# https://developers.openai.com/api/docs/guides/text-to-speech: tts-1 takes a smaller set, and
-# fable, nova and onyx are not on the Realtime API.
 _LEGACY_TTS_VOICES = frozenset(
     ("alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer")
 )

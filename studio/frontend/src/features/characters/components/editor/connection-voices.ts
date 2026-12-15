@@ -29,7 +29,6 @@ export function speechModelOptions(
   return current && !options.includes(current) ? [...options, current] : options;
 }
 
-/** Direct OpenAI's live speech catalog, as the Audio page uses; undefined until it loads. */
 export function useSpeechCatalog(connection: ExternalProviderConfig | undefined): readonly ConnectionSpeechModel[] | undefined {
   const direct = connection && isDirectOpenAISpeechProvider(connection) ? connection : undefined;
   const [loaded, setLoaded] = useState<{ id: string; catalog: readonly ConnectionSpeechModel[] }>();
