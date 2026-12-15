@@ -2003,6 +2003,17 @@ def test_codex_a_typed_shell_tag_stays_one_prompt(codex_home, variant):
     assert len(message["content"]) == (2 if variant == "tagged_record" else 1)
 
 
+def test_codex_a_pasted_copy_of_an_earlier_command_leaves_the_command(codex_home):
+    command = _shell("echo hi", "hi\n")
+    record = command["payload"]["content"][0]["text"]
+    path = _rollout(codex_home, sid = "copy", body = [command])
+    assert run_import(codex.SOURCE).messages == 1
+
+    _append(path, [command, x_line("event_msg", {"type": "user_message", "message": record})])
+    assert run_import(codex.SOURCE).messages == 1
+    assert _texts("copy") == ["!echo hi\n\n```\nhi\n```", record.strip()]
+
+
 @pytest.mark.parametrize("variant", ["legacy", "paginated", "pasted"])
 def test_codex_reimport_brings_shell_commands_an_older_import_missed(codex_home, tmp_path, variant):
     path = _shell_rollout(codex_home, variant)

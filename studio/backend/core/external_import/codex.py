@@ -247,19 +247,17 @@ def _shell(record: str) -> str | None:
     return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
 
 
-def _prompt_texts(path: Path) -> set[str]:
-    texts = set()
-    for _origin, _ordinal, line in _records(path):
-        payload = line.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        if (line.get("type"), payload.get("type")) == ("event_msg", "user_message"):
-            texts.add(str(payload.get("message") or "").strip())
-        item = payload.get("item")
-        if isinstance(item, dict) and item.get("type") == "UserMessage":
-            content = [part for part in item.get("content") or [] if isinstance(part, dict)]
-            texts.add("".join(str(part.get("text") or "") for part in content).strip())
-    return texts
+def _prompt_text(line: dict) -> str | None:
+    payload = line.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if (line.get("type"), payload.get("type")) == ("event_msg", "user_message"):
+        return str(payload.get("message") or "").strip()
+    item = payload.get("item")
+    if isinstance(item, dict) and item.get("type") == "UserMessage":
+        content = [part for part in item.get("content") or [] if isinstance(part, dict)]
+        return "".join(str(part.get("text") or "") for part in content).strip()
+    return None
 
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
@@ -273,10 +271,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     pictured: set[str] = set()
     made: set[str] = set()
     shells: set[str] = set()
-    prompts: set[str] | None = None
     ends = [0]
     drawn = [0]
-    for position, (origin, ordinal, line) in enumerate(_records(path)):
+    records = _records(path)
+    for position, (origin, ordinal, line) in enumerate(records):
         payload = line.get("payload")
         if not isinstance(payload, dict):
             continue
@@ -291,15 +289,12 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             meta = payload.get("internal_chat_message_metadata_passthrough")
             kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
             # A record the user pasted is a prompt: newer rollouts tag what was typed, and in
-            # older ones a typed prompt has its own event, which a ! command never gets.
+            # older ones a typed prompt's event, when Codex wrote one, follows it.
             typed = isinstance(kinds, list) and "shell.user_command" not in kinds
-            shell = None if typed else _shell(text)
-            if shell is not None and not isinstance(kinds, list):
-                if prompts is None:
-                    prompts = _prompt_texts(path)
-                if text.strip() in prompts:
-                    shell = None
-            if shell is None:
+            following = records[position + 1][2] if position + 1 < len(records) else {}
+            if not isinstance(kinds, list) and _prompt_text(following) == text.strip():
+                typed = True
+            if typed or (shell := _shell(text)) is None:
                 # The image bytes are only here; the turn's event that follows names just a path.
                 images = [
                     str(part["image_url"])
