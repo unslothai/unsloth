@@ -145,9 +145,9 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook", "voice", "assistant", "model", "translateOriginal"]] = Field(
-        default_factory = list
-    )
+    clear: list[
+        Literal["depthPrompt", "characterBook", "voice", "assistant", "model", "translateOriginal"]
+    ] = Field(default_factory = list)
 
 
 class PersonaCreate(BaseModel):
