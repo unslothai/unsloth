@@ -304,7 +304,6 @@ _ROPES = {
     ),
     "llama_dynamic": ("llama", {"rope_type": "dynamic", "factor": 4.0}),
     "qwen3_linear": ("qwen3", {"rope_type": "linear", "factor": 4.0}),
-    # Transformers 5 keeps Gemma 3's frequencies per layer type (sliding_attention_inv_freq / full_attention_inv_freq).
     "gemma3_yarn": (
         "gemma3",
         {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
@@ -419,7 +418,6 @@ def _rope_reference(monkeypatch, policy, case):
     monkeypatch.setattr(ds, "is_deepspeed_zero3_enabled", lambda: False)
     namespace = {
         **{k: v for k, v in _NS.items() if k.startswith("_unsloth_")},
-        # TRL reloads the checkpoint: its config has no load-time RoPE scaling.
         "create_model_from_path": lambda path, **kwargs: _model(1, case, scaled = False),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
@@ -435,8 +433,6 @@ def _rope_reference(monkeypatch, policy, case):
 
 @pytest.mark.parametrize("case", sorted(_ROPES))
 def test_reference_keeps_load_time_rope_scaling(monkeypatch, case):
-    # rope_scaling passed to from_pretrained (or Unsloth's automatic scaling) is in the policy's config and its
-    # non-persistent rotary buffers only; the state dict copy alone leaves the reference on the checkpoint's RoPE.
     policy = _model(0, case)
     reference = _rope_reference(monkeypatch, policy, case)
     assert reference is not policy
