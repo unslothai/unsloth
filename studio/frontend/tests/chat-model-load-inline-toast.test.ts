@@ -54,8 +54,8 @@ test("waiting for an engine choice updates the inline status instead of the toas
 test("no progress update can mint a second toast", () => {
   // Deleting one if/else guard would let a 2s poll create a fresh toast each tick
   // in inline mode, where toastId is null and sonner assigns a new id per call.
-  assert.equal(runtime.match(/if \(loadToastDismissedRef\.current\) \{/g)?.length, 9);
-  assert.equal(runtime.match(/id: toastId \?\? undefined/g)?.length, 10);
+  assert.equal(runtime.match(/if \(loadToastDismissedRef\.current\) \{/g)?.length, 10);
+  assert.equal(runtime.match(/id: toastId \?\? undefined/g)?.length, 11);
   assert.match(runtime, /if \(engine && !loadToastDismissedRef\.current\)/);
 });
 
