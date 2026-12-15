@@ -103,6 +103,30 @@ def test_a_remote_unsloth_offers_the_models_built_in_speakers_first(voices):
     assert [r.url.path for r in state["requests"]] == ["/v1/models", "/v1/audio/voices"]
 
 
+@pytest.mark.parametrize(
+    "workflows, saved",
+    [(["speak"], False), (["speak", "clone"], True)],
+)
+def test_saved_reference_voices_need_a_model_that_clones(voices, workflows, saved):
+    client, _, state = voices
+
+    def handle(request):
+        if request.url.path.endswith("/models"):
+            entry = {
+                "id": "kokoro",
+                "audio_voices": ["af_bella", "am_adam"],
+                "audio_workflows": workflows,
+            }
+            return httpx.Response(200, json = {"data": [entry]})
+        return httpx.Response(200, json = {"voices": [{"id": "v1", "name": "Narrator"}]})
+
+    state["response"] = handle
+    ids = [
+        row["id"] for row in client.get("/providers/mac/voices", params = {"model": "kokoro"}).json()
+    ]
+    assert ids == ["af_bella", "am_adam"] + (["v1"] if saved else [])
+
+
 def test_a_kokoro_style_name_list_is_read(voices):
     client, config, state = voices
     config["provider_type"] = "custom"

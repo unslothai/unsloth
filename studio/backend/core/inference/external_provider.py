@@ -7545,6 +7545,7 @@ class ExternalProviderClient:
         ``audio_voices`` in /models. Then GET /audio/voices: Studio's saved voices, or a
         Kokoro-style name list."""
         voices: list[dict[str, str]] = []
+        saved_voices = True
         if model:
             try:
                 _, models = await self._models_payload(self._timeout)
@@ -7553,7 +7554,12 @@ class ExternalProviderClient:
             for entry in models:
                 if entry.get("id") == model:
                     voices += parse_voice_listing(entry.get("audio_voices"))
+                    # Studio's saved voices are clone references; a model without clone rejects them.
+                    workflows = entry.get("audio_workflows")
+                    saved_voices = not isinstance(workflows, list) or "clone" in workflows
                     break
+        if not saved_voices:
+            return parse_voice_listing(voices)
         try:
             response = await _client().get(
                 _append_provider_path(self.base_url, "/audio/voices"),
