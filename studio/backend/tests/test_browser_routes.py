@@ -482,7 +482,11 @@ def _fetch(
 
 
 class _Client:
-    def __init__(self, disconnected = False, headers = None):
+    def __init__(
+        self,
+        disconnected = False,
+        headers = None,
+    ):
         self.disconnected = disconnected
         self.headers = headers or {}
 
@@ -919,7 +923,10 @@ def test_a_cached_module_is_not_served_to_another_browser(monkeypatch):
     assert "Safari/537.36" in chrome_out
     assert "Firefox/162.0" in firefox_out
     # The same browser is still served from the cache.
-    assert browser_mod._inline_module_scripts(page, "https://example.com/", None, _CHROME_UA) == chrome_out
+    assert (
+        browser_mod._inline_module_scripts(page, "https://example.com/", None, _CHROME_UA)
+        == chrome_out
+    )
     assert agents == [_CHROME_UA, firefox]
 
 

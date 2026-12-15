@@ -642,7 +642,11 @@ def test_a_body_past_the_cap_is_refused():
 
 
 class _Client:
-    def __init__(self, disconnected = False, headers = None):
+    def __init__(
+        self,
+        disconnected = False,
+        headers = None,
+    ):
         self.disconnected = disconnected
         self.headers = headers or {}
 

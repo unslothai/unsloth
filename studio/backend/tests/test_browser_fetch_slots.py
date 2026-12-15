@@ -15,7 +15,11 @@ import routes.browser as browser_mod
 
 
 class _Client:
-    def __init__(self, disconnected = False, headers = None):
+    def __init__(
+        self,
+        disconnected = False,
+        headers = None,
+    ):
         self.disconnected = disconnected
         self.headers = headers or {}
 

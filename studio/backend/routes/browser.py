@@ -181,7 +181,9 @@ _MODULE_TIMEOUT_S = 8
 _MODULE_POOL = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "browser-module")
 # (url, integrity, credentials) -> (expiry, code or None); kept only while the response says fresh, failures never.
 # Keyed on the user agent too: a site may serve each browser its own build.
-_MODULE_CACHE: "OrderedDict[tuple[str, str, bool, str], tuple[float, Optional[str]]]" = OrderedDict()
+_MODULE_CACHE: "OrderedDict[tuple[str, str, bool, str], tuple[float, Optional[str]]]" = (
+    OrderedDict()
+)
 _MODULE_CACHE_LOCK = threading.Lock()
 _MODULE_CACHE_TTL_S = 600
 _MODULE_CACHE_ENTRIES = 128
@@ -2507,9 +2509,7 @@ def _fetch_and_build(
     user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
     error, body, content_type, meta = _fetch(request, cancel_event, subject, user_agent)
-    return _build_response(
-        request.url, error, body, content_type, meta, cancel_event, user_agent
-    )
+    return _build_response(request.url, error, body, content_type, meta, cancel_event, user_agent)
 
 
 async def _run_in_pool(
