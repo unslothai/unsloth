@@ -626,7 +626,9 @@ def test_ingestion_add_chunks_failure_rolls_back_partial_chunks(
 
         monkeypatch.setattr(ingestion, "_progress", lambda *a, **k: None)
         with pytest.raises(Exception):
-            ingestion._finish_document(conn, job_id, scope, doc_id, path, chunks, vectors, None, None)
+            ingestion._finish_document(
+                conn, job_id, scope, doc_id, path, chunks, vectors, None, None
+            )
 
         # Even if _run marks the document failed on the same connection, no partial chunks commit.
         store.set_document_status(conn, doc_id, "failed", error = "vector dim mismatch")
@@ -639,7 +641,9 @@ def test_ingestion_add_chunks_failure_rolls_back_partial_chunks(
         assert doc["status"] == "failed"
         assert doc["num_chunks"] == 0
         assert (
-            conn2.execute("SELECT COUNT(*) FROM chunks WHERE document_id = ?", (doc_id,)).fetchone()[0]
+            conn2.execute(
+                "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (doc_id,)
+            ).fetchone()[0]
             == 0
         )
         assert store.search_lexical(conn2, scope, "orphaned secret", 5) == []
