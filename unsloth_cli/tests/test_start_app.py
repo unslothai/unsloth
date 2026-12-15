@@ -1497,7 +1497,7 @@ def test_claude_app_keeps_a_large_resident_when_its_quant_is_restated(
 
 
 @pytest.mark.parametrize(
-    "served, floored", [("same", False), ("moved", True), ("ref:0123abcd", False)]
+    "served, floored", [("same", False), ("moved", True), ("ref:0123abcd", True)]
 )
 def test_claude_app_keeps_a_large_resident_named_by_its_file(
     studio, claude_desktop, monkeypatch, tmp_path, served, floored
@@ -1571,3 +1571,22 @@ def test_claude_app_refuses_a_second_session_before_loading(studio, claude_deskt
     assert "Stop that one first" in result.output
     assert loads == []
     assert not any("/api/inference/" in call[1] for call in studio["calls"])
+
+
+def test_claude_app_rolls_the_profile_back_when_setup_is_interrupted(
+    studio, claude_desktop, monkeypatch
+):
+    desktop = start._claude_desktop
+    write = desktop._write
+
+    def interrupted(path, data):
+        write(path, data)
+        if path.name == "_meta.json":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(desktop, "_write", interrupted)
+
+    CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert not desktop.connected()
+    assert desktop.state() == {}

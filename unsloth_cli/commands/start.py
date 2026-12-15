@@ -5772,15 +5772,15 @@ def _resident_meets_floor(
     ):
         return False
     status = _inference_status(base, key, model)
-    # The listing shows a path by its basename only; an API key sees it redacted to ref:.
-    served = [
-        str(status.get(field))
-        for field in ("model_identifier", "gguf_path", "model_path")
-        if status.get(field) and not str(status.get(field)).startswith("ref:")
-    ]
-    if _is_model_path(model) and served:
+    # The listing shows a path by its basename only, and an API key sees it redacted to ref:,
+    # which can't confirm it is this file: keep the floor then.
+    if _is_model_path(model):
         wanted_path = os.path.abspath(os.path.expanduser(model))
-        if not any(os.path.abspath(os.path.expanduser(path)) == wanted_path for path in served):
+        if not any(
+            os.path.abspath(os.path.expanduser(str(status.get(field)))) == wanted_path
+            for field in ("model_identifier", "gguf_path", "model_path")
+            if status.get(field) and not str(status.get(field)).startswith("ref:")
+        ):
             return False
     return not variant or _resident_serves_variant(status, variant)
 
@@ -8318,6 +8318,10 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             _revoke_app_key(record.get("base", ""), record["key_id"])
         _claude_desktop.connect(base, key, entry["id"], key_id = key_id, owner = _codex_app_owner())
     except BaseException as exc:
+        # connect() records this command as the owner before touching the profiles.
+        if (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid():
+            with contextlib.suppress(OSError):
+                _claude_desktop.disconnect()
         if key_id is not None:
             _revoke_app_key(base, key_id)
         _shutdown_auto_served()
