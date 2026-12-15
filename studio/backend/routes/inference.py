@@ -50967,6 +50967,22 @@ async def anthropic_messages(
                 "supported. Send them in separate requests."
             ),
         )
+    from state.tool_policy import get_tool_policy, tools_off_message
+
+    # A plain reply would pose as the tool output.
+    if (
+        requested_studio_tools
+        and not _has_client_tool
+        and payload.enable_tools is not False
+        and anthropic_tool_choice_to_openai(payload.tool_choice) != "none"
+        and get_tool_policy() is False
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = anthropic_error_body(
+                tools_off_message(), status = 400, err_type = "invalid_request_error"
+            ),
+        )
 
     # Reject ask and gated auto modes first; --enable-tools must not steal an explicit client catalog.
     _selects_server_tools = _anthropic_selects_server_tools(

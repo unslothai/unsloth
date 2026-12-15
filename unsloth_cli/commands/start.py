@@ -1107,6 +1107,7 @@ _LOAD_DOWNLOAD_LIST_INTERVAL_S = 5.0
 _START_API_KEY_PREFIX = "UNSLOTH_START_API_KEY: "
 _START_PORT_PREFIX = "UNSLOTH_START_PORT: "
 _START_API_KEY_MARKER_ENV = "_UNSLOTH_START_API_KEY_MARKER"
+_START_TOOLS_DEFAULT_ENV = "_UNSLOTH_START_TOOLS_DEFAULT"
 
 
 def _format_download_bytes(value: int) -> str:
@@ -1574,6 +1575,9 @@ def _start_studio_server(
     child_env["LLAMA_ARG_REASONING_EFFORT"] = server.reasoning_effort or "default"
     # Pass the marker via env so an older launcher ignores it instead of treating an unknown CLI flag as a llama-server arg; new launchers preserve it across re-exec.
     child_env[_START_API_KEY_MARKER_ENV] = "1"
+    # Tools off by default only, so agent web search runs; an older run ignores this.
+    if server.enable_tools is None:
+        child_env[_START_TOOLS_DEFAULT_ENV] = "1"
     # Convey healing/nudging through the env; `unsloth run` reads these when its own flags are omitted, so this works even if run re-execs into an older Unsloth venv. Only write when the operator set the flag explicitly; otherwise keep whatever they already exported (child_env is a copy of os.environ), falling back to the start defaults (healing on, nudging on) when nothing was inherited.
     if server.tool_call_healing is not None:
         child_env["UNSLOTH_DISABLE_TOOL_CALL_HEALING"] = "0" if server.tool_call_healing else "1"

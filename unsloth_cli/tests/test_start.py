@@ -4380,6 +4380,43 @@ def test_start_studio_server_forwards_tool_flags_via_command_and_env(monkeypatch
     assert env["UNSLOTH_TOOL_CALL_NUDGE"] == "0"
 
 
+@pytest.mark.parametrize(
+    "enable_tools,flag,default_only",
+    [
+        (None, "--disable-tools", True),
+        (False, "--disable-tools", False),
+        (True, "--enable-tools", False),
+    ],
+)
+def test_auto_served_tools_are_off_only_by_default_unless_the_flag_is_given(
+    monkeypatch, enable_tools, flag, default_only
+):
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            captured["command"] = command
+            captured["env"] = kwargs["env"]
+            self.pid = 1
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(start.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(start, "_studio_healthy", lambda base, timeout = 3.0: True)
+    monkeypatch.setattr(start, "_log_tail", lambda path, lines = 20: "API Key: sk-unsloth-x")
+    monkeypatch.setattr(start.time, "sleep", lambda _s: None)
+
+    start._start_studio_server(
+        "http://127.0.0.1:8888",
+        "unsloth/M-GGUF",
+        start.LoadOptions(),
+        start.ServerOptions(enable_tools = enable_tools),
+    )
+    assert flag in captured["command"]
+    assert (captured["env"].get("_UNSLOTH_START_TOOLS_DEFAULT") == "1") is default_only
+
+
 def test_start_studio_server_respects_inherited_tool_call_env(monkeypatch):
     captured = {}
 
