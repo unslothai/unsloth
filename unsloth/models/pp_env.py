@@ -776,6 +776,18 @@ def pp_trainer_refusals(
             f"Unsloth: {layout.env_vars} (pipeline parallel): Trainer(compute_loss_func = ...) would be skipped, "
             f"the pipeline schedule computes the causal LM loss on `labels`.{hint}"
         )
+    from ._qat_distill import qat_distill_config
+
+    qad = qat_distill_config(model) or getattr(
+        getattr(model, "module", None), "_unsloth_qat_distill", None
+    )
+    if qad is not None and qad.get("coef", 0) > 0:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars} (pipeline parallel): qat_distill (coef = {qad['coef']:g}) would be "
+            "skipped, the pipeline schedule computes the plain causal LM loss on `labels` without "
+            "Trainer.compute_loss. Train with qat_scheme alone (qat_distill = 0) or without pipeline "
+            f"parallel.{hint}"
+        )
     _resolve_text_only(layout, model, train_dataset, eval_dataset, data_collator)
     problems = []
     if args is None:
