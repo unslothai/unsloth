@@ -223,3 +223,29 @@ def test_a_processor_that_overrides_postprocess_keeps_the_whole_clip_call(monkey
     got = _run(vp, video, "np")
     assert np.array_equal(got.numpy(), expected)
     assert calls == [5]
+
+
+def test_join_rows_releases_each_uint8_clip_before_the_next(monkeypatch):
+    import weakref
+    import core.inference.video_frames as vf
+
+    vp = VideoProcessor(vae_scale_factor = 8, do_normalize = False)
+    video = torch.cat([_clip(torch.float16, normalized = False, seed = s) for s in range(4)])
+    expected = _encode_video_uint8(vp.postprocess_video(video, output_type = "np"))
+    live = []
+    convert = vf.device_uint8
+
+    def track(*args):
+        assert not any(ref() is not None for ref in live)
+        clip = convert(*args)
+        if clip is not None:
+            live.append(weakref.ref(clip))
+        return clip
+
+    monkeypatch.setattr(vf, "device_uint8", track)
+    out = _run(vp, video, "np")
+    assert len(live) == 4 and out.is_contiguous() and np.array_equal(out.numpy(), expected)
+    video[-1, 0, 0, 0, 0] = 2
+    fallback = _run(vp, video, "np")
+    assert isinstance(fallback, np.ndarray)
+    assert np.array_equal(fallback, vp.postprocess_video(video, output_type = "np"))

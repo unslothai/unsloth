@@ -392,3 +392,79 @@ def test_flow_solver_survives_the_shift_rebuild():
     assert shifted._unsloth_flow_inner is not built._unsloth_flow_inner
     eps, _exact, velocity = _gaussian_flow(torch)
     assert torch.isfinite(_solve(shifted, eps, velocity, num_inference_steps = 12)).all()
+
+
+def _qwen_default_grid(n):
+    # QwenImage21Pipeline's default grid; sigma 1 survives the mu shift.
+    return [1.0 - i * (1.0 - 1.0 / n) / (n - 1) for i in range(n)]
+
+
+def test_flow_unipc_keeps_the_sigma_one_endpoint_out_of_its_solve(monkeypatch):
+    torch = pytest.importorskip("torch")
+    solve = torch.linalg.solve
+    bad = []
+
+    def checked(a, b, *args, **kwargs):
+        out = solve(a, b, *args, **kwargs)
+        if not (torch.isfinite(a).all() and torch.isfinite(b).all() and torch.isfinite(out).all()):
+            bad.append(a)
+        return out
+
+    monkeypatch.setattr(torch.linalg, "solve", checked)
+    built, _ = build_scheduler(
+        _flow_euler(use_dynamic_shifting = True), "unipc_2m", None, flow_solvers = True
+    )
+    eps, _exact, velocity = _gaussian_flow(torch)
+    x = _solve(built, eps, velocity, sigmas = _qwen_default_grid(21), mu = 0.69)
+    inner = built._unsloth_flow_inner
+    assert float(built.sigmas[0]) == 1.0
+    assert float(inner.sigmas[0]) == float(torch.tensor(1.0 - 1e-6, dtype = torch.float32))
+    assert torch.equal(inner.sigmas[1:], built.sigmas[1:].float())
+    assert not bad
+    assert torch.isfinite(x).all()
+
+
+def test_flow_unipc_grid_off_the_endpoint_is_passed_through_unchanged():
+    torch = pytest.importorskip("torch")
+    for grid in (
+        [0.999] + _qwen_default_grid(13)[1:],
+        [1.0 - 1.1e-6] + _qwen_default_grid(13)[1:],
+        [0.8, 0.6, 0.4, 0.2],
+    ):
+        built, _ = build_scheduler(_flow_euler(), "unipc_2m", None, flow_solvers = True)
+        built.set_timesteps(sigmas = grid)
+        assert torch.equal(built._unsloth_flow_inner.sigmas, built.sigmas.float()), grid
+
+
+def test_flow_dpmpp_grid_is_not_moved_off_the_endpoint():
+    pytest.importorskip("torch")
+    from core.inference.diffusion_flow_solvers import flow_multistep
+
+    built = flow_multistep(_flow_euler(), "dpmpp_2m")
+    built.set_timesteps(sigmas = _qwen_default_grid(9))
+    assert float(built._unsloth_flow_inner.sigmas[0]) == 1.0
+
+
+def test_flow_unipc_matches_diffusers_on_a_grid_that_starts_at_sigma_one():
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion_flow_solvers import flow_multistep
+
+    eps, _exact, velocity = _gaussian_flow(torch)
+    ref = diffusers.UniPCMultistepScheduler(
+        solver_type = "bh2",
+        predict_x0 = True,
+        solver_order = 2,
+        prediction_type = "flow_prediction",
+        use_flow_sigmas = True,
+        flow_shift = 3.0,
+        final_sigmas_type = "zero",
+    )
+    ref.set_timesteps(8)
+    # Diffusers moved its own first sigma off 1; hand the wrapper the unprotected grid.
+    assert 0.0 < 1.0 - float(ref.sigmas[0]) <= 2e-6
+    grid = [1.0] + ref.sigmas[1:-1].tolist()
+    x_ref = eps.clone()
+    for i, t in enumerate(ref.timesteps):
+        x_ref = ref.step(velocity(x_ref, ref.sigmas[i]), t, x_ref, return_dict = False)[0]
+    x = _solve(flow_multistep(_flow_euler(), "unipc_2m"), eps, velocity, sigmas = grid)
+    assert torch.allclose(x, x_ref, atol = 1e-5)

@@ -19,6 +19,7 @@ export interface ModelOption {
 }
 
 export interface LoraModelOption extends ModelOption {
+  isStrataPle?: boolean;
   baseModel?: string;
   updatedAt?: number;
   source?: "training" | "exported" | "local";
@@ -40,6 +41,7 @@ export interface ExternalModelOption extends ModelOption {
 }
 
 export interface ModelSelectorChangeMeta {
+  isStrataPle?: boolean;
   source: "hub" | "lora" | "exported" | "local" | "external";
   isLora: boolean;
   ggufVariant?: string;

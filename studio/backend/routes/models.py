@@ -4150,6 +4150,7 @@ async def get_gguf_variants(
                 variants = [
                     GgufVariantDetail(
                         filename = v.filename,
+                        is_strata_ple = getattr(v, "is_strata_ple", False),
                         quant = v.quant,
                         cache_path = getattr(v, "cache_path", None),
                         context_length = context_lengths.get(
@@ -5202,6 +5203,7 @@ async def list_checkpoints(
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
                 gguf_base = metadata.get("gguf_base"),
+                qat_scheme = metadata.get("qat_scheme"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

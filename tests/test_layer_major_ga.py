@@ -302,6 +302,9 @@ def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp
         self.training_step = counting
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
+    # Graphs first: a window refuses a step that still compiles, so a cold run (this test alone) opens none.
+    _train(mod, tmp_path / "warm", monkeypatch, "0")
+    seen.clear()
     engine.layer_major_stats(reset = True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 2
@@ -378,6 +381,7 @@ def test_rewritten_inputs_after_a_window_raise_instead_of_counting_twice(ga, tmp
         self.training_step = rewriting
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
+    _train(mod, tmp_path / "warm", monkeypatch, "0")
     with pytest.raises(RuntimeError, match = "already ran micro-batch 1"):
         _train(mod, tmp_path, monkeypatch, "1")
 
@@ -1329,6 +1333,12 @@ def test_only_known_setup_wrappers_may_shadow_trainer_methods(ga):
     assert mod._instance_overrides(stub) is None
     stub._prepare_inputs = types.MethodType(transformers.Trainer._prepare_inputs, stub)
     assert mod._instance_overrides(stub) == "_prepare_inputs"
+    del stub._prepare_inputs
+    # offload_layers' evaluate / predict demotion wrappers (marked) keep the trainer eligible; an unmarked one does not.
+    stub.evaluate = lambda *a, **k: None
+    assert mod._instance_overrides(stub) == "evaluate"
+    stub.evaluate._unsloth_layer_major_safe = True
+    assert mod._instance_overrides(stub) is None
 
 
 # ---------------------------------------------------------------- round 5 review fixes (each fails without its fix)

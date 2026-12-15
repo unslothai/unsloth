@@ -1352,6 +1352,77 @@ def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypa
     assert fills >= 3 and first_bad > fills
 
 
+def test_gram_cap_retry_backup_out_of_memory_splits_instead_of_aborting(monkeypatch):
+    """The retry's weight backup ran after Newton-Schulz, beside its output and outside the split: a backup out of
+    memory (a slice with gaps copies through a device buffer of its size) aborted a retry that one more split would
+    finish. It now runs before the stack and splits like any allocation there: the step completes and matches the
+    run without faults."""
+    m, n = 32, 48
+    bmm = lambda name, size: name == "bmm" and size > 8
+    M = _load_pkg()
+    ref_w, ref_m, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True)
+    M = _load_pkg()
+    copies, sizes = M._host_copies, []
+
+    def tight(tensors):
+        tensors = list(tensors)
+        sizes.append(sum(t.numel() for t in tensors) // (m * n))
+        if sizes[-1] > 2:
+            raise torch.cuda.OutOfMemoryError("injected backup")
+        return copies(tensors)
+
+    monkeypatch.setattr(M, "_host_copies", tight)
+    out_w, out_m, calls = _oom_run(monkeypatch, M, 16, bmm, eight = True, catch = True)
+    assert not any(name == "raised" for name, _ in calls)
+    assert any(k > 2 for k in sizes) and any(0 < k <= 2 for k in sizes)
+    for a, b in zip(out_w + out_m, ref_w + ref_m):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
+
+
+def test_retry_backup_copies_a_stack_with_gaps_one_matrix_at_a_time():
+    """A device copy of a slice with gaps goes through a contiguous device buffer of its size (measured on an L4:
+    16 MiB for a 15 MiB slice, 1.5 MiB per matrix): the backup copies such a slice per matrix, a dense one whole."""
+    M = _load_pkg()
+    stack = torch.randn(8, 6, 4).permute(1, 0, 2)
+    dense = torch.randn(6, 4, 8).transpose(1, 2)
+    gapped = M._host_copies([stack[1:4]])
+    assert len(gapped) == 3 and all(t.shape == (8, 4) for t, _ in gapped)
+    assert len(M._host_copies([dense[1:4], stack[2]])) == 2
+    for t, saved in gapped + M._host_copies([dense[1:4]]):
+        assert torch.equal(t, saved) and saved.device.type == "cpu"
+
+
+def test_gram_cap_retry_restore_out_of_memory_restores_the_rest(monkeypatch):
+    """A restore copy that runs out of memory stopped the reverse restore loop, leaving every earlier child applied.
+    The loop now restores the rest and re-raises: only the entry whose copy failed can differ."""
+    bmm = lambda name, size: name == "bmm" and size > 8
+    M = _load_pkg()
+    before_w, _, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1)
+    M = _load_pkg()
+    copies, failed = M._host_copies, []
+
+    class Flaky:
+        def __init__(self, t):
+            self.t = t
+
+        def copy_(self, saved):
+            if not failed and not torch.equal(self.t, saved):
+                failed.append(self.t.clone())
+                raise torch.cuda.OutOfMemoryError("injected restore")
+            return self.t.copy_(saved)
+
+    monkeypatch.setattr(M, "_host_copies", lambda ts: [(Flaky(t), s) for t, s in copies(ts)])
+    w, _, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: call >= 3)
+    assert ("raised", 1) in calls and len(failed) == 1
+    changed = sum(
+        int(not torch.equal(a[i], b[i]))
+        for a, b in zip(w, before_w)
+        for i in range(a.shape[0] if a.ndim == 3 else 1)
+    )
+    bad = failed[0].shape[0] if failed[0].ndim == 3 else 1
+    assert 0 < changed <= bad
+
+
 def test_q8_readback_does_not_copy_a_transposed_gradient(monkeypatch):
     from torch.utils._python_dispatch import TorchDispatchMode
 

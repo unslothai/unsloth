@@ -299,7 +299,7 @@ test("every clamp site waits for a resolved provider", () => {
   const store = readSrc("features/chat/stores/chat-runtime-store.ts");
   assert.match(
     store,
-    /if \(provider\) \{\s*const cap = getExternalMaxOutputTokens\(\s*provider\.providerType/,
+    /if \(\s*provider &&\s*!externalServedWindowPending\([\s\S]*?\)\s*\)\s*\{\s*const cap = getExternalMaxOutputTokens\(\s*provider\.providerType/,
   );
 });
 

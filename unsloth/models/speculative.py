@@ -80,7 +80,13 @@ def get_mtp_head(
         from ..save import _attached_mtp_head
         attached = _attached_mtp_head(model)
         if attached is not None:
-            return attached if dtype is None else attached.to(dtype = dtype)
+            if dtype is None:
+                return attached
+            # A plain .to(dtype) would round the fp32 rope frequencies and MoE router biases build_mtp_head keeps.
+            from unsloth_zoo.speculative import mtp
+
+            cast = getattr(mtp, "cast_mtp_head", None)
+            return cast(attached, dtype) if cast is not None else attached.to(dtype = dtype)
     speculative = _zoo_speculative()
     from unsloth_zoo.speculative.mtp import build_mtp_head, load_mtp_state_dict
 
@@ -247,6 +253,18 @@ def _save_head_beside_fresh_adapters(
     return files
 
 
+def _push_repo_id(save_directory, kwargs):
+    """The repo transformers pushes to: `repo_id`, else the folder name under the token's user."""
+    repo_id = kwargs.get("repo_id") or str(save_directory).rstrip(os.sep).split(os.sep)[-1]
+    if "/" not in repo_id:
+        try:
+            from huggingface_hub import whoami
+            repo_id = f"{whoami(token = kwargs.get('token'))['name']}/{repo_id}"
+        except Exception:
+            pass
+    return repo_id
+
+
 def _wrap_save_pretrained(model):
     original = model.save_pretrained
     if getattr(original, "_unsloth_saves_mtp_head", False):
@@ -257,6 +275,7 @@ def _wrap_save_pretrained(model):
         from ..save import (
             _INTERNAL_MTP_SAVE,
             _refuse_mtp_variant,
+            _refuse_private_push_to_public_repo,
             _stitch_mtp_head,
         )
 
@@ -272,6 +291,11 @@ def _wrap_save_pretrained(model):
         push = bool(kwargs.get("push_to_hub")) and _takes_push_to_hub(original)
         if not internal:
             _refuse_mtp_variant(model, kwargs.get("variant"))
+            if push and kwargs.get("private"):
+                # transformers' create_repo(private = True) keeps an existing public repo public.
+                _refuse_private_push_to_public_repo(
+                    _push_repo_id(save_directory, kwargs), True, token = kwargs.get("token")
+                )
             if push and kwargs.get("create_pr"):
                 # transformers opens the PR and keeps its ref; a second upload would open another.
                 raise ValueError(
@@ -293,8 +317,7 @@ def _wrap_save_pretrained(model):
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
             HfApi(token = kwargs.get("token")).upload_folder(
-                repo_id = kwargs.get("repo_id")
-                or str(save_directory).rstrip(os.sep).split(os.sep)[-1],
+                repo_id = _push_repo_id(save_directory, kwargs),
                 folder_path = save_directory,
                 allow_patterns = files,
                 commit_message = "Add the trained MTP head",

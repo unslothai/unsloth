@@ -435,6 +435,13 @@ export async function clearApiMonitor(): Promise<void> {
   await parseJsonOrThrow<{ cleared: boolean }>(response);
 }
 
+export async function deleteApiMonitorEntry(id: string): Promise<void> {
+  const response = await authFetch(`/api/inference/monitor/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  await parseJsonOrThrow<{ removed: boolean }>(response);
+}
+
 export interface ActiveGenerationsResponse {
   count: number;
   /** Conversations with a generation in flight. Shorter than `count` when a first turn started
@@ -694,6 +701,8 @@ export interface CachedGgufRepo {
 
 export interface CachedRepoCapabilities {
   can_chat?: boolean;
+  /** Only precision folders are cached: a load must name one. */
+  requires_variant?: boolean;
 }
 
 export async function getGgufDownloadProgress(
@@ -783,6 +792,7 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   display_name: string;
   path: string;
@@ -2347,6 +2357,10 @@ export async function* streamChatCompletions(
         }
         if ("type" in parsed && parsed.type === "skill_load") {
           yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;
+          continue;
+        }
+        if ("type" in parsed && parsed.type === "admission_status") {
+          yield { _admissionStatus: parsed } as unknown as OpenAIChatChunk;
           continue;
         }
         if ("type" in parsed && parsed.type === "tool_status") {

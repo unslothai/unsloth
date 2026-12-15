@@ -15,7 +15,7 @@ import {
 import { activateLorebook, loreBudget, parseKeyList } from "../src/features/characters/prompt/lorebook.ts";
 import { applyMacros, applyNameMacros } from "../src/features/characters/prompt/macros.ts";
 import { alternatingTurns, hiddenRoleplayTurnKind } from "../src/features/characters/meta.ts";
-import { tidyCharacterDisplay } from "../src/features/characters/prompt/display.ts";
+import { cleanReplyText, clipWords, tidyCharacterDisplay, trimIncompleteSentence } from "../src/features/characters/prompt/display.ts";
 import { nextInRound, resolveSpeaker, textOf } from "../src/features/characters/prompt/round.ts";
 import { mentionedIds, planReplies, seededRandom, shortName } from "../src/features/characters/prompt/speakers.ts";
 import type { Character, ChatScene, Lorebook, LorebookEntry } from "../src/features/characters/types.ts";
@@ -70,6 +70,16 @@ test("macros cover the names, comments, trim, dice and picks cards use", () => {
   assert.equal(applyMacros("{{original}}!", { ...ctx, original: "base" }), "base!");
   assert.equal(applyMacros("{{unknown}} stays", ctx), "{{unknown}} stays");
   assert.equal(applyMacros("{{group}}", { ...ctx, group: ["Mira", "Bo"] }), "Mira, Bo");
+});
+
+test("macros also cover the older angle-bracket names and CCv3 comment, hidden_key and reverse", () => {
+  const ctx = { char: "Mira", user: "Pat", group: ["Mira", "Bo"], now: NOW, random: () => 0 };
+  assert.equal(applyMacros("<CHAR> waves at <user>; <Group> wave back.", ctx), "Mira waves at Pat; Mira, Bo wave back.");
+  assert.equal(applyMacros("<CHARIFNOTGROUP> nods.", ctx), "Mira, Bo nods.");
+  assert.equal(applyMacros("<CHARIFNOTGROUP> nods.", { ...ctx, group: ["Mira"] }), "Mira nods.");
+  assert.equal(applyMacros("Hi{{comment: for the reader}} there{{ hidden_key: dragon }}.", ctx), "Hi there.");
+  assert.equal(applyMacros("{{reverse:Hello}} {{REVERSE: a\u{1F600}b }}", ctx), "olleH b\u{1F600}a");
+  assert.equal(applyNameMacros("Is Vec<char> Display, <USER>?", "Mira", "Pat"), "Is Vec<char> Display, Pat?");
 });
 
 test("lorebook entries fire on whole-word keys, honor secondary logic, and keep to the budget", () => {
@@ -460,6 +470,12 @@ test("a replayed reply with tools between its texts keeps their order", () => {
     tool,
     { type: "text", text: "Found it." },
   ]);
+  const trimmed = { role: "assistant", content: [{ type: "text", text: "Done. And then" }, tool, { type: "text", text: "Ok. but" }] };
+  assert.deepEqual(shapeReplayMessage(trimmed, "unused", "Bo", false, "Bo", { trimIncomplete: true }).content, [
+    { type: "text", text: "Done." },
+    tool,
+    { type: "text", text: "Ok." },
+  ]);
   const plain = { role: "assistant", content: [tool, { type: "text", text: "Bo: Hi" }] };
   assert.deepEqual(shapeReplayMessage(plain, "Bo: Hi.", "Bo", true).content, [tool, { type: "text", text: "Bo: Hi." }]);
 });
@@ -800,6 +816,34 @@ test("a persona named like a character is told apart in turns and stop strings",
   assert.ok(built.sections.some((section) => section.label === "Rin (you)"));
 });
 
+test("each system section names where it is set, so View prompt can point to its editor", () => {
+  const rin = character({
+    id: "r", name: "Rin", description: "A guide.", scenario: "Tokyo.", mesExample: "<START>\n{{char}}: Hi.",
+    systemPrompt: "{{original}} Keep it short.",
+    characterBook: book([entry({ constant: true, content: "Lore line." })]),
+  });
+  const sources = (scene: { scenario?: string }, cast = [rin]) =>
+    buildCharacterPrompt({
+      cast, speakerId: "r", persona: { name: "Sam", description: "A visitor." }, scene, history: [], now: NOW,
+    }).sections.map((section) => `${section.label}:${section.source}`);
+  assert.deepEqual(sources({}), [
+    "Instructions:cardInstructions", "Lore:lorebook", "Rin:card", "Sam (you):persona", "Scenario:cardScenario",
+    "Example dialogue:examples",
+  ]);
+  assert.ok(sources({ scenario: "A rainy night." }).includes("Scenario:chatScenario"));
+  // Groups ignore card instructions, so their frame is the built-in one.
+  const group = sources({}, [rin, character({ id: "b", name: "Bo", description: "Helps.", assistant: true })]);
+  assert.equal(group[0], "Instructions:builtIn");
+  assert.ok(group.includes("Rin:card") && group.includes("Bo:assistantCard"));
+});
+
+test("a clipped scenario preview ends at a word, and never inside an emoji", () => {
+  assert.equal(clipWords("Tokyo in spring.", 40), "Tokyo in spring.");
+  assert.equal(clipWords("Tokyo, spring of 2200. A guide waits at the gate.", 30), "Tokyo, spring of 2200. A guide…");
+  assert.equal(clipWords("🌧️".repeat(12), 5), `${"🌧️".repeat(5)}…`);
+  assert.equal(clipWords("👨‍👩‍👧".repeat(4), 2), "👨‍👩‍👧👨‍👩‍👧…");
+});
+
 test("speaker prefixes: short names, headings, and a quote that belongs to the line", () => {
   assert.equal(stripSpeakerPrefix("Mara: Hello.", "Mara Quill"), "Hello.");
   assert.equal(stripSpeakerPrefix("**Mara**: Hello.", "Mara Quill"), "Hello.");
@@ -832,4 +876,73 @@ test("a macro limit stops expansion instead of building the whole text", () => {
   assert.equal(out, applyMacros("{{group}}", { char: group[0], user: "U", group }).slice(0, 1_000));
   assert.equal(applyMacros("Hi {{user}}, I'm {{char}}.", { char: "Ann", user: "Bo", limit: 8 }), "Hi Bo, I'm .");
   assert.equal(applyMacros("Hi {{user}}", { char: "Ann", user: "Bo" }), "Hi Bo");
+});
+
+test("Settings > Characters options shape the prompt: examples, reply cleanup and lorebook defaults", () => {
+  const mira = character({
+    id: "m",
+    name: "Mira",
+    mesExample: "<START>\n{{user}}: Hi\n{{char}}: Hello.",
+    characterBook: book([entry({ keys: ["fern"], content: "Ferns." })], { scan_depth: 0, token_budget: 0 }),
+  });
+  const history = [
+    { role: "user" as const, text: "fern" },
+    {
+      role: "assistant" as const,
+      text: "One.\n\n\n\nTwo. And then she",
+      meta: { kind: "reply" as const, speakerId: "m", speakerName: "Mira" },
+    },
+    { role: "user" as const, text: "go on" },
+    { role: "user" as const, text: "and?" },
+  ];
+  const build = (options = {}, cast = [mira]) =>
+    buildCharacterPrompt({ cast, speakerId: "m", persona: { name: "Pat", description: "" }, scene: {}, history, now: NOW, options });
+  assert.match(build().system, /## Example dialogue/);
+  assert.doesNotMatch(build({ examples: "never" }).system, /## Example dialogue/);
+  assert.equal(build().texts[1], "One.\n\n\n\nTwo. And then she");
+  assert.equal(build({ trimIncomplete: true, collapseBlankLines: true }).texts[1], "One.\n\nTwo.");
+  // "fern" is four messages back: the default depth of 4 finds it, a depth of 1 does not.
+  assert.match(build().system, /## Lore\nFerns\./);
+  assert.doesNotMatch(build({ loreScanDepth: 1 }).system, /## Lore/);
+  const own = { ...mira, characterBook: book([entry({ keys: ["fern"], content: "Ferns." })], { scan_depth: 4 }) };
+  assert.match(build({ loreScanDepth: 1 }, [own]).system, /## Lore/);
+});
+
+test("trimming keeps a reply with no sentence end and ends on closing quotes or markup", () => {
+  assert.equal(trimIncompleteSentence("no stop at all"), "no stop at all");
+  assert.equal(trimIncompleteSentence('*She smiles.* "Hello there." and the'), '*She smiles.* "Hello there."');
+  // Apostrophes, opening quotes and decimals are not sentence ends.
+  assert.equal(trimIncompleteSentence("Hello. I’m going to"), "Hello.");
+  assert.equal(trimIncompleteSentence('Hello. "I am going to'), "Hello.");
+  assert.equal(trimIncompleteSentence("It costs 3.5 coins and"), "It costs 3.5 coins and");
+  assert.equal(trimIncompleteSentence("*She waves* and then"), "*She waves*");
+  assert.equal(trimIncompleteSentence("你好。我们"), "你好。");
+  assert.equal(cleanReplyText("a\n\n\n\nb", { collapseBlankLines: true }), "a\n\nb");
+});
+
+test("a group chat with no reply order of its own follows the Settings default", () => {
+  const cast = [member("a", "Ann"), member("b", "Bo")];
+  const scene: ChatScene = {
+    threadId: "t",
+    personaId: null,
+    settings: {},
+    cast: [
+      { characterId: "a", position: 0, muted: false },
+      { characterId: "b", position: 1, muted: false },
+    ],
+  };
+  const user = { id: "u1", role: "user", content: [{ type: "text", text: "Hello" }] };
+  assert.deepEqual(resolveSpeaker({ scene, cast, messages: [user], defaults: { replyOrder: "list" } }), {
+    speakerId: "a",
+    plan: ["a", "b"],
+  });
+  const own = { ...scene, settings: { replyOrder: "manual" as const } };
+  assert.equal(resolveSpeaker({ scene: own, cast, messages: [user], defaults: { replyOrder: "list" } })?.plan?.length, 1);
+});
+
+test("swapping the name macros turns a card's self-description into a persona's", () => {
+  assert.equal(
+    applyNameMacros("{{char}} guides {{user}}; <BOT> waves at <USER>.", "{{user}}", "{{char}}"),
+    "{{user}} guides {{char}}; {{user}} waves at {{char}}.",
+  );
 });

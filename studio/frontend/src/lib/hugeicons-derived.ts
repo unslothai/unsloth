@@ -2,13 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { IconSvgElement } from "@hugeicons/react";
-import { BubbleChatIcon, FilterHorizontalIcon, TestTube01Icon } from "@hugeicons/core-free-icons";
+import { BubbleChatIcon, BubbleChatSpark01Icon, FilterHorizontalIcon, TestTube01Icon } from "@hugeicons/core-free-icons";
 
 // Drop the last 2 paths (interior bubbles).
 export const TestTubeOutlineIcon = TestTube01Icon.slice(
   0,
   3,
 ) as typeof TestTube01Icon;
+
+// Spark and bubble only: the last path is the three typing dots.
+export const AssistantIcon = BubbleChatSpark01Icon.slice(
+  0,
+  2,
+) as typeof BubbleChatSpark01Icon;
 
 export const MessageCircleIcon = BubbleChatIcon.slice(
   0,

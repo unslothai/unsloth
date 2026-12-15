@@ -206,6 +206,8 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("tasks", False),
     ("translate", False),
     ("characters", False),
+    ("monitor", False),
+    ("assistants", False),
 ]
 
 
@@ -247,6 +249,8 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("tasks", False),
         ("translate", False),
         ("characters", False),
+        ("monitor", False),
+        ("assistants", False),
     ]
 
 
@@ -543,6 +547,8 @@ def test_personalization_route_roundtrip_real_shape(monkeypatch):
                     {"id": "tasks", "pinned": False},
                     {"id": "translate", "pinned": False},
                     {"id": "characters", "pinned": False},
+                    {"id": "monitor", "pinned": False},
+                    {"id": "assistants", "pinned": False},
                 ],
                 "sidebarNavAuto": [],
             },

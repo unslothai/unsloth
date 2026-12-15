@@ -31,6 +31,8 @@ import {
   createLibraryComposerAttachment,
   fileKind,
   getLibrary,
+  KIND_ICON_CLASS,
+  KIND_ICONS,
   libraryItemFile,
   LibraryAttachmentTargetContext,
   LibraryFileTooLarge,
@@ -38,7 +40,21 @@ import {
 } from "@/features/library";
 import { MAX_AUDIO_SIZE } from "@/lib/audio-utils";
 import { MAX_VIDEO_SIZE } from "@/lib/video-utils";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
+import { cn } from "@/lib/utils";
+import { HugeiconsIcon } from "@hugeicons/react";
+
+function fileTime(ts: number, locale: string): string {
+  if (!Number.isFinite(ts)) return "";
+  const date = new Date(ts);
+  return new Intl.DateTimeFormat(locale, {
+    month: "short",
+    day: "numeric",
+    year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
 
 function attachmentLimit(item: LibraryItem): number {
   const kind = fileKind(item);
@@ -55,6 +71,7 @@ function attachmentLimit(item: LibraryItem): number {
 
 export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const aui = useAui();
   const target = useContext(LibraryAttachmentTargetContext);
   const currentTarget = useRef(target);
@@ -121,7 +138,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
           .includes(search),
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 50);
+      .slice(0, 200);
   }, [items, query]);
 
   const select = async (item: LibraryItem) => {
@@ -153,49 +170,64 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
         if (!open) onClose();
       }}
     >
-      <DialogContent className="gap-4 sm:max-w-lg">
+      <DialogContent className="flex max-h-[min(85dvh,46rem)] flex-col gap-5 sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Attach from Library</DialogTitle>
-          <DialogDescription>
+          <DialogTitle>Add from Library</DialogTitle>
+          <DialogDescription className="sr-only">
             Choose a saved file to attach to this message.
           </DialogDescription>
         </DialogHeader>
-        <Command shouldFilter={false}>
+        <Command
+          shouldFilter={false}
+          className="flex min-h-0 flex-1 flex-col bg-transparent [&_[data-slot=command-input-wrapper]]:pb-3 [&_[data-slot=input-group]]:h-11 [&_[data-slot=input-group]]:rounded-full [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:border-border [&_[data-slot=input-group]]:bg-transparent [&_[data-slot=input-group]]:px-1.5 [&_[data-slot=command-input]]:text-ui-15"
+        >
           <CommandInput
-            placeholder="Search Library files..."
+            placeholder="Search Library"
             value={query}
             onValueChange={setQuery}
             disabled={pending}
           />
-          <CommandList aria-label="Library files">
+          <CommandList aria-label="Library files" className="max-h-none min-h-0 flex-1 scroll-py-2">
             {loading || pending ? (
               <Spinner
-                className="mx-auto my-4 size-5"
+                className="mx-auto my-6 size-5"
                 label={pending ? "Attaching file" : "Loading Library"}
               />
             ) : null}
             {!loading && !pending ? (
-              <CommandEmpty>No files found.</CommandEmpty>
+              <CommandEmpty className="py-10 text-center text-ui-14 text-muted-foreground">
+                {query.trim() ? `No results for "${query.trim()}"` : "Files you save or generate show up here."}
+              </CommandEmpty>
             ) : null}
-            {results.map((item) => (
-              <CommandItem
-                key={item.id}
-                value={item.id}
-                disabled={pending}
-                onSelect={() => {
-                  void select(item);
-                }}
-              >
-                <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {t(
-                    item.source === "generated"
-                      ? "library.toolbar.generated"
-                      : "library.toolbar.uploaded",
-                  )}
-                </span>
-              </CommandItem>
-            ))}
+            {results.map((item) => {
+              const kind = fileKind(item);
+              return (
+                <CommandItem
+                  key={item.id}
+                  value={item.id}
+                  disabled={pending}
+                  onSelect={() => {
+                    void select(item);
+                  }}
+                  className="relative gap-3.5 rounded-xl px-3 py-2.5 after:pointer-events-none after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border/60 last:after:hidden data-selected:after:hidden"
+                >
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/80">
+                    <HugeiconsIcon
+                      icon={KIND_ICONS[kind]}
+                      strokeWidth={1.75}
+                      className={cn("size-[calc(18px*var(--ui-space-scale,1))]", KIND_ICON_CLASS[kind])}
+                    />
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-ui-15 text-foreground">{item.name}</span>
+                    <span className="truncate text-ui-13 text-muted-foreground">
+                      {fileTime(item.updatedAt, locale)}
+                      {item.source === "generated" ? ` · ${t("library.toolbar.generated")}` : null}
+                    </span>
+                  </span>
+                </CommandItem>
+              );
+            })}
           </CommandList>
         </Command>
         {error ? (

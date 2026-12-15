@@ -613,6 +613,15 @@ def apply_speed_optims(
             install_vae_attn_chunks(getattr(pipe, "vae", None), target, logger)
         except Exception as exc:  # noqa: BLE001 - keep stock attention
             _warn(logger, "vae attention chunks", exc)
+    if getattr(target, "backend", None) == "mps":
+        # Bit-identical (same fp32 math, no activation-sized fp32 tensor), so before the `off` return too.
+        try:
+            from .diffusion_vae_rms_mps import install as install_vae_rms_mps
+            applied["vae_rms_mps"] = (
+                install_vae_rms_mps(getattr(pipe, "vae", None), target, logger) > 0
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the stock norm
+            _warn(logger, "vae rms mps", exc)
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":

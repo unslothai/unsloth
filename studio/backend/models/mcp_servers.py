@@ -68,6 +68,7 @@ class McpServerResponse(BaseModel):
     image_input_mappings: list[McpImageInputMapping] = Field(default_factory = list)
     # False when no mapping matches a cached tool schema any more; true while the tools are unknown.
     image_mappings_active: bool = False
+    probe_error: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -163,6 +164,16 @@ class McpServerProbeResult(BaseModel):
     blender_path: Optional[str] = None
     editor_ready: Optional[bool] = None
     editor_error: Optional[str] = None
+    probe_id: Optional[str] = None
+
+
+class McpOauthSignin(BaseModel):
+    url: str
+    authorization_url: str
+
+
+class McpOauthComplete(BaseModel):
+    callback_url: str = Field(..., min_length = 1, max_length = 8192)
 
 
 class McpServerImportRequest(BaseModel):
