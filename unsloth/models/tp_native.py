@@ -8032,7 +8032,13 @@ def _block_fp8_quantization(config):
         get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
         method = get("quant_method", None)
         method = getattr(method, "value", method)
-        if method == "fp8" and get("expert_dtype", "fp8") in (None, "fp8"):
+        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the model config, not in quantization_config.
+        experts = (
+            get("expert_dtype", None)
+            or getattr(c, "expert_dtype", None)
+            or getattr(config, "expert_dtype", None)
+        )
+        if method == "fp8" and experts in (None, "fp8"):
             return True
     return False
 

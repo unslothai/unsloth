@@ -555,9 +555,13 @@ def test_packed_fp4_experts_named_on_the_root_config_are_not_armed(monkeypatch):
 
     from unsloth.parallel_auto import _fp8_to_nf4_armed
 
+    from unsloth.models.tp_native import _block_fp8_quantization
+
     assert _fp8_to_nf4_armed(True, lambda: config) is False
+    assert _block_fp8_quantization(config) is False
     config.expert_dtype = "fp8"
     assert _fp8_to_nf4_armed(True, lambda: config) is True
+    assert _block_fp8_quantization(config) is True
 
 
 @needs_feature

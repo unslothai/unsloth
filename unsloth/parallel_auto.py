@@ -357,6 +357,7 @@ def _fp8_to_nf4_armed(explicit_4bit, config):
     try:
         from .models.fp8_to_nf4 import (
             _PACKED_EXPERT_DTYPES,
+            _checkpoint_expert_dtype,
             fp8_block_quantization_config,
             fp8_to_nf4_unavailable_reason,
         )
@@ -366,9 +367,7 @@ def _fp8_to_nf4_armed(explicit_4bit, config):
         quant = fp8_block_quantization_config(resolved)
         if quant is None or mistral_format_conversions_active():
             return False
-        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the root config, not in quantization_config.
-        expert_dtype = quant.get("expert_dtype") or getattr(resolved, "expert_dtype", None)
-        if str(expert_dtype or "").lower() in _PACKED_EXPERT_DTYPES:
+        if _checkpoint_expert_dtype(resolved, quant) in _PACKED_EXPERT_DTYPES:
             return False
         return fp8_to_nf4_unavailable_reason() is None
     except Exception as exc:
