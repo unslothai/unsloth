@@ -11,6 +11,7 @@ import pytest
 
 from core.external_import import hermes, project_id_for, run_import
 from core.external_import.setup import MCP_READERS
+from storage import studio_db
 
 from .test_external_import import PNG
 from .test_external_import_other_apps import _chat, _texts
@@ -197,6 +198,7 @@ def test_hermes_keeps_images_attached_by_path(home, tmp_path):
     kept = f"What is wrong here?\n\n[Image attached at: {tmp_path / 'gone.png'}]\n"
     kept += f"[Image attached at: {notes}]\n[screenshot]\n[screenshot]"
     assert rows[2]["content"] == [image, {"type": "text", "text": kept}]
+    assert run_import(hermes.SOURCE).messages == 0
     assert hermes.SOURCE.read_transcript(home / "state.db" / "v", "t", "v").title == (
         "What is wrong here?"
     )
@@ -238,7 +240,7 @@ def test_hermes_skips_attachment_paths_that_are_not_bounded_files(home, tmp_path
     assert _chat(hermes.SOURCE, "d")[1][0]["content"] == [{"type": "text", "text": text}]
 
 
-@pytest.mark.parametrize("change", ["one_gone", "both_gone", "overwritten"])
+@pytest.mark.parametrize("change", ["one_gone", "both_gone", "overwritten", "cleared_in_studio"])
 def test_hermes_undo_replay_keeps_imported_images(home, tmp_path, change):
     shots = [tmp_path / "a.png", tmp_path / "b.png"]
     for shot in shots:
@@ -251,7 +253,14 @@ def test_hermes_undo_replay_keeps_imported_images(home, tmp_path, change):
     _message(conn, "u", "assistant", "Temp", 4.0)
     conn.commit()
     run_import(hermes.SOURCE)
-    if change == "overwritten":
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    text = {"type": "text", "text": "What is wrong here?"}
+    expected = [image, image, text]
+    if change == "cleared_in_studio":
+        turn = _chat(hermes.SOURCE, "u")[1][1]
+        expected = [text]
+        studio_db.sync_chat_messages(turn["threadId"], [{**turn, "content": expected}])
+    if change in ("overwritten", "cleared_in_studio"):
         shots[0].write_bytes(base64.b64decode(PNG) + b"changed")
     else:
         for shot in shots[: 1 if change == "one_gone" else 2]:
@@ -261,9 +270,7 @@ def test_hermes_undo_replay_keeps_imported_images(home, tmp_path, change):
     conn.commit()
     run_import(hermes.SOURCE)
     rows = _chat(hermes.SOURCE, "u")[1]
-    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
-    text = {"type": "text", "text": "What is wrong here?"}
-    assert rows[1]["content"] == [image, image, text]
+    assert rows[1]["content"] == expected
     assert "A red square." in _texts(rows)
 
 

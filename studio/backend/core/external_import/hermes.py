@@ -357,7 +357,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if row["role"] not in ("user", "assistant"):
             continue
         parts, older = _parts(row["role"], row["content"])
-        if older != parts:
+        if row["role"] == "user" and _ATTACHED.search(_text(_decode(row["content"]))):
             superseded[stable_id("hermes", session_id, str(row["id"]), length = 16)] = older
         if row["role"] == "assistant":
             new = _calls(row["tool_calls"], str(row["id"]))
