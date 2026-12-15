@@ -232,8 +232,7 @@ def fp8_to_nf4_armed(config) -> bool:
 
 
 def _checkpoint_expert_dtype(config, quant: dict) -> str:
-    """The checkpoint's expert storage format, lower case ("" when unset). DeepSeek-V4 releases write it at the
-    config's top level; transformers >= 5.22 copies it into quantization_config, older versions leave it there."""
+    """Lower-case expert_dtype ("" when unset); DeepSeek-V4 keeps it at the top level, not in quantization_config."""
     value = quant.get("expert_dtype")
     if not value:
         for holder in [config, *_configs_with_quantization(config)]:
