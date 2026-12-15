@@ -2288,8 +2288,8 @@ async function resumeChatStream(
   signal: AbortSignal,
   // A POST lost while queued (e.g. behind a model load) is not reserved yet, so its 404 is not final.
   notYetReserved = false,
+  deadline = Date.now() + RESUME_WINDOW_MS,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
-  const deadline = Date.now() + RESUME_WINDOW_MS;
   for (let delay = 500; !signal.aborted && Date.now() < deadline; delay = Math.min(delay * 2, 5_000)) {
     try {
       const response = await authFetch(
@@ -2370,11 +2370,13 @@ export async function* streamChatCompletions(
   let sawTerminalSignal = false;
   let received = 0;
   let resumedAt: number | null = null;
+  let deadline = 0;
   const reattach = async (): Promise<boolean | "ended"> => {
     if (!streamId) return "ended";
-    // A resumed stream cut again before any byte backs off instead of spinning.
+    // A resumed stream cut again before any byte backs off and keeps its deadline.
     if (resumedAt === received) await new Promise((resolve) => setTimeout(resolve, 1_000));
-    const next = await resumeChatStream(streamId, received, signal);
+    else deadline = Date.now() + RESUME_WINDOW_MS;
+    const next = await resumeChatStream(streamId, received, signal, false, deadline);
     if (next === null || next === "ended") return next ?? false;
     reader = next;
     resumedAt = received;

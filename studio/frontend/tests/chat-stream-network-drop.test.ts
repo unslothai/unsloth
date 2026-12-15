@@ -218,6 +218,13 @@ test("recovery that never hears back gives up, fails the turn and stops it", asy
   assert.deepEqual(deletes, [STREAM_ID]);
 });
 
+test("a proxy closing every reattach before any byte still gives up and stops the reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  nextResponse = (url) => (url.includes("/resume/") ? sse("") : sse(FIRST + TOOL_ROUND));
+  await assert.rejects(withClock(t, drainResumable()), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
 function stallingStream(): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
