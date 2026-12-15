@@ -204,7 +204,7 @@ def test_secret_fields_stay_hidden(page):
 
 def test_field_longer_than_the_budget_is_cut_there(page):
     text = page(
-        f'<p>{"word " * 1300}</p><textarea aria-label="Log">{"entry " * 5000}</textarea><p>After</p>'
+        f'<p style="font-size: 8px">{"word " * 1300}</p><textarea aria-label="Log">{"entry " * 5000}</textarea><p>After</p>'
     )
     field = next(line for line in text.splitlines() if "] textbox" in line)
     assert re.match(r'\[r\d+\] textbox "Log" value="entry entry', field)
