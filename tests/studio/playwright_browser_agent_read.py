@@ -393,5 +393,155 @@ def test_aria_hidden_control_or_unseen_text_stays_out(page, html, word):
     assert page(html, op = "find", query = word).startswith("Nothing on this page matches")
 
 
+SUPPORT = (
+    "<table><thead><tr><th>Feature</th><th>Linux</th><th>macOS</th><th>Windows</th></tr></thead>"
+    "<tbody><tr><td>Training</td><td>✅</td><td>❌</td><td>✅</td></tr>"
+    "<tr><td>Export</td><td>✓</td><td>—</td><td>•</td></tr></tbody></table>"
+)
+PRICING = (
+    "<table><tr><th></th><th>Monthly</th><th>Yearly</th><th>Seats</th></tr>"
+    "<tr><td>Free</td><td>$0</td><td>-</td><td>1</td></tr>"
+    "<tr><td>Team</td><td></td><td>$900</td><td>10</td></tr></table>"
+)
+GRID = (
+    '<div role="grid"><div role="row"><span role="columnheader">Plan</span>'
+    '<span role="columnheader">Monthly</span><span role="columnheader">Yearly</span></div>'
+    '<div role="row" style="display: flex"><div role="rowheader">Team</div>'
+    '<div role="gridcell"></div><div role="gridcell">$900</div></div>'
+    '<div role="row" style="display: flex"><div role="cell">Pro</div>'
+    '<div role="cell">✅</div><div role="cell"><a href="/buy">Buy</a></div></div></div>'
+)
+
+
+@pytest.mark.parametrize("full_page", [False, True])
+def test_table_row_keeps_symbol_and_empty_cells(page, full_page):
+    support = page(SUPPORT, fullPage = full_page).splitlines()
+    assert support == [
+        "Feature | Linux | macOS | Windows",
+        "Training | ✅ | ❌ | ✅",
+        "Export | ✓ | — | •",
+    ]
+    assert page(PRICING, fullPage = full_page).splitlines() == [
+        "| Monthly | Yearly | Seats",
+        "Free | $0 | - | 1",
+        "Team | | $900 | 10",
+    ]
+
+
+def test_aria_grid_row_keeps_its_cells(page):
+    lines = page(GRID).splitlines()
+    assert lines[:2] == ["Plan | Monthly | Yearly", "Team | | $900"]
+    assert lines[2].startswith("Pro | ✅ | [") and lines[2].endswith('link "Buy" -> /buy')
+
+
+def test_spanned_cells_keep_their_columns(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Monthly</th><th>Yearly</th></tr>"
+        '<tr><td rowspan="2">Pro</td><td>$20</td><td>$200</td></tr>'
+        "<tr><td>$25</td><td>$250</td></tr>"
+        '<tr><td>Team</td><td colspan="2">Contact us</td></tr></table>'
+    )
+    assert page(html).splitlines() == [
+        "Plan | Monthly | Yearly",
+        "Pro | $20 | $200",
+        "Pro | $25 | $250",
+        "Team | Contact us | Contact us",
+    ]
+    grid = (
+        '<div role="table"><div role="row"><span role="columnheader">Plan</span>'
+        '<span role="columnheader">Monthly</span><span role="columnheader">Yearly</span></div>'
+        '<div role="row"><span role="cell" aria-rowspan="2">Pro</span><span role="cell">$20</span>'
+        '<span role="cell">$200</span></div>'
+        '<div role="row"><span role="cell">$25</span><span role="cell">$250</span></div></div>'
+    )
+    assert page(grid).splitlines()[2] == "Pro | $25 | $250"
+    assert (
+        page(grid.replace('aria-rowspan="2"', 'aria-rowspan="0"')).splitlines()[2]
+        == "Pro | $25 | $250"
+    )
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "<tr><td><pre>pip install</pre></td></tr>",
+        '<tr style="visibility: hidden"><td>$25</td></tr>',
+    ],
+)
+def test_rowspan_ends_across_a_layout_or_hidden_row(page, between):
+    html = (
+        "<table><tr><th>Plan</th><th>Example</th></tr>"
+        f'<tr><td rowspan="2">Pro</td><td>$20</td></tr>{between}'
+        "<tr><td>Team</td><td>$900</td></tr></table>"
+    )
+    assert page(html).splitlines()[-1] == "Team | $900"
+
+
+def test_rowspan_reaches_past_a_display_none_row(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Monthly</th></tr>"
+        '<tr><td rowspan="2">Pro</td><td>$20</td></tr>'
+        '<tr style="display: none"><td>$22</td></tr><tr><td>$25</td></tr></table>'
+    )
+    assert page(html).splitlines()[-1] == "Pro | $25"
+
+
+def test_rowspan_after_a_short_row_keeps_its_column(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Monthly</th><th>Yearly</th></tr>"
+        '<tr><td>Pro</td><td>$20</td><td rowspan="2">$200</td></tr>'
+        "<tr><td>Team</td></tr></table>"
+    )
+    assert page(html).splitlines()[-1] == "Team | | $200"
+
+
+def test_multiline_cell_stays_on_its_row(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Notes</th><th>Yearly</th></tr>"
+        '<tr><td>Team</td><td style="white-space: pre-line">first\nsecond</td><td>$900</td></tr></table>'
+    )
+    assert page(html).splitlines() == ["Plan | Notes | Yearly", "Team | first second | $900"]
+
+
+def test_rowspan_below_the_screen_stays_out(page):
+    html = (
+        '<div style="height: 820px"></div><table><tr><th>Plan</th><th>Monthly</th></tr>'
+        '<tr><td rowspan="3">Pro</td><td style="height: 120px">$20</td></tr>'
+        "<tr><td>$25</td></tr><tr><td>$30</td></tr></table>"
+    )
+    assert [line for line in page(html).splitlines() if "Pro" in line] == ["Pro | $20"]
+
+
+def test_pipe_inside_a_cell_is_escaped(page):
+    html = (
+        "<table><tr><th>Input</th><th>Volts</th></tr><tr><td>AC | DC</td><td>12</td></tr></table>"
+    )
+    assert page(html).splitlines() == ["Input | Volts", "AC \\| DC | 12"]
+
+
+def test_layout_table_keeps_its_lines(page):
+    inner = "<table><tr><td>1.</td><td>Story title</td></tr></table>"
+    html = f"<table><tr><td><p>Header</p><p>Intro paragraph</p>{inner}</td></tr></table>"
+    assert page(html).splitlines() == ["Header", "Intro paragraph", "1. | Story title"]
+    article = (
+        "<table><tr><td><h2>Weekly news</h2><p>First paragraph.</p><p>Second paragraph.</p>"
+        "<ul><li>item one</li></ul></td></tr></table>"
+    )
+    assert page(article).splitlines() == [
+        "## Weekly news",
+        "First paragraph.",
+        "Second paragraph.",
+        "item one",
+    ]
+    email = "<table><tr><td>Logo</td><td><h1>Hello</h1><p>Body line one.</p></td></tr></table>"
+    assert page(email).splitlines() == ["Logo", "# Hello", "Body line one."]
+
+
+def test_row_off_screen_stays_out(page):
+    html = f'<div style="height: 2000px"></div>{SUPPORT}'
+    assert "|" not in page(html)
+    assert "Training | ✅ | ❌ | ✅" in page(html, fullPage = True)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "--confcutdir", str(Path(__file__).parent)]))
