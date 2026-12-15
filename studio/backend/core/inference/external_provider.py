@@ -1222,24 +1222,20 @@ async def _stream_post_with_compat_fallbacks(
                 yield response
                 return
 
+
 @contextlib.asynccontextmanager
 async def _stream_with_first_token_deadline(stream, deadline):
     async with contextlib.AsyncExitStack() as stack:
-        remaining = (
-            max(0, deadline - time.monotonic())
-            if math.isfinite(deadline)
-            else None
-        )
+        remaining = max(0, deadline - time.monotonic()) if math.isfinite(deadline) else None
 
         try:
             async with asyncio.timeout(remaining):
                 response = await stack.enter_async_context(stream)
         except TimeoutError as exc:
-            raise httpx.ReadTimeout(
-                "First-token timeout waiting for response headers"
-            ) from exc
+            raise httpx.ReadTimeout("First-token timeout waiting for response headers") from exc
 
         yield response
+
 
 @contextlib.asynccontextmanager
 async def _gemini_stream_post(
@@ -1256,9 +1252,7 @@ async def _gemini_stream_post(
             async with asyncio.timeout(300.0):
                 error_body = await response.aread()
         except TimeoutError as exc:
-            raise httpx.ReadTimeout(
-                "Timeout reading Gemini presence penalty error"
-            ) from exc
+            raise httpx.ReadTimeout("Timeout reading Gemini presence penalty error") from exc
 
         error_text = error_body.decode("utf-8", errors = "replace")
 
@@ -1273,11 +1267,14 @@ async def _gemini_stream_post(
         "POST", url, json = {**body, "generationConfig": retry_config}, **kwargs
     ) as response:
         yield response
+
+
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
 _OPENROUTER_INPUTS_WAIT_S = 10.0
 _openrouter_inputs_retry_at: dict[str, float] = {}
 _openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
+
 
 def _forget_openrouter_refresh(key: str, task: "asyncio.Task") -> None:
     """A finished refresh leaves the registry: its result or traceback holds the client and its key."""
@@ -5237,6 +5234,7 @@ class ExternalProviderClient:
         last_code_exec_tool_id: Optional[str] = None
         last_code_exec_result_text: str = ""
         from utils import first_token_timeout
+
         deadline = first_token_timeout.start_first_token_wait()
         try:
             async with _stream_with_first_token_deadline(
@@ -5266,9 +5264,7 @@ class ExternalProviderClient:
                         async with asyncio.timeout(remaining):
                             error_body = await response.aread()
                     except TimeoutError as exc:
-                        raise httpx.ReadTimeout(
-                            "Timeout reading Gemini error response"
-                        ) from exc
+                        raise httpx.ReadTimeout("Timeout reading Gemini error response") from exc
 
                     error_text = error_body.decode("utf-8", errors = "replace")
                     logger.error(
@@ -5297,11 +5293,7 @@ class ExternalProviderClient:
                 # __anext__ loop as in stream_chat_completion (Python 3.13 + httpcore 1.0.x GeneratorExit ordering).
                 lines_gen = aiter_sse_lines(
                     response,
-                    read_timeout = lambda: (
-                        self._stream_timeout.read
-                        if deadline is None
-                        else None
-                    ),
+                    read_timeout = lambda: (self._stream_timeout.read if deadline is None else None),
                 ).__aiter__()
                 final_finish_reason: Optional[str] = None
                 bare_json = ""
@@ -5314,20 +5306,16 @@ class ExternalProviderClient:
                                 try:
                                     line = await lines_gen.__anext__()
                                 except TimeoutError as exc:
-                                    raise httpx.ReadTimeout(
-                                        "Gemini stream read timeout"
-                                    ) from exc
+                                    raise httpx.ReadTimeout("Gemini stream read timeout") from exc
                             else:
                                 remaining = deadline - time.monotonic()
                                 try:
                                     line = await asyncio.wait_for(
                                         lines_gen.__anext__(),
-                                        timeout=max(0, remaining),
+                                        timeout = max(0, remaining),
                                     )
                                 except TimeoutError as exc:
-                                    raise httpx.ReadTimeout(
-                                        "Gemini first-token timeout"
-                                    ) from exc
+                                    raise httpx.ReadTimeout("Gemini first-token timeout") from exc
                         except StopAsyncIteration:
                             break
                         if not line.strip():

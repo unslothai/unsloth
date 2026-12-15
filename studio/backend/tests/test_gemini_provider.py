@@ -5054,6 +5054,7 @@ def test_gemini_3_pro_floor_is_low_not_minimal(monkeypatch):
     )["body"]
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
 
+
 def test_gemini_respects_first_token_timeout(monkeypatch):
     from utils import first_token_timeout
 
@@ -5079,8 +5080,8 @@ def test_gemini_respects_first_token_timeout(monkeypatch):
     def handler(request):
         return httpx.Response(
             200,
-            stream=stream,
-            headers={"content-type": "text/event-stream"},
+            stream = stream,
+            headers = {"content-type": "text/event-stream"},
         )
 
     _mock_http(monkeypatch, handler)
@@ -5091,8 +5092,8 @@ def test_gemini_respects_first_token_timeout(monkeypatch):
 
         try:
             async for line in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 lines.append(line)
         finally:
@@ -5105,6 +5106,7 @@ def test_gemini_respects_first_token_timeout(monkeypatch):
     assert "late response" not in output
     assert stream.closed
 
+
 def test_gemini_first_token_timeout_does_not_interrupt_output(monkeypatch):
     from utils import first_token_timeout
 
@@ -5116,15 +5118,11 @@ def test_gemini_first_token_timeout_does_not_interrupt_output(monkeypatch):
 
     class HealthyStream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield _gemini_sse(
-                [_event([{"text": "first token"}], finish_reason=None)]
-            )
+            yield _gemini_sse([_event([{"text": "first token"}], finish_reason = None)])
 
             await asyncio.sleep(0.5)
 
-            yield _gemini_sse(
-                [_event([{"text": "second token"}])]
-            )
+            yield _gemini_sse([_event([{"text": "second token"}])])
 
         async def aclose(self):
             pass
@@ -5132,8 +5130,8 @@ def test_gemini_first_token_timeout_does_not_interrupt_output(monkeypatch):
     def handler(request):
         return httpx.Response(
             200,
-            stream=HealthyStream(),
-            headers={"content-type": "text/event-stream"},
+            stream = HealthyStream(),
+            headers = {"content-type": "text/event-stream"},
         )
 
     _mock_http(monkeypatch, handler)
@@ -5144,8 +5142,8 @@ def test_gemini_first_token_timeout_does_not_interrupt_output(monkeypatch):
 
         try:
             async for line in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 lines.append(line)
         finally:
@@ -5158,6 +5156,7 @@ def test_gemini_first_token_timeout_does_not_interrupt_output(monkeypatch):
     assert "first token" in output
     assert "second token" in output
     assert "data: [DONE]" in output
+
 
 def test_gemini_first_token_timeout_includes_headers(monkeypatch):
     from utils import first_token_timeout
@@ -5181,10 +5180,8 @@ def test_gemini_first_token_timeout_includes_headers(monkeypatch):
 
         return httpx.Response(
             200,
-            content=_gemini_sse(
-                [_event([{"text": "late response"}])]
-            ),
-            headers={"content-type": "text/event-stream"},
+            content = _gemini_sse([_event([{"text": "late response"}])]),
+            headers = {"content-type": "text/event-stream"},
         )
 
     _mock_http(monkeypatch, handler)
@@ -5195,8 +5192,8 @@ def test_gemini_first_token_timeout_includes_headers(monkeypatch):
 
         try:
             async for line in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 lines.append(line)
         finally:
@@ -5210,6 +5207,7 @@ def test_gemini_first_token_timeout_includes_headers(monkeypatch):
     assert "late response" not in output
     assert "504" in output
 
+
 def test_gemini_first_token_timeout_unlimited(monkeypatch):
     from utils import first_token_timeout
 
@@ -5222,9 +5220,7 @@ def test_gemini_first_token_timeout_unlimited(monkeypatch):
     class DelayedStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             await asyncio.sleep(0.1)
-            yield _gemini_sse(
-                [_event([{"text": "delayed response"}])]
-            )
+            yield _gemini_sse([_event([{"text": "delayed response"}])])
 
         async def aclose(self):
             pass
@@ -5234,8 +5230,8 @@ def test_gemini_first_token_timeout_unlimited(monkeypatch):
 
         return httpx.Response(
             200,
-            stream=DelayedStream(),
-            headers={"content-type": "text/event-stream"},
+            stream = DelayedStream(),
+            headers = {"content-type": "text/event-stream"},
         )
 
     _mock_http(monkeypatch, handler)
@@ -5246,8 +5242,8 @@ def test_gemini_first_token_timeout_unlimited(monkeypatch):
 
         try:
             async for line in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 lines.append(line)
         finally:
@@ -5291,8 +5287,8 @@ def test_gemini_first_token_timeout_cancellation_cleanup(monkeypatch):
     def handler(request):
         return httpx.Response(
             200,
-            stream=stream,
-            headers={"content-type": "text/event-stream"},
+            stream = stream,
+            headers = {"content-type": "text/event-stream"},
         )
 
     _mock_http(monkeypatch, handler)
@@ -5302,8 +5298,8 @@ def test_gemini_first_token_timeout_cancellation_cleanup(monkeypatch):
 
         async def consume():
             async for _ in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 pass
 
@@ -5312,7 +5308,7 @@ def test_gemini_first_token_timeout_cancellation_cleanup(monkeypatch):
                 task = asyncio.create_task(consume())
 
                 try:
-                    await asyncio.wait_for(started.wait(), timeout=2)
+                    await asyncio.wait_for(started.wait(), timeout = 2)
 
                     assert wait.active()
 
@@ -5333,6 +5329,7 @@ def test_gemini_first_token_timeout_cancellation_cleanup(monkeypatch):
 
     _drive(run())
 
+
 def test_gemini_first_token_timeout_midstream_stall(monkeypatch):
     from utils import first_token_timeout
 
@@ -5347,15 +5344,11 @@ def test_gemini_first_token_timeout_midstream_stall(monkeypatch):
             self.closed = False
 
         async def __aiter__(self):
-            yield _gemini_sse(
-                [_event([{"text": "first token"}], finish_reason=None)]
-            )
+            yield _gemini_sse([_event([{"text": "first token"}], finish_reason = None)])
 
             await asyncio.sleep(0.5)
 
-            yield _gemini_sse(
-                [_event([{"text": "late token"}])]
-            )
+            yield _gemini_sse([_event([{"text": "late token"}])])
 
         async def aclose(self):
             self.closed = True
@@ -5365,8 +5358,8 @@ def test_gemini_first_token_timeout_midstream_stall(monkeypatch):
     def handler(request):
         return httpx.Response(
             200,
-            stream=stream,
-            headers={"content-type": "text/event-stream"},
+            stream = stream,
+            headers = {"content-type": "text/event-stream"},
         )
 
     _mock_http(monkeypatch, handler)
@@ -5376,15 +5369,15 @@ def test_gemini_first_token_timeout_midstream_stall(monkeypatch):
 
         client._stream_timeout = httpx.Timeout(
             60.0,
-            read=0.05,
+            read = 0.05,
         )
 
         lines = []
 
         try:
             async for line in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 lines.append(line)
         finally:
@@ -5398,6 +5391,7 @@ def test_gemini_first_token_timeout_midstream_stall(monkeypatch):
     assert "late token" not in output
     assert "504" in output
     assert stream.closed
+
 
 def test_gemini_first_token_timeout_error_body(monkeypatch):
     from utils import first_token_timeout
@@ -5424,7 +5418,7 @@ def test_gemini_first_token_timeout_error_body(monkeypatch):
     def handler(request):
         return httpx.Response(
             503,
-            stream=stream,
+            stream = stream,
         )
 
     _mock_http(monkeypatch, handler)
@@ -5435,8 +5429,8 @@ def test_gemini_first_token_timeout_error_body(monkeypatch):
 
         try:
             async for line in client.stream_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="gemini-2.5-flash",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-2.5-flash",
             ):
                 lines.append(line)
         finally:
