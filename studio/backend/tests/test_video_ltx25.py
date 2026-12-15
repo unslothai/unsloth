@@ -593,6 +593,163 @@ def test_last_frame_is_refused_and_canvas_follows_the_image():
     assert first is None and (w, h) == (1280, 704) and mode == "t2va"
 
 
+def _ltx25_first_frame_at(
+    size,
+    width,
+    height,
+    seed = 0,
+):
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    rng = np.random.default_rng(seed)
+    source = Image.fromarray(rng.integers(0, 256, (size[1], size[0], 3), dtype = np.uint8))
+    buf = io.BytesIO()
+    source.save(buf, format = "PNG")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    first, _, w, h, _ = VideoBackend._resolve_keyframes(
+        fam, None, base64.b64encode(buf.getvalue()).decode(), None, width, height
+    )
+    assert (w, h) == (width, height)
+    return source, first
+
+
+def _ltx25_preprocess(first, width, height, monkeypatch):
+    import numpy as np
+    import torch
+
+    from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
+
+    ensure_ltx2_pipelines_importable()
+    from diffusers.pipelines.ltx2.pipeline_ltx2_condition import LTX2VideoCondition
+
+    names = "scheduler vae audio_vae text_encoder tokenizer connectors transformer vocoder"
+    pipe = SimpleNamespace(components = dict.fromkeys(names.split()), video_processor = None)
+    runner = v25.condition_pipe(pipe)
+    runner.vae = SimpleNamespace(dtype = torch.float32)
+    largest = []
+    interpolate = torch.nn.functional.interpolate
+
+    def bounded(
+        x,
+        size = None,
+        **kwargs,
+    ):
+        need = x.shape[0] * x.shape[1] * int(np.prod(size)) * x.element_size()
+        largest.append(need)
+        assert need <= 1 << 30, f"cover resize asks for {need / 2**30:.2f} GiB"
+        return interpolate(x, size = size, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "interpolate", bounded)
+    c = LTX2VideoCondition(frames = first, index = 0, strength = 1.0, crf = v25.LTX25_IMAGE_CRF)
+    frames, *_ = runner.preprocess_conditions([c], height, width, 121, device = "cpu")
+    return frames[0], max(largest)
+
+
+@pytest.mark.parametrize(
+    "size, canvas",
+    [
+        ((2048, 1), (1280, 704)),
+        ((4096, 3), (1280, 704)),
+        ((1, 2048), (704, 1280)),
+        ((2048, 1), (1792, 448)),
+    ],
+)
+def test_ltx25_explicit_size_strip_start_image_survives_the_crf(monkeypatch, size, canvas):
+    pytest.importorskip("av")
+    pytest.importorskip("diffusers")
+    import torch
+
+    _, first = _ltx25_first_frame_at(size, *canvas)
+    frame, _ = _ltx25_preprocess(first, *canvas, monkeypatch)
+    assert min(first.size) >= 2 and max(first.size) == v25.LTX25_FIRST_FRAME_LONG_EDGE
+    assert frame.shape == (1, 3, 1, canvas[1], canvas[0]) and torch.isfinite(frame).all()
+
+
+@pytest.mark.parametrize(
+    "size, canvas", [((2, 1536), (1792, 448)), ((1536, 2), (448, 1792)), ((6, 1536), (1280, 704))]
+)
+def test_ltx25_explicit_size_thin_start_image_cover_is_bounded(monkeypatch, size, canvas):
+    pytest.importorskip("av")
+    pytest.importorskip("diffusers")
+    import torch
+
+    _, first = _ltx25_first_frame_at(size, *canvas)
+    frame, largest = _ltx25_preprocess(first, *canvas, monkeypatch)
+    assert largest <= 64 << 20
+    assert frame.shape == (1, 3, 1, canvas[1], canvas[0]) and torch.isfinite(frame).all()
+
+
+_LTX25_CANVASES = [(1280, 704), (704, 1280), (960, 512), (768, 512), (1792, 448), (448, 1792)]
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        (1920, 1080),
+        (1080, 1920),
+        (300, 100),
+        (2048, 512),
+        (512, 2048),
+        (4096, 1024),
+        (1024, 4096),
+        (1536, 864),
+        (640, 640),
+        (4096, 128),
+        (128, 4096),
+        (4096, 48),
+        (48, 4096),
+        (1536, 16),
+        (16, 1536),
+    ],
+)
+def test_ltx25_start_image_unchanged_whenever_it_already_worked(size):
+    import math
+
+    from PIL import Image
+
+    def fit(w, h):
+        scale = v25.LTX25_FIRST_FRAME_LONG_EDGE / max(w, h)
+        return max(1, round(w * scale)), max(1, round(h * scale))
+
+    kept = 0
+    for canvas in _LTX25_CANVASES:
+        source, first = _ltx25_first_frame_at(size, *canvas)
+        expected = source if fit(*size) == size else source.resize(fit(*size), Image.LANCZOS)
+        w, h = (
+            expected.size[0] // 2 * 2,
+            expected.size[1] // 2 * 2,
+        )
+        scale = max(canvas[1] / max(h, 1), canvas[0] / max(w, 1))
+        if not w or not h or math.ceil(w * scale) * math.ceil(h * scale) * 12 > 1 << 30:
+            continue
+        kept += 1
+        assert first.size == expected.size and first.tobytes() == expected.tobytes(), (size, canvas)
+    assert kept, size
+
+
+def test_ltx25_cover_bound_borderline_cases():
+    bound = v25.LTX25_COVER_MAX_BYTES
+    assert v25.ltx25_cover_bytes((1536, 1), 1280, 704) is None
+    assert (
+        v25.ltx25_cover_bytes((1536, 10), 1280, 704)
+        <= bound
+        < v25.ltx25_cover_bytes((1536, 8), 1280, 704)
+    )
+    from PIL import Image
+
+    below = Image.new("RGB", (1536, 10))
+    assert v25.prepare_ltx25_first_frame(below, 1280, 704) is below
+    above = v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8)), 1280, 704)
+    assert above.size == (1536, 819)
+    assert v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8))).size == (1536, 8)
+
+
 # ── base-pack file selection ─────────────────────────────────────────────────
 
 # The real Lightricks/LTX-2.5-Diffusers listing (model_info, readable without accepting the gate).
