@@ -169,7 +169,8 @@ def test_move_hf_repo_materializes_external_blobs_and_preserves_shared_ones(move
     assert (dst_repo / "snapshots" / "rev1" / "model.safetensors").read_bytes() == b"only-demo"
     assert (dst_repo / "snapshots" / "rev1" / "shared.bin").read_bytes() == b"used-by-both"
     assert not os.path.isabs(os.readlink(dst_repo / "snapshots" / "rev1" / "model.safetensors"))
-    assert not unshared_blob.exists()
+    # A snapshot link alone does not establish cache ownership.
+    assert unshared_blob.read_bytes() == b"only-demo"
     assert shared_blob.is_file()
 
 
@@ -1171,3 +1172,69 @@ def test_move_removes_partial_staging_file(move_env, monkeypatch):
         model_mover._stage_files_blocking(((src, dst / src.name),), dst)
     assert not list(dst.iterdir())
     assert src.read_bytes() == b"weights"
+
+
+def test_move_hf_snapshot_preserves_unrelated_weights(move_env):
+    hub = move_env["hf_cache"]
+    local = hub / "local-model" / "model.safetensors"
+    local.parent.mkdir()
+    local.write_bytes(b"local")
+    repo, _ = _write_hf_repo(hub, "models--org--demo", external_blob_path = local)
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
+    dst = move_env["folder_b"]
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert local.read_bytes() == b"local"
+    assert (dst / repo.name / "snapshots" / "rev1" / local.name).read_bytes() == b"local"
+
+
+def test_move_hf_rebases_component_directory_alias(move_env):
+    repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+    snap = repo / "snapshots" / "rev1"
+    component = snap / "encoder"
+    component.mkdir()
+    (component / "config.json").write_bytes(b"{}")
+    (snap / "alias").symlink_to(component, target_is_directory = True)
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
+    dst = move_env["folder_b"]
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    alias = dst / repo.name / "snapshots" / "rev1" / "alias"
+    assert (alias / "config.json").read_bytes() == b"{}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX permission bits")
+@pytest.mark.parametrize("hf_cache", [False, True])
+def test_stage_preserves_private_directory_modes(move_env, hf_cache):
+    dst = move_env["folder_b"]
+    if hf_cache:
+        src, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+        sub = Path("snapshots/rev1")
+    else:
+        src = move_env["folder_a"] / "demo"
+        sub = Path("nested")
+        (src / sub).mkdir(parents = True)
+    src.chmod(0o700)
+    (src / sub).chmod(0o750)
+    if hf_cache:
+        staged = model_mover._stage_hf_repo_blocking(src, dst)[0]
+    else:
+        staged = model_mover._stage_dir_blocking(src, dst)
+    assert staged.stat().st_mode & 0o777 == 0o700
+    assert (staged / sub).stat().st_mode & 0o777 == 0o750
+
+
+def test_move_hf_sweeps_verified_shared_store_blob(move_env):
+    hub = move_env["hf_cache"]
+    repo, blob = _write_hf_repo(hub, "models--org--demo")
+    store = hub / "blobs"
+    key = "a" * 64
+    payload = store / key[:2] / key
+    payload.parent.mkdir(parents = True)
+    (store / ".huggingface-shared-blobs").write_text("1\n")
+    blob.replace(payload)
+    payload.with_name(key + ".refs").write_text(f"{repo.name}/blobs/{blob.name}\n")
+    blob.symlink_to(os.path.relpath(payload, blob.parent))
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
+    dst = move_env["folder_b"]
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert (dst / repo.name / "blobs" / blob.name).read_bytes() == b"weights-payload"
+    assert payload.exists() == (deletion.shared_blob_target is None)

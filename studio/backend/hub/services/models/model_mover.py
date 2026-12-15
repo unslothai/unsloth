@@ -673,7 +673,8 @@ def _copy_dir_rebasing_symlinks(
 ) -> None:
     src_real = src_root or src_dir.resolve()
     target_root = dst_root or dst_dir
-    dst_dir.mkdir(parents = True, exist_ok = True)
+    dst_dir.mkdir(mode = 0o700, parents = True, exist_ok = False)
+    modes = []
 
     def _copy_symlink(src_entry: Path, dst_entry: Path) -> None:
         rebased_target, resolved = _rebased_symlink_target(
@@ -699,7 +700,7 @@ def _copy_dir_rebasing_symlinks(
         root_path = Path(root)
         rel_root = root_path.relative_to(src_dir)
         dst_root_dir = dst_dir / rel_root
-        dst_root_dir.mkdir(parents = True, exist_ok = True)
+        modes.append((root_path, dst_root_dir))
 
         next_dirs: list[str] = []
         for dname in dirs:
@@ -719,6 +720,9 @@ def _copy_dir_rebasing_symlinks(
                 _copy_symlink(src_file, dst_file)
             else:
                 shutil.copy2(src_file, dst_file)
+
+    for source, dest in reversed(modes):
+        shutil.copymode(source, dest)
 
 
 def _collect_dir_symlink_rewrites(
@@ -952,20 +956,14 @@ def _stage_hf_repo_blocking(
     used_blob_names: set[str] = set()
     external_blobs_to_check: list[tuple[Path, tuple[int, int]]] = []
 
-    def _record_external_blob(resolved_target: Path, inode_key: tuple[int, int]) -> None:
-        if resolved_target == src_repo_real or resolved_target.is_relative_to(src_repo_real):
-            return
-        if resolved_target.is_relative_to(src_repo_real.parent):
-            rel_to_hub = resolved_target.relative_to(src_repo_real.parent)
-            if rel_to_hub.parts and not rel_to_hub.parts[0].startswith(_HUB_PREFIXES):
-                external_blobs_to_check.append((resolved_target, inode_key))
-
     try:
-        staging.mkdir(parents = True, exist_ok = False)
+        staging.mkdir(mode = 0o700, parents = True, exist_ok = False)
+        modes = [(src_repo, staging)]
         src_blobs = src_repo / "blobs"
         dst_blobs = staging / "blobs"
         if _is_dir_if_present(src_blobs):
             dst_blobs.mkdir(parents = True, exist_ok = True)
+            modes.append((src_blobs, dst_blobs))
             for entry in src_blobs.iterdir():
                 dst_blob = dst_blobs / entry.name
                 if entry.is_dir() and not entry.is_symlink():
@@ -983,7 +981,10 @@ def _stage_hf_repo_blocking(
                         inode_key = (st.st_dev, st.st_ino)
                         staged_blob_by_inode.setdefault(inode_key, entry.name)
                         used_blob_names.add(entry.name)
-                        _record_external_blob(target, inode_key)
+                        if deletion.shared_blob_target is not None:
+                            shared = deletion.shared_blob_target(entry, src_repo.parent)
+                            if shared is not None and shared == target:
+                                external_blobs_to_check.append((target, inode_key))
                     else:
                         os.symlink(os.readlink(entry), dst_blob)
                 elif entry.is_file():
@@ -1000,10 +1001,13 @@ def _stage_hf_repo_blocking(
                 rel_root = root_path.relative_to(src_snapshots)
                 dst_root = dst_snapshots / rel_root
                 dst_root.mkdir(parents = True, exist_ok = True)
+                modes.append((root_path, dst_root))
                 for dname in dirs:
                     src_sub = root_path / dname
                     if src_sub.is_symlink():
-                        os.symlink(os.readlink(src_sub), dst_root / dname)
+                        link = dst_root / dname
+                        rebased, _ = _rebased_symlink_target(src_sub, src_repo_real, link, staging)
+                        os.symlink(rebased, link, target_is_directory = True)
                 for fname in files:
                     src_file = root_path / fname
                     dst_file = dst_root / fname
@@ -1028,7 +1032,6 @@ def _stage_hf_repo_blocking(
                                 shutil.copy2(target, dst_blobs / blob_name)
                                 staged_blob_by_inode[inode_key] = blob_name
                                 used_blob_names.add(blob_name)
-                                _record_external_blob(target, inode_key)
                             rel_target = os.path.relpath(dst_blobs / blob_name, dst_root)
                             os.symlink(rel_target, dst_file)
                         else:
@@ -1056,6 +1059,8 @@ def _stage_hf_repo_blocking(
                 )
             elif entry.is_file():
                 shutil.copy2(entry, dst_entry)
+        for source, dest in reversed(modes):
+            shutil.copymode(source, dest)
     except BaseException:
         shutil.rmtree(staging, ignore_errors = True)
         raise
@@ -1079,6 +1084,7 @@ def _commit_hf_repo_blocking(
         raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
 
     _publish_dir_no_replace(staging, dst_repo)
+    shutil.rmtree(src_repo)
 
     if external_blobs_to_check:
         still_referenced = _collect_other_hub_inodes(src_repo_real)
@@ -1091,11 +1097,13 @@ def _commit_hf_repo_blocking(
             for ext_path, ext_inode in external_blobs_to_check:
                 if ext_inode not in still_referenced:
                     try:
-                        ext_path.unlink(missing_ok = True)
+                        # The Hub checks ownership, the reference manifest and the store lock.
+                        st = ext_path.stat()
+                        if (st.st_dev, st.st_ino) == ext_inode and deletion.sweep_shared_blob:
+                            deletion.sweep_shared_blob(ext_path, cache_dir = src_repo_real.parent)
                     except OSError:
                         pass
 
-    shutil.rmtree(src_repo)
     symlink_created = (
         _create_compatibility_symlinks([(dst_repo, src_repo, True)]) if leave_symlink else False
     )
