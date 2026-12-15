@@ -6148,6 +6148,22 @@ class TestPricingALoad:
         assert [price(off) // mm._runtime_dtype().size for off in (False, True)] == [6240, 4160]
         assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
 
+        class Drops(nn.Module):  # as mlx-vlm drops vision tensors for a model without a tower
+            def sanitize(self, weights):
+                return {
+                    k: v
+                    for k, v in weights.items()
+                    if hasattr(self, "vision_tower") or "vision" not in k
+                }
+
+        def dropping(*_):
+            model = Drops()
+            model.language_model, model.vision_tower = nn.Linear(64, 64), nn.Linear(64, 32)
+            return model
+
+        monkeypatch.setattr(mm, "_whole_model", dropping)
+        assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
+
     def test_shards_that_name_nothing_the_architecture_has_are_not_priced_from_it(self, tmp_path):
         config = self._checkpoint(tmp_path, prefix = "draft.")
         with pytest.raises(ValueError, match = "does not supply"):

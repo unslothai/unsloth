@@ -481,12 +481,13 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
         return 0
     try:
         model = _whole_model(config, _runtime_dtype())
+        tensors = _checkpoint_tensors(model_dir, config, None)
+        # Before detaching: a sanitize that drops vision tensors when the model has no tower would hide them.
+        if hasattr(model, "sanitize"):
+            tensors = model.sanitize(tensors)
         unread = _unread_vision(model)
         if not unread:
             return 0
-        tensors = _checkpoint_tensors(model_dir, config, None)
-        if hasattr(model, "sanitize"):
-            tensors = model.sanitize(tensors)
     except Exception as exc:
         logger.debug("MLX estimate keeps the vision weights of %s: %s", model_dir, exc)
         return 0
