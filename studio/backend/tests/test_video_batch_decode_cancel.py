@@ -35,7 +35,7 @@ def _make_fake_pipe(
         if os.environ.get("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE") == "1":
             pytest.fail("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE=1 but diffusers is not installed")
         pytest.skip(
-            "the fake video pipe needs diffusers' VaeImageProcessor (run by studio-vae-seam-guard.yml)"
+            reason = "the fake video pipe needs diffusers' VaeImageProcessor (run by studio-vae-seam-guard.yml)"
         )
     from diffusers.image_processor import VaeImageProcessor
 
