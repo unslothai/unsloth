@@ -234,8 +234,7 @@ def test_members_left_out_of_a_pair_rejoin_behind_it_instead_of_rendering_alone(
 
     def generate(**kwargs):
         if not backend.calls:
-            # A real render lasts seconds, so the two members it left out are back in line before it ends. The fake
-            # returns at once, so hold it until they are (else they race its end and the test depends on timing).
+            # The fake returns at once; hold it until the left-out pair has rejoined, or the test races its end.
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not (
                 trace.snapshot()["counts"].get("rejoined", 0) >= 2 and _waiting() >= 2
