@@ -2231,9 +2231,24 @@ def _iter_gguf_files(directory: Path, recursive: bool = False):
     if not directory.is_dir():
         return
 
-    iterator = directory.rglob("*") if recursive else directory.iterdir()
-    for f in iterator:
-        if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(directory, onerror = lambda _e: None):
+            dirnames[:] = [d for d in dirnames if not is_move_staging_name(d)]
+            for name in filenames:
+                if is_move_staging_name(name) or not _is_gguf_filename(name):
+                    continue
+                f = Path(dirpath) / name
+                if f.is_file() and not is_appledouble_metadata(f):
+                    yield f
+        return
+
+    for f in directory.iterdir():
+        if (
+            not is_move_staging_name(f.name)
+            and f.is_file()
+            and _is_gguf_filename(f.name)
+            and not is_appledouble_metadata(f)
+        ):
             yield f
 
 
@@ -2558,7 +2573,7 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, is_move_staging_name
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
