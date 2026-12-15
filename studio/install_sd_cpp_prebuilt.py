@@ -1289,13 +1289,13 @@ def _arm64_cli_loaded_vulkan(module: Path, timeout: float) -> bool:
         with _windows_error_mode_suppressed():
             result = subprocess.run(
                 [str(cli.absolute()), "--list-devices"],
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                stdin=subprocess.DEVNULL,
-                timeout=timeout,
-                env=_probe_env(cli),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                capture_output = True,
+                encoding = "utf-8",
+                errors = "replace",
+                stdin = subprocess.DEVNULL,
+                timeout = timeout,
+                env = _probe_env(cli),
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         if result.returncode:
             return False
