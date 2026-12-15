@@ -3456,20 +3456,26 @@ export function ChatPage({
           ),
         ) ?? AUTO_COMPACT_PERCENT_DEFAULT)
       : null;
-  const memoryConnection = useMemo(
-    () => ({
+  const memoryConnection = useMemo(() => {
+    const modelId = parseExternalModelId(inferenceCheckpoint)?.modelId ?? null;
+    return {
       providerType: toExternalBackendProviderType(activeExternalProviderType),
       providerId: activeExternalProvider?.id ?? null,
-      model: parseExternalModelId(inferenceCheckpoint)?.modelId ?? null,
+      model: modelId,
       compactionPercent: memoryCompactionPercent,
-    }),
-    [
-      activeExternalProviderType,
-      activeExternalProvider?.id,
-      inferenceCheckpoint,
-      memoryCompactionPercent,
-    ],
-  );
+      // The catalogue window the chat request sends with auto-compact on.
+      contextWindow:
+        memoryCompactionPercent && activeExternalProviderType && modelId
+          ? (resolveModelCatalogEntry(activeExternalProviderType, modelId)
+              ?.contextLength ?? null)
+          : null,
+    };
+  }, [
+    activeExternalProviderType,
+    activeExternalProvider?.id,
+    inferenceCheckpoint,
+    memoryCompactionPercent,
+  ]);
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;

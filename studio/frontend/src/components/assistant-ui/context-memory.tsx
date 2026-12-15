@@ -28,13 +28,20 @@ export function ContextMemory({
   const providerId = connection?.providerId;
   const model = connection?.model;
   const compactionPercent = connection?.compactionPercent;
+  const contextWindow = connection?.contextWindow;
   const load = useCallback(
     () =>
       loadChatContextMemory(
         threadId,
         contextLength,
         t("context.memoryLoadFailed"),
-        { providerType, providerId, model, compactionPercent },
+        {
+          providerType,
+          providerId,
+          model,
+          compactionPercent,
+          contextWindow,
+        },
       ),
     [
       threadId,
@@ -43,6 +50,7 @@ export function ContextMemory({
       providerId,
       model,
       compactionPercent,
+      contextWindow,
       t,
     ],
   );

@@ -126,6 +126,7 @@ export type MemoryConnection = {
   providerId?: string | null;
   model?: string | null;
   compactionPercent?: number | null;
+  contextWindow?: number | null;
 };
 
 async function fetchMemoryContext(
@@ -142,6 +143,8 @@ async function fetchMemoryContext(
   if (connection?.model) query.set("model", connection.model);
   if (connection?.compactionPercent)
     query.set("compaction_percent", String(connection.compactionPercent));
+  if (connection?.contextWindow)
+    query.set("context_window", String(connection.contextWindow));
   const response = await authFetch(`/api/chat/memory-context?${query}`);
   if (!response.ok) {
     throw new Error(await readFastApiError(response, fallback));

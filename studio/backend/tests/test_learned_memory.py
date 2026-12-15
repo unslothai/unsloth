@@ -443,6 +443,9 @@ def test_connection_memory_is_sized_without_a_request_window(
 _LLAMA_CPP = {
     "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 32768}}]}
 }
+_LLAMA_CPP_4K = {
+    "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 4096}}]}
+}
 _LLAMA_CPP_8K = {
     "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 8192}}]}
 }
@@ -454,26 +457,29 @@ _LM_STUDIO = {
     },
 }
 _OLLAMA = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 32768}]}}
+_OLLAMA_8K = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 8192}]}}
 _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
 
 
 @pytest.mark.parametrize(
-    "provider_type, routes, auto_compact, expected_window, threshold",
+    "provider_type, routes, auto_compact, expected_window, threshold, catalogue",
     [
-        ("llama_cpp", _LLAMA_CPP, False, 32768, None),
-        ("llama_cpp", _LLAMA_CPP, True, 24576, None),
-        ("llama_cpp", _LLAMA_CPP_8K, True, 6144, None),
-        ("llama_cpp", _LLAMA_CPP_8K, True, 8192, 8192),
-        ("vllm", _VLLM, False, 32768, None),
-        ("custom", _LM_STUDIO, False, 32768, None),
-        ("ollama", _OLLAMA, True, 24576, None),
-        ("llama_cpp", _SILENT, False, 4096, None),
-        ("custom", _SILENT, False, 4096, None),
-        ("unsloth_studio", _SILENT, False, 4096, None),
+        ("llama_cpp", _LLAMA_CPP, False, 32768, None, None),
+        ("llama_cpp", _LLAMA_CPP, True, 24576, None, None),
+        ("llama_cpp", _LLAMA_CPP_8K, True, 6144, None, None),
+        ("llama_cpp", _LLAMA_CPP_8K, True, 8192, 8192, None),
+        ("llama_cpp", _LLAMA_CPP_4K, True, 24576, 24576, 32768),
+        ("vllm", _VLLM, False, 32768, None, None),
+        ("custom", _LM_STUDIO, False, 32768, None, None),
+        ("ollama", _OLLAMA, True, 24576, None, None),
+        ("ollama", _OLLAMA_8K, True, 6144, 98304, 131072),
+        ("llama_cpp", _SILENT, False, 4096, None, None),
+        ("custom", _SILENT, False, 4096, None, None),
+        ("unsloth_studio", _SILENT, False, 4096, None, None),
     ],
 )
 def test_self_hosted_connection_memory_follows_the_served_window(
-    db, monkeypatch, provider_type, routes, auto_compact, expected_window, threshold
+    db, monkeypatch, provider_type, routes, auto_compact, expected_window, threshold, catalogue
 ):
     import json
     import threading
@@ -547,6 +553,7 @@ def test_self_hosted_connection_memory_follows_the_served_window(
         messages = [{"role": "user", "content": "What do you remember about me?"}],
         **({"context_overflow": "truncate_oldest"} if auto_compact else {}),
         **({"compaction_threshold": threshold} if threshold else {}),
+        **({"context_window": catalogue} if catalogue else {}),
     )
 
     async def receive():
@@ -588,6 +595,7 @@ def test_self_hosted_connection_memory_follows_the_served_window(
                 "m",
                 "t",
                 75 if auto_compact else None,
+                catalogue,
             )
         )
         assert preview["text"] == expected["text"]
