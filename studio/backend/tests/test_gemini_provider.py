@@ -592,7 +592,7 @@ def test_gemini_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
     assert '"retry_after": "120"' in out
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 404, 429])
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 504])
 def test_gemini_non_transient_status_is_not_retried(monkeypatch, status):
     requests, sleeps, _ = _drive_with_statuses(monkeypatch, [status, 200])
     assert len(requests) == 1 and sleeps == []

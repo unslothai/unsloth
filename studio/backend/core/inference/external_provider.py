@@ -1223,7 +1223,8 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
-_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503, 504})
+# 504 is left out: it arrives after a full server-side deadline, so resending multiplies the wait.
+_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503})
 _GEMINI_RETRY_DELAYS_S = (1.0, 2.0, 4.0)
 _GEMINI_RETRY_AFTER_MAX_S = 10.0
 
