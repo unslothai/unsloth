@@ -1238,3 +1238,51 @@ def test_move_hf_sweeps_verified_shared_store_blob(move_env):
     asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
     assert (dst / repo.name / "blobs" / blob.name).read_bytes() == b"weights-payload"
     assert payload.exists() == (deletion.shared_blob_target is None)
+
+
+def test_move_refuses_to_separate_loose_lora_from_local_base(move_env):
+    import struct
+    from utils.models.gguf_lora import resolve_gguf_lora
+
+    src, dst = move_env["folder_a"], move_env["folder_b"]
+    base = src / "demo.gguf"
+    base.write_bytes(b"base")
+    adapter = src / "tuned.gguf"
+    keys = {b"general.type": b"adapter", b"adapter.unsloth.base_gguf": base.name.encode()}
+    with adapter.open("wb") as stream:
+        stream.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, len(keys)))
+        for key, value in keys.items():
+            stream.write(
+                struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value
+            )
+    move_env["rows"].append(_row(adapter, "custom"))
+    assert resolve_gguf_lora(adapter).base_gguf == str(base)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(adapter), str(dst)))
+    assert exc.value.status_code == 409
+    assert resolve_gguf_lora(adapter).base_gguf == str(base)
+    assert not (dst / adapter.name).exists()
+
+
+@pytest.mark.parametrize("gguf", [True, False])
+def test_move_cache_management_only_row(move_env, monkeypatch, gguf):
+    from hub.services.models import cache_inventory
+
+    hub, dst = move_env["hf_cache"], move_env["folder_b"]
+    repo, _ = _write_hf_repo(hub, "models--org--speech")
+    row = {"repo_id": "org/speech", "cache_path": str(repo)}
+
+    async def models():
+        return {"cached": [] if gguf else [row]}
+
+    async def variants():
+        return {"cached": [row] if gguf else []}
+
+    monkeypatch.setattr(cache_inventory, "list_cached_models_response", models)
+    monkeypatch.setattr(cache_inventory, "list_cached_gguf_response", variants)
+    unlisted, _ = _write_hf_repo(hub, "models--org--other")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(unlisted), str(dst)))
+    assert exc.value.status_code == 404
+    asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert (dst / repo.name / "snapshots" / "rev1" / "model.safetensors").is_file()
