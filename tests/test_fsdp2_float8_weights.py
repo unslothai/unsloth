@@ -16,7 +16,10 @@ pytest.importorskip("accelerate")
 fsdp = pytest.importorskip("torch.distributed.fsdp")
 MixedPrecisionPolicy = getattr(fsdp, "MixedPrecisionPolicy", None)
 if MixedPrecisionPolicy is None or not hasattr(torch, "float8_e4m3fn"):
-    pytest.skip("torch without FSDP2 or float8", allow_module_level = True)
+    pytest.skip(
+        reason = "needs torch with FSDP2 MixedPrecisionPolicy and float8 dtypes",
+        allow_module_level = True,
+    )
 
 from unsloth.models import fsdp2  # noqa: E402
 

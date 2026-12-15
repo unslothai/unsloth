@@ -225,7 +225,7 @@ def refuse_float8_weights(
     """Plain float8 weights (FP8 checkpoints: FP8Linear with weight_scale_inv) count as floating point, so
     accelerate's FSDP2 wrap casts them to the gather dtype (and torch < 2.8 needs them upcast to float32)
     without their scales: the FP8 forward then sees a 16-bit weight and runs a dense matmul on the
-    unscaled codes. Native FSDP2 keeps them replicated instead."""
+    unscaled codes. Native FSDP2 keeps them float8 next to their scales instead."""
     float8 = [name for name, p in model.named_parameters() if p.dtype in _FLOAT8_DTYPES]
     if not float8:
         return
@@ -243,7 +243,7 @@ def refuse_float8_weights(
         f"Unsloth: accelerate's FSDP2 wrap would turn {len(float8)} float8 weights (e.g. {float8[0]}) "
         f"into {to} without their scales, so the FP8 layers would compute on unscaled values. Use "
         "Unsloth's native FSDP2 (UNSLOTH_FSDP2=1 UNSLOTH_FSDP2_BACKEND=native), which keeps float8 "
-        "weights replicated, or load a 16-bit checkpoint."
+        "weights next to their scales, or load a 16-bit checkpoint."
     )
 
 
