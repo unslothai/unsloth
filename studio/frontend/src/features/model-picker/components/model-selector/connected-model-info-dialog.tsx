@@ -58,6 +58,7 @@ export function ConnectedModelInfoDialog({
   displayName,
   providerName,
   providerType,
+  providerId,
   apiType,
   baseUrl,
   isReasoningProvider,
@@ -69,6 +70,7 @@ export function ConnectedModelInfoDialog({
   displayName: string;
   providerName: string;
   providerType: string;
+  providerId: string;
   apiType?: ProviderApiType;
   baseUrl?: string | null;
   /** A vLLM connection flagged as serving a reasoning model: the only signal a self-host gives. */
@@ -86,6 +88,7 @@ export function ConnectedModelInfoDialog({
   });
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
     isReasoningProvider,
+    providerId,
     reasoningConfig,
     baseUrl,
     apiType,

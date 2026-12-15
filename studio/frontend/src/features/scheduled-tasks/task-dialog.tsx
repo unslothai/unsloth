@@ -476,6 +476,7 @@ function effortMenu(
   const { provider, modelId } = connection;
   const caps = getExternalReasoningCapabilities(provider.providerType, modelId, {
     isReasoningProvider: provider.isReasoningModel === true,
+    providerId: provider.id,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,
     reasoningConfig: provider.reasoningConfig,
