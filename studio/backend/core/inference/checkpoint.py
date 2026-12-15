@@ -812,13 +812,21 @@ def fit_checkpoint_context(
         with_block: bool | str = True,
         shed: bool = True,
     ) -> tuple[list[dict], str, int, int]:
-        settled, offered = _settle_once(kept, line, restate = restate, with_block = with_block)
+        settled, nearest_miss = _settle_once(kept, line, restate = restate, with_block = with_block)
         # Not on a no-drop refit: its "fits" would return the unshed original as is.
         if not shed or with_block is not True or _REF_OPEN not in settled[1]:
             return settled
-        if settled[2] <= line and settled[3] == offered:
-            return settled
         # References rank last: never at the cost of a fit, a recap turn or a carried instruction.
+        # Re-settled only where shedding them could change that, so a usual fit counts no more.
+        cost = 2 * estimate_message(
+            {"role": "system", "content": settled[1][settled[1].index(_REF_OPEN) :]}
+        )
+        if (
+            settled[2] <= prompt_target
+            and nearest_miss > cost
+            and not 0 < settled[2] - line <= cost
+        ):
+            return settled
         lean, _ = _settle_once(kept, line, restate = restate, with_block = _CARRIED_ONLY)
         if lean[3] > settled[3] or settled[2] > prompt_target or lean[2] <= line < settled[2]:
             return lean
@@ -826,14 +834,16 @@ def fit_checkpoint_context(
 
     def _settle_once(
         kept: list[dict], line: int, *, restate: bool, with_block: bool | str
-    ) -> tuple[tuple[list[dict], str, int, int], int]:
+    ) -> tuple[tuple[list[dict], str, int, int], float]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
+        nearest_miss = float("inf")
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
         for span in spans:
+            misses = []
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
                 try:
@@ -845,7 +855,10 @@ def fit_checkpoint_context(
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
-        return settled, len(spans)
+                misses.append(candidate_tokens - line)
+            else:
+                nearest_miss = min([nearest_miss, *misses])
+        return settled, nearest_miss
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
