@@ -10897,6 +10897,24 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
+_SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
+_SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
+
+
+def _spilled_moe_ngram_n_max() -> Optional[int]:
+    raw = str(os.environ.get(_SPILLED_MOE_NGRAM_N_MAX_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    if value < 1:
+        return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    # ngram-mod's own n-max is 64, so a larger ask means no cap rather than the default.
+    return min(value, 64)
+
+
 # Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
 _DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -41461,23 +41479,25 @@ class LlamaCppBackend:
                 ):
                     _spec_split_gpus = 1
                 _spec_args = [*cmd, *(_spec_placement_extras or [])]
+                _spec_target_spilled = bool(
+                    self._partially_offloads_layers(
+                        _spec_args,
+                        _spec_placement_env,
+                        fit_implies_partial = (
+                            gpu_memory_mode != "manual" and _placement_verdict_partial
+                        ),
+                    )
+                    or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
+                    or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
+                )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
-                    spilled = bool(
-                        self._partially_offloads_layers(
-                            _spec_args,
-                            _spec_placement_env,
-                            fit_implies_partial = (
-                                gpu_memory_mode != "manual" and _placement_verdict_partial
-                            ),
-                        )
-                        or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
-                        or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
-                        or _extra_args_draft_offloaded_to_cpu(
-                            _spec_placement_extras, env = _spec_placement_env
-                        )
+                    spilled = _spec_target_spilled
+                    or _extra_args_draft_offloaded_to_cpu(
+                        _spec_placement_extras, env = _spec_placement_env
                     ),
+                    target_spilled = _spec_target_spilled,
                     speculative_type = "off" if _gemma_mtp_dropped_for_cache else speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -46550,6 +46570,7 @@ class LlamaCppBackend:
         mtp_trained: Optional[bool] = None,
         split_across_gpus: bool = False,
         spilled: bool = False,
+        target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
@@ -46911,7 +46932,26 @@ class LlamaCppBackend:
             spec_value = mtp_token
             ngram_knobs: list[str] = []
             if chain_ngram:
-                ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                # Only target weights on the host cost expert reads; a CPU drafter alone does not.
+                experts_spilled = spilled if target_spilled is None else target_spilled
+                ngram_cap = (
+                    _spilled_moe_ngram_n_max()
+                    if experts_spilled and self.n_moe_layers > 0
+                    else None
+                )
+                if ngram_cap is None:
+                    ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                else:
+                    ngram_knobs = _build_ngram_mod_flags(
+                        caps, n_min = min(48, ngram_cap), n_max = ngram_cap, chain_with_mtp = True
+                    )
+                    if "--spec-ngram-mod-n-max" in ngram_knobs:
+                        logger.info(
+                            "Spec decoding: ngram-mod drafts at most %d tokens while the routed "
+                            "experts spill to host RAM (%s=off keeps 64).",
+                            ngram_cap,
+                            _SPILLED_MOE_NGRAM_N_MAX_ENV,
+                        )
                 if ngram_knobs:
                     spec_value = f"ngram-mod,{mtp_token}"
                 else:
