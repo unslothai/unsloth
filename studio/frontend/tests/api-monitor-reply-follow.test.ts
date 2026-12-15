@@ -34,7 +34,6 @@ test("a poll that outruns the detail keeps the streamed reply, not the row previ
   const detail = row({ reply: LONG, updated_at: 2 });
   const entry = row({ updated_at: 3 });
   assert.deepEqual(replyView(entry, detail), { reply: LONG, truncated: false });
-  // The final poll flips the status before the finished detail lands.
   assert.deepEqual(replyView(row({ status: "completed", updated_at: 3 }), detail), {
     reply: LONG,
     truncated: false,
