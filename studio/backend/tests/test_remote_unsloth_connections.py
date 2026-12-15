@@ -226,6 +226,12 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, compact_context = True) == "local"
     scoped = {"_scheduled_mcp_server_ids": frozenset({"srv-1"})}
     assert _route(monkeypatch, remote, mcp_enabled = True, private = scoped) == "local"
+    skill_scoped = {"_scheduled_skill_names": frozenset({"alpha"})}
+    assert _route(monkeypatch, remote, private = skill_scoped) == "local"
+    from core.inference.llama_keepwarm import unattended_activity
+
+    with unattended_activity():
+        assert _route(monkeypatch, remote) == "local"
     assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
     assert _route(monkeypatch, remote, permission_mode = "full") == "local"
     assert _route(monkeypatch, remote, sandbox_level = "low") == "local"

@@ -33850,6 +33850,8 @@ async def _proxy_to_external_provider(
             detail = "external_model is required when using an external provider.",
         )
 
+    from core.inference.llama_keepwarm import is_unattended
+
     if (
         managed is None
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
@@ -33860,8 +33862,10 @@ async def _proxy_to_external_provider(
         and not _memory_tool_requested(payload)
         and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
         and not payload.compact_context
-        # The peer never sees a scheduled task's MCP server scope, so its catalog would replace it.
+        # The peer never sees a scheduled task's MCP server/skill scope or unattended mode.
         and getattr(payload, "_scheduled_mcp_server_ids", None) is None
+        and getattr(payload, "_scheduled_skill_names", None) is None
+        and not is_unattended()
         # The peer authenticates as the owner: a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
         and not payload.bypass_permissions
