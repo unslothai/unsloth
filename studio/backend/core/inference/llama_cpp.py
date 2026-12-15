@@ -10872,7 +10872,10 @@ def _spilled_moe_ngram_n_max() -> Optional[int]:
         value = int(raw)
     except ValueError:
         return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
-    return value if 1 <= value <= 64 else _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    if value < 1:
+        return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    # ngram-mod's own n-max is 64, so a larger ask means no cap rather than the default.
+    return min(value, 64)
 
 
 # Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.

@@ -89,7 +89,8 @@ def test_a_cpu_drafter_alone_keeps_ngram_mods_draft(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "raw,expected", [("off", 64), ("16", 16), ("2", 2), ("0", 64), ("junk", None)]
+    "raw,expected",
+    [("off", 64), ("16", 16), ("2", 2), ("0", 64), ("100", 64), ("-3", None), ("junk", None)],
 )
 def test_the_cap_follows_its_switch(monkeypatch, raw, expected):
     monkeypatch.setenv(lc._SPILLED_MOE_NGRAM_N_MAX_ENV, raw)
