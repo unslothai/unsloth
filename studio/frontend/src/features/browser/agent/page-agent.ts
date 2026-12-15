@@ -442,7 +442,7 @@ export function installPageAgent(): PageAgent {
     // Carried text alone does not make an off-screen row worth reading.
     let rowShown = false;
     const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
-    // A row read line by line or hidden still uses up a row of each rowspan over it.
+    // A row read line by line or hidden (but laid out) still uses up a row of each rowspan over it.
     const skipRow = (el: Element) => {
       const group = el.parentElement;
       const pending = group && carries.get(group);
@@ -503,6 +503,10 @@ export function installPageAgent(): PageAgent {
       flush();
       if (cell) addCell(cell.join(" "));
       fillCarried();
+      while (row && carried.some((c) => c.col > (row?.length ?? 0))) {
+        row.push("");
+        fillCarried();
+      }
       if (group) carries.set(group, [...age(carried), ...fresh]);
       const cells = row;
       const shown = rowShown;
@@ -524,7 +528,7 @@ export function installPageAgent(): PageAgent {
       if (SKIP.has(tag)) return;
       const style = getComputedStyle(el);
       if (hidden(el, style)) {
-        if (!row && (el.tagName === "TR" || el.getAttribute("role")?.trim().split(/\s+/)[0] === "row")) skipRow(el);
+        if (!row && style.display !== "none" && (el.tagName === "TR" || el.getAttribute("role")?.trim().split(/\s+/)[0] === "row")) skipRow(el);
         return;
       }
       const rect = el.getBoundingClientRect();

@@ -329,7 +329,10 @@ def test_spanned_cells_keep_their_columns(page):
 
 @pytest.mark.parametrize(
     "between",
-    ["<tr><td><pre>pip install</pre></td></tr>", '<tr style="display: none"><td>$25</td></tr>'],
+    [
+        "<tr><td><pre>pip install</pre></td></tr>",
+        '<tr style="visibility: hidden"><td>$25</td></tr>',
+    ],
 )
 def test_rowspan_ends_across_a_layout_or_hidden_row(page, between):
     html = (
@@ -338,6 +341,24 @@ def test_rowspan_ends_across_a_layout_or_hidden_row(page, between):
         "<tr><td>Team</td><td>$900</td></tr></table>"
     )
     assert page(html).splitlines()[-1] == "Team | $900"
+
+
+def test_rowspan_reaches_past_a_display_none_row(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Monthly</th></tr>"
+        '<tr><td rowspan="2">Pro</td><td>$20</td></tr>'
+        '<tr style="display: none"><td>$22</td></tr><tr><td>$25</td></tr></table>'
+    )
+    assert page(html).splitlines()[-1] == "Pro | $25"
+
+
+def test_rowspan_after_a_short_row_keeps_its_column(page):
+    html = (
+        "<table><tr><th>Plan</th><th>Monthly</th><th>Yearly</th></tr>"
+        '<tr><td>Pro</td><td>$20</td><td rowspan="2">$200</td></tr>'
+        "<tr><td>Team</td></tr></table>"
+    )
+    assert page(html).splitlines()[-1] == "Team | | $200"
 
 
 def test_multiline_cell_stays_on_its_row(page):
