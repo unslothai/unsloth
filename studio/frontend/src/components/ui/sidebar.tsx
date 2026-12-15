@@ -425,7 +425,7 @@ function SidebarResizeHandle({
   const t = useT()
 
   return (
-    <div ref={ref} className="contents">
+    <div ref={ref} className="contents" data-native-rail="">
       <PanelResizeHandle
         edge={side === "right" ? "left" : "right"}
         open={open}
