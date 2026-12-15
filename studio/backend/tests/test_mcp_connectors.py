@@ -255,7 +255,7 @@ def test_sign_in_required_is_found_inside_exception_groups():
     try:
         raise RuntimeError("wrapped") from inner
     except RuntimeError as wrapped:
-        group = BaseExceptionGroup("tasks", [ValueError("x"), wrapped])
+        group = mcp_connectors._ExceptionGroup("tasks", [ValueError("x"), wrapped])
     assert mcp_client.sign_in_required(group) is inner
     assert mcp_client.sign_in_required(ValueError("no")) is None
 
@@ -263,7 +263,7 @@ def test_sign_in_required_is_found_inside_exception_groups():
 def test_sign_in_failure_is_unwrapped_without_the_311_builtin(monkeypatch):
     import builtins
 
-    group = BaseExceptionGroup("tasks", [ValueError("token exchange failed")])
+    group = mcp_connectors._ExceptionGroup("tasks", [ValueError("token exchange failed")])
     monkeypatch.delattr(builtins, "BaseExceptionGroup")
     error = ValueError("discovery failed")
     assert mcp_connectors._innermost(error) is error
