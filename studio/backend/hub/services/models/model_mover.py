@@ -1007,6 +1007,47 @@ def _check_download_state(repo: Path, repo_id: str) -> None:
         )
 
 
+def _check_audio_package(weight: Path) -> None:
+    from core.inference import audio_cpp_models, audio_cpp_spec_packages
+
+    header = audio_cpp_models.read_local_header(weight)
+    specs = list(audio_cpp_models.runtime_specs().values())
+    if header and header.spec:
+        specs.append(header.spec)
+    for spec in specs:
+        for package in audio_cpp_spec_packages.spec_packages(spec):
+            if len(package.files) < 2:
+                continue
+            paths = [
+                Path(audio_cpp_spec_packages._local(package.strip_prefix, name))
+                for name in package.files
+            ]
+            for member in paths:
+                if member.name.lower() != weight.name.lower() or len(member.parts) > len(
+                    weight.parents
+                ):
+                    continue
+                root = weight.parents[len(member.parts) - 1]
+                if root / member == weight and all((root / part).is_file() for part in paths):
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "Move the complete audio model folder to keep its package files together.",
+                    )
+
+
+def _check_local_adapter_paths(src: Path) -> None:
+    from utils.models.model_config import get_base_model_from_lora
+    for root, _, files in os.walk(src, onerror = _raise_walk_error):
+        if "adapter_config.json" not in files:
+            continue
+        base = get_base_model_from_lora(root)
+        if isinstance(base, str) and os.path.isabs(base) and Path(base).is_relative_to(src):
+            raise HTTPException(
+                status_code = 409,
+                detail = "An adapter refers to a base model inside this folder. Leave a symlink in the original folder to preserve the reference.",
+            )
+
+
 def _check_dependent_adapters(sources: tuple[Path, ...]) -> None:
     from utils.models.gguf_lora import is_adapter_gguf, resolve_gguf_lora
     moving = {_identity(path) for path in sources}
@@ -1074,6 +1115,8 @@ def _prepare_move_plan(
                 read_gguf_lora_keys,
                 resolve_gguf_lora,
             )
+
+            _check_audio_package(source_target)
             adapter = resolve_gguf_lora(source_target)
             if adapter and adapter.base_gguf:
                 destination_base = _base_from_stamp(
@@ -1586,6 +1629,8 @@ async def move_local_model_response(
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
     plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 
+    if plan.kind == "dir" and not leave_symlink:
+        await asyncio.to_thread(_check_local_adapter_paths, source_target)
     if plan.kind == "hf_cache" and row.model_id and not leave_symlink:
         await asyncio.to_thread(_check_cache_destination, row, source_target, dst_parent)
     if plan.kind == "files" and source_target.suffix.lower() == ".gguf" and not leave_symlink:
@@ -1605,6 +1650,7 @@ async def move_local_model_response(
         spellings_list.append(row.model_id)
     spellings = tuple(dict.fromkeys(spellings_list))
 
+    repo_owner = object()
     reserved_repo_key: Optional[str] = None
     staged_hf: Optional[tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]] = None
     staged_dir: Optional[Path] = None
@@ -1630,14 +1676,16 @@ async def move_local_model_response(
                 is_dir = plan.kind in ("hf_cache", "dir"),
             )
 
-        if row.source == "hf_cache" and row.model_id:
+        if plan.kind == "hf_cache":
+            repo_id = row.model_id or source_target.name.removeprefix("models--").replace("--", "/")
             candidate_key = await asyncio.to_thread(
-                resolve_cached_repo_id_case, row.model_id, repo_type = "model"
+                resolve_cached_repo_id_case, repo_id, repo_type = "model"
             )
-            if not downloads.registry.begin_delete(candidate_key, None):
+            claimed, _ = downloads.registry.claim_repository_owner(candidate_key, repo_owner)
+            if not claimed:
                 raise HTTPException(
                     status_code = 409,
-                    detail = "Cancel active downloads for this model before moving",
+                    detail = "Wait for active downloads or other operations on this repository to finish.",
                 )
             reserved_repo_key = candidate_key
 
@@ -1646,7 +1694,7 @@ async def move_local_model_response(
                 await asyncio.to_thread(
                     _check_download_state,
                     source_target,
-                    row.model_id or source_target.name.removeprefix("models--").replace("--", "/"),
+                    repo_id,
                 )
             while True:
                 if plan.kind == "hf_cache":
@@ -1742,7 +1790,7 @@ async def move_local_model_response(
                 for _src, staging_file, _dst in staged_companion_copies:
                     staging_file.unlink(missing_ok = True)
             if reserved_repo_key is not None:
-                downloads.registry.end_delete(reserved_repo_key, None)
+                downloads.registry.release_repository_owner(reserved_repo_key, repo_owner)
             if not invalidated:
                 _invalidate_model_indexes()
 
