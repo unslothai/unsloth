@@ -1472,3 +1472,25 @@ def test_claude_app_loads_a_picked_model_with_desktops_context(studio, claude_de
     CliRunner().invoke(start.start_app, ["claude", "--app"])
 
     assert loads == [("org/picked", 65536)]
+
+
+@pytest.mark.parametrize("variant, floored", [("Q4_K_M", False), ("Q8_0", True)])
+def test_claude_app_keeps_a_large_resident_when_its_quant_is_restated(
+    studio, claude_desktop, monkeypatch, variant, floored
+):
+    monkeypatch.setitem(MODEL, "context_length", 131072)
+    loads = _record_loads(monkeypatch)
+    serve = start._http_json
+
+    def http_json(method, url, token, *args, **kwargs):
+        if "/api/inference/status" in url:
+            return {"is_gguf": True, "model_identifier": MODEL["id"], "gguf_variant": "Q4_K_M"}
+        return serve(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+
+    CliRunner().invoke(
+        start.start_app, ["claude", "--app", "--model", MODEL["id"], "--gguf-variant", variant]
+    )
+
+    assert any(load.get("max_seq_length") == 65536 for load in loads) is floored

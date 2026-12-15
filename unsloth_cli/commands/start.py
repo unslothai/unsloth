@@ -5889,12 +5889,16 @@ def _connect(
         if (
             context_floor
             and server is None
-            and load.overrides() == {"max_seq_length"}
+            and load.overrides() - {"max_seq_length"} <= {"gguf_variant"}
             and any(
                 m.get("loaded") is not False
                 and int(m.get("context_length") or 0) >= context_floor
                 and _model_id_matches(m.get("id"), model, allow_casefold = is_loopback_url(base))
                 for m in _loaded_models(base, key)
+            )
+            and (
+                not load.gguf_variant
+                or _resident_serves_variant(_inference_status(base, key, model), load.gguf_variant)
             )
         ):
             load = load._replace(max_seq_length = 0)
