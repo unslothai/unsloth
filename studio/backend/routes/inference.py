@@ -16945,6 +16945,17 @@ def _gguf_memory_breakdown(
             gpu_ids = selected_gpu_ids,
             tensor_parallel = tensor_parallel,
         )
+    # On an iGPU auto keeps the table resident, but a load host RAM cannot hold is mapped with
+    # --lazy-mode on at launch, which leaves the table on disk.
+    _lt_paged = False
+    if lazy_table_bytes and not lookup_table_on_disk and _lt_mode == "auto":
+        _lt_paged = lookup_table_on_disk = _lt_backend.lookup_tables_paged_when_oversized(
+            gguf_path,
+            _lt_extras,
+            _lt_env,
+            gpu_ids = selected_gpu_ids,
+            tensor_parallel = tensor_parallel,
+        )
     if not lookup_table_on_disk and engram_table_bytes is None:
         try:
             _lt_scan = _lt_backend._gguf_tensor_scan(gguf_path)
@@ -17123,7 +17134,13 @@ def _gguf_memory_breakdown(
                 )
             )
 
-        if not _lt_user and not _lt_override_moves_table() and _lt_resident_fits():
+        # Studio adds --lazy-mode off only where auto streams; a paged iGPU load keeps "on".
+        if (
+            not _lt_paged
+            and not _lt_user
+            and not _lt_override_moves_table()
+            and _lt_resident_fits()
+        ):
             lookup_table_on_disk = False
     if lookup_table_on_disk:
         weights_bytes = max(0, weights_bytes - lookup_table_bytes)

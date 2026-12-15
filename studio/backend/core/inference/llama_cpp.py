@@ -16417,6 +16417,79 @@ class LlamaCppBackend:
         except Exception:
             return False
 
+    def lookup_tables_paged_when_oversized(
+        self,
+        model_path: Optional[str],
+        extra_args: Optional[Iterable[str]] = None,
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        gpu_ids: Optional[Iterable[int]] = None,
+        tensor_parallel: Optional[bool] = None,
+    ) -> bool:
+        """Whether the launch maps this load and appends ``--lazy-mode on`` because host RAM
+        cannot hold it, on a GPU where ``--lazy-mode auto`` keeps the tables resident (an iGPU):
+        the checks ``_page_an_oversized_unmapped_load`` makes, sized by the host preflight."""
+        if not model_path:
+            return False
+        _env = dict(os.environ if env is None else env)
+        try:
+            binary = self._find_llama_server_binary()
+            caps = self.probe_server_capabilities(binary)
+            tensor = (
+                _effective_tensor_parallel(extra_args, False, _env)
+                if tensor_parallel is None
+                else bool(tensor_parallel)
+            )
+            self._reconcile_split_mode_env(_env, tensor_parallel = tensor)
+            if self._child_runs_on_cpu(binary, extra_args, _env, tensor_parallel = tensor):
+                return False
+            vulkan = self._is_vulkan_backend(binary)
+            with _without_torch_gpu_probe():
+                rows = list(self._get_gpu_memory(binary, for_llama_server = True) or ())
+            if gpu_ids:
+                picked = {int(i) for i in gpu_ids}
+                rows = [row for row in rows if row[0] in picked] or rows
+            if not rows:
+                return False
+            shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
+            detected = [(idx, free) for idx, free, _total in rows]
+            argv = [str(binary or ""), "-m", str(model_path), *(str(a) for a in extra_args or ())]
+            if not self._auto_load_mode_unmapped(
+                caps,
+                gpu_indices = [idx for idx, _free in detected],
+                detected_gpus = detected,
+                shared_gpu_ids = shared,
+                is_vulkan_backend = vulkan,
+                probe_integrated_cuda = False,
+                extra_args = argv,
+                env = _env,
+                device_list = False,
+                tensor_parallel = tensor,
+                integrated_gpu_ids = shared,
+            ):
+                return False
+            _mlock, reserves_ram = resolve_effective_memory_state(argv, _env, auto_unmapped = True)
+            if not reserves_ram:
+                return False
+            paged, overridden = force_pageable_load(argv, _env, auto_unmapped = True)
+            if not overridden or not self._paged_lookup_table_flags(model_path, caps, paged, _env):
+                return False
+            return bool(
+                self._launch_host_shortfall_message(
+                    argv,
+                    detected,
+                    _env,
+                    shared_gpu_ids = shared,
+                    honor_opt_out = False,
+                    integrated_gpu_ids = shared,
+                )
+            )
+        except Exception:  # noqa: BLE001 -- unpriced: keep the resident answer
+            logger.debug(
+                "Lookup tables: could not tell whether the launch pages them.", exc_info = True
+            )
+            return False
+
     def _managed_lazy_mode_flags(
         self,
         model_path: Optional[str],

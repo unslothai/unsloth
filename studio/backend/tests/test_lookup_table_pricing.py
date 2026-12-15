@@ -1077,6 +1077,30 @@ class TestEstimate:
         stale = breakdown(selected_gpu_ids = [0], llama_extra_args = ["--device", "Vulkan1"])
         assert stale.lookup_table_on_disk is False
 
+    @pytest.mark.parametrize(
+        "ram_gib, extras, on_disk",
+        [
+            (16, None, True),
+            (256, None, False),
+            (16, ["-lzm", "off"], False),
+            (16, ["-lzm", "auto"], False),
+            (16, ["--load-mode", "mmap"], False),
+        ],
+        ids = ["oversized", "fits_ram", "lazy_off", "explicit_auto", "explicit_mmap"],
+    )
+    def test_an_oversized_integrated_gpu_load_streams_the_table_as_the_launch_does(
+        self, breakdown, monkeypatch, ram_gib, extras, on_disk
+    ):
+        """Auto keeps the table resident on an iGPU, but the launch maps a load RAM cannot hold
+        and appends --lazy-mode on (_page_an_oversized_unmapped_load)."""
+        _caps(monkeypatch, supports_lazy_mode = True, supports_load_mode_auto = True)
+        _static(monkeypatch, "_is_vulkan_backend", lambda b = None: True)
+        _gpus(monkeypatch, (0, 30000, 0))
+        _ram(monkeypatch, ram_gib)
+        b = breakdown(llama_extra_args = extras)
+        assert b.lookup_table_on_disk is on_disk
+        assert b.weights_bytes == int(round(self.WEIGHTS)) - (FLASH_NEXT_TABLE if on_disk else 0)
+
     def test_an_explicit_lazy_mode_on_prices_every_flagged_table(self, breakdown, monkeypatch):
         modes = []
         real = glt.local_lookup_info
