@@ -1103,6 +1103,11 @@ class _StateOffloader:
             chunks.append(chunk)
         return chunks
 
+    def chunks_follow_rank(self):
+        """UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT=auto sizes the resident set to this card's unused memory, so
+        DDP ranks can step their weights in different chunks (UnslothMuon then skips its half-Gram agreement)."""
+        return _resident_setting() == "auto"
+
     def _pre_step(self, optimizer, args, kwargs):
         if self.inside:
             return
