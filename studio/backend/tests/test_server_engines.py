@@ -1611,7 +1611,21 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     for names in ([r9700, r9700, igpu], [r9700], None):
         monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
         assert managed_engine._windows_rows_matching_hip() is None
-    # Two discrete cards Windows lists the other way round still start on the card Studio picked.
+    # Two swapped discrete cards beside one both sides agree on: only that one is offered, since
+    # the engine would check one card's support and memory and start on the other.
+    trio = [
+        {"index": 0, "name": "AMD Radeon RX 7900 XTX"},
+        {"index": 1, "name": "AMD Radeon RX6500 XT"},
+        {"index": 2, "name": "AMD Radeon RX 9070 XT"},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": trio})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
+    )
+    assert managed_engine._windows_rows_matching_hip() == {2}
+    # Every id swapped: refusing them all would leave no GPU, so the engine's own check answers.
     swapped = [
         {"index": 0, "name": "AMD Radeon RX 5700 XT"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
