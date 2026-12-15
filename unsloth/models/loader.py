@@ -25,6 +25,7 @@ from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
 from .qwen3 import FastQwen3Model
@@ -286,20 +287,6 @@ for _mt in _FORCE_FLOAT32_FALLBACK:
 
 global DISABLE_COMPILE_MODEL_NAMES
 # Must be alphabetically sorted for each entry.
-
-
-def _fold_rope_parameters(rope_scaling, kwargs):
-    """transformers v5 and TRL's model_init_kwargs spell the RoPE override `rope_parameters`.
-    Read it as `rope_scaling`, else FastLanguageModel ignores it (and its auto linear scaling
-    replaces a YaRN request) and FastModel passes it to the model constructor, which fails."""
-    rope_parameters = kwargs.pop("rope_parameters", None)
-    if rope_parameters is None:
-        return rope_scaling
-    if rope_scaling is not None and dict(rope_scaling) != dict(rope_parameters):
-        raise ValueError(
-            "Unsloth: `rope_scaling` and `rope_parameters` were both given and differ; pass one."
-        )
-    return rope_parameters
 
 
 def _strip_unsloth_bnb_4bit_suffix(model_name: str) -> str:

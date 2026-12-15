@@ -293,6 +293,12 @@ def test_only_the_fastllamamodel_family_gets_automatic_scaling():
     llama = transformers.LlamaConfig(max_position_embeddings = 512)
     assert rope.load_rope_overrides(llama, None, 2048)["max_position_embeddings"] == 2048
     gemma3 = transformers.Gemma3TextConfig(max_position_embeddings = 512)
-    if rope._per_layer_type_rope(gemma3):
+    if (
+        isinstance(getattr(gemma3, "rope_parameters", None), dict)
+        and "full_attention" in gemma3.rope_parameters
+    ):
+        # A caller's flat dict goes to full attention; sliding attention keeps its own RoPE.
         caller = {"rope_type": "linear", "factor": 4.0}
-        assert "rope_scaling" not in rope.load_rope_overrides(gemma3, caller, 256)
+        applied = rope.load_rope_overrides(gemma3, caller, 256)["rope_scaling"]
+        assert applied["sliding_attention"] == gemma3.rope_parameters["sliding_attention"]
+        assert applied["full_attention"]["rope_type"] == "linear"

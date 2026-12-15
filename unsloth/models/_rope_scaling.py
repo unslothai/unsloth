@@ -101,10 +101,74 @@ def _uses_rope(config):
 _EXTENDED_ROPE_MODEL_TYPES = frozenset(("llama", "mistral", "gemma", "gemma2", "qwen2", "qwen3"))
 
 
-def _per_layer_type_rope(config):
-    """transformers 5 keys rope_parameters by layer type for Gemma 3 style models; a flat rope_scaling would drop that."""
-    rp = getattr(config, "rope_parameters", None)
-    return isinstance(rp, dict) and any(isinstance(v, dict) for v in rp.values())
+def _fold_rope_parameters(rope_scaling, kwargs):
+    """transformers v5 and TRL's model_init_kwargs spell the RoPE override `rope_parameters`.
+    Read it as `rope_scaling`, else FastLanguageModel ignores it (and its auto linear scaling
+    replaces a YaRN request) and FastModel passes it to the model constructor, which fails."""
+    rope_parameters = kwargs.pop("rope_parameters", None)
+    if rope_parameters is None:
+        return rope_scaling
+    if rope_scaling is not None and dict(rope_scaling) != dict(rope_parameters):
+        raise ValueError(
+            "Unsloth: `rope_scaling` and `rope_parameters` were both given and differ; pass one."
+        )
+    return rope_parameters
+
+
+# Keys that describe the model's rotary layout, not the scaling: a caller's override keeps them.
+_ROPE_LAYOUT_KEYS = ("rope_theta", "partial_rotary_factor", "mrope_section", "mrope_interleaved")
+
+
+def _caller_rope_parameters(target, rope_scaling):
+    """The caller's rope_scaling as the full RoPE config for `target` (the text config): (dict, per_layer_type).
+    Keeps the checkpoint's layout keys (base, partial rotary factor, mrope sections) unless the caller sets
+    them. transformers v5 keys rope_parameters by layer type on mixed-attention models (Gemma 3): there the
+    result is keyed by layer type, a flat override going to full attention as transformers' Gemma 3 does."""
+    scaling = dict(_rope_scaling_as_dict(rope_scaling))
+    nested = bool(scaling) and all(isinstance(v, dict) for v in scaling.values())
+    current = getattr(target, "rope_parameters", None)
+    per_layer_type = (
+        isinstance(current, dict)
+        and current
+        and "rope_type" not in current
+        and all(isinstance(v, dict) for v in current.values())
+    )
+    if per_layer_type:
+        if not nested and "full_attention" in current:
+            scaling = {"full_attention": scaling}
+        elif not nested or not set(scaling) <= set(current):
+            raise ValueError(
+                "Unsloth: this model keeps one RoPE setting per layer type "
+                f"({sorted(current)}); pass rope_scaling as a dict keyed by those layer types."
+            )
+        # Map legacy "type": this branch bypasses transformers' normalisation; Gemma 3 reads "rope_type".
+        scaling = {
+            k: (
+                {"rope_type": v["type"], **v}
+                if isinstance(v, dict) and "rope_type" not in v and "type" in v
+                else v
+            )
+            for k, v in scaling.items()
+        }
+        # Gemma 3's rotary init indexes rope_parameters[layer_type]["rope_theta"]: keep each base.
+        return {
+            k: (
+                {**{key: v[key] for key in _ROPE_LAYOUT_KEYS if key in v}, **scaling[k]}
+                if k in scaling
+                else dict(v)
+            )
+            for k, v in current.items()
+        }, True
+    if nested:
+        raise ValueError(
+            "Unsloth: rope_scaling keyed by layer type was given, but this model has one RoPE "
+            "setting for every layer; pass a single dict such as {'rope_type': 'yarn', 'factor': 4.0}."
+        )
+    existing = _rope_scaling_as_dict(
+        getattr(target, "rope_parameters", None) or getattr(target, "rope_scaling", None) or {}
+    )
+    layout = {key: existing[key] for key in _ROPE_LAYOUT_KEYS if key in existing}
+    return {**layout, **_user_rope_scaling(target, scaling)}, False
 
 
 def load_rope_overrides(config, rope_scaling, max_seq_length):
@@ -113,12 +177,13 @@ def load_rope_overrides(config, rope_scaling, max_seq_length):
     A caller's rope_scaling goes through _user_rope_scaling (rope_type from a legacy "type", the config's
     rope_theta on transformers 5, YaRN's pretraining window). Without one, a max_seq_length past the
     checkpoint's window gets _extended_rope_scaling's linear factor (native llama3 is kept), and
-    max_position_embeddings widens to max_seq_length, for the FastLlamaModel family only. Per-layer-type
-    configs keep the caller's rope_scaling unchanged. The automatic dict is normalized too: transformers'
+    max_position_embeddings widens to max_seq_length, for the FastLlamaModel family only. The caller's dict
+    keeps the checkpoint's rotary layout and per-layer-type keying (_caller_rope_parameters, as FastModel
+    does). The automatic dict is normalized too: transformers'
     own rotary classes read rope_parameters["rope_type"], which a bare "type" does not set on v5."""
     overrides = {}
-    if rope_scaling is not None and not _per_layer_type_rope(config):
-        overrides["rope_scaling"] = _user_rope_scaling(config, rope_scaling)
+    if rope_scaling is not None:
+        overrides["rope_scaling"] = _caller_rope_parameters(config, rope_scaling)[0]
     native = getattr(config, "max_position_embeddings", None)
     if (
         getattr(config, "model_type", None) not in _EXTENDED_ROPE_MODEL_TYPES

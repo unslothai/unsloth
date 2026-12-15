@@ -479,6 +479,12 @@ def _cpu_from_pretrained(
     if _zoo_takes_rope_scaling_resolver() and "rope_scaling_resolver" not in kwargs:
         # The GPU loaders' RoPE handling (legacy "type", rope_theta on transformers 5, automatic scaling).
         kwargs["rope_scaling_resolver"] = _cpu_rope_scaling_resolver
+        # The resolver reads rope_scaling only: fold the transformers 5 spelling as the GPU loaders do, else
+        # automatic linear scaling replaces a YaRN request (and with config= it reaches the model constructor).
+        if kwargs.get("rope_parameters") is not None:
+            kwargs["rope_scaling"] = _load_by_file(
+                "_rope_scaling", "models", "_rope_scaling.py"
+            )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
