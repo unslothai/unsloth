@@ -33958,7 +33958,6 @@ async def _proxy_to_external_provider(
     )
     from core.inference.tools import set_local_tokenizer_applies
 
-    # A loaded GGUF that shares this model's window is still not its tokenizer.
     set_local_tokenizer_applies(False)
     # Metadata preflights (served context window, template) run before streaming starts.
     if extra_headers:
