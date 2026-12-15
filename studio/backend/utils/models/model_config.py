@@ -2423,6 +2423,8 @@ def detect_mmproj_file(
     search_root: Optional[str] = None,
     allow_disjoint_search_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only."""
     p = Path(path)
@@ -2481,6 +2483,8 @@ def detect_mmproj_file(
         except OSError:
             pass
 
+    # Movers need the discoverable GGUF filename even when it links to a blob.
+    entries: dict[Path, Path] = {}
     candidates: list[Path] = []
     seen_resolved: set[Path] = set()
     for d in scan_order:
@@ -2507,13 +2511,15 @@ def detect_mmproj_file(
             if by_meta is True or (by_meta is None and _is_mmproj(f.name)):
                 seen_resolved.add(resolved)
                 candidates.append(resolved)
+                if preserve_entry:
+                    entries[resolved] = f
 
     if not candidates:
         return None
 
     # Directory path: no model name to compare against; legacy behaviour.
     if not p.is_file():
-        return str(candidates[0])
+        return str(entries.get(candidates[0], candidates[0]))
 
     # Stage 1: GGUF metadata. Stage 2: filename family token (#5347).
     model_stem = p.stem.lower()
@@ -2570,7 +2576,7 @@ def detect_mmproj_file(
             -len(sc[1].stem),
         ),
     )
-    return str(best[1])
+    return str(entries.get(best[1], best[1]))
 
 
 # Imported by name, not re-exported: verify_import_hoist.py blocks re-exports outside __init__.
@@ -3128,7 +3134,10 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
 
 
 def _detect_split_quant_root_mmproj(
-    gguf_file: str, accept: Optional[Callable[[str], bool]] = None
+    gguf_file: str,
+    accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Projector beside a named split-quant folder (``X-Q4_K_M/X-Q4_K_M-00001-of-N.gguf``) in a scan
     folder, admitted only when its name or metadata identifies the weight."""
@@ -3182,7 +3191,9 @@ def _detect_split_quant_root_mmproj(
         named = 0 < len(stem) < len(weight) and weight.startswith(stem)
         return named and weight[len(stem)] in _NAME_DELIMS
 
-    return detect_mmproj_file(gguf_file, search_root = str(model_dir), accept = _pairs)
+    return detect_mmproj_file(
+        gguf_file, search_root = str(model_dir), accept = _pairs, preserve_entry = preserve_entry
+    )
 
 
 def _hf_cache_repo_dir(weight_path: str) -> Optional[str]:
