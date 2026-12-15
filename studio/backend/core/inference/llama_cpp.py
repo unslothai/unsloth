@@ -27242,7 +27242,7 @@ class LlamaCppBackend:
         """Names which DiffusionGemma runner part is missing and every path searched for it."""
         problems = []
         override = os.environ.get("DG_VISUAL_BIN")
-        candidates = [override] if override else self._diffusion_visual_bin_candidates()
+        candidates = self._diffusion_visual_bin_candidates()
         if not any(os.path.isfile(c) for c in candidates):
             if override:
                 problems.append(f"DG_VISUAL_BIN is set to {override}, which is not a file")
