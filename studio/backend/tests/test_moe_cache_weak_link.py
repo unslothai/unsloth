@@ -233,7 +233,6 @@ def test_the_host_links_are_read_per_gpu(monkeypatch):
 
 
 def _fake_cap(share_at):
-    """A _spilled_moe_cache_ctx stand-in: the largest context in [floor, want] holding min_share, else the floor."""
     calls = []
 
     def cap_of(
@@ -247,12 +246,10 @@ def _fake_cap(share_at):
                 return ctx, share_at(ctx)
         return floor, share_at(floor)
 
-    # Bound like the planner's functools.partial, so a min_share keyword overrides it.
     return functools.partial(cap_of, min_share = lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK), calls
 
 
 def _linear_share(at_floor):
-    # Cache share falls linearly with context, as KV and compute take VRAM from it.
     return lambda ctx: at_floor - (ctx - 65536) * 1e-6
 
 
@@ -264,8 +261,7 @@ def test_a_reachable_weak_link_share_keeps_its_context():
 
 
 def test_an_unreachable_weak_link_share_keeps_the_default_share():
-    # RTX 4090-class 24 GB on PCIe 3 x4, two slots and DFlash: 0.875 fails even at the 64K slot floor,
-    # which used to drop the Auto context to the floor and step the KV cache to q8_0.
+    # Regression: 0.875 fails even at the 64K floor; Auto used to drop there and step KV to q8_0.
     cap_of, calls = _fake_cap(_linear_share(0.854))
     got, share = lc._weak_link_cache_cap(cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872)
     assert calls == [

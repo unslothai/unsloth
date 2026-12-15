@@ -5518,8 +5518,7 @@ _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 
 
 def _weak_link_cache_cap(cap_of, share: float, want: int) -> tuple[int, Optional[float]]:
-    """The weak-link share only where it holds above the slot floor: an unreachable share would drop the Auto
-    context to the floor and step the KV cache to q8_0, so the default CUDA share applies there instead."""
+    """Weak-link share only where it holds above the slot floor; else Auto drops to the floor and KV steps to q8_0."""
     got, got_share = cap_of(want)
     if got_share is not None and got_share < share - 1e-9:
         return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
