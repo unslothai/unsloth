@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from core.inference._html_to_md import html_to_markdown
+from core.inference.tools import _render_page
+
+_FAQ = {
+    "Can I upgrade only myself?": "Upgrades apply to the whole Workspace.",
+    "What payment methods do you accept?": "All major credit cards.",
+    "What is your refund policy?": "A full refund within 30 days.",
+}
+_INTRO = " ".join(f"Pricing sentence {i} about the plans on offer." for i in range(8))
+
+
+def _faq_page(trigger: str, hide: str) -> str:
+    items = "".join(
+        f'<div class="faq-item"><{trigger} type="button" aria-expanded="{i == 0}" aria-controls="a{i}">'
+        f'<span>{question}</span><svg><path d="M0 0"/></svg></{trigger.split()[0]}>'
+        f'<div id="a{i}"{"" if i == 0 else hide}><p>{answer}</p></div></div>'
+        for i, (question, answer) in enumerate(_FAQ.items())
+    )
+    return (
+        "<html><body><main><h1>Pricing</h1>"
+        f"<p>{_INTRO}</p><h2>Frequently asked questions</h2><div>{items}</div>"
+        "<p>Free forever. No credit card.</p></main></body></html>"
+    )
+
+
+def _assert_faq_in_order(out: str) -> None:
+    at = 0
+    for question, answer in _FAQ.items():
+        q = out.index(question, at)
+        at = out.index(answer, q)
+    assert at < out.index("Free forever.")
+
+
+@pytest.mark.parametrize("trigger", ["button", 'div role="button"'])
+@pytest.mark.parametrize("hide", [" hidden", ' style="display:none"', ' aria-hidden="true"'])
+@pytest.mark.parametrize("main_content", [True, False])
+def test_accordion_questions_and_collapsed_answers_are_read(trigger, hide, main_content):
+    _assert_faq_in_order(html_to_markdown(_faq_page(trigger, hide), main_content = main_content))
+
+
+def test_fetched_faq_page_reaches_the_model_with_every_question_and_answer():
+    page = ("html", "https://example.com/pricing", _faq_page("button", " hidden"))
+    _assert_faq_in_order(_render_page(page, 20000))
+
+
+def test_menus_and_plain_buttons_stay_dropped():
+    html = (
+        f"<main><p>{_INTRO}</p>"
+        '<button aria-expanded="false" aria-haspopup="menu" aria-controls="m">Products</button>'
+        '<ul id="m" hidden><li>Menu entry</li></ul>'
+        '<button aria-expanded="false">Tooltip</button><button>Sign up</button>'
+        '<div id="other" hidden><p>Unrelated hidden text.</p></div>'
+        "<h4><span>Create Artifacts</span>"
+        '<button aria-expanded="false" aria-controls="x">More information</button></h4>'
+        '<div id="x"><p>Body text.</p></div>'
+        "<table><tr><th>Plan</th><th>Price</th></tr><tr><td>Mail"
+        '<button aria-expanded="false" aria-controls="r">Expand features</button></td><td>$4</td></tr>'
+        "</table></main>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "#### Create Artifacts" in out
+    assert "Body text." in out
+    assert "| Mail | $4 |" in out
+    for dropped in (
+        "Products",
+        "Menu entry",
+        "Tooltip",
+        "Sign up",
+        "Unrelated",
+        "More information",
+        "Expand features",
+    ):
+        assert dropped not in out

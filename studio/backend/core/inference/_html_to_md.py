@@ -132,6 +132,16 @@ def _span_attr(attr_dict: dict, name: str) -> int:
     return value if value >= 0 else 1
 
 
+def _disclosure_targets(tag: str, attr_dict: dict) -> list[str]:
+    if (
+        (tag != "button" and not _has_role(attr_dict, "button"))
+        or "aria-expanded" not in attr_dict
+        or (attr_dict.get("aria-haspopup") or "false").strip().lower() != "false"
+    ):
+        return []
+    return (attr_dict.get("aria-controls") or "").split()
+
+
 def _is_aria_heading(attr_dict: dict) -> bool:
     """Any role token counts: WAI-ARIA's first-token rule needs the full role table, so match loosely."""
     role = attr_dict.get("role")
@@ -1102,6 +1112,7 @@ class _MarkdownRenderer(HTMLParser):
         self.tab_labels: dict[str, str] = {}  # tab id -> its text, from _TabLabelScan
         self.panel_labels: dict[str, str] = {}
         self.order_labels: dict[tuple[int, int], str] = {}
+        self._disclosure_panels: set[str] = set()
         self._title_scan: _TitleButtonScan | None = None
         self._site_links = site_links
         self._out: list[str] = []
@@ -1944,8 +1955,11 @@ class _MarkdownRenderer(HTMLParser):
         tag = tag.lower()
         attr_dict = dict(attrs)
         hidden = aria_heading = None
+        if self._disclosure_panels and attr_dict.get("id") in self._disclosure_panels:
+            hidden = False
         if self._title_scan is not None:
-            hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
+            if hidden is None:
+                hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
             aria_heading = bool(attr_dict) and _is_aria_heading(attr_dict)
             self._title_scan.starttag(tag, attr_dict, self.getpos(), hidden, aria_heading)
         title_button = (
@@ -2005,7 +2019,12 @@ class _MarkdownRenderer(HTMLParser):
         if self._in_table:
             self._prepare_table_start(tag)
 
-        if tag in _SKIP_TAGS and not (title_button and self._heading_marks):
+        disclosure = _disclosure_targets(tag, attr_dict) if attr_dict else []
+        self._disclosure_panels.update(disclosure)
+        if tag in _SKIP_TAGS and not (
+            (title_button and self._heading_marks)
+            or (disclosure and not (self._heading_marks or self._in_table))
+        ):
             if tag == "math" and not self._text_suppressed() and not _is_hidden_element(attr_dict):
                 self._math = [[]]
                 self._math_tex = (attr_dict.get("alttext") or "").strip()
