@@ -5443,6 +5443,7 @@ def test_gemini_first_token_timeout_error_body(monkeypatch):
     assert "504" in output
     assert stream.closed
 
+
 def test_gemini_stream_closes_before_retry(monkeypatch):
     from utils import first_token_timeout
 
@@ -5465,8 +5466,8 @@ def test_gemini_stream_closes_before_retry(monkeypatch):
         try:
             with first_token_timeout.track_first_token_wait() as wait:
                 stream = client.stream_chat_completion(
-                    messages=[{"role": "user", "content": "hi"}],
-                    model="gemini-2.5-flash",
+                    messages = [{"role": "user", "content": "hi"}],
+                    model = "gemini-2.5-flash",
                 )
 
                 try:
