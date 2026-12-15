@@ -163,7 +163,9 @@ def test_cyclic_scheduler_remap_after_split():
     assert len(dl.base_momentums) == len(dl.max_momentums) == 3
 
 
-@pytest.mark.parametrize("case", ["resume", "disabled", "short", "scheduler", "packed", "full"])
+@pytest.mark.parametrize(
+    "case", ["resume", "midswap", "disabled", "short", "scheduler", "packed", "full"]
+)
 def test_plain_trainer_sharded_adam_resume(case, tmp_path, monkeypatch):
     import torch.distributed.checkpoint as dcp
     from types import SimpleNamespace
@@ -195,11 +197,13 @@ def test_plain_trainer_sharded_adam_resume(case, tmp_path, monkeypatch):
         )
     elif case == "short":
         next(directory.glob("*.distcp")).write_bytes(b"")
+    elif case == "midswap":
+        directory.rename(tmp_path / "optimizer_dcp.tmp-2")
     elif case == "full":
         (tmp_path / "optimizer.pt").touch()
         assert trainer._load_optimizer_and_scheduler(tmp_path) == "ordinary"
         return
-    if case != "resume":
+    if case not in ("resume", "midswap"):
         why = {
             "disabled": "UNSLOTH_FSDP2_DCP_TO_FULL",
             "short": "incomplete optimizer checkpoint",

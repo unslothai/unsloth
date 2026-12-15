@@ -1959,10 +1959,13 @@ def install_portable_resume(trainer):
             )
         inner = _inner(trainer.optimizer)
         if not has_opt:
-            from .fsdp2_native import _OPTIMIZER_DCP_DIR
+            from .fsdp2_native import _OPTIMIZER_DCP_DIR, _resolve_dcp_dir
+
             directory = os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)
-            if os.path.isdir(directory):
-                return _resume_full_dcp(trainer, inner, directory)
+            # As native FSDP2: a save stopped mid-swap leaves only a complete sibling copy.
+            resolved = _resolve_dcp_dir(directory)
+            if resolved is not None or os.path.lexists(directory):
+                return _resume_full_dcp(trainer, inner, resolved or directory)
         own = inner.__dict__.get("load_state_dict")
 
         def load(state_dict, *a, **k):
