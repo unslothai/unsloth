@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A checkpoint reset names the attachments and long messages its recap cannot hold."""
 
 import pytest
 
@@ -17,7 +16,6 @@ ORDER = "<pasted_text name=ORDER.txt bytes=200>\nRule: the code word is TAMARIND
 
 @pytest.fixture(autouse = True)
 def _archive_available(monkeypatch):
-    # Without an embedding model the archive reads as degraded and no reset happens at all.
     monkeypatch.setattr(lc, "_archive_is_degraded", lambda: False)
 
 
@@ -47,7 +45,7 @@ def test_reset_keeps_a_pointer_to_an_attachment_only_instruction():
     system = out[0]["content"]
     assert info["checkpoint_started"]
     assert "ORDER.txt" in system
-    assert "TAMARIND" not in system  # file bodies never enter the system turn
+    assert "TAMARIND" not in system
 
 
 def test_reset_keeps_a_marked_excerpt_of_a_long_instruction():
@@ -59,7 +57,6 @@ def test_reset_keeps_a_marked_excerpt_of_a_long_instruction():
 def test_references_follow_the_system_prompt_and_survive_a_refit():
     out, _ = _fit(_history(ORDER))
     assert out[0]["content"].startswith("s\n\n<earlier_references>\n")
-    # A tool loop refits its own output: the block is replaced, never stacked.
     again, _ = _fit([out[0], *_history(ORDER)[1:]])
     assert again[0]["content"] == out[0]["content"]
 

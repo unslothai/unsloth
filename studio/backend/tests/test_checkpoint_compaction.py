@@ -4116,7 +4116,6 @@ def test_a_later_screenshot_does_not_move_the_saved_boundary():
 
     assert not details["checkpoint_started"]
     assert first in replayed and second in replayed
-    # The system turn may now quote the start of a dropped long message, so count conversation turns.
     restated = [
         m["content"] for m in replayed if m["role"] != "system" and "Section" in str(m["content"])
     ]

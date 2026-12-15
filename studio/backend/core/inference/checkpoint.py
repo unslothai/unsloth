@@ -96,7 +96,6 @@ _ATTACHMENT = re.compile(
 )
 
 
-# Named, never quoted: attached files, and typed messages too long for the recap (excerpted, marked).
 _REF_OPEN = "<earlier_references>"
 _REF_CLOSE = "</earlier_references>"
 _REF_HEADER = (
@@ -121,12 +120,10 @@ _FILE_REF = "Attached file: "
 _EXCERPT_REF = "Start of a longer message (INCOMPLETE): "
 
 
-# `_ATTACHMENT` with the tagged form cut to its opening line: its body is skipped by `_attachment_names`.
 _ATTACHMENT_HEAD = re.compile(_ATTACHMENT.pattern.replace(r"\n(?s:.*?)\n</\1>", "$"), re.MULTILINE)
 
 
 def _attachment_names(text: str) -> list[str]:
-    # Linear: an opening with no close after it is never rescanned, and a closed body is jumped.
     names: list[str] = []
     last_close: dict[str, int] = {}
     position = 0
@@ -176,7 +173,6 @@ def _references(
 def _cap_references(
     entries: list[str], max_tokens: int, estimate_message: Callable[[dict], int]
 ) -> list[str]:
-    """Oldest first: the newest files, and the first and newest excerpts; over budget, newest files only."""
     unique = list(dict.fromkeys(entries))
     excerpts = [e for e in unique if e.startswith(_EXCERPT_REF)]
     if len(excerpts) > _MAX_EXCERPTS:
@@ -774,7 +770,6 @@ def fit_checkpoint_context(
                 carried = len(prior),
                 estimate_message = estimate_message,
             )
-        # Budgeted apart from the recap, so it cannot crowd out a carried instruction.
         references = _cap_references(
             _prior_references(system_text) + _references(evicted, budget, estimate_message),
             budget,
