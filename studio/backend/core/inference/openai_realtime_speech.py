@@ -38,7 +38,7 @@ OPENAI_SPEECH_VOICES = (
     "marin",
     "cedar",
 )
-_REALTIME_URL =f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_SPEECH_MODEL}"
+_REALTIME_URL = f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_SPEECH_MODEL}"
 _SAMPLE_RATE = 24000
 
 

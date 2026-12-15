@@ -30,7 +30,9 @@ def voices(monkeypatch):
     monkeypatch.setattr(providers.providers_db, "get_provider", lambda _id: dict(config))
     monkeypatch.setattr(providers.providers_db, "get_own_provider", lambda _id: dict(config))
     monkeypatch.setattr(providers.providers_db, "is_owner_shared_provider", lambda _id: False)
-    monkeypatch.setattr(providers, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-unsloth-x")
+    monkeypatch.setattr(
+        providers, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-unsloth-x"
+    )
     monkeypatch.setattr(providers, "validate_provider_base_url", lambda url: url)
 
     def handle(request):
@@ -67,7 +69,10 @@ def test_a_remote_unsloth_lists_its_saved_voices_by_id(voices):
     assert response.status_code == 200, response.text
     assert response.json() == [{"id": "v1", "name": "Narrator"}, {"id": "v2", "name": "Pirate"}]
     (request,) = state["requests"]
-    assert (request.method, str(request.url)) == ("GET", "http://192.168.0.116:8888/v1/audio/voices")
+    assert (request.method, str(request.url)) == (
+        "GET",
+        "http://192.168.0.116:8888/v1/audio/voices",
+    )
     assert request.headers["Authorization"] == "Bearer sk-unsloth-x"
 
 

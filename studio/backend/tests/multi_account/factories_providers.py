@@ -413,9 +413,7 @@ FACTORIES = {
         reason = _SPEECH_MODELS_REASON,
     ),
     # A direct OpenAI connection lists its built-in voices without a network read.
-    "routes.providers:GET:/{provider_id}/voices": Factory(
-        "prov-provider", fragment = '"id":"alloy"'
-    ),
+    "routes.providers:GET:/{provider_id}/voices": Factory("prov-provider", fragment = '"id":"alloy"'),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),
