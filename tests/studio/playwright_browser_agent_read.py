@@ -203,18 +203,27 @@ def test_secret_fields_stay_hidden(page):
 
 
 def test_field_longer_than_the_budget_is_cut_there(page):
-    text = page(f'<textarea aria-label="Log">{"entry " * 5000}</textarea><p>After</p>')
-    assert re.match(r'\[r\d+\] textbox "Log" value="entry entry', text)
+    text = page(
+        f'<p>{"word " * 1300}</p><textarea aria-label="Log">{"entry " * 5000}</textarea><p>After</p>'
+    )
+    field = next(line for line in text.splitlines() if "] textbox" in line)
+    assert re.match(r'\[r\d+\] textbox "Log" value="entry entry', field)
     assert 7000 < len(text) < 8200
-    assert "After" not in text
+    assert "After" not in text and "for the rest" not in field
     assert text.endswith("(more below: use browser_scroll, browser_find, or a snapshot ref)")
 
 
+@pytest.mark.parametrize("full_page", [False, True])
 @pytest.mark.parametrize("value", ["line\n" * 1400, "x" * 7990])
-def test_field_that_only_overflows_once_quoted_keeps_its_ref(page, value):
-    text = page(f'<textarea aria-label="Log">{value}</textarea><p>After</p>')
-    assert re.match(r'\[r\d+\] textbox "Log" value="', text)
-    assert len(text) < 8200 and "After" not in text
+def test_long_field_leaves_room_for_the_controls_after_it(page, full_page, value):
+    field, save = page(
+        f'<textarea aria-label="Log">{value}</textarea><button>Save</button>', fullPage = full_page
+    ).splitlines()
+    assert re.match(r'\[r\d+\] textbox "Log" value="', field) and len(field) <= 2000
+    assert field.endswith('…" (snapshot its ref for the rest)')
+    assert save.endswith('] button "Save"')
+    ref = re.match(r"\[(r\d+)\]", field)[1]
+    assert json.dumps(value.strip()) in page(None, ref = ref)
 
 
 BIG = "x" * 30000

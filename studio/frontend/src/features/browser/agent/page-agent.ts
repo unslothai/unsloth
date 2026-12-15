@@ -82,6 +82,7 @@ export function installPageAgent(): PageAgent {
   const VIEW_CHARS = 8000;
   const PAGE_CHARS = 24000;
   const FIND_VALUE_CHARS = 300;
+  const FIELD_CHARS = 2000;
   const MAX_LINKS = 400;
   const SKIP = new Set(["script", "style", "noscript", "template", "head", "meta", "link", "title", "unsloth-agent-cursor"]);
   const ROLES = new Set([
@@ -485,21 +486,25 @@ export function installPageAgent(): PageAgent {
         if (sized(rect) || role === "checkbox" || role === "radio") {
           flush();
           if (shown) {
-            const room = budget - used - 1;
+            const left = budget - used - 1;
+            // A field scrolls inside its box: its whole value would crowd out the controls drawn after it.
+            const room = el === root ? left : Math.min(left, FIELD_CHARS);
             let line = elementLine(el, role, room);
             const fits = line.length <= room;
+            const rest = !fits && room < left ? " (snapshot its ref for the rest)" : "";
             if (!fits) {
+              const target = room - rest.length;
               let lo = 0;
-              let hi = room;
+              let hi = target;
               while (lo < hi) {
                 const mid = (lo + hi + 1) >> 1;
-                if (elementLine(el, role, mid).length <= room) lo = mid;
+                if (elementLine(el, role, mid).length <= target) lo = mid;
                 else hi = mid - 1;
               }
-              line = elementLine(el, role, lo);
+              line = elementLine(el, role, lo) + rest;
             }
             push(line);
-            if (!fits) cut = true;
+            if (!fits && !rest) cut = true;
             if (role === "link" && links.length < MAX_LINKS) {
               const href = (el as HTMLAnchorElement).href;
               if (href) links.push(href);
