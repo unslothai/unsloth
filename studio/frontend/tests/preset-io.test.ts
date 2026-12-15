@@ -146,10 +146,104 @@ test("parseImportedPresets rejects invalid, empty, unsupported, or non-preset JS
     JSON.stringify({ version: 1, presets: "not-array" }),
     JSON.stringify({ name: "   ", params: { temperature: 0.7 } }),
     JSON.stringify({ name: "No settings", params: { unknownOnly: true } }),
+    JSON.stringify({ name: "Non-preset only", params: { fastMode: true, maxSeqLength: 8192 } }),
   ]) {
     const parsed = parseImportedPresets(bad);
     assert.equal(parsed.ok, false, `expected failure for ${bad}`);
   }
+});
+
+test("parseImportedPresets clamps out-of-range sampling params and strips non-preset-owned fields", () => {
+  const lowParsed = parseImportedPresets(
+    JSON.stringify({
+      name: "Low Clamped",
+      params: {
+        temperature: -1,
+        topP: -0.5,
+        topK: -5,
+        minP: -0.2,
+        repetitionPenalty: 0.2,
+        presencePenalty: -2,
+        maxTokens: 0,
+        fastMode: true,
+        maxSeqLength: 16384,
+      },
+    }),
+  );
+  assert.equal(lowParsed.ok, true);
+  if (!lowParsed.ok) return;
+  assert.equal(lowParsed.presets.length, 1);
+  assert.deepEqual(lowParsed.presets[0].params, {
+    ...DEFAULT_INFERENCE_PARAMS,
+    temperature: 0,
+    topP: 0,
+    topK: 0,
+    minP: 0,
+    minPMode: "custom",
+    repetitionPenalty: 1,
+    presencePenalty: 0,
+    maxTokens: 64,
+  });
+
+  const highParsed = parseImportedPresets(
+    JSON.stringify({
+      name: "High Clamped",
+      params: {
+        temperature: 9,
+        topP: 2,
+        topK: 250,
+        minP: 1.5,
+        repetitionPenalty: 5,
+        presencePenalty: 4,
+        maxTokens: 99_999_999,
+      },
+    }),
+  );
+  assert.equal(highParsed.ok, true);
+  if (!highParsed.ok) return;
+  assert.deepEqual(highParsed.presets[0].params, {
+    ...DEFAULT_INFERENCE_PARAMS,
+    temperature: 2,
+    topP: 1,
+    topK: 100,
+    minP: 1,
+    minPMode: "custom",
+    repetitionPenalty: 2,
+    presencePenalty: 2,
+    maxTokens: 1_048_576,
+  });
+
+  const roundParsed = parseImportedPresets(
+    JSON.stringify({
+      name: "Rounded Integers",
+      params: {
+        topK: 19.6,
+        maxTokens: 512.4,
+      },
+    }),
+  );
+  assert.equal(roundParsed.ok, true);
+  if (!roundParsed.ok) return;
+  assert.deepEqual(roundParsed.presets[0].params, {
+    ...DEFAULT_INFERENCE_PARAMS,
+    topK: 20,
+    maxTokens: 512,
+  });
+
+  const negTokensParsed = parseImportedPresets(
+    JSON.stringify({
+      name: "Negative Max Tokens",
+      params: {
+        maxTokens: -100,
+      },
+    }),
+  );
+  assert.equal(negTokensParsed.ok, true);
+  if (!negTokensParsed.ok) return;
+  assert.deepEqual(negTokensParsed.presets[0].params, {
+    ...DEFAULT_INFERENCE_PARAMS,
+    maxTokens: 64,
+  });
 });
 
 test("mergeImportedPresets preserves existing object references and deduplicates names", () => {
