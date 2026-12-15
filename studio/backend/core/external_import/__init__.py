@@ -516,8 +516,8 @@ def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[di
     ]
 
 
-def _has_image(content: list[dict]) -> bool:
-    return any(part.get("type") == "image" for part in content)
+def _images(content: list[dict]) -> int:
+    return sum(part.get("type") == "image" for part in content)
 
 
 def _keep_stored_images(pending: list[dict], stored_rows: list[dict]) -> list[dict]:
@@ -526,8 +526,7 @@ def _keep_stored_images(pending: list[dict], stored_rows: list[dict]) -> list[di
     return [
         {**message, "content": stored[message["id"]]["content"]}
         if message["id"] in stored
-        and _has_image(stored[message["id"]]["content"])
-        and not _has_image(message["content"])
+        and _images(stored[message["id"]]["content"]) > _images(message["content"])
         else message
         for message in pending
     ]
