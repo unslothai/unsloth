@@ -418,14 +418,12 @@ export async function generateStudioTtsAudio(
   return `data:audio/wav;base64,${data.audio.data}`;
 }
 
-/** A character's own connection, speech model and delivery notes; unset parts follow Settings → Voice. */
 export interface CustomTtsOverride {
   providerId?: string;
   providerModel?: string;
   providerInstructions?: string;
 }
 
-/** The connection and model a read aloud uses: a character's own, else the Settings → Voice pair. */
 export function customTtsTarget(
   override: CustomTtsOverride | null | undefined,
   settings: { ttsProviderId: string; ttsProviderModel: string },
@@ -455,7 +453,6 @@ export async function generateCustomTtsAudio(
   const settings = useVoiceSettingsStore.getState();
   const { providerId: ttsProviderId, model } = customTtsTarget(override, settings);
   const ownConnection = ttsProviderId !== settings.ttsProviderId;
-  // Another connection's voices differ, so the Settings voice only goes to the Settings connection.
   const voice =
     voiceName?.trim() ||
     (ownConnection ? "" : settings.ttsProviderVoice.trim()) ||

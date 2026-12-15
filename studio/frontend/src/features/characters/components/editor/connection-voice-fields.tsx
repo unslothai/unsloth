@@ -23,7 +23,6 @@ import { EditorField } from "./editor-section";
 const SAME = "settings";
 const OTHER = "\u0000other";
 
-/** Which connection and speech model read this character aloud; unset follows Settings → Voice. */
 export function ConnectionVoiceFields({
   voice,
   update,
@@ -46,7 +45,7 @@ export function ConnectionVoiceFields({
       <EditorField label={t("characters.voice.connection")} hint={connections.length ? t("characters.voice.connectionHint") : t("characters.voice.connectionEmpty")}>
         <Select
           value={voice.providerId ?? SAME}
-          // Models and voices belong to a connection, so a new one starts from its own.
+          // Models and voices belong to a connection, so switching clears them.
           onValueChange={(value) =>
             update({ providerId: value === SAME ? undefined : value, providerModel: undefined, providerVoice: undefined })
           }
@@ -79,7 +78,6 @@ export function ConnectionVoiceFields({
             </SelectItem>
             {models.length ? <SelectSeparator /> : null}
             {models.map((model) => (
-              // Hub-style ids read as their name, like Settings and the Audio page; the full id is the tooltip.
               <SelectItem key={model} value={model} title={model}>
                 {audioModelLabel(model)}
               </SelectItem>
@@ -91,7 +89,6 @@ export function ConnectionVoiceFields({
   );
 }
 
-/** A list of the connection's voices when it has one; a typed name otherwise, or when picked. */
 export function ConnectionVoicePicker({
   value,
   voices,
@@ -100,7 +97,6 @@ export function ConnectionVoicePicker({
 }: {
   value: string;
   voices: ConnectionVoice[];
-  /** What the request sends when no voice is set. */
   fallback: string;
   onChange: (voice: string) => void;
 }) {

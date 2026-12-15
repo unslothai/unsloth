@@ -139,7 +139,6 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   latestVoice.current = current;
   const engine = current.engine ?? settingsEngine;
   const [resident, refreshResident] = useResidentSpeechModels(engine === "studio");
-  // The connection and model this character reads with decide which voices to suggest.
   const target = customTtsTarget(current, { ttsProviderId: settingsProviderId, ttsProviderModel: settingsProviderModel });
   const connectionVoices = useConnectionVoices(engine === "custom" ? target.providerId : "", target.model);
   const [modelBusy, setModelBusy] = useState(false);

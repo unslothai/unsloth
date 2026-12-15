@@ -22,7 +22,7 @@ OPENAI_SPEECH_MODEL_MAX_SPEEDS = {
     "tts-1": 4.0,
     "tts-1-hd": 4.0,
 }
-# OpenAI's built-in speech voices; https://developers.openai.com/api/docs/guides/text-to-speech
+# Source: https://developers.openai.com/api/docs/guides/text-to-speech
 OPENAI_SPEECH_VOICES = (
     "alloy",
     "ash",

@@ -580,7 +580,6 @@ export interface ConnectionVoice {
   name: string;
 }
 
-/** Voices a saved connection offers: OpenAI's built-in ones, the model's speakers, /audio/voices. */
 export async function fetchConnectionVoices(
   providerId: string,
   model = "",

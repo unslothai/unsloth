@@ -6,14 +6,13 @@ import { connectionSpeechModels, isDirectOpenAISpeechProvider } from "@/features
 import { type ExternalProviderConfig, isDecisionConnection, useExternalProvidersStore } from "@/features/chat";
 import { useEffect, useMemo, useState } from "react";
 
-/** Connections that can read aloud: every saved one except decision-only connections. */
 export function useSpeechConnections(): ExternalProviderConfig[] {
   const providers = useExternalProvidersStore((s) => s.providers);
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   return useMemo(() => (enabled ? providers.filter((c) => !isDecisionConnection(c)) : []), [enabled, providers]);
 }
 
-/** Speech models first; the rest stay pickable since the name heuristic misses some (Maya1, Supertonic). */
+/** Speech models first; the rest stay pickable (except direct OpenAI), since the name heuristic misses some (Maya1, Supertonic). */
 export function speechModelOptions(connection: ExternalProviderConfig | undefined, current?: string): string[] {
   if (!connection) return current ? [current] : [];
   const speech = connectionSpeechModels(connection).map((model) => model.id);
@@ -21,7 +20,6 @@ export function speechModelOptions(connection: ExternalProviderConfig | undefine
   return current && !options.includes(current) ? [...options, current] : options;
 }
 
-/** Voices the connection offers for a model, fetched once per pair; none when it can't tell. */
 export function useConnectionVoices(providerId: string, model: string): ConnectionVoice[] {
   // The off switch is browser-only, so the backend would still contact the endpoint.
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);

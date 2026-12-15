@@ -257,6 +257,5 @@ test("the character editor picks its own connection, speech model, voice and sty
   assert.match(editor, /<ConnectionVoicePicker/);
   assert.match(editor, /update\(\{ providerInstructions: event\.target\.value \}\)/);
   const fields = read("features/characters/components/editor/connection-voice-fields.tsx");
-  // Models and voices belong to a connection: switching starts the new one from its own.
   assert.match(fields, /providerModel: undefined, providerVoice: undefined/);
 });

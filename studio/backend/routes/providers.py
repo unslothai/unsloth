@@ -1948,12 +1948,7 @@ async def list_connection_voices(
     model: Optional[str] = Query(None, max_length = 1000),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Voices a saved connection offers for read aloud, as suggestions beside a typed name.
-
-    Direct OpenAI gets its built-in voices. Other connections are asked for ``model``'s built-in
-    speakers (another Unsloth Studio lists them in /models) and GET /audio/voices (Studio's
-    saved voices, Kokoro-FastAPI and similar servers); a server with neither lists nothing,
-    since any voice name can still be typed."""
+    """Voices a saved connection offers for read aloud, as suggestions beside a typed name."""
     require_ui_session(via_api_key)
     config = await asyncio.to_thread(providers_db.get_provider, provider_id)
     if config is None:

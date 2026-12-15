@@ -261,10 +261,7 @@ _MAX_LISTED_VOICES = 500
 
 
 def parse_voice_listing(data: Any) -> list[dict[str, str]]:
-    """Read a /audio/voices answer into [{id, name}].
-
-    Unsloth Studio answers {"voices": [{"id", "name", ...}]}; Kokoro-FastAPI and similar servers
-    answer {"voices": ["af_bella", ...]}; some send the bare list. Anything else lists nothing."""
+    """Read a voice list (bare, or under "voices") into [{id, name}]; any other shape lists nothing."""
     entries = data.get("voices") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         return []
@@ -7539,11 +7536,6 @@ class ExternalProviderClient:
         return audio, media_type or f"audio/{response_format}"
 
     async def list_voices(self, model: Optional[str] = None) -> list[dict[str, str]]:
-        """Voices the server offers; each source is optional and a failing one lists nothing.
-
-        The model's built-in speakers come first: another Unsloth Studio lists them per model as
-        ``audio_voices`` in /models. Then GET /audio/voices: Studio's saved voices, or a
-        Kokoro-style name list."""
         voices: list[dict[str, str]] = []
         saved_voices = True
         if model:
