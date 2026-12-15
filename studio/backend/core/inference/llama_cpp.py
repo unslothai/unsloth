@@ -10515,10 +10515,8 @@ _KV_RESIDENT_MAX_SHARE = 0.3
 _KV_RESIDENT_USER_ENVS = ("LLAMA_ARG_KV_RESIDENT", "LLAMA_KV_RESIDENT")
 
 
-# On by default inside the measured envelope below; UNSLOTH_QWEN4_WINDOW_CTX=0 keeps the stock 32K plan.
 _QWEN4_WINDOW_CTX_ENV = "UNSLOTH_QWEN4_WINDOW_CTX"
 _QWEN4_WINDOW_CTX = 49152
-# Qwen4-35B F16, 10 attention layers × K,V × 2 heads × 256 channels.
 _QWEN4_WINDOW_HOST_BYTES = _QWEN4_WINDOW_CTX * 10 * 2 * 2 * 256 * 2
 
 
@@ -10527,13 +10525,10 @@ def _qwen4_window_device_bytes(cells: int) -> int:
     return (cells * 1024 + 4 * 1024**2) * 20
 
 
-# The emitted window: 30720 cells plus straddle and sink cover 34,816 cells, so every prompt that fits the
-# stock 32K plan stays resident (a 14336 window paged from about 18K and decoded 28K prompts 6-8% slower).
+# 30720 + straddle + sink = 34,816 cells: prompts that fit the stock 32K stay resident (14336 was 6-8% slower on 28K).
 _QWEN4_WINDOW_CELLS = 30720
 _QWEN4_WINDOW_DEVICE_BYTES = _qwen4_window_device_bytes(_QWEN4_WINDOW_CELLS)
-# Studio's microbatch and MTP decisions price the smallest window that covers a fresh 16K prompt (the plan
-# measured with --ubatch-size 1536 and MTP); llama.cpp's fit then takes the emitted window's extra 320 MiB
-# from the expert cache (measured on a 3060: 6,724 vs 6,888 MiB without the window, decode unchanged).
+# Microbatch and MTP are priced at this 14336-cell plan; fit takes the emitted window's extra from the expert cache.
 _QWEN4_WINDOW_PLAN_CELLS = 14336
 _QWEN4_WINDOW_PLAN_DEVICE_BYTES = _qwen4_window_device_bytes(_QWEN4_WINDOW_PLAN_CELLS)
 
@@ -10545,14 +10540,10 @@ def _qwen4_window_ctx_enabled(env: Mapping[str, str]) -> bool:
 def _qwen4_window_ctx_ok(
     model_path, caps, detected, *, available_mib, total_mib, env, slots, kv, backend, rows, mtp
 ) -> bool:
-    """The 12 GiB Q4 tier keeps 48K cells with a resident KV window instead of 32K fully resident.
-    #628 backs the full attention range with host pages, including its device window.
-    """
     return bool(
         sys.platform.startswith("linux")
         and backend == "cuda"
         and len(detected or ()) == 1
-        # Below 11.5 GiB free the original plan can already drop MTP.
         and 11776 <= detected[0][1] <= (total_mib or 0) <= 12 * 1024
         and (available_mib or 0) >= 48 * 1024
         and slots == 1
@@ -36558,7 +36549,6 @@ class LlamaCppBackend:
                                                     _cache_share,
                                                 )
 
-                                            # Keep the stock floor for unsupported devices and overrides.
                                             _window_ok = (
                                                 _qwen4_window_ctx_enabled(os.environ)
                                                 and not extra_args
@@ -36609,7 +36599,7 @@ class LlamaCppBackend:
                                                     and _want > _QWEN4_WINDOW_CTX
                                                     and _share is not None
                                                 ):
-                                                    # Keep the full-residency floor estimate for the draft-depth gate.
+                                                    # Window ctx replaces the full-residency floor for the draft-depth gate.
                                                     _got = _QWEN4_WINDOW_CTX
                                                     _spill_cache_cap["window"] = True
                                                 _spill_cache_floor_kv[cache_type_kv or "f16"] = (
@@ -38268,8 +38258,6 @@ class LlamaCppBackend:
                                 _spill_cache_cap.get("window")
                                 and effective_ctx == _QWEN4_WINDOW_CTX
                             ):
-                                # Price the planning window: the microbatch and MTP decisions match the
-                                # measured plan, and fit takes the larger window from the expert cache.
                                 _short -= _QWEN4_WINDOW_HOST_BYTES - _QWEN4_WINDOW_PLAN_DEVICE_BYTES
                             return _moe_resident_expert_share(_short, _scan[2])
                         except Exception as e:
