@@ -222,10 +222,6 @@ def refuse_float8_weights(
     model,
     frozen_checked = None,
 ):
-    """Plain float8 weights (FP8 checkpoints: FP8Linear with weight_scale_inv) count as floating point, so
-    accelerate's FSDP2 wrap casts them to the gather dtype (and torch < 2.8 needs them upcast to float32)
-    without their scales: the FP8 forward then sees a 16-bit weight and runs a dense matmul on the
-    unscaled codes. Native FSDP2 keeps them float8 next to their scales instead."""
     float8 = [name for name, p in model.named_parameters() if p.dtype in _FLOAT8_DTYPES]
     if not float8:
         return

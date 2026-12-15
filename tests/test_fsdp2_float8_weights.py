@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain float8 weights (FP8 checkpoints) under accelerate's FSDP2 wrap. They count as floating point, so
-the torch < 2.8 frozen upcast and the gather policy would turn them into 16 / 32-bit tensors without
-their scales, and the FP8 forward would run a dense matmul on unscaled codes. No GPU."""
-
 from __future__ import annotations
 
 import types
