@@ -8,6 +8,7 @@ import sys
 import textwrap
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -77,6 +78,20 @@ def oauth_server(tmp_path, monkeypatch):
         proc.wait()
 
 
+async def _callback_listening(location: str) -> None:
+    # The local callback server starts a moment after the link is shared; a person never pastes that fast.
+    callback = urlsplit(location)
+    for _ in range(100):
+        try:
+            _, writer = await asyncio.open_connection(callback.hostname, callback.port)
+        except OSError:
+            await asyncio.sleep(0.1)
+            continue
+        writer.close()
+        return
+    pytest.fail("The sign-in callback server never started")
+
+
 async def _connect_from_another_machine(url: str, paste) -> dict:
     from models.mcp_servers import McpServerTestRequest
 
@@ -95,6 +110,7 @@ async def _connect_from_another_machine(url: str, paste) -> dict:
         signins = await routes_mcp.list_pending_oauth_signins()
         assert [signin["url"] for signin in signins] == [url]
         consent = await browser.get(signins[0]["authorization_url"])
+    await _callback_listening(consent.headers["location"])
     await paste(consent.headers["location"])
 
     for _ in range(200):
