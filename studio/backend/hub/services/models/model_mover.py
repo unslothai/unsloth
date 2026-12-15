@@ -169,6 +169,27 @@ async def _listed_row_for_move(
         return False
 
     matches = [row for row in listing.models if _matches_row(row)]
+    # Management-only cache rows are intentionally absent from the local model list.
+    if not matches and requested_repo is not None and wanted_repo == wanted:
+        for list_cached in (
+            cache_inventory.list_cached_models_response,
+            cache_inventory.list_cached_gguf_response,
+        ):
+            for cached in (await list_cached())["cached"]:
+                cache_path = cached.get("cache_path")
+                repo_id = cached.get("repo_id")
+                if not cache_path or not repo_id or _identity(cache_path) != wanted:
+                    continue
+                if row_id is not None and row_id not in (repo_id, cached.get("load_id")):
+                    continue
+                return LocalModelInfo(
+                    id = repo_id,
+                    model_id = repo_id,
+                    load_id = cached.get("load_id") or repo_id,
+                    display_name = repo_id,
+                    path = cache_path,
+                    source = "hf_cache",
+                ), Path(cache_path)
     if not matches:
         raise HTTPException(status_code = 404, detail = "Model not found on device")
 
@@ -908,6 +929,24 @@ def _prepare_move_plan(
         )
 
     if source_target.is_file():
+        if source_target.suffix.lower() == ".gguf":
+            from utils.models.gguf_lora import (
+                _base_from_stamp,
+                read_gguf_lora_keys,
+                resolve_gguf_lora,
+            )
+            adapter = resolve_gguf_lora(source_target)
+            if adapter and adapter.base_gguf:
+                destination_base = _base_from_stamp(
+                    dst_parent / source_target.name, read_gguf_lora_keys(source_target)
+                )
+                if not destination_base or _identity(destination_base) != _identity(
+                    adapter.base_gguf
+                ):
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "Moving this LoRA adapter alone would disconnect it from its base model. Move the folder containing both files instead.",
+                    )
         shards, _complete = colocated_split_shards(source_target)
         moving_shards = tuple(shards or [source_target])
         extra_move_sources, companion_copies, companion_unlinks = _discover_gguf_companions(
@@ -1356,6 +1395,8 @@ async def move_local_model_response(
     ]
     for src in (*plan.sources, *plan.companion_unlinks):
         spellings_list.extend([str(src), os.path.realpath(str(src))])
+    if row.load_id:
+        spellings_list.append(row.load_id)
     if row.model_id:
         spellings_list.append(row.model_id)
     spellings = tuple(dict.fromkeys(spellings_list))
