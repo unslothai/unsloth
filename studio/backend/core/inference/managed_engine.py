@@ -712,6 +712,7 @@ def _port_accepts(base_url: str, timeout: float = 2) -> bool:
 # Measures engine silence, not total startup: a first load can compile unlogged for tens of minutes.
 STARTUP_STALL_S = 3600
 STARTUP_LIMIT_S = 4 * 3600
+UNSIZED_READY_S = 60
 
 # vLLM 0.30 on hybrid models when its default max_num_seqs outruns the KV budget (Qwen3.8 NVFP4 on 32 GB, #8861).
 _MAMBA_SEQ_LIMIT = re.compile(
@@ -863,6 +864,7 @@ class ManagedEngine:
         self._tail = deque(maxlen = 200)
         self._mamba_blocks = None
         self._last_output = time.monotonic()
+        self._unsized_since = None
         self.base_url = ""
         self.reasoning_parser = None
         self.opens_thought = False
@@ -1008,7 +1010,8 @@ class ManagedEngine:
                 if self.engine == "sglang" and model_path and ":" in model:
                     # SGLang reserves colons for LoRA aliases. Keep the real path separate.
                     model = "unsloth-local-" + hashlib.sha256(model.encode()).hexdigest()[:16]
-                self.model, self.context = model, context or 4096
+                picks = self.server is not None and self.server.picks_context
+                self.model, self.context = model, context or (0 if picks else 4096)
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
                 self.opens_thought = bool((options or {}).get("opens_thought"))
                 self.thought_template = (options or {}).get("thought_template")
@@ -1138,6 +1141,7 @@ class ManagedEngine:
                 self.stop()
                 raise
         started = self._last_output = time.monotonic()
+        self._unsized_since = None
         from core.inference.llama_cpp import LlamaCppBackend
 
         try:
@@ -1217,6 +1221,17 @@ class ManagedEngine:
             health = None
         if not self.server.ready(health, get):
             return False
+        if not self.context:
+            self.context = self.server.served_context(health, get)
+            if not self.context:
+                # Loaded but silent about its window: fail after UNSIZED_READY_S, not at the hour-long stall limit.
+                self._unsized_since = self._unsized_since or time.monotonic()
+                if time.monotonic() - self._unsized_since > UNSIZED_READY_S:
+                    raise RuntimeError(
+                        f"{self.server.name} loaded the model but did not report its context "
+                        "window. Set a Context Length and load again."
+                    )
+                return False
         props = get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         self.served_template = template if isinstance(template, str) and template.strip() else None
