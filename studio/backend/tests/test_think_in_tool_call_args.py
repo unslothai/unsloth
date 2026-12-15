@@ -84,7 +84,6 @@ def test_literal_think_in_rehearsed_argument_keeps_prefilled_reasoning():
             '<|tool_call>call:terminal{cmd:<|"|>ls<|"|>}<tool_call|>',
             ["edit_file", "terminal"],
         ),
-        # Adjacent calls merge into one span.
         (
             '<tool_call>{"name": "read_file", "arguments": {"path": "a"}}</tool_call>'
             '<tool_call>{"name": "edit_file", "arguments": {"text": "<think> </tool_call> <think>"}}</tool_call>\n'

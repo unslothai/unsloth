@@ -1844,8 +1844,7 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         return tail_table[1][k] if k < len(tail_table[1]) else -1
 
     think_spans: list[tuple[int, int]] = []
-    # _THINK_TAG_RE would pair an in-call literal with the next closer and drop it all; openers in that
-    # region may be argument text past a quoted call closer that cut the regex call span short.
+    # Openers in a region _THINK_TAG_RE would drop may be argument text past a quoted call closer.
     suspect_until = -1
     if has_open:
         if not merged:
