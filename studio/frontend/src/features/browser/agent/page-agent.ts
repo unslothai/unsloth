@@ -81,6 +81,7 @@ export function installPageAgent(): PageAgent {
 
   const VIEW_CHARS = 8000;
   const PAGE_CHARS = 24000;
+  const FIND_VALUE_CHARS = 300;
   const MAX_LINKS = 400;
   const SKIP = new Set(["script", "style", "noscript", "template", "head", "meta", "link", "title", "unsloth-agent-cursor"]);
   const ROLES = new Set([
@@ -159,6 +160,14 @@ export function installPageAgent(): PageAgent {
   };
   const quoted = (value: string) => JSON.stringify(value);
   const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value);
+  const excerpt = (value: string, max: number, near: string[]): string => {
+    if (value.length <= max) return value;
+    const lower = value.toLowerCase();
+    const at = Math.min(...near.map((term) => lower.indexOf(term)).filter((i) => i >= 0), value.length);
+    if (at === value.length || at < max / 2) return clip(value, max);
+    const start = Math.min(at - Math.floor(max / 2), value.length - max + 1);
+    return clip(`…${value.slice(start)}`, max);
+  };
 
   // Form libraries draw their own box over a transparent native checkbox or radio.
   const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
@@ -340,7 +349,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true, ...view() };
   };
 
-  const stateOf = (el: Element, role: string, max = Infinity): string[] => {
+  const stateOf = (el: Element, role: string, max = Infinity, near: string[] = []): string[] => {
     const parts: string[] = [];
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
@@ -350,7 +359,7 @@ export function installPageAgent(): PageAgent {
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
       }
-      else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(clip(field.value.trim(), max))}`);
+      else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(excerpt(field.value.trim(), max, near))}`);
     } else if (tag === "select") {
       const select = el as HTMLSelectElement;
       const chosen = select.selectedOptions[0];
@@ -360,7 +369,7 @@ export function installPageAgent(): PageAgent {
         parts.push(`options: ${options.slice(0, 8).join(" | ")}${options.length > 8 ? ` (+${options.length - 8} more)` : ""}`);
       }
     } else if (role === "textbox" && (el as HTMLElement).isContentEditable) {
-      const value = clip((el as HTMLElement).innerText.trim(), max);
+      const value = excerpt((el as HTMLElement).innerText.trim(), max, near);
       const secret = SECRET.test(el.getAttribute("autocomplete") ?? "") || SECRET_NAME.test(nameOf(el));
       if (secret) parts.push(value ? "filled" : "empty");
       else if (value) parts.push(`value=${quoted(value)}`);
@@ -379,9 +388,9 @@ export function installPageAgent(): PageAgent {
     return parts;
   };
 
-  const elementLine = (el: Element, role: string, max?: number): string => {
+  const elementLine = (el: Element, role: string, max?: number, near?: string[]): string => {
     const name = nameOf(el);
-    return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role, max)].filter(Boolean).join(" ");
+    return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role, max, near)].filter(Boolean).join(" ");
   };
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
@@ -477,9 +486,19 @@ export function installPageAgent(): PageAgent {
           flush();
           if (shown) {
             const room = budget - used - 1;
-            const line = elementLine(el, role, room);
+            let line = elementLine(el, role, room);
             const fits = line.length <= room;
-            push(fits ? line : elementLine(el, role, 2 * room - line.length));
+            if (!fits) {
+              let lo = 0;
+              let hi = room;
+              while (lo < hi) {
+                const mid = (lo + hi + 1) >> 1;
+                if (elementLine(el, role, mid).length <= room) lo = mid;
+                else hi = mid - 1;
+              }
+              line = elementLine(el, role, lo);
+            }
+            push(line);
             if (!fits) cut = true;
             if (role === "link" && links.length < MAX_LINKS) {
               const href = (el as HTMLAnchorElement).href;
@@ -617,7 +636,7 @@ export function installPageAgent(): PageAgent {
       const rect = el.getBoundingClientRect();
       const where = rect.bottom < 0 ? " (above)" : rect.top > window.innerHeight ? " (below)" : "";
       if (role) {
-        hits.push(`${elementLine(el, role)}${where}`);
+        hits.push(`${elementLine(el, role, FIND_VALUE_CHARS, terms)}${where}`);
         const href = (el as HTMLAnchorElement).href;
         if (role === "link" && href) links.push(href);
       } else {

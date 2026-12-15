@@ -210,6 +210,25 @@ def test_field_longer_than_the_budget_is_cut_there(page):
     assert text.endswith("(more below: use browser_scroll, browser_find, or a snapshot ref)")
 
 
+@pytest.mark.parametrize("value", ["line\n" * 1400, "x" * 7990])
+def test_field_that_only_overflows_once_quoted_keeps_its_ref(page, value):
+    text = page(f'<textarea aria-label="Log">{value}</textarea><p>After</p>')
+    assert re.match(r'\[r\d+\] textbox "Log" value="', text)
+    assert len(text) < 8200 and "After" not in text
+
+
+BIG = "x" * 30000
+
+
+def test_find_hits_stay_short_and_show_the_match(page):
+    html = f'<textarea aria-label="Big">{BIG} NEEDLE {BIG}</textarea><input aria-label="Second" value="hello">'
+    both = page(html, op = "find", query = "textbox").splitlines()
+    assert len(both) == 2 and 'textbox "Second" value="hello"' in both[1]
+    assert len(both[0]) < 400
+    hit = page(html, op = "find", query = "needle")
+    assert "NEEDLE" in hit and len(hit) < 400
+
+
 AMAZON = (
     '<a href="/p1"><span style="position: absolute; opacity: 0">$9.26</span>'
     '<span aria-hidden="true">$9.26</span></a>'
