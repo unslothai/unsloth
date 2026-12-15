@@ -1795,59 +1795,18 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     call_spans = _tool_call_markup_spans(text)
     # Merged and bisected: a pairwise scan is quadratic on long output.
     merged: list[list[int]] = []
-    # Adjacent calls merge, so keep each call's own span: any of them may stop at a quoted closer.
-    calls: list[list[tuple[int, int]]] = []
     for cs, ce in sorted(call_spans):
         if merged and cs <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], ce)
-            calls[-1].append((cs, ce))
         else:
             merged.append([cs, ce])
-            calls.append([(cs, ce)])
     starts = [cs for cs, _ in merged]
-
-    quoted_ends: dict[int, int] = {}
-    rescan = [True]
-
-    def _call_end(i: int) -> int:
-        # The closed-pair regexes stop at a closer quoted in an argument; the balanced body ends the call.
-        if i in quoted_ends:
-            return quoted_ends[i]
-        end = merged[i][1]
-        scanned_end = -1
-        for cs, ce in calls[i]:
-            if cs < scanned_end or not rescan[0]:
-                continue
-            for start_re, closer, gemma in (
-                (_TC_JSON_START_RE, "</tool_call>", False),
-                (_TC_GEMMA_START_RE, "<tool_call|>", True),
-            ):
-                m = start_re.match(text, cs)
-                if m is None:
-                    continue
-                brace_end = _balanced_brace_end(text, m.end() - 1, gemma_quotes = gemma)
-                if brace_end is not None and brace_end < ce:
-                    scanned_end = brace_end + 1
-                    break
-                close_at = -1 if brace_end is None else brace_end + 1
-                while 0 <= close_at < len(text) and text[close_at].isspace():
-                    close_at += 1
-                if close_at != -1 and text.startswith(closer, close_at):
-                    scanned_end = close_at + len(closer)
-                    end = max(end, scanned_end)
-                else:
-                    # One failed scan past the span is the budget; retrying per call would be quadratic.
-                    rescan[0] = False
-                break
-        quoted_ends[i] = end
-        return end
 
     def _enclosing_call_end(pos: int) -> int:
         i = bisect.bisect_right(starts, pos) - 1
-        if i < 0:
-            return -1
-        end = _call_end(i)
-        return end if pos < end else -1
+        if i >= 0 and pos < merged[i][1]:
+            return merged[i][1]
+        return -1
 
     think_spans: list[tuple[int, int]] = []
     if has_open:
@@ -1855,18 +1814,56 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
             think_spans = [m.span() for m in _THINK_TAG_RE.finditer(text)]
         else:
             # An opener inside a call is argument data; pairing it would swallow the next real block.
+            next_at: dict[str, int] = {}
+
+            def _next(token: str, start: int) -> int:
+                # Queries only move forward, so a cached hit at or past start is still the next one.
+                at = next_at.get(token, -2)
+                if at != -1 and at < start:
+                    at = text.find(token, start)
+                    next_at[token] = at
+                return len(text) if at == -1 else at
+
+            call_opens = ("<tool_call>", "<|tool_call>", "<function=")
+            call_closes = ("</tool_call>", "<tool_call|>", "</function>")
+
+            def _unopened_call_close(start: int, stop: int) -> int:
+                depth = 0
+                while True:
+                    at, token = min((_next(t, start), t) for t in call_opens + call_closes)
+                    if at >= stop:
+                        return -1
+                    depth += -1 if token in call_closes else 1
+                    if depth < 0:
+                        return at
+                    start = at + len(token)
+
+            # Up to a skipped literal's closer, an opener may sit past a quoted closer that cut its call span short.
+            suspect_until = -1
             pos = 0
             while pos < len(text):
                 opener = _THINK_OPEN_RE.search(text, pos)
                 if opener is None:
                     break
+                close_tag = "</think>" if opener.group(0) == "<think>" else "[/THINK]"
+                close_at = _next(close_tag, opener.end())
+                # Unclosed: end where _THINK_TAG_RE's $ does, before a final newline.
+                end = (
+                    close_at + len(close_tag)
+                    if close_at < len(text)
+                    else len(text) - text.endswith("\n")
+                )
                 call_end = _enclosing_call_end(opener.start())
                 if call_end != -1:
+                    suspect_until = max(suspect_until, end)
                     pos = call_end
                     continue
-                close_tag = "</think>" if opener.group(0) == "<think>" else "[/THINK]"
-                close_at = text.find(close_tag, opener.end())
-                end = close_at + len(close_tag) if close_at != -1 else len(text)
+                # Such an argument tail reaches a call closer it never opened.
+                if opener.start() < suspect_until:
+                    tail_end = _unopened_call_close(opener.end(), end)
+                    if tail_end != -1:
+                        pos = tail_end
+                        continue
                 think_spans.append((opener.start(), end))
                 pos = end
 

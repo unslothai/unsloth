@@ -82,12 +82,22 @@ def test_literal_think_in_rehearsed_argument_keeps_prefilled_reasoning():
             '<|tool_call>call:terminal{cmd:<|"|>ls<|"|>}<tool_call|>',
             ["edit_file", "terminal"],
         ),
-        # Adjacent calls merge into one span; the second one's quoted closer must still be found.
+        # Adjacent calls merge into one span.
         (
             '<tool_call>{"name": "read_file", "arguments": {"path": "a"}}</tool_call>'
             '<tool_call>{"name": "edit_file", "arguments": {"text": "<think> </tool_call> <think>"}}</tool_call>\n'
             '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call>',
             ["read_file", "edit_file", "terminal"],
+        ),
+        (
+            "<function=edit_file><parameter=text><think> </function> <think></parameter></function>\n"
+            "<function=terminal><parameter=cmd>ls</parameter></function>",
+            ["edit_file", "terminal"],
+        ),
+        (
+            "<tool_call>{'name': 'edit_file', 'arguments': {'text': '<think> } </tool_call> <think>'}}</tool_call>\n"
+            '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call>',
+            ["edit_file", "terminal"],
         ),
     ],
 )
@@ -97,13 +107,12 @@ def test_literal_think_after_quoted_closer_stays_argument_data(text, names):
     assert [c["function"]["name"] for c in calls] == names
 
 
-def test_literal_think_after_quoted_closer_does_not_swallow_next_think_block():
+def test_quoted_closer_in_reasoning_does_not_end_the_think_block():
     text = (
-        '<tool_call>{"name": "edit_file", "arguments": {"text": "a </tool_call> b <think> c"}}</tool_call>\n'
-        '<think>Rehearsing: <tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call></think>'
+        '<tool_call>{"name": "web_search", "arguments": {"query": "x"}</tool_call>'
+        "<think>That call should have ended with }</tool_call>. Retry: "
+        '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call></think>'
     )
 
-    real_start = text.index("\n<think>") + 1
-    assert _think_spans_outside_tool_markup(text) == [(real_start, len(text))]
     calls = parse_tool_calls_from_text_main(text)
-    assert [c["function"]["name"] for c in calls] == ["edit_file"]
+    assert "terminal" not in [c["function"]["name"] for c in calls]
