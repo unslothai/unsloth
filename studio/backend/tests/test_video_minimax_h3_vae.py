@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
+import os
 import types
 
 import pytest
@@ -1611,6 +1613,12 @@ def test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock(monke
     """AutoencoderKLMiniMaxH3Image reuses _fast_block_stack (add+RMSNorm, QK-norm+RoPE, SwiGLU) with exact parity in
     both fp32 and mixed low-precision block-Linear weights, honours kill switches, and wires through
     install_h3_image_vae_canvas."""
+    # The vendored AutoencoderKLMiniMaxH3Image imports diffusers, which Backend CI does not install;
+    # studio-vae-seam-guard.yml runs this test with the pinned diffusers and requires it there.
+    if importlib.util.find_spec("diffusers") is None:
+        if os.environ.get("UNSLOTH_H3_IMAGE_VAE_REQUIRE") == "1":
+            pytest.fail("UNSLOTH_H3_IMAGE_VAE_REQUIRE=1 but diffusers is not installed")
+        pytest.skip("the vendored H3-Image VAE needs diffusers (run by studio-vae-seam-guard.yml)")
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.inference import diffusion_vae_canvas as canvas
 

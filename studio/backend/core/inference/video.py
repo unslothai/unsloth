@@ -16103,6 +16103,22 @@ class VideoBackend:
                         )
                 except Exception as exc:  # noqa: BLE001 -- the strided processors keep their backend
                     logger.warning("video.h3_attn: INT8 attention skipped: %s", exc)
+            elif (
+                int8_auto
+                and _enabled(STRIDED_ATTN_ENV)
+                and h3_int8_gate.exact_steps >= 2
+                and denoiser_pinned
+                and not denoiser_streamed
+                and denoiser_component == "transformer"
+                and attention_engaged in (None, "native", "flash")
+                and hasattr(getattr(pipe, "scheduler", None), "_step_index")
+            ):
+                from .video_minimax_h3_attn import install_gfx1151_video_auto
+                h3_int8_modules = install_gfx1151_video_auto(
+                    h3_denoiser, h3_torch_device, dtype, h3_policy, logger
+                )
+                if h3_int8_modules:
+                    h3_attn_levers += ("h3_strided_attn",)
             elif int8_forced and not strided_installed:
                 # no strided processor: a forced kernel falls back to the stock dispatch
                 try:
@@ -16245,6 +16261,13 @@ class VideoBackend:
                 from .video_minimax_h3_rowmod import install as install_h3_row_mod
                 if install_h3_row_mod(getattr(pipe, denoiser_component, None), logger = logger):
                     speed_optims += ("h3_row_mod",)
+            # Uncompiled FP8 Linears: 1-launch bit-exact per-row Triton quant + direct _scaled_mm, as H3-Image does.
+            if effective_speed != SPEED_OFF and "compiled" not in speed_optims:
+                from . import diffusion_fp8_row_quant as fp8_row_quant
+                if fp8_row_quant.install(
+                    getattr(pipe, denoiser_component, None), device = device, logger = logger
+                ):
+                    speed_optims += ("fp8_row_quant",)
         except Exception as exc:  # noqa: BLE001 -- optimisation only, never fail a load
             logger.warning("video.h3_speed_optims failed, continuing unoptimised: %s", exc)
         # Must precede the first forward and any graph capture.

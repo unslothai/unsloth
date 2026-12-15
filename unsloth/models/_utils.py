@@ -13340,6 +13340,8 @@ class _AutoCheckpointSkip:
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
+        self.layer_bytes_min = None
+        self.plan_shape = None
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -13411,7 +13413,7 @@ class _AutoCheckpointSkip:
             cls.LIVE = weakref.WeakSet()
         cls.LIVE.add(self)
         self.device = next(iter(devices))
-        self.handles.append(model.register_forward_pre_hook(self._model_pre_hook))
+        self.handles.append(model.register_forward_pre_hook(self._model_pre_hook, with_kwargs = True))
         for i in eligible:
             layer = layers[i]
             self.handles.append(
@@ -13499,7 +13501,22 @@ class _AutoCheckpointSkip:
             return accumulated
         return getattr(getattr(fp, "_unsharded_param", None), "grad", None)
 
-    def _model_pre_hook(self, module, args):
+    @staticmethod
+    def _input_shape(args, kwargs):
+        for key in ("input_ids", "inputs_embeds"):
+            value = (kwargs or {}).get(key)
+            if torch.is_tensor(value) and value.dim() >= 2:
+                return value.shape
+        if args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
+            return args[0].shape
+        return None
+
+    def _model_pre_hook(
+        self,
+        module,
+        args,
+        kwargs = None,
+    ):
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
         if torch.compiler.is_compiling():
             return
@@ -13527,6 +13544,8 @@ class _AutoCheckpointSkip:
             if not self.stepped and self._pp_stage() is not None:
                 # Wait for the first step's peak: a stage holds several micro-batches before its first backward.
                 return
+            # This forward runs the plan before the resize hook sees one: its own shape owns the next peak.
+            self.plan_shape = self._input_shape(args, kwargs)
             self.plan(device)
 
     def _probe_pre_hook(self, index, module, args):
@@ -13634,6 +13653,9 @@ class _AutoCheckpointSkip:
         self.measured.add(index)
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
+        self.layer_bytes_min = (
+            cost if self.layer_bytes_min is None else min(self.layer_bytes_min, cost)
+        )
         self.before = None
         if index in self.unchecked:
             module.__dict__.pop("_unsloth_skip_checkpoint", None)
@@ -13816,7 +13838,7 @@ class _AutoCheckpointSkip:
             self.pp_multi = (multi, counts)
         else:
             count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-            count = self._loop_limited(count, per_layer, cap)
+            count = self._loop_limited(count, per_layer, cap, headroom - margin)
             if vote_only:
                 count = 0
             count = count if single else self._agree_across_ranks(count, device)
@@ -13845,7 +13867,9 @@ class _AutoCheckpointSkip:
             )
             self.peak_seen = self._reserved_peak(device)
             # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
-            self.last_forward = ((self.layer_batch, rows), len(self.kept))
+            shape = getattr(self, "plan_shape", None)
+            shape = (self.layer_batch, rows) if shape is None else (int(shape[0]), int(shape[1]))
+            self.last_forward = (shape, len(self.kept))
             self.handles.append(
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
@@ -14012,7 +14036,10 @@ class _AutoCheckpointSkip:
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
         if shortfall <= 0:
+            self._measure_loop_slack(limit - s["margin"] - peak)
             return
+        s["loop_slack"] = 0
+        s.pop("loop_room", None)
         usable = s["usable"] - shortfall / self.FRACTION
         last = getattr(self, "last_forward", None)
         if last is not None:
@@ -14037,6 +14064,45 @@ class _AutoCheckpointSkip:
                     f'Unsloth: checkpoint_skip_layers = "auto": training peaked {shortfall / 2**30:.2f} GB inside the '
                     f"{s['margin'] / 2**30:.1f} GB margin, so it now keeps at most {planned} layers."
                 )
+
+    def _measure_loop_slack(self, room):
+        """A looped model's plan counts every call of a kept layer against an estimate of the free VRAM, which
+        runs high (Inkling 2 Mini: about 2 GB). A measured peak that left `room` above the margin replaces the
+        estimate's error at the forward that peaked, so later forwards can keep more layers, never more than
+        the call-blind count."""
+        s = self.sizing
+        last = getattr(self, "last_forward", None)
+        if s is None or last is None or not any(r > 1 for r in self._call_ratio().values()):
+            return
+        shape, kept = last
+        activation_peak, per_layer = self._terms(*shape)
+        if per_layer <= 0:
+            return
+        base = self._spaced(kept)
+        held = self._kept_calls(base) * per_layer
+        estimated = self._loop_free(activation_peak) - held
+        s["loop_slack"] = max(0, int(room - estimated))
+        s["loop_room"] = (frozenset(base), max(0, int(room)), (int(shape[0]), int(shape[1])))
+        planned = self.count_for(*s["target"])
+        if planned > self.planned:
+            self.planned = planned
+            if not self.quiet:
+                print(
+                    f'Unsloth: checkpoint_skip_layers = "auto": training peaked {max(0, room) / 2**30:.2f} GB '
+                    f"above the {s['margin'] / 2**30:.1f} GB margin, so it now keeps up to {planned} layers."
+                )
+
+    def _loop_free(self, activation_peak):
+        """Free VRAM a looped model's kept layers may hold: after the step, the optimizer and the margin."""
+        s = self.sizing
+        return s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
+
+    def _spaced(self, count):
+        """The eligible layers _mark_checkpoint_skips keeps for `count` (evenly spaced)."""
+        eligible = self._eligible()
+        n = len(eligible)
+        count = max(0, min(int(count), n))
+        return [eligible[(k + 1) * n // count - 1] for k in range(count)] if count else []
 
     def _apply(self, count):
         self.unmark()
@@ -14385,7 +14451,19 @@ class _AutoCheckpointSkip:
         if s.get("cap") is not None:
             budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        return min(self._loop_limited(count, per_layer, s.get("cap")), s["eligible"])
+        free = self._loop_free(activation_peak)
+        # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
+        room = s.get("loop_room")
+        if room is not None and (int(batch) > room[2][0] or int(seq) > room[2][1]):
+            room = None
+        count = self._loop_limited(
+            count,
+            per_layer,
+            s.get("cap"),
+            free,
+            (s.get("loop_slack", 0), room[:2] if room is not None else None),
+        )
+        return min(count, s["eligible"])
 
     def _call_ratio(self):
         """Calls per layer relative to the least-called one: forwards repeated before planning (paired or no-grad
@@ -14398,24 +14476,46 @@ class _AutoCheckpointSkip:
         ratio = self._call_ratio()
         return sum(max(1.0, ratio.get(i, 1.0)) for i in kept)
 
-    def _loop_limited(self, count, per_layer, cap):
+    def _loop_limited(
+        self,
+        count,
+        per_layer,
+        cap,
+        free = None,
+        measured = None,
+    ):
         """`count` unless a looped model (layers called several times per forward, Inkling 2 Loop) would hold more
-        than an explicit UNSLOTH_GC_KEEP_MAX_GB cap; then the most layers within it. Without a cap the plan is
-        unchanged: the peak-margin re-plan (_fit_to_peak) already trims a plan that comes close to the card."""
-        if (
-            cap is None
-            or count <= 0
-            or per_layer <= 0
-            or not any(r > 1 for r in self._call_ratio().values())
-        ):
+        than an explicit UNSLOTH_GC_KEEP_MAX_GB cap, or more than the free VRAM left after the step's activations,
+        the optimizer and the margin (`free`); then the most layers within it. The call-blind count is spent from
+        a FRACTION of the headroom; counting every call it can pass all of it, and the first planned step then
+        peaks inside the margin before _fit_to_peak can trim it (Inkling 2 Mini on 40 GB: 9 kept, 38.5 GB)."""
+        if count <= 0 or per_layer <= 0 or not any(r > 1 for r in self._call_ratio().values()):
             return count
-        limit = cap
-        eligible = self._eligible()
-        n = len(eligible)
-        for fit in range(min(count, n), 0, -1):
-            chosen = [eligible[(k + 1) * n // fit - 1] for k in range(fit)]
-            if self._kept_calls(chosen) * per_layer <= limit:
+        limits = [x for x in (cap, free) if x is not None]
+        if not limits:
+            return count
+        limit = min(limits)
+        slack, room = measured if measured is not None and measured[1] is not None else (0, None)
+        grown = min(x for x in (cap, None if free is None else free + slack) if x is not None)
+        cheapest = (
+            min(1.0, (self.layer_bytes_min or 0) / self.layer_bytes) if self.layer_bytes else 0.0
+        )
+        for fit in range(min(count, len(self._eligible())), 0, -1):
+            chosen = self._spaced(fit)
+            held = self._kept_calls(chosen) * per_layer
+            if held <= limit:
                 return fit
+            # Past the estimate only into measured room (_measure_loop_slack). Every layer is sized at the costliest
+            # one's bytes and a larger plan can swap cheap kept layers for costly ones: charge the layers it adds at
+            # the costliest, credit the ones it drops at the cheapest.
+            if room is not None and held <= grown:
+                base, room_bytes = room
+                added = self._kept_calls([i for i in chosen if i not in base]) * per_layer
+                dropped = (
+                    self._kept_calls([i for i in base if i not in chosen]) * per_layer * cheapest
+                )
+                if added - dropped <= room_bytes:
+                    return fit
         return 0
 
     @property
@@ -14447,14 +14547,7 @@ class _AutoCheckpointSkip:
         self.backward_seen = False
         self.forwards += 1
         self._fit_to_peak()
-        shape = None
-        for key in ("input_ids", "inputs_embeds"):
-            value = kwargs.get(key)
-            if torch.is_tensor(value) and value.dim() >= 2:
-                shape = value.shape
-                break
-        if shape is None and args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
-            shape = args[0].shape
+        shape = self._input_shape(args, kwargs)
         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
         self.last_forward = (
             (self.sizing["target"] if shape is None else (shape[0], shape[1])),

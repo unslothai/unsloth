@@ -62,6 +62,9 @@ test("every non-unsloth catalog row either names its unsloth mirror or is a know
   const gatedPlanLabelled = new Set([
     "ideogram-ai/ideogram-4-fp8",
     "ideogram-ai/ideogram-4-nf4-diffusers",
+    "ideogram-ai/Ideogram-4.6-dev",
+    "ideogram-ai/Ideogram-4.6-dev-fp8",
+    "ideogram-ai/Ideogram-4.6-dev-nf4",
     "Lightricks/LTX-2.5-Diffusers",
     "Lightricks/LTX-2.5",
   ]);
