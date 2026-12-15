@@ -9257,7 +9257,6 @@ def _optimizer_local_state(optimizer, state_dict = None):
 
 
 def _tp_pack_adam_shards(optimizer, payload):
-    """Keep the rank's own 4-bit codes. The portable export still needs the dense DTensors."""
     from .fsdp2_native import _inner_optimizer
     from ..optimizers.adamw_4bit import AdamW4bit
 
@@ -9276,7 +9275,7 @@ def _tp_pack_adam_shards(optimizer, payload):
             shapes[i] = tuple(p._local_tensor.shape)
             saved["state"][i] = {k: v.detach() if torch.is_tensor(v) else v for k, v in raw.items()}
     if shapes:
-        # Keep the dense wrap list for backend switches. Older readers take the portable fallback.
+        # Older readers see a layout mismatch and use the portable fallback.
         saved["packed_shapes"] = shapes
         payload["layout"]["packed_adam_shards"] = 1
 

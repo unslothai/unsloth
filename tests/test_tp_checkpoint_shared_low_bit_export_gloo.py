@@ -103,7 +103,6 @@ def _case(rank, root):
     trainer.optimizer = fresh
     tp._tp_load_optimizer_and_scheduler(trainer, os.path.join(root, "shared"))
     assert all(_equal(fresh.state[p], optimizer.state[p]) for p in model.parameters())
-    # A different optimizer sees the same dense shard as the unmodified, hooked export.
     saved = tp._tp_unpack_adam_shards(torch.optim.AdamW(model.parameters()), shared["optimizer"])
     assert len(saved.pop("packed_shapes")) == len(_SHAPES)
     shared["optimizer"] = saved
