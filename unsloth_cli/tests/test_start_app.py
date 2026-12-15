@@ -1558,3 +1558,16 @@ def test_claude_app_keeps_a_large_resident_when_other_load_flags_are_given(
     )
 
     assert not any(load.get("max_seq_length") == 65536 for load in loads)
+
+
+def test_claude_app_refuses_a_second_session_before_loading(studio, claude_desktop, monkeypatch):
+    start._claude_desktop.connect(
+        BASE, "key", MODEL["id"], key_id = 3, owner = start._codex_app_owner()
+    )
+    loads = _record_loads(monkeypatch)
+
+    result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", "org/other-GGUF"])
+
+    assert "Stop that one first" in result.output
+    assert loads == []
+    assert not any("/api/inference/" in call[1] for call in studio["calls"])

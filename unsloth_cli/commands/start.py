@@ -8265,6 +8265,16 @@ def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
     return bool(listed) and listed[0].get("id") == model_id
 
 
+def _refuse_a_live_desktop_owner() -> dict:
+    record = _claude_desktop.state()
+    if _codex_app_owner_alive(record.get("owner")):
+        _fail(
+            "Claude Desktop is already on Unsloth for another `unsloth start claude --app` "
+            f"(PID {record['owner']['pid']}). Stop that one first."
+        )
+    return record
+
+
 def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
     window = int(entry.get("context_length") or entry.get("max_context_length") or 0)
     if entry.get("connection") or window < _claude_desktop.MIN_CONTEXT:
@@ -8284,12 +8294,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             f"{base} isn't on this machine. --app saves the key in Claude Desktop's profile, so "
             "pass the key for that server with --api-key."
         )
-    record = _claude_desktop.state()
-    if _codex_app_owner_alive(record.get("owner")):
-        _fail(
-            "Claude Desktop is already on Unsloth for another `unsloth start claude --app` "
-            f"(PID {record['owner']['pid']}). Stop that one first."
-        )
+    record = _refuse_a_live_desktop_owner()
     key, key_id = explicit_key, None
     if key is None:
         token = _studio_token() if verify_studio_identity(base) else None
@@ -8843,6 +8848,8 @@ def claude(
         error = _claude_desktop.policy_error()
         if error:
             _fail(error)
+        # Before the load, which would change the model the running session's app is on.
+        _refuse_a_live_desktop_owner()
         if 0 < max_seq_length < _claude_desktop.MIN_CONTEXT:
             _fail(
                 f"Claude Desktop needs at least {_claude_desktop.MIN_CONTEXT:,} tokens of context; "
