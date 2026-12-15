@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU get_peft_model on stacked-expert MoE models must keep the layer scope and the expert ranks it asked
-for, as the GPU path does: a layer-1 regex must not put LoRA on layer 0, and a resolved expert parameter
-list must not be widened again by PEFT's transformers v5 MoE conversion (all layers, doubled gate_up rank)."""
+"""CPU get_peft_model on stacked-expert MoE models keeps the requested layer scope and expert rank."""
 
 from __future__ import annotations
 
