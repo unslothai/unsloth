@@ -108,6 +108,18 @@ export function matchesConnector(
   return hasTerms(haystack, query);
 }
 
+export function menuConnectors(
+  servers: readonly McpServerConfig[],
+  catalog: readonly ConnectorEntry[],
+  query = "",
+): { server: McpServerConfig; entry?: ConnectorEntry; description: string }[] {
+  return servers.filter(isRemoteServer).flatMap((server) => {
+    const entry = connectorForServer(server, catalog);
+    const description = entry ? entry.description.split(". ")[0].replace(/\.$/, "") : serverHost(server.url);
+    return hasTerms(`${server.display_name} ${description}`.toLowerCase(), query) ? [{ server, entry, description }] : [];
+  });
+}
+
 export function googleWorkspaceMatches(
   catalog: readonly ConnectorEntry[],
   query = "",

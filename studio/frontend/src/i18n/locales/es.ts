@@ -7303,6 +7303,7 @@ export const es = {
     removeAttachment: "Quitar adjunto",
     removeAudio: "Quitar audio",
     toolsAndAttachments: "Herramientas y adjuntos",
+    addConnectors: "Añadir conectores",
     addFilesAndMore: "Añadir archivos y más",
     uploadAudio: "Subir audio",
     images: "Imágenes",

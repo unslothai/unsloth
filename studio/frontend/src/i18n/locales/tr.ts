@@ -7628,6 +7628,7 @@ export const tr = {
     removeAttachment: "Eki kaldır",
     removeAudio: "Sesi kaldır",
     toolsAndAttachments: "Araçlar ve ekler",
+    addConnectors: "Bağlayıcı ekle",
     addFilesAndMore: "Dosya ve daha fazlasını ekle",
     uploadAudio: "Ses yükle",
     images: "Görseller",

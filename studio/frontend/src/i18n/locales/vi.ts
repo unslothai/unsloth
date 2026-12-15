@@ -7629,6 +7629,7 @@ export const vi = {
     removeAttachment: "Xóa tệp đính kèm",
     removeAudio: "Xóa âm thanh",
     toolsAndAttachments: "Công cụ và tệp đính kèm",
+    addConnectors: "Thêm trình kết nối",
     addFilesAndMore: "Thêm tệp và nội dung khác",
     uploadAudio: "Tải âm thanh lên",
     images: "Hình ảnh",

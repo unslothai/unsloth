@@ -7237,6 +7237,7 @@ export const hi = {
     removeAttachment: "अटैचमेंट हटाएँ",
     removeAudio: "ऑडियो हटाएँ",
     toolsAndAttachments: "टूल और अटैचमेंट",
+    addConnectors: "कनेक्टर जोड़ें",
     addFilesAndMore: "फ़ाइलें और अन्य चीज़ें जोड़ें",
     uploadAudio: "ऑडियो अपलोड करें",
     images: "इमेज",

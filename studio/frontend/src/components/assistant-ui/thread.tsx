@@ -7463,12 +7463,14 @@ const ComposerToolsMenu: FC<{
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
+  const connectorsShown = plusPins.mcp !== false && !mcpDisabled;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
       finishPlusMenuHint();
       void refreshRecentPrompts();
+      if (connectorsShown) void mcpMenu.refresh();
     } else {
       search.reset();
     }
@@ -7908,7 +7910,8 @@ const ComposerToolsMenu: FC<{
       rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
     }))
     .filter((group) => group.rows.length > 0);
-  const noResults = !!query && groups.length === 0;
+  const connectors = connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+  const noResults = !!query && groups.length === 0 && !connectors;
   const flatMenu = !groups[0]?.heading;
   return (
     <>
@@ -7985,8 +7988,10 @@ const ComposerToolsMenu: FC<{
                 {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
               </Fragment>
             ))}
+            {index === 0 ? connectors : null}
           </Fragment>
         ))}
+        {groups.length === 0 ? connectors : null}
         </PlusMenuQueryContext.Provider>
         )}
         {imagePickerOpen ? null : <PlusMenuFooter />}

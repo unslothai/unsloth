@@ -7161,6 +7161,7 @@ export const ja = {
     removeAttachment: "添付ファイルを削除",
     removeAudio: "音声を削除",
     toolsAndAttachments: "ツールと添付ファイル",
+    addConnectors: "コネクタを追加",
     addFilesAndMore: "ファイルなどを追加",
     uploadAudio: "音声をアップロード",
     images: "画像",

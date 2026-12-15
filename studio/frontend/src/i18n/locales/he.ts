@@ -7317,6 +7317,7 @@ export const he = {
     removeAttachment: "הסר קובץ מצורף",
     removeAudio: "הסר אודיו",
     toolsAndAttachments: "כלים וקבצים מצורפים",
+    addConnectors: "הוספת מחברים",
     addFilesAndMore: "הוספת קבצים ועוד",
     uploadAudio: "העלאת אודיו",
     images: "תמונות",

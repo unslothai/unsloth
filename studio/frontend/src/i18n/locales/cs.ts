@@ -7651,6 +7651,7 @@ export const cs = {
     removeAttachment: "Odebrat přílohu",
     removeAudio: "Odebrat zvuk",
     toolsAndAttachments: "Nástroje a přílohy",
+    addConnectors: "Přidat konektory",
     addFilesAndMore: "Přidat soubory a další",
     uploadAudio: "Nahrát zvuk",
     images: "Obrázky",

@@ -7256,6 +7256,7 @@ export const ru = {
     removeAttachment: "Удалить вложение",
     removeAudio: "Удалить аудио",
     toolsAndAttachments: "Инструменты и вложения",
+    addConnectors: "Добавить коннекторы",
     addFilesAndMore: "Добавить файлы и не только",
     uploadAudio: "Загрузить аудио",
     images: "Изображения",

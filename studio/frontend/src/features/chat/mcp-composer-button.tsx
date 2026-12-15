@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
-import { usePlusNestedSubClass } from "@/components/assistant-ui/plus-menu-parts";
+import {
+  PlusItemText,
+  PlusMenuSection,
+  matchesPlusQuery,
+  usePlusNestedSubClass,
+} from "@/components/assistant-ui/plus-menu-parts";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
-import { Cancel01Icon, McpServerIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, McpServerIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactNode,
@@ -49,7 +55,12 @@ import {
 } from "@/features/settings";
 import {
   type ConnectorAuthState,
+  type ConnectorEntry,
+  ConnectorLogo,
+  isRemoteServer,
   listConnectorAuthState,
+  listConnectorCatalog,
+  menuConnectors,
   useConnectorsDeepLink,
 } from "@/features/connectors";
 
@@ -112,6 +123,7 @@ const MCP_PRESETS: readonly McpPreset[] = [
 
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
+let connectorCatalog: Promise<ConnectorEntry[]> | null = null;
 
 /** `watch` is off for the + panel's copy: one instance refreshing after each reply is enough. */
 function McpMoreSubContent({ children }: { children: ReactNode }) {
@@ -160,6 +172,7 @@ export function useMcpMenu({
   const [hintKey, setHintKey] = useState<string | null>(null);
   const [decisionsUrl, setDecisionsUrl] = useState<string | null>(null);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
+  const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
   const hasLoadedServerSnapshotRef = useRef(false);
@@ -194,6 +207,13 @@ export function useMcpMenu({
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
+        if (rows.some(isRemoteServer)) {
+          connectorCatalog ??= listConnectorCatalog().catch(() => {
+            connectorCatalog = null;
+            return [];
+          });
+          void connectorCatalog.then(setCatalog);
+        }
         if (rows.some((row) => row.use_oauth)) {
           void listConnectorAuthState().then((states) => {
             if (listRefreshGenerationRef.current === generation) setAuthState(states);
@@ -406,6 +426,8 @@ export function useMcpMenu({
     existing?: McpServerConfig;
     hint?: string;
     disablesWebSearch?: boolean;
+    icon?: ReactNode;
+    description?: string;
   }) => {
     const signIn =
       opts.existing?.use_oauth &&
@@ -439,7 +461,12 @@ export function useMcpMenu({
         opts.enabled ? "relative text-primary font-medium" : "relative"
       }
     >
-      <span className="truncate">{opts.label}</span>
+      {opts.icon}
+      {opts.description ? (
+        <PlusItemText label={opts.label} description={opts.description} />
+      ) : (
+        <span className="truncate">{opts.label}</span>
+      )}
       {signIn ? (
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
       ) : opts.enabled ? (
@@ -553,6 +580,43 @@ export function useMcpMenu({
       </>
     );
   };
+  const renderConnectors = (query: string, onClose: () => void) => {
+    closeRef.current = onClose;
+    const addLabel = t("chatComposer.addConnectors");
+    const add = matchesPlusQuery("addConnectors", query, addLabel);
+    const rows = menuConnectors(servers, catalog, query).map(({ server, entry, description }) =>
+      renderRow({
+        key: server.id,
+        label: server.display_name,
+        url: server.url,
+        displayName: server.display_name,
+        enabled: server.is_enabled,
+        existing: server,
+        hint: server.probe_error ?? undefined,
+        icon: (
+          <ConnectorLogo
+            connectorId={entry?.id}
+            name={server.display_name}
+            className="size-[calc(18px*var(--ui-space-scale,1))]"
+          />
+        ),
+        description,
+      }),
+    );
+    if (rows.length === 0 && !add) return null;
+    return (
+      <>
+        {query ? null : <PlusMenuSection>{t("settings.tabs.connectors")}</PlusMenuSection>}
+        {rows}
+        {add ? (
+          <DropdownMenuItem onSelect={() => openConnectors()}>
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
+            <PlusItemText label={addLabel} />
+          </DropdownMenuItem>
+        ) : null}
+      </>
+    );
+  };
   const dialogs = (
     <>
       <Dialog
@@ -612,7 +676,7 @@ export function useMcpMenu({
       </Dialog>
     </>
   );
-  return { usable, active, refresh, setMcpEnabledForChat, renderBody, dialogs };
+  return { usable, active, refresh, setMcpEnabledForChat, renderBody, renderConnectors, dialogs };
 }
 
 export function McpComposerButton({

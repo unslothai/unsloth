@@ -7298,6 +7298,7 @@ export const it = {
     removeAttachment: "Rimuovi allegato",
     removeAudio: "Rimuovi audio",
     toolsAndAttachments: "Strumenti e allegati",
+    addConnectors: "Aggiungi connettori",
     addFilesAndMore: "Aggiungi file e altro",
     uploadAudio: "Carica audio",
     images: "Immagini",

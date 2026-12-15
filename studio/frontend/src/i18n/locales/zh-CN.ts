@@ -7108,6 +7108,7 @@ export const zhCN = {
     removeAttachment: "移除附件",
     removeAudio: "移除音频",
     toolsAndAttachments: "工具和附件",
+    addConnectors: "添加连接器",
     addFilesAndMore: "添加文件等",
     uploadAudio: "上传音频",
     images: "图像",

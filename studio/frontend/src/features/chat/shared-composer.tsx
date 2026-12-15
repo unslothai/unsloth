@@ -2564,11 +2564,14 @@ export function SharedComposer({
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
+  const connectorsShown = plusPins.mcp !== false && supportsTools;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
-    if (open) void refreshRecentPrompts();
-    else search.reset();
+    if (open) {
+      void refreshRecentPrompts();
+      if (connectorsShown) void mcpMenu.refresh();
+    } else search.reset();
   };
   // Same as ComposerToolsMenu: here the single-chat composer is backgrounded and never opens.
   const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
@@ -2944,7 +2947,8 @@ export function SharedComposer({
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
     .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
     .filter((group) => group.rows.length > 0);
-  const noResults = !!query && groups.length === 0;
+  const connectors = connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+  const noResults = !!query && groups.length === 0 && !connectors;
   const flatMenu = !groups[0]?.heading;
 
   return (
@@ -3128,8 +3132,10 @@ export function SharedComposer({
                         {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
                       </Fragment>
                     ))}
+                    {index === 0 ? connectors : null}
                   </Fragment>
                 ))}
+                {groups.length === 0 ? connectors : null}
                 </PlusMenuQueryContext.Provider>
                 )}
                 {imagePickerOpen ? null : <PlusMenuFooter />}

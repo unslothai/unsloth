@@ -7348,6 +7348,7 @@ export const th = {
     removeAttachment: "นำไฟล์แนบออก",
     removeAudio: "นำเสียงออก",
     toolsAndAttachments: "เครื่องมือและไฟล์แนบ",
+    addConnectors: "เพิ่มตัวเชื่อมต่อ",
     addFilesAndMore: "เพิ่มไฟล์และอื่นๆ",
     uploadAudio: "อัปโหลดเสียง",
     images: "รูปภาพ",

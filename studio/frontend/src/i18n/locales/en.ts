@@ -7291,6 +7291,7 @@ export const en = {
     removeAttachment: "Remove attachment",
     removeAudio: "Remove audio",
     toolsAndAttachments: "Tools and attachments",
+    addConnectors: "Add connectors",
     addFilesAndMore: "Add files and more",
     uploadAudio: "Upload audio",
     images: "Images",

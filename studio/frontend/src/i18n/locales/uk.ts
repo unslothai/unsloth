@@ -7674,6 +7674,7 @@ export const uk = {
     removeAttachment: "Вилучити вкладення",
     removeAudio: "Вилучити аудіо",
     toolsAndAttachments: "Інструменти та вкладення",
+    addConnectors: "Додати конектори",
     addFilesAndMore: "Додати файли й не тільки",
     uploadAudio: "Вивантажити аудіо",
     images: "Зображення",

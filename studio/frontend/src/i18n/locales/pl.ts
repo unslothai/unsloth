@@ -7685,6 +7685,7 @@ export const pl = {
     removeAttachment: "Usuń załącznik",
     removeAudio: "Usuń audio",
     toolsAndAttachments: "Narzędzia i załączniki",
+    addConnectors: "Dodaj konektory",
     addFilesAndMore: "Dodaj pliki i nie tylko",
     uploadAudio: "Prześlij audio",
     images: "Obrazy",

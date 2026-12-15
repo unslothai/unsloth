@@ -7284,6 +7284,7 @@ export const zhTW = {
     removeAttachment: "移除附件",
     removeAudio: "移除音訊",
     toolsAndAttachments: "工具與附件",
+    addConnectors: "新增連接器",
     addFilesAndMore: "新增檔案等項目",
     uploadAudio: "上傳音訊",
     images: "圖片",

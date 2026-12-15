@@ -7726,6 +7726,7 @@ export const es419 = {
     removeAttachment: "Quitar adjunto",
     removeAudio: "Quitar audio",
     toolsAndAttachments: "Herramientas y adjuntos",
+    addConnectors: "Agregar conectores",
     addFilesAndMore: "Agregar archivos y más",
     uploadAudio: "Subir audio",
     images: "Imágenes",

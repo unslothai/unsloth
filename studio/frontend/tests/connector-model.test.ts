@@ -17,6 +17,7 @@ import {
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
+  menuConnectors,
   probeRequiresSignIn,
   sameConnectorView,
   signInKeyFor,
@@ -72,6 +73,24 @@ test("a server matches its catalog entry by id, else by address", () => {
   );
   assert.equal(connectorForServer(server({ url: "https://other.example/mcp" }), catalog), undefined);
   assert.equal(connectorForServer(server({ connector_id: "linear", use_oauth: false }), catalog), undefined);
+});
+
+test("the + menu lists remote connectors in order with a short description, or the host", () => {
+  const catalog = [entry({ description: "Track issues. No sign-in." })];
+  const servers = [
+    server({ id: "c", display_name: "Mine", url: "https://mcp.example.com/mcp", use_oauth: false }),
+    server({ id: "b", builtin_id: "blender", url: "http://127.0.0.1:9876/mcp" }),
+    server({ id: "l", connector_id: "linear" }),
+    server({ id: "t", url: "studio:tools" }),
+  ];
+  const rows = menuConnectors(servers, catalog);
+  assert.deepEqual(rows.map((row) => [row.server.id, row.description]), [
+    ["c", "mcp.example.com"],
+    ["l", "Track issues"],
+  ]);
+  assert.deepEqual(menuConnectors(servers, catalog, "TRACK lin").map((row) => row.server.id), ["l"]);
+  assert.deepEqual(menuConnectors(servers, catalog, "example").map((row) => row.server.id), ["c"]);
+  assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
 });
 
 test("status walks off, sign-in, failure and connected", () => {

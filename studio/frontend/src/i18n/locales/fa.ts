@@ -7602,6 +7602,7 @@ export const fa = {
     removeAttachment: "حذف پیوست",
     removeAudio: "حذف صدا",
     toolsAndAttachments: "ابزارها و پیوست‌ها",
+    addConnectors: "افزودن اتصال‌دهنده‌ها",
     addFilesAndMore: "افزودن فایل و موارد دیگر",
     uploadAudio: "بارگذاری فایل صوتی",
     images: "تصاویر",

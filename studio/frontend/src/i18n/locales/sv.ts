@@ -7471,6 +7471,7 @@ export const sv = {
     removeAttachment: "Ta bort bilaga",
     removeAudio: "Ta bort ljud",
     toolsAndAttachments: "Verktyg och bilagor",
+    addConnectors: "Lägg till kopplingar",
     addFilesAndMore: "Lägg till filer med mera",
     uploadAudio: "Ladda upp ljud",
     images: "Bilder",

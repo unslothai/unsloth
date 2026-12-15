@@ -7257,6 +7257,7 @@ export const ptBR = {
     removeAttachment: "Remover anexo",
     removeAudio: "Remover áudio",
     toolsAndAttachments: "Ferramentas e anexos",
+    addConnectors: "Adicionar conectores",
     addFilesAndMore: "Adicionar arquivos e mais",
     uploadAudio: "Enviar áudio",
     images: "Imagens",

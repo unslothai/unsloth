@@ -3,7 +3,14 @@
 
 import { create } from "zustand";
 
-export { type ConnectorAuthState, listConnectorAuthState } from "./api";
+export {
+  type ConnectorAuthState,
+  type ConnectorEntry,
+  listConnectorAuthState,
+  listConnectorCatalog,
+} from "./api";
+export { ConnectorLogo } from "./connector-layout";
+export { isRemoteServer, menuConnectors } from "./connector-model";
 
 export const useConnectorsDeepLink = create<{ serverId: string | null; signIn: boolean }>(() => ({
   serverId: null,

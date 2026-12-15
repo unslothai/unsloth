@@ -7199,6 +7199,7 @@ export const ko = {
     removeAttachment: "첨부 파일 제거",
     removeAudio: "오디오 제거",
     toolsAndAttachments: "도구 및 첨부 파일",
+    addConnectors: "커넥터 추가",
     addFilesAndMore: "파일 등 추가",
     uploadAudio: "오디오 업로드",
     images: "이미지",

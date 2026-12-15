@@ -7632,6 +7632,7 @@ export const id = {
     removeAttachment: "Hapus lampiran",
     removeAudio: "Hapus audio",
     toolsAndAttachments: "Alat dan lampiran",
+    addConnectors: "Tambahkan konektor",
     addFilesAndMore: "Tambah file dan lainnya",
     uploadAudio: "Unggah audio",
     images: "Gambar",

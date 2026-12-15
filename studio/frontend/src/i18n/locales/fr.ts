@@ -7317,6 +7317,7 @@ export const fr = {
     removeAttachment: "Retirer la pièce jointe",
     removeAudio: "Retirer l'audio",
     toolsAndAttachments: "Outils et pièces jointes",
+    addConnectors: "Ajouter des connecteurs",
     addFilesAndMore: "Ajouter des fichiers et plus",
     uploadAudio: "Importer un audio",
     images: "Images",

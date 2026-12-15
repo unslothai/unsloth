@@ -7688,6 +7688,7 @@ export const nl = {
     removeAttachment: "Bijlage verwijderen",
     removeAudio: "Audio verwijderen",
     toolsAndAttachments: "Tools en bijlagen",
+    addConnectors: "Connectors toevoegen",
     addFilesAndMore: "Bestanden en meer toevoegen",
     uploadAudio: "Audio uploaden",
     images: "Afbeeldingen",

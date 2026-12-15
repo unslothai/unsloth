@@ -7306,6 +7306,7 @@ export const de = {
     removeAttachment: "Anhang entfernen",
     removeAudio: "Audio entfernen",
     toolsAndAttachments: "Werkzeuge und Anhänge",
+    addConnectors: "Konnektoren hinzufügen",
     addFilesAndMore: "Dateien und mehr hinzufügen",
     uploadAudio: "Audio hochladen",
     images: "Bilder",
