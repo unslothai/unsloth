@@ -40,7 +40,7 @@ class Cut:
 
 
 _lock = threading.Lock()
-# Keyed by (account, thread): thread ids are client-sent, so one account cannot take another's thought.
+# Thread ids are client-sent: key by account too, so no account takes another's thought.
 _pending: dict[tuple[str, str], tuple[float, Cut]] = {}
 _taken: dict[tuple[str, str], tuple[float, Cut]] = {}
 
