@@ -1911,23 +1911,26 @@ class ExternalProviderClient:
         if not self._is_openai_compatible():
             # Gemini uses native REST contents/parts; `_stream_gemini` translates it to OpenAI chunk format.
             if self.provider_type == "gemini":
-                async for line in self._stream_gemini(
-                    messages,
-                    model,
-                    temperature,
-                    top_p,
-                    max_tokens,
-                    top_k,
-                    presence_penalty,
-                    enabled_tools,
-                    enable_prompt_caching,
-                    enable_thinking,
-                    reasoning_effort,
-                    tools,
-                    tool_choice,
-                    response_format,
-                ):
-                    yield line
+                async with contextlib.aclosing(
+                    self._stream_gemini(
+                        messages,
+                        model,
+                        temperature,
+                        top_p,
+                        max_tokens,
+                        top_k,
+                        presence_penalty,
+                        enabled_tools,
+                        enable_prompt_caching,
+                        enable_thinking,
+                        reasoning_effort,
+                        tools,
+                        tool_choice,
+                        response_format,
+                    )
+                ) as stream:
+                    async for line in stream:
+                        yield line
                 return
             async for line in self._stream_anthropic(
                 messages,

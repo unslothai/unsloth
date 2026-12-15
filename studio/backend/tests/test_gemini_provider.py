@@ -5442,3 +5442,41 @@ def test_gemini_first_token_timeout_error_body(monkeypatch):
 
     assert "504" in output
     assert stream.closed
+
+def test_gemini_stream_closes_before_retry(monkeypatch):
+    from utils import first_token_timeout
+
+    async def fake_stream(self, *args, **kwargs):
+        first_token_timeout.start_first_token_wait(60.0)
+        try:
+            yield "data: error"
+        finally:
+            first_token_timeout.finish_first_token_wait()
+
+    monkeypatch.setattr(
+        ep_mod.ExternalProviderClient,
+        "_stream_gemini",
+        fake_stream,
+    )
+
+    async def run():
+        client = _make_gemini_client()
+
+        try:
+            with first_token_timeout.track_first_token_wait() as wait:
+                stream = client.stream_chat_completion(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="gemini-2.5-flash",
+                )
+
+                try:
+                    await anext(stream)
+                    assert wait.active()
+                finally:
+                    await stream.aclose()
+
+                assert wait.deadline is None
+        finally:
+            await client.close()
+
+    _drive(run())
