@@ -3484,6 +3484,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll search the web for that now. Let me know if you need anything else.",
             "I'll search the web for that now. Let me know if you want more detail afterwards.",
             "I'll search the docs. Let me know if you'd like a summary too.",
+            "I'll search the web for that now. Let me know if you'd like a ready-to-use example too.",
             "Let me search for that. One moment.",
             'I\'ll search the web for "please confirm your email address" now.',
             "I'll grep the logs for `say the word` next.",
