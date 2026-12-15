@@ -4873,15 +4873,34 @@ $adapters = @(
         assert "9060" not in " ".join(out)
         assert "780M" in " ".join(out) and "7900" in " ".join(out)
 
-    def test_stack_probes_venv_hipinfo(self):
-        """venv Scripts hipInfo.exe (from AMD torch wheels) must be a probe candidate for driver-only hosts."""
-        source = _STACK_PATH.read_text(encoding = "utf-8")
-        assert 'os.path.join(os.path.dirname(sys.executable), "hipInfo.exe")' in source
-
-    def test_prebuilt_resolve_exe_probes_venv_dir(self):
-        """_resolve_exe must include the venv Scripts candidate for driver-only standalone reruns."""
-        source = _PREBUILT_PATH.read_text(encoding = "utf-8")
-        assert "_venv_candidate" in source
+    @pytest.mark.parametrize("mod", [stack_mod, prebuilt_mod], ids = ["stack", "prebuilt"])
+    def test_hipinfo_lookup_skips_the_venv_copies(self, mod, tmp_path):
+        """AMD torch wheels ship an unsigned hipInfo.exe in the venv that Smart App Control blocks."""
+        venv = tmp_path / "venv"
+        scripts = venv / "Scripts"
+        sdk_core = venv / "Lib" / "site-packages" / "_rocm_sdk_core" / "bin"
+        sdk = tmp_path / "HIP" / "6.4"
+        for d in (scripts, sdk_core, sdk / "bin"):
+            d.mkdir(parents = True)
+            exe = d / "hipinfo"
+            exe.write_text("")
+            exe.chmod(0o755)
+            (d / "hipinfo.exe").write_text("")
+        env = {
+            "PATH": os.pathsep.join([str(scripts), str(sdk_core)]),
+            "ROCM_PATH": str(sdk_core.parent),
+        }
+        with (
+            patch.object(mod.sys, "prefix", str(venv)),
+            patch.object(mod.sys, "executable", str(scripts / "python.exe")),
+            patch.dict(os.environ, env, clear = False),
+        ):
+            os.environ.pop("HIP_PATH", None)
+            assert mod._hip_sdk_hipinfo() is None
+            os.environ["HIP_PATH"] = str(sdk)
+            assert mod._hip_sdk_hipinfo() == str(sdk / "bin" / "hipinfo.exe")
+            os.environ["PATH"] += os.pathsep + str(sdk / "bin")
+            assert Path(mod._hip_sdk_hipinfo()).parent == sdk / "bin"
 
     def test_runtime_monitor_guards_amd_smi_absence(self):
         """amd.py must which()-check amd-smi before spawning (absence disables the poller)."""

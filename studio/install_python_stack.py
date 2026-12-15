@@ -1902,6 +1902,32 @@ def _pick_visible_index(
     return 0
 
 
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe from PATH or HIP_PATH/ROCM_PATH, skipping copies inside this Python install:
+    AMD torch wheels ship an unsigned one there that Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        found = shutil.which("hipinfo", path = entry) if entry else None
+        if found and _sdk(found):
+            return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
+
+
 def _detect_windows_gfx_arch() -> str | None:
     """Return the gcnArchName on Windows (e.g. 'gfx1200'), or None.
 
@@ -1971,20 +1997,7 @@ def _detect_windows_gfx_arch() -> str | None:
         )
         return _pick
 
-    hipinfo = shutil.which("hipinfo")
-    if not hipinfo:
-        for _env_var in ("HIP_PATH", "ROCM_PATH"):
-            _root = os.environ.get(_env_var)
-            if _root:
-                _candidate = os.path.join(_root, "bin", "hipinfo.exe")
-                if os.path.isfile(_candidate):
-                    hipinfo = _candidate
-                    break
-    if not hipinfo:
-        # AMD torch wheels drop hipInfo.exe into venv Scripts, so driver-only hosts re-detect.
-        _venv_hipinfo = os.path.join(os.path.dirname(sys.executable), "hipInfo.exe")
-        if os.path.isfile(_venv_hipinfo):
-            hipinfo = _venv_hipinfo
+    hipinfo = _hip_sdk_hipinfo()
     if hipinfo:
         try:
             result = subprocess.run(

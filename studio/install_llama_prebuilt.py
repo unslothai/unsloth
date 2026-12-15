@@ -182,6 +182,32 @@ if platform.system() == "Windows":
     os.environ.setdefault("__COMPAT_LAYER", "RunAsInvoker")
 
 
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe from PATH or HIP_PATH/ROCM_PATH, skipping copies inside this Python install:
+    AMD torch wheels ship an unsigned one there that Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        found = shutil.which("hipinfo", path = entry) if entry else None
+        if found and _sdk(found):
+            return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
+
+
 def _amd_smi_allowed() -> bool:
     """Never on Windows: amd-smi.exe elevates a child and pops a UAC/DiskPart prompt RunAsInvoker
     cannot suppress, with or without a HIP SDK.
@@ -3140,25 +3166,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # Present without an arch stays ROCm (source build), as before.
         has_rocm = _rocm_seen
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
-        # The HIP SDK sets HIP_PATH / ROCM_PATH but may not add its bin dir to PATH.
-        def _resolve_exe(name: str) -> str | None:
-            """Return full path to `name`, checking PATH then HIP_PATH/ROCM_PATH bin."""
-            found = shutil.which(name)
-            if found:
-                return found
-            for _env in ("HIP_PATH", "ROCM_PATH"):
-                _root = os.environ.get(_env)
-                if _root:
-                    _candidate = os.path.join(_root, "bin", f"{name}.exe")
-                    if os.path.isfile(_candidate):
-                        return _candidate
-            # AMD torch wheels ship hipInfo.exe beside python.exe, usable on driver-only hosts.
-            _venv_candidate = os.path.join(os.path.dirname(sys.executable), f"{name}.exe")
-            if os.path.isfile(_venv_candidate):
-                return _venv_candidate
-            return None
-
-        _exe = _resolve_exe("hipinfo")
+        _exe = _hip_sdk_hipinfo()
         try:
             _out = run_capture([_exe], timeout = 10).stdout if _exe else ""
         except Exception:
