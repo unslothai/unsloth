@@ -10,6 +10,7 @@ import contextlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 import errno
+import filecmp
 import os
 from pathlib import Path
 import secrets
@@ -33,7 +34,12 @@ from hub.services.models import (
 from hub.storage import scan_folders
 from hub.utils.host_paths import scrub_paths
 from hub.utils.paths import normalize_path, resolve_cached_repo_id_case
-from utils.models.model_config import colocated_split_shards
+from utils.models.model_config import (
+    _detect_split_quant_root_mmproj,
+    _is_mmproj,
+    colocated_split_shards,
+    detect_mmproj_file,
+)
 
 logger = get_logger(__name__)
 
@@ -60,7 +66,10 @@ class _MovePlan:
     kind: Literal["hf_cache", "dir", "files"]
     sources: tuple[Path, ...]
     destinations: tuple[Path, ...]
+    primary_destination: Path
     same_device: bool
+    companion_copies: tuple[tuple[Path, Path], ...] = ()
+    companion_unlinks: tuple[Path, ...] = ()
 
 
 def _identity(raw: str | os.PathLike) -> str:
@@ -475,6 +484,253 @@ def _move_same_device_files_no_replace(pairs: list[tuple[Path, Path]]) -> None:
         raise
 
 
+def _files_identical(path_a: Path, path_b: Path) -> bool:
+    try:
+        if path_a.is_symlink() or path_b.is_symlink():
+            return False
+        st_a = path_a.stat()
+        st_b = path_b.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(st_a.st_mode) or not stat.S_ISREG(st_b.st_mode):
+        return False
+    if st_a.st_dev == st_b.st_dev and st_a.st_ino == st_b.st_ino:
+        return True
+    if st_a.st_size != st_b.st_size:
+        return False
+    try:
+        return filecmp.cmp(str(path_a), str(path_b), shallow = False)
+    except OSError:
+        return False
+
+
+def _companion_used_by_sibling_gguf(
+    companion: Path, moving_sources: tuple[Path, ...]
+) -> bool:
+    moving_ids = {_identity(src) for src in moving_sources}
+    comp_id = _identity(companion)
+    try:
+        entries = list(companion.parent.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if entry.is_dir() or entry.suffix.lower() != ".gguf":
+            continue
+        if _identity(entry) in moving_ids or _is_mmproj(entry.name):
+            continue
+        try:
+            detected = detect_mmproj_file(str(entry))
+        except Exception:  # noqa: BLE001 -- conservative on unreadable sibling headers
+            continue
+        if detected and _identity(detected) == comp_id:
+            return True
+    return False
+
+
+def _discover_gguf_companions(
+    source_target: Path, moving_shards: tuple[Path, ...], dst_parent: Path
+) -> tuple[list[Path], list[tuple[Path, Path]], list[Path]]:
+    extra_move_sources: list[Path] = []
+    companion_copies: list[tuple[Path, Path]] = []
+    companion_unlinks: list[Path] = []
+    if source_target.suffix.lower() != ".gguf" or _is_mmproj(source_target.name):
+        return extra_move_sources, companion_copies, companion_unlinks
+
+    try:
+        found = detect_mmproj_file(str(source_target)) or _detect_split_quant_root_mmproj(
+            str(source_target)
+        )
+    except Exception:  # noqa: BLE001 -- do not fail weight move if optional companion probe errors
+        found = None
+    if not found:
+        return extra_move_sources, companion_copies, companion_unlinks
+
+    comp = Path(found)
+    if not comp.is_file():
+        return extra_move_sources, companion_copies, companion_unlinks
+    moving_ids = {_identity(src) for src in moving_shards}
+    if _identity(comp) in moving_ids:
+        return extra_move_sources, companion_copies, companion_unlinks
+
+    dst_comp = dst_parent / comp.name
+    same_parent = _identity(comp.parent) == _identity(source_target.parent) and not comp.is_symlink()
+    shared = (not same_parent) or _companion_used_by_sibling_gguf(comp, moving_shards)
+
+    if dst_comp.exists() or dst_comp.is_symlink():
+        if _files_identical(comp, dst_comp):
+            if not shared:
+                companion_unlinks.append(comp)
+        else:
+            raise HTTPException(
+                status_code = 409,
+                detail = f"A file named '{dst_comp.name}' already exists in the destination",
+            )
+    else:
+        if shared:
+            companion_copies.append((comp, dst_comp))
+        else:
+            extra_move_sources.append(comp)
+    return extra_move_sources, companion_copies, companion_unlinks
+
+
+def _rebased_symlink_target(
+    src_link: Path, src_real: Path, dst_link: Path, dst_root: Path
+) -> tuple[str, Path]:
+    raw_target = os.readlink(src_link)
+    link_parent_real = Path(os.path.realpath(src_link.parent))
+    resolved = Path(
+        os.path.normpath(
+            raw_target
+            if os.path.isabs(raw_target)
+            else os.path.join(str(link_parent_real), raw_target)
+        )
+    )
+    if resolved == src_real or resolved.is_relative_to(src_real):
+        rel_inside = resolved.relative_to(src_real)
+        new_dst_target = dst_root / rel_inside
+        return os.path.relpath(new_dst_target, dst_link.parent), resolved
+    if os.path.isabs(raw_target):
+        return raw_target, resolved
+    return str(resolved), resolved
+
+
+def _copy_dir_rebasing_symlinks(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    src_root: Optional[Path] = None,
+    dst_root: Optional[Path] = None,
+) -> None:
+    src_real = src_root or src_dir.resolve()
+    target_root = dst_root or dst_dir
+    dst_dir.mkdir(parents = True, exist_ok = True)
+
+    def _copy_symlink(src_entry: Path, dst_entry: Path) -> None:
+        rebased_target, resolved = _rebased_symlink_target(
+            src_entry, src_real, dst_entry, target_root
+        )
+        is_dir = False
+        try:
+            is_dir = resolved.is_dir() or src_entry.is_dir()
+        except OSError:
+            is_dir = False
+        try:
+            os.symlink(rebased_target, dst_entry, target_is_directory = is_dir)
+        except OSError:
+            if resolved.is_file():
+                shutil.copy2(resolved, dst_entry)
+            else:
+                raise HTTPException(
+                    status_code = 400,
+                    detail = "Destination folder does not support symbolic links required by this model directory",
+                )
+
+    for root, dirs, files in os.walk(src_dir, followlinks = False):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src_dir)
+        dst_root_dir = dst_dir / rel_root
+        dst_root_dir.mkdir(parents = True, exist_ok = True)
+
+        next_dirs: list[str] = []
+        for dname in dirs:
+            src_sub = root_path / dname
+            dst_sub = dst_root_dir / dname
+            if src_sub.is_symlink():
+                _copy_symlink(src_sub, dst_sub)
+            else:
+                dst_sub.mkdir(parents = True, exist_ok = True)
+                next_dirs.append(dname)
+        dirs[:] = next_dirs
+
+        for fname in files:
+            src_file = root_path / fname
+            dst_file = dst_root_dir / fname
+            if src_file.is_symlink():
+                _copy_symlink(src_file, dst_file)
+            else:
+                shutil.copy2(src_file, dst_file)
+
+
+def _collect_dir_symlink_rewrites(
+    src_dir: Path, dst_dir: Path
+) -> list[tuple[Path, str, bool]]:
+    src_real = src_dir.resolve()
+    rewrites: list[tuple[Path, str, bool]] = []
+    for root, dirs, files in os.walk(src_dir, followlinks = False):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src_dir)
+        dst_root_dir = dst_dir / rel_root
+        next_dirs: list[str] = []
+        for dname in dirs:
+            src_sub = root_path / dname
+            if src_sub.is_symlink():
+                rebased, resolved = _rebased_symlink_target(
+                    src_sub, src_real, dst_root_dir / dname, dst_dir
+                )
+                if rebased != os.readlink(src_sub):
+                    is_dir = False
+                    try:
+                        is_dir = resolved.is_dir() or src_sub.is_dir()
+                    except OSError:
+                        is_dir = False
+                    rewrites.append((dst_root_dir / dname, rebased, is_dir))
+            else:
+                next_dirs.append(dname)
+        dirs[:] = next_dirs
+        for fname in files:
+            src_file = root_path / fname
+            if src_file.is_symlink():
+                rebased, resolved = _rebased_symlink_target(
+                    src_file, src_real, dst_root_dir / fname, dst_dir
+                )
+                if rebased != os.readlink(src_file):
+                    is_dir = False
+                    try:
+                        is_dir = resolved.is_dir() or src_file.is_dir()
+                    except OSError:
+                        is_dir = False
+                    rewrites.append((dst_root_dir / fname, rebased, is_dir))
+    return rewrites
+
+
+def _apply_dir_symlink_rewrites(rewrites: list[tuple[Path, str, bool]]) -> None:
+    for dst_link, rebased_target, is_dir in rewrites:
+        dst_link.unlink(missing_ok = True)
+        os.symlink(rebased_target, dst_link, target_is_directory = is_dir)
+
+
+def _preflight_leave_symlink(
+    source_parent: Path, target_hint: Path, *, is_dir: bool
+) -> None:
+    probe = source_parent / f".unsloth-symlink-probe-{secrets.token_hex(6)}"
+    try:
+        os.symlink(target_hint, probe, target_is_directory = is_dir)
+    except OSError:
+        raise HTTPException(
+            status_code = 400,
+            detail = "Cannot create compatibility symlinks in the original folder on this system or filesystem; disable 'Leave a symlink' to move the model",
+        )
+    finally:
+        probe.unlink(missing_ok = True)
+
+
+def _create_compatibility_symlinks(links: Iterable[tuple[Path, Path, bool]]) -> bool:
+    created: list[Path] = []
+    try:
+        for dst_target, src_link, is_dir in links:
+            os.symlink(dst_target.resolve(), src_link, target_is_directory = is_dir)
+            created.append(src_link)
+        return True
+    except OSError as exc:
+        for link in reversed(created):
+            link.unlink(missing_ok = True)
+        logger.warning(
+            "Moved model successfully but failed to create compatibility symlink: %s",
+            scrub_paths(exc),
+        )
+        return False
+
+
 def _prepare_move_plan(
     row: LocalModelInfo, source_target: Path, dst_parent: Path, protected: set[str]
 ) -> _MovePlan:
@@ -497,6 +753,7 @@ def _prepare_move_plan(
             kind = "hf_cache",
             sources = (source_target,),
             destinations = (dst_repo,),
+            primary_destination = dst_repo,
             same_device = False,
         )
 
@@ -515,12 +772,17 @@ def _prepare_move_plan(
             kind = "dir",
             sources = (source_target,),
             destinations = (dst_dir,),
+            primary_destination = dst_dir,
             same_device = same_device,
         )
 
     if source_target.is_file():
         shards, _complete = colocated_split_shards(source_target)
-        sources = tuple(shards or [source_target])
+        moving_shards = tuple(shards or [source_target])
+        extra_move_sources, companion_copies, companion_unlinks = _discover_gguf_companions(
+            source_target, moving_shards, dst_parent
+        )
+        sources = (*moving_shards, *extra_move_sources)
         destinations = tuple(dst_parent / shard.name for shard in sources)
         for dst_file in destinations:
             if dst_file.exists() or dst_file.is_symlink():
@@ -536,7 +798,10 @@ def _prepare_move_plan(
             kind = "files",
             sources = sources,
             destinations = destinations,
+            primary_destination = dst_parent / source_target.name,
             same_device = same_device,
+            companion_copies = tuple(companion_copies),
+            companion_unlinks = tuple(companion_unlinks),
         )
 
     raise HTTPException(status_code = 404, detail = "Model not found on device")
@@ -646,9 +911,19 @@ def _stage_hf_repo_blocking(
                 continue
             dst_entry = staging / entry.name
             if entry.is_symlink():
-                os.symlink(os.readlink(entry), dst_entry)
+                rebased_target, resolved = _rebased_symlink_target(
+                    entry, src_repo_real, dst_entry, staging
+                )
+                is_dir = False
+                try:
+                    is_dir = resolved.is_dir() or entry.is_dir()
+                except OSError:
+                    is_dir = False
+                os.symlink(rebased_target, dst_entry, target_is_directory = is_dir)
             elif entry.is_dir():
-                shutil.copytree(entry, dst_entry, symlinks = True)
+                _copy_dir_rebasing_symlinks(
+                    entry, dst_entry, src_root = src_repo_real, dst_root = staging
+                )
             elif entry.is_file():
                 shutil.copy2(entry, dst_entry)
     except BaseException:
@@ -685,10 +960,9 @@ def _commit_hf_repo_blocking(
                     pass
 
     shutil.rmtree(src_repo)
-    symlink_created = False
-    if leave_symlink:
-        os.symlink(dst_repo.resolve(), src_repo, target_is_directory = True)
-        symlink_created = True
+    symlink_created = (
+        _create_compatibility_symlinks([(dst_repo, src_repo, True)]) if leave_symlink else False
+    )
     return dst_repo, symlink_created
 
 
@@ -697,7 +971,7 @@ def _stage_dir_blocking(src_target: Path, dst_parent: Path) -> Path:
         raise HTTPException(status_code = 404, detail = "Model not found on device")
     staging = dst_parent / f".unsloth-move-{src_target.name}-{secrets.token_hex(6)}"
     try:
-        shutil.copytree(src_target, staging, symlinks = True)
+        _copy_dir_rebasing_symlinks(src_target, staging)
     except BaseException:
         shutil.rmtree(staging, ignore_errors = True)
         raise
@@ -710,13 +984,14 @@ def _commit_same_device_dir_blocking(
     if not src_target.exists() and not src_target.is_symlink():
         raise HTTPException(status_code = 404, detail = "Model not found on device")
     _reject_protected_or_invalid_target(src_target, dst_dir.parent, protected)
+    rewrites = _collect_dir_symlink_rewrites(src_target, dst_dir)
     _publish_dir_no_replace(src_target, dst_dir)
+    _apply_dir_symlink_rewrites(rewrites)
 
-    symlink_created = False
     if leave_symlink:
-        os.symlink(dst_dir.resolve(), src_target, target_is_directory = True)
-        symlink_created = True
+        symlink_created = _create_compatibility_symlinks([(dst_dir, src_target, True)])
     else:
+        symlink_created = False
         _prune_empty_parents(src_target.parent, protected)
     return dst_dir, symlink_created
 
@@ -730,11 +1005,10 @@ def _commit_staged_dir_blocking(
     _publish_dir_no_replace(staging, dst_dir)
     shutil.rmtree(src_target)
 
-    symlink_created = False
     if leave_symlink:
-        os.symlink(dst_dir.resolve(), src_target, target_is_directory = True)
-        symlink_created = True
+        symlink_created = _create_compatibility_symlinks([(dst_dir, src_target, True)])
     else:
+        symlink_created = False
         _prune_empty_parents(src_target.parent, protected)
     return dst_dir, symlink_created
 
@@ -757,33 +1031,90 @@ def _stage_files_blocking(
     return staged
 
 
+def _publish_companion_copies_blocking(
+    staged_copies: list[tuple[Path, Path, Path]],
+) -> list[Path]:
+    for src_file, _staging_file, _dst_file in staged_copies:
+        if not src_file.exists() and not src_file.is_symlink():
+            raise HTTPException(status_code = 404, detail = "Model not found on device")
+    published: list[Path] = []
+    try:
+        for _src_file, staging_file, dst_file in staged_copies:
+            _publish_file_no_replace(staging_file, dst_file)
+            published.append(dst_file)
+    except BaseException:
+        for dst_file in reversed(published):
+            dst_file.unlink(missing_ok = True)
+        raise
+    return published
+
+
 def _commit_same_device_files_blocking(
-    pairs: tuple[tuple[Path, Path], ...], protected: set[str], leave_symlink: bool
+    pairs: tuple[tuple[Path, Path], ...],
+    primary_destination: Path,
+    protected: set[str],
+    leave_symlink: bool,
+    *,
+    staged_companion_copies: Optional[list[tuple[Path, Path, Path]]] = None,
+    companion_unlinks: tuple[Path, ...] = (),
 ) -> tuple[Path, bool]:
     for src_file, _dst_file in pairs:
         if not src_file.exists() and not src_file.is_symlink():
             raise HTTPException(status_code = 404, detail = "Model not found on device")
-    _reject_protected_or_invalid_target(pairs[0][0], pairs[0][1].parent, protected)
-    _move_same_device_files_no_replace(list(pairs))
+    for comp in companion_unlinks:
+        if not comp.exists() and not comp.is_symlink():
+            raise HTTPException(status_code = 404, detail = "Model not found on device")
+    dst_parent = primary_destination.parent
+    _reject_protected_or_invalid_target(pairs[0][0], dst_parent, protected)
 
-    symlink_created = False
+    published_copies = (
+        _publish_companion_copies_blocking(staged_companion_copies)
+        if staged_companion_copies
+        else []
+    )
+    try:
+        _move_same_device_files_no_replace(list(pairs))
+    except BaseException:
+        for dst_file in reversed(published_copies):
+            dst_file.unlink(missing_ok = True)
+        raise
+
+    for comp in companion_unlinks:
+        comp.unlink(missing_ok = True)
+
     if leave_symlink:
-        for orig_file, new_file in pairs:
-            os.symlink(new_file.resolve(), orig_file)
-        symlink_created = True
+        links = [(dst_file, src_file, False) for src_file, dst_file in pairs]
+        links.extend((dst_parent / comp.name, comp, False) for comp in companion_unlinks)
+        symlink_created = _create_compatibility_symlinks(links)
     else:
+        symlink_created = False
         _prune_empty_parents(pairs[0][0].parent, protected)
-    return pairs[0][1], symlink_created
+    return primary_destination, symlink_created
 
 
 def _commit_staged_files_blocking(
-    staged: list[tuple[Path, Path, Path]], protected: set[str], leave_symlink: bool
+    staged: list[tuple[Path, Path, Path]],
+    primary_destination: Path,
+    protected: set[str],
+    leave_symlink: bool,
+    *,
+    staged_companion_copies: Optional[list[tuple[Path, Path, Path]]] = None,
+    companion_unlinks: tuple[Path, ...] = (),
 ) -> tuple[Path, bool]:
     for src_file, _staging_file, _dst_file in staged:
         if not src_file.exists() and not src_file.is_symlink():
             raise HTTPException(status_code = 404, detail = "Model not found on device")
-    _reject_protected_or_invalid_target(staged[0][0], staged[0][2].parent, protected)
+    for comp in companion_unlinks:
+        if not comp.exists() and not comp.is_symlink():
+            raise HTTPException(status_code = 404, detail = "Model not found on device")
+    dst_parent = primary_destination.parent
+    _reject_protected_or_invalid_target(staged[0][0], dst_parent, protected)
 
+    published_copies = (
+        _publish_companion_copies_blocking(staged_companion_copies)
+        if staged_companion_copies
+        else []
+    )
     published: list[Path] = []
     try:
         for _src_file, staging_file, dst_file in staged:
@@ -792,19 +1123,23 @@ def _commit_staged_files_blocking(
     except BaseException:
         for dst_file in reversed(published):
             dst_file.unlink(missing_ok = True)
+        for dst_file in reversed(published_copies):
+            dst_file.unlink(missing_ok = True)
         raise
 
     for src_file, _staging_file, _dst_file in staged:
         src_file.unlink()
+    for comp in companion_unlinks:
+        comp.unlink(missing_ok = True)
 
-    symlink_created = False
     if leave_symlink:
-        for orig_file, _staging_file, new_file in staged:
-            os.symlink(new_file.resolve(), orig_file)
-        symlink_created = True
+        links = [(new_file, orig_file, False) for orig_file, _staging_file, new_file in staged]
+        links.extend((dst_parent / comp.name, comp, False) for comp in companion_unlinks)
+        symlink_created = _create_compatibility_symlinks(links)
     else:
+        symlink_created = False
         _prune_empty_parents(staged[0][0].parent, protected)
-    return staged[0][2], symlink_created
+    return primary_destination, symlink_created
 
 
 async def move_local_model_response(
@@ -837,7 +1172,7 @@ async def move_local_model_response(
         str(source_target),
         os.path.realpath(str(source_target)),
     ]
-    for src in plan.sources:
+    for src in (*plan.sources, *plan.companion_unlinks):
         spellings_list.extend([str(src), os.path.realpath(str(src))])
     if row.model_id:
         spellings_list.append(row.model_id)
@@ -847,12 +1182,26 @@ async def move_local_model_response(
     staged_hf: Optional[tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]] = None
     staged_dir: Optional[Path] = None
     staged_files: Optional[list[tuple[Path, Path, Path]]] = None
+    staged_companion_copies: Optional[list[tuple[Path, Path, Path]]] = None
     invalidated = False
     use_same_device = plan.same_device
     pairs = tuple(zip(plan.sources, plan.destinations))
+    reserved_paths = (
+        *plan.sources,
+        *plan.destinations,
+        *(dst for _src, dst in plan.companion_copies),
+        *plan.companion_unlinks,
+    )
 
-    with _reserve_move_paths((*plan.sources, *plan.destinations)):
+    with _reserve_move_paths(reserved_paths):
         await _recheck_load_guards(spellings, context = "verification")
+        if leave_symlink:
+            await asyncio.to_thread(
+                _preflight_leave_symlink,
+                source_target.parent,
+                plan.primary_destination,
+                is_dir = plan.kind in ("hf_cache", "dir"),
+            )
 
         if row.source == "hf_cache" and row.model_id:
             candidate_key = await asyncio.to_thread(
@@ -875,8 +1224,15 @@ async def move_local_model_response(
                     staged_dir = await asyncio.to_thread(
                         _stage_dir_blocking, source_target, dst_parent
                     )
-                elif plan.kind == "files" and not use_same_device:
-                    staged_files = await asyncio.to_thread(_stage_files_blocking, pairs, dst_parent)
+                elif plan.kind == "files":
+                    if not use_same_device:
+                        staged_files = await asyncio.to_thread(
+                            _stage_files_blocking, pairs, dst_parent
+                        )
+                    if plan.companion_copies:
+                        staged_companion_copies = await asyncio.to_thread(
+                            _stage_files_blocking, plan.companion_copies, dst_parent
+                        )
 
                 try:
                     # Hold inference load gates across the final check, atomic commit, and index invalidation
@@ -921,22 +1277,32 @@ async def move_local_model_response(
                                 dst_path, symlink_created = await asyncio.to_thread(
                                     _commit_same_device_files_blocking,
                                     pairs,
+                                    plan.primary_destination,
                                     protected,
                                     leave_symlink,
+                                    staged_companion_copies = staged_companion_copies,
+                                    companion_unlinks = plan.companion_unlinks,
                                 )
                             else:
                                 assert staged_files is not None
                                 dst_path, symlink_created = await asyncio.to_thread(
                                     _commit_staged_files_blocking,
                                     staged_files,
+                                    plan.primary_destination,
                                     protected,
                                     leave_symlink,
+                                    staged_companion_copies = staged_companion_copies,
+                                    companion_unlinks = plan.companion_unlinks,
                                 )
                         _invalidate_model_indexes()
                         invalidated = True
                         break
                 except OSError as exc:
                     if exc.errno == errno.EXDEV and use_same_device:
+                        if staged_companion_copies is not None:
+                            for _src, staging_file, _dst in staged_companion_copies:
+                                staging_file.unlink(missing_ok = True)
+                            staged_companion_copies = None
                         use_same_device = False
                         continue
                     raise
@@ -954,6 +1320,9 @@ async def move_local_model_response(
                 shutil.rmtree(staged_dir, ignore_errors = True)
             if staged_files is not None:
                 for _src, staging_file, _dst in staged_files:
+                    staging_file.unlink(missing_ok = True)
+            if staged_companion_copies is not None:
+                for _src, staging_file, _dst in staged_companion_copies:
                     staging_file.unlink(missing_ok = True)
             if reserved_repo_key is not None:
                 downloads.registry.end_delete(reserved_repo_key, None)
