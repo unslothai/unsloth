@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from tokenizers import Tokenizer, models, pre_tokenizers, processors
-from transformers import AutoTokenizer, PreTrainedTokenizerFast
+from transformers import AutoTokenizer, PreTrainedTokenizer, PreTrainedTokenizerFast
 
 import unsloth.tokenizer_utils as tu
 
@@ -190,6 +190,37 @@ def test_plain_and_named_special_tokens_together_are_repaired(tmp_path):
         )
     assert _max_added_id(repaired) < len(VOCAB)
     assert repaired.sep_token is None
+
+
+class _SlowWordTokenizer(PreTrainedTokenizer):
+    def __init__(self, **kwargs):
+        self._vocab = dict(VOCAB)
+        super().__init__(unk_token = "<unk>", bos_token = "<s>", eos_token = "</s>", **kwargs)
+
+    @property
+    def vocab_size(self):
+        return len(self._vocab)
+
+    def get_vocab(self):
+        return {**self._vocab, **self.added_tokens_encoder}
+
+    def _tokenize(self, text):
+        return text.split()
+
+    def _convert_token_to_id(self, token):
+        return self._vocab.get(token, self._vocab["<unk>"])
+
+    def _convert_id_to_token(self, index):
+        return {v: k for k, v in self._vocab.items()}.get(index, "<unk>")
+
+
+def test_slow_tokenizer_repair_stops_splitting_on_removed_token(tmp_path):
+    tokenizer = _SlowWordTokenizer()
+    tokenizer.add_special_tokens({"pad_token": "ell", "sep_token": "ell"})
+    with _no_slow_reload(), patch.object(tu, "convert_to_fast_tokenizer", lambda tok: tok):
+        repaired = tu.check_tokenizer(_model(len(VOCAB)), tokenizer, model_name = str(tmp_path))
+    assert len(repaired) == len(VOCAB)
+    assert repaired("hello").input_ids == [VOCAB["hello"]]
 
 
 @pytest.fixture(scope = "module")

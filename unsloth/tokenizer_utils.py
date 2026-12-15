@@ -1983,6 +1983,12 @@ def check_tokenizer(
                             remove_id = tokenizer._added_tokens_encoder[bad_token]
                             del tokenizer._added_tokens_decoder[remove_id]
                             del tokenizer._added_tokens_encoder[bad_token]
+                        # Slow tokenizers split text on a trie of added tokens, so rebuild it without them.
+                        if hasattr(tokenizer, "_update_trie"):
+                            tokenizer.tokens_trie = type(tokenizer.tokens_trie)()
+                            tokenizer._update_trie()
+                        if hasattr(tokenizer, "_update_total_vocab_size"):
+                            tokenizer._update_total_vocab_size()
                     for bad_token in bad_tokens:
                         for name_token in slots_by_token[bad_token]:
                             setattr(tokenizer, name_token, None)
