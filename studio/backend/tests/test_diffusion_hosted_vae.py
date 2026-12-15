@@ -370,7 +370,6 @@ def gguf_cache(monkeypatch, tiny):
 def test_gguf_config_only_base_uses_the_cached_decoder(fam, tiny, gguf_cache, monkeypatch, offline):
     root, path = gguf_cache
     ref = tiny.cls.from_pretrained(tiny.base, subfolder = "vae", torch_dtype = torch.bfloat16)
-    # Chat swaps load offline and have no prefetch plan. The base only holds the VAE config.
     (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
     seen = _hub(monkeypatch, None)
     kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root, local_files_only = offline)
@@ -394,7 +393,6 @@ def test_gguf_rejects_incompatible_or_evicted_cache(fam, tiny, gguf_cache, monke
     kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root)
     assert not hv.hosted_vae_plan_files(fam, "Qwen/Qwen-Image-2.1-Turbo", **kw)
     assert not hv.hosted_vae_plan_files(fam, "someone/Qwen-Image-2.1-fork", **kw)
-    # Wrong layout with the correct file size, truncated, then absent.
     original = path.read_bytes()
     path.write_bytes(original.replace(b"decoder.", b"unknown.", 1))
     assert not hv.hosted_vae_plan_files(fam, BASE, **kw)
@@ -403,7 +401,6 @@ def test_gguf_rejects_incompatible_or_evicted_cache(fam, tiny, gguf_cache, monke
     path.unlink()
     assert not hv.hosted_vae_plan_files(fam, BASE, **kw)
     assert not hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base)
-    # If it disappeared after planning the staged folder lacks dense weights.
     dense = []
 
     def load(base, **kwargs):

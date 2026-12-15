@@ -13,8 +13,6 @@ from hub.utils.hf_tokens import normalize_token
 HOSTED_VAE_ENV = "UNSLOTH_DIFFUSION_HOSTED_VAE"
 HOSTED_VAE_COMPONENT = "vae"
 
-# The Qwen-Image-2.1 bf16 cast, verified against all 238 base tensors. Check the complete file
-# and its tensor names, shapes and dtypes from the header without reading weights during planning.
 _QWEN21_VAE_BYTES = 675_508_656
 _QWEN21_VAE_LAYOUT = "bf9e57b6204af36147d13d124b10a5e7960a79dfc43cc957efade181b45981ae"
 
@@ -46,7 +44,6 @@ def hosted_vae_source(fam: Any, base: Optional[str]) -> Optional[tuple[str, str]
 def hosted_vae_wanted(
     fam: Any, base: Optional[str], *, kind: Optional[str], dtype: Any
 ) -> Optional[tuple[str, str]]:
-    """Eligible source for this load. A Qwen-Image-2.1 GGUF may only reuse a local copy."""
     if not hosted_vae_enabled() or not _is_bf16(dtype):
         return None
     if kind != "pipeline" and not (
@@ -57,14 +54,12 @@ def hosted_vae_wanted(
 
 
 def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> Optional[str]:
-    """Check the same local file in planning and assembly. Never fetch it for a GGUF."""
     from huggingface_hub import try_to_load_from_cache
 
     from .diffusion_dense_twins import tensor_digest
     from .diffusion_te_prequant import te_prequant_mirror_path
 
     mirror = te_prequant_mirror_path(repo_id, filename)
-    # A Models directory change can leave the decoder in the original Hub cache.
     for root in dict.fromkeys((cache_dir, None)):
         try:
             path = mirror or try_to_load_from_cache(repo_id, filename, cache_dir = root)
@@ -92,7 +87,7 @@ def hosted_vae_plan_files(
 ) -> dict[str, tuple[str, list[tuple[str, int]]]]:
     """``{"vae": (repo_id, [(filename, size)])}`` when the plan may drop the base's dense ``vae/`` weights, else {}.
 
-    Only a Hub-listed pipeline file or a verified cached GGUF companion earns the drop. Never raises."""
+    Only a Hub-listed pipeline file or a verified cached GGUF companion earns the drop."""
     src = hosted_vae_wanted(fam, base, kind = kind, dtype = dtype)
     if src is None or local_files_only:
         return {}
@@ -186,8 +181,7 @@ def hosted_vae_pipe_kwargs(
     def fallback() -> dict[str, Any]:
         if dense_staged:
             return {}
-        # A cached GGUF companion may disappear after planning. Do not silently start an
-        # unplanned 1.35 GB download if neither decoder is available locally.
+        # A cached GGUF decoder may vanish after planning; the base VAE fallback stays local-only.
         try:
             return _dense_vae_kwargs(
                 base,

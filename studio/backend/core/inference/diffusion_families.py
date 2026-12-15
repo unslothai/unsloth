@@ -252,7 +252,6 @@ class DiffusionFamily:
     # diffusers; sd-cli also needs a (repo_id, filename) VAE + text encoder(s), each with a trailing SdCppModelFiles
     # field name.
     sd_cpp_vae: Optional[tuple[str, str]] = None
-    # (base_repo, repo_id, filename) for bf16 pipelines. Qwen-Image-2.1 GGUF can reuse the cached file.
     hosted_bf16_vae: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
     # VAE latent-format override for sd-cli (--vae-format): "flux2" for FLUX.2, None otherwise
     sd_cpp_vae_format: Optional[str] = None
@@ -1290,7 +1289,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # minus loadable, and the GGUF repo appears in no family field, so pointing here at it
         # would classify the repo that holds every denoiser as fetch-only and hide it from the
         # catalog. The FP8 repo is in prequant_repos, so it is subtracted and stays loadable.
-        # Diffusers can use this same file for bf16 loads with the original base config below.
         #
         # 2.1 has its own VAE class, so the qwen-image or Wan 2.2 file decodes to noise here
         # rather than failing.

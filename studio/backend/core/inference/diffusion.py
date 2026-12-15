@@ -12595,7 +12595,6 @@ class DiffusionBackend:
                 hosted_native_scheme = None
 
                 def supply_vae(pipe_kwargs: dict[str, Any]) -> None:
-                    # A miss reads vae/, fetched here when the plan dropped it.
                     if "vae" not in pipe_kwargs:
                         pipe_kwargs.update(
                             hosted_vae_pipe_kwargs(
