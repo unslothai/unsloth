@@ -557,6 +557,8 @@ def install_strided_attention(
 # Use a ragged length so timing includes the last partial key tile.
 _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
+# Windows has its own SDPA and Triton builds: the race runs there only when opted in.
+GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 # {(card index, flash load, native backend): INT8 won}
 _GFX1151_VIDEO_RACES: dict = {}
 
@@ -570,12 +572,13 @@ def _video_race_won(ms: dict, flash: bool) -> bool:
 def install_gfx1151_video_auto(
     transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
 ) -> int:
-    """Race only the resident, hosted Linux H3 video blocks. Leave the refiner alone."""
+    """Race only the resident, hosted H3 video blocks. Leave the refiner alone."""
     import sys
     import torch
 
+    windows = sys.platform == "win32" and os.environ.get(GFX1151_WIN_RACE_ENV) == "1"
     if (
-        sys.platform != "linux"
+        (sys.platform != "linux" and not windows)
         or not _enabled(GFX1151_VIDEO_RACE_ENV)
         or dtype != torch.bfloat16
         or not is_rocm_torch(torch)
@@ -627,10 +630,25 @@ def install_gfx1151_video_auto(
                 }
                 if flash:
                     arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
-                ms = _i8._median_ms(arms)
+                if windows:
+                    # In the served model INT8 beats native by only ~15% per call on Windows,
+                    # so a timed race flips on noise. The opt-in skips it and only requires a
+                    # finite output that is bit-identical on a second call.
+                    first = arms["int8"]()
+                    won = bool(torch.isfinite(first).all()) and torch.equal(first, arms["int8"]())
+                    del first
+                    logger.info(
+                        "video.h3_attn: gfx1151 video Windows opt-in, race skipped, INT8 probe ok=%s",
+                        won,
+                    )
+                else:
+                    ms = _i8._median_ms(arms)
+                    won = _video_race_won(ms, flash)
+                    logger.info(
+                        "video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms
+                    )
                 del q, k, v, arms
-                _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
-                logger.info("video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms)
+                _GFX1151_VIDEO_RACES[key] = won
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
 

@@ -568,7 +568,8 @@ def test_the_loader_step_takes_int8_off_when_the_exact_start_cannot_install(monk
     assert _equal(_run(model), _run(off)) and not calls
 
 
-def test_gfx1151_video_install_is_all_or_none(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     import logging
     import sys
     from types import SimpleNamespace
@@ -581,7 +582,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
     device = torch.device("cuda:1")
     for attn in saved:
         attn.heads, attn.head_dim = 56, 128
-        attn.processor._attention_backend = "flash"
+        attn.processor._attention_backend = "flash" if platform == "linux" else None
         for proj in (attn.to_q, attn.to_k, attn.to_v):
             proj.weight_q = SimpleNamespace(device = device)
 
@@ -594,7 +595,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
     check = {"ok": True, "long": {"ok": False}, "impl": "triton"}
     monkeypatch.setattr(I8, "verdict", lambda *a, **kw: check)
     monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
-    times = {"native": 100.0, "flash": 80.0, "int8": 78.0}
+    times = {"native": 100.0 if platform == "linux" else 80.0, "flash": 80.0, "int8": 78.0}
     monkeypatch.setattr(I8, "_median_ms", lambda arms: {k: times[k] for k in arms})
     policy = I8.Int8Policy()
     monkeypatch.setenv(A.STRIDED_ATTN_ENV, "1")
@@ -607,9 +608,17 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
 
     installed = []
 
+    real_install = I8.install_int8_attention
+
     def record_install(transformer, *, modules, floor, **kwargs):
         installed.append((modules, floor()))
-        return 49 if len(installed) == 1 else 50
+        if len(installed) == 1:
+            return 49
+        with monkeypatch.context() as gpu:
+            gpu.setattr(torch.cuda, "is_available", lambda: True)
+            gpu.setattr(I8, "implementation", lambda *_: "triton")
+            gpu.setattr(I8, "register_route", lambda *_: None)
+            return real_install(transformer, modules = modules, floor = floor, **kwargs)
 
     monkeypatch.setattr(I8, "install_int8_attention", record_install)
     monkeypatch.setattr(A, "_GFX1151_VIDEO_RACES", {})
@@ -619,19 +628,48 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
     assert install() == 0 and not raced  # kill switch
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
+    win_env = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
     monkeypatch.setattr(sys, "platform", "win32")
-    assert install() == 0 and not raced  # Linux only
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert install() == 0  # long check failed
+    monkeypatch.delenv(win_env, raising = False)
     check["long"]["ok"] = True
-    assert install() == 0 and not installed  # lost to flash
-    assert install() == 0 and len(raced) == 1  # the loss is cached per card
-    A._GFX1151_VIDEO_RACES.clear()
-    times["int8"] = 60.0
+    assert install() == 0 and not raced
+    monkeypatch.setenv(win_env, "1")
+    monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
+    assert install() == 0 and not raced
+    monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
+    monkeypatch.setattr(sys, "platform", platform)
+    check["long"]["ok"] = False
+    assert install() == 0 and not raced
+    check["long"]["ok"] = True
+    if platform == "linux":
+        assert install() == 0 and not installed  # lost to the incumbent
+        assert install() == 0 and len(raced) == 1  # the loss is cached per card
+        A._GFX1151_VIDEO_RACES.clear()
+        times["int8"] = 60.0
+    else:
+        # The Windows opt-in never races: INT8 is only ~3% ahead here and still engages
+        # once its output is finite and bit-identical on a second call.
+        outputs = [float("nan"), 1.0, 2.0, 1.0, 1.0]
+        probes = []
+
+        def int8_attention(*_):
+            probes.append(1)
+            return torch.tensor([outputs[len(probes) - 1]])
+
+        monkeypatch.setattr(I8, "int8_attention", int8_attention)
+        assert install() == 0 and not installed and len(probes) == 1  # nonfinite
+        assert install() == 0 and len(probes) == 1  # the failure is cached per card
+        A._GFX1151_VIDEO_RACES.clear()
+        assert install() == 0 and not installed and len(probes) == 3  # nonrepeatable
+        A._GFX1151_VIDEO_RACES.clear()
     assert install() == 0 and all(m.processor is old for m, old in saved.items())
     assert install() == 50 and installed == [(list(saved), (check, 15000))] * 2
     assert A.strided_attention_count(model) == 50
     assert all(m.processor._unsloth_gfx1151_video for m in saved)
+    assert all(m.processor._attention_backend == old._attention_backend for m, old in saved.items())
+    assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
+    assert A.install_int8_exact_start(model, _Pipe(), 2) == 50
+    assert not raced or platform == "linux"
 
 
 def test_video_race_must_beat_both_routes_on_a_flash_load():
