@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -38,6 +38,7 @@ from core.inference.key_exchange import (
 )
 from core.inference.openai_realtime_speech import (
     OPENAI_SPEECH_MODEL_MAX_SPEEDS,
+    OPENAI_SPEECH_VOICES,
     is_direct_openai_speech_provider,
 )
 from core.inference.providers import (
@@ -80,6 +81,7 @@ from models.providers import (
     ProviderRegistryEntry,
     ProviderSpeechModelInfo,
     ProviderTestRequest,
+    ProviderVoiceInfo,
     ProviderTestResult,
     ProviderUpdate,
     normalize_provider_extra_headers,
@@ -1938,6 +1940,57 @@ async def list_openai_speech_models(
             shutdown_date = shutdown_date.isoformat() if shutdown_date else None,
         )
     return list(speech.values())
+
+
+@router.get("/{provider_id}/voices", response_model = list[ProviderVoiceInfo])
+async def list_connection_voices(
+    provider_id: str,
+    model: Optional[str] = Query(None, max_length = 1000),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """Voices a saved connection offers for read aloud, as suggestions beside a typed name.
+
+    Direct OpenAI gets its built-in voices. Other connections are asked for ``model``'s built-in
+    speakers (another Unsloth Studio lists them in /models) and GET /audio/voices (Studio's
+    saved voices, Kokoro-FastAPI and similar servers); a server with neither lists nothing,
+    since any voice name can still be typed."""
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url(config["provider_type"]) or ""
+    if is_direct_openai_speech_provider(config["provider_type"], base_url):
+        return [ProviderVoiceInfo(id = voice, name = voice) for voice in OPENAI_SPEECH_VOICES]
+    if not base_url:
+        return []
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    shared = bool(config.get("shared_by_owner"))
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = config["provider_type"],
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        voices = await client.list_voices((model or "").strip() or None)
+    finally:
+        await client.close()
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    return [ProviderVoiceInfo(**voice) for voice in voices]
 
 
 router.include_router(github_copilot_auth.router)

@@ -22,7 +22,23 @@ OPENAI_SPEECH_MODEL_MAX_SPEEDS = {
     "tts-1": 4.0,
     "tts-1-hd": 4.0,
 }
-_REALTIME_URL = f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_SPEECH_MODEL}"
+# OpenAI's built-in speech voices; https://developers.openai.com/api/docs/guides/text-to-speech
+OPENAI_SPEECH_VOICES = (
+    "alloy",
+    "ash",
+    "ballad",
+    "coral",
+    "echo",
+    "fable",
+    "nova",
+    "onyx",
+    "sage",
+    "shimmer",
+    "verse",
+    "marin",
+    "cedar",
+)
+_REALTIME_URL =f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_SPEECH_MODEL}"
 _SAMPLE_RATE = 24000
 
 
