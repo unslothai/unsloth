@@ -2,6 +2,51 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const it = {
+  chatAgent: {
+    chooseChatModel:
+      "Scegli un modello di chat per riprendere questa conversazione.",
+    checkAnswersFailed:
+      "Impossibile controllare le risposte alle domande in sospeso. Riprova.",
+    modelChanged: "Il modello caricato è cambiato. Prova di nuovo a Riprendi.",
+    contextFailed: "Impossibile controllare il contesto della conversazione",
+    retryOrChoose: "Riprova o scegli un altro modello.",
+    checking: "Controllo del contesto",
+    resume: "Riprendi la risposta",
+    currentModel: "Riprendere con il modello attuale",
+    chooseToResume: "Scegli un modello da riprendere",
+    capacityEstimate:
+      "Questa conversazione potrebbe richiedere più spazio nel contesto",
+    capacity: "Questa conversazione richiede più spazio contestuale",
+    compactHint:
+      "Compatta la conversazione prima di continuare oppure scegli un modello con una finestra di contesto più ampia.",
+    unsupportedHint:
+      "Scegli un modello con una finestra di contesto più ampia. La compattazione non è supportata dal modello e dal backend attuali.",
+    answersPreserved: "Le risposte alle tue domande rimarranno disponibili.",
+    chooseModel: "Scegli il modello",
+    compactResume: "Compatta e riprendi",
+    loadFailed: "Impossibile caricare le domande",
+    alreadyAnswered:
+      "A questa domanda è già stata data risposta in un'altra scheda.",
+    sendFailed: "Impossibile inviare la risposta. Riprova.",
+    questions: "Domande dell'agente",
+    question: "Domanda",
+    previous: "Domanda precedente",
+    nextQuestion: "Prossima domanda",
+    progress: "{current} di {total}",
+    expand: "Espandi le domande",
+    minimize: "Ridurre al minimo le domande",
+    skipped: "Saltato",
+    received: "Ricevuto dall'agente",
+    submitted: "Inviato",
+    canStillAnswer: "Saltato · Puoi ancora rispondere a questa domanda.",
+    customLabel: "Scrivi la tua risposta",
+    customPlaceholder: "Oppure scrivi la tua risposta",
+    skip: "Salta",
+    sending: "Invio…",
+    next: "Avanti",
+    sendAll: "Invia tutto",
+    send: "Invia",
+  },
   turns: {
     label: "Turno {number}",
     bookmarkedLabel: "Turno {number}, nei segnalibri",

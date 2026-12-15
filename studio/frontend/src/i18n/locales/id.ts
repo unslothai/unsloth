@@ -5,6 +5,49 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const id = {
+  chatAgent: {
+    chooseChatModel: "Pilih model obrolan untuk melanjutkan percakapan ini.",
+    checkAnswersFailed:
+      "Tidak dapat memeriksa jawaban pertanyaan yang tertunda. Coba lagi.",
+    modelChanged: "Model yang dimuat berubah. Coba Lanjutkan lagi.",
+    contextFailed: "Tidak dapat memeriksa konteks percakapan",
+    retryOrChoose: "Coba lagi atau pilih model lain.",
+    checking: "Memeriksa konteks",
+    resume: "Lanjutkan respons",
+    currentModel: "Lanjutkan dengan model saat ini",
+    chooseToResume: "Pilih model untuk dilanjutkan",
+    capacityEstimate:
+      "Percakapan ini mungkin memerlukan lebih banyak ruang konteks",
+    capacity: "Percakapan ini membutuhkan lebih banyak ruang konteks",
+    compactHint:
+      "Ringkas percakapan sebelum melanjutkan, atau pilih model dengan jendela konteks yang lebih besar.",
+    unsupportedHint:
+      "Pilih model dengan jendela konteks yang lebih besar. Pemadatan tidak didukung oleh model dan backend saat ini.",
+    answersPreserved: "Jawaban pertanyaan Anda akan tetap tersedia.",
+    chooseModel: "Pilih modelnya",
+    compactResume: "Ringkas dan lanjutkan",
+    loadFailed: "Tidak dapat memuat pertanyaan",
+    alreadyAnswered: "Pertanyaan ini sudah terjawab di tab lain.",
+    sendFailed: "Tidak dapat mengirimkan jawaban Anda. Coba lagi.",
+    questions: "Pertanyaan agen",
+    question: "Pertanyaan",
+    previous: "Pertanyaan sebelumnya",
+    nextQuestion: "Pertanyaan selanjutnya",
+    progress: "{current} dari {total}",
+    expand: "Perluas pertanyaan",
+    minimize: "Minimalkan pertanyaan",
+    skipped: "Dilewati",
+    received: "Diterima oleh agen",
+    submitted: "Dikirim",
+    canStillAnswer: "Dilewati · Anda masih bisa menjawab pertanyaan ini.",
+    customLabel: "Tulis tanggapan Anda sendiri",
+    customPlaceholder: "Atau tulis tanggapan Anda sendiri",
+    skip: "Lewati",
+    sending: "Mengirim…",
+    next: "Selanjutnya",
+    sendAll: "Kirim semuanya",
+    send: "Kirim",
+  },
   turns: {
     label: "Giliran {number}",
     bookmarkedLabel: "Giliran {number}, ditandai",

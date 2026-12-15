@@ -5,6 +5,48 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const nl = {
+  chatAgent: {
+    chooseChatModel: "Kies een chatmodel om dit gesprek te hervatten.",
+    checkAnswersFailed:
+      "Kan de openstaande antwoorden op vragen niet controleren. Probeer het opnieuw.",
+    modelChanged: "Het geladen model veranderde. Probeer het opnieuw.",
+    contextFailed: "Kan de gesprekscontext niet controleren",
+    retryOrChoose: "Probeer het opnieuw of kies een ander model.",
+    checking: "Context controleren",
+    resume: "Hervat de reactie",
+    currentModel: "Hervat met het huidige model",
+    chooseToResume: "Kies een model om te hervatten",
+    capacityEstimate: "Dit gesprek heeft mogelijk meer contextruimte nodig",
+    capacity: "Dit gesprek heeft meer contextruimte nodig",
+    compactHint:
+      "Compacteer het gesprek voordat u verdergaat, of kies een model met een groter contextvenster.",
+    unsupportedHint:
+      "Kies een model met een groter contextvenster. Verdichting wordt niet ondersteund door het huidige model en de huidige backend.",
+    answersPreserved: "De antwoorden op uw vragen blijven beschikbaar.",
+    chooseModel: "Kies model",
+    compactResume: "Compact en hervatten",
+    loadFailed: "Kan vragen niet laden",
+    alreadyAnswered: "Deze vraag werd al beantwoord op een ander tabblad.",
+    sendFailed: "Kan uw antwoord niet verzenden. Probeer het opnieuw.",
+    questions: "Vragen van agenten",
+    question: "Vraag",
+    previous: "Vorige vraag",
+    nextQuestion: "Volgende vraag",
+    progress: "{current} van {total}",
+    expand: "Vouw vragen uit",
+    minimize: "Minimaliseer vragen",
+    skipped: "Overgeslagen",
+    received: "Ontvangen door makelaar",
+    submitted: "Ingezonden",
+    canStillAnswer: "Overgeslagen · U kunt deze vraag nog steeds beantwoorden.",
+    customLabel: "Schrijf uw eigen antwoord",
+    customPlaceholder: "Of schrijf uw eigen reactie",
+    skip: "Overslaan",
+    sending: "Verzenden…",
+    next: "Volgende",
+    sendAll: "Stuur alles",
+    send: "Verzenden",
+  },
   turns: {
     label: "Beurt {number}",
     bookmarkedLabel: "Beurt {number}, met bladwijzer",

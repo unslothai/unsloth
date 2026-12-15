@@ -5,6 +5,50 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const cs = {
+  chatAgent: {
+    chooseChatModel:
+      "Chcete-li pokračovat v této konverzaci, vyberte model chatu.",
+    checkAnswersFailed:
+      "Nelze zkontrolovat čekající odpovědi na otázky. Zkuste to znovu.",
+    modelChanged: "Načtený model se změnil. Zkuste znovu spustit.",
+    contextFailed: "Nelze zkontrolovat kontext konverzace",
+    retryOrChoose: "Zkuste to znovu nebo vyberte jiný model.",
+    checking: "Kontrola kontextu",
+    resume: "Obnovit odpověď",
+    currentModel: "Pokračujte s aktuálním modelem",
+    chooseToResume: "Vyberte model, který chcete obnovit",
+    capacityEstimate:
+      "Tato konverzace může vyžadovat více kontextového prostoru",
+    capacity: "Tato konverzace potřebuje více kontextu",
+    compactHint:
+      "Než budete pokračovat, zkomprimujte konverzaci nebo vyberte model s větším kontextovým oknem.",
+    unsupportedHint:
+      "Vyberte model s větším kontextovým oknem. Zhutňování není podporováno současným modelem a backendem.",
+    answersPreserved: "Odpovědi na vaše otázky zůstanou k dispozici.",
+    chooseModel: "Vyberte model",
+    compactResume: "Kompaktní a obnovení",
+    loadFailed: "Otázky se nepodařilo načíst",
+    alreadyAnswered: "Tato otázka již byla zodpovězena v jiné záložce.",
+    sendFailed: "Vaši odpověď se nepodařilo odeslat. Zkuste to znovu.",
+    questions: "Otázky agentů",
+    question: "Otázka",
+    previous: "Předchozí otázka",
+    nextQuestion: "Další otázka",
+    progress: "{current} z {total}",
+    expand: "Rozbalte otázky",
+    minimize: "Minimalizujte otázky",
+    skipped: "Přeskočeno",
+    received: "Přijato agentem",
+    submitted: "Odesláno",
+    canStillAnswer: "Přeskočeno · Na tuto otázku můžete stále odpovědět.",
+    customLabel: "Napište vlastní odpověď",
+    customPlaceholder: "Nebo napište vlastní odpověď",
+    skip: "Přeskočit",
+    sending: "Odesílání…",
+    next: "Další",
+    sendAll: "Poslat všechny",
+    send: "Odeslat",
+  },
   turns: {
     label: "Kolo {number}",
     bookmarkedLabel: "Kolo {number}, se záložkou",

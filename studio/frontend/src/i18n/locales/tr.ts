@@ -5,6 +5,49 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const tr = {
+  chatAgent: {
+    chooseChatModel: "Bu konuşmayı sürdürmek için bir sohbet modeli seçin.",
+    checkAnswersFailed:
+      "Bekleyen soru yanıtları kontrol edilemedi. Tekrar deneyin.",
+    modelChanged: "Yüklenen model değişti. Devam Ettirmeyi tekrar deneyin.",
+    contextFailed: "Görüşme bağlamı kontrol edilemedi",
+    retryOrChoose: "Tekrar deneyin veya başka bir model seçin.",
+    checking: "Bağlam kontrol ediliyor",
+    resume: "Yanıtı devam ettir",
+    currentModel: "Mevcut modelle devam et",
+    chooseToResume: "Devam etmek için bir model seçin",
+    capacityEstimate:
+      "Bu görüşmenin daha fazla bağlam alanına ihtiyacı olabilir",
+    capacity: "Bu görüşmenin daha fazla bağlam alanına ihtiyacı var",
+    compactHint:
+      "Devam etmeden önce konuşmayı sıkıştırın veya daha büyük bağlam penceresine sahip bir model seçin.",
+    unsupportedHint:
+      "Daha büyük bağlam penceresine sahip bir model seçin. Sıkıştırma mevcut model ve arka uç tarafından desteklenmiyor.",
+    answersPreserved: "Soru cevaplarınız mevcut olmaya devam edecek.",
+    chooseModel: "Modeli seç",
+    compactResume: "Kompakt ve devam ettir",
+    loadFailed: "Sorular yüklenemedi",
+    alreadyAnswered: "Bu soru zaten başka bir sekmede yanıtlandı.",
+    sendFailed: "Cevabınız gönderilemedi. Tekrar deneyin.",
+    questions: "Temsilci soruları",
+    question: "Soru",
+    previous: "Önceki soru",
+    nextQuestion: "Sonraki soru",
+    progress: "{current} / {total}",
+    expand: "Soruları genişlet",
+    minimize: "Soruları en aza indirin",
+    skipped: "Atlandı",
+    received: "Temsilci tarafından alındı",
+    submitted: "Gönderildi",
+    canStillAnswer: "Atlandı · Bu soruyu hâlâ cevaplayabilirsiniz.",
+    customLabel: "Kendi yanıtınızı yazın",
+    customPlaceholder: "Veya kendi yanıtınızı yazın",
+    skip: "Atla",
+    sending: "Gönderiliyor…",
+    next: "Sonraki",
+    sendAll: "Tümünü gönder",
+    send: "Gönder",
+  },
   turns: {
     label: "Tur {number}",
     bookmarkedLabel: "Tur {number}, yer imli",

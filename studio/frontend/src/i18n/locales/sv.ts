@@ -2,6 +2,50 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const sv = {
+  chatAgent: {
+    chooseChatModel:
+      "Välj en chattmodell för att återuppta den här konversationen.",
+    checkAnswersFailed:
+      "Det gick inte att kontrollera väntande frågesvar. Försök igen.",
+    modelChanged: "Den laddade modellen ändrades. Försök Återuppta igen.",
+    contextFailed: "Det gick inte att kontrollera konversationskontexten",
+    retryOrChoose: "Försök igen eller välj en annan modell.",
+    checking: "Kontrollera sammanhang",
+    resume: "Återuppta svar",
+    currentModel: "Fortsätt med den aktuella modellen",
+    chooseToResume: "Välj en modell att återuppta",
+    capacityEstimate: "Den här konversationen kan behöva mer kontextutrymme",
+    capacity: "Den här konversationen behöver mer kontextutrymme",
+    compactHint:
+      "Komprimera konversationen innan du fortsätter, eller välj en modell med ett större sammanhangsfönster.",
+    unsupportedHint:
+      "Välj en modell med ett större sammanhangsfönster. Komprimering stöds inte av den nuvarande modellen och backend.",
+    answersPreserved: "Dina frågor kommer att förbli tillgängliga.",
+    chooseModel: "Välj modell",
+    compactResume: "Kompakt och återuppta",
+    loadFailed: "Det gick inte att ladda frågor",
+    alreadyAnswered: "Den här frågan har redan besvarats på en annan flik.",
+    sendFailed: "Kunde inte skicka ditt svar. Försök igen.",
+    questions: "Agentfrågor",
+    question: "Fråga",
+    previous: "Föregående fråga",
+    nextQuestion: "Nästa fråga",
+    progress: "{current} av {total}",
+    expand: "Utöka frågor",
+    minimize: "Minimera frågor",
+    skipped: "Hoppade över",
+    received: "Mottaget av agent",
+    submitted: "Inlämnad",
+    canStillAnswer:
+      "Hoppade över · Du kan fortfarande svara på den här frågan.",
+    customLabel: "Skriv ditt eget svar",
+    customPlaceholder: "Eller skriv ditt eget svar",
+    skip: "Hoppa över",
+    sending: "Skickar...",
+    next: "Nästa",
+    sendAll: "Skicka alla",
+    send: "Skicka",
+  },
   turns: {
     label: "Tur {number}",
     bookmarkedLabel: "Tur {number}, bokmärkt",

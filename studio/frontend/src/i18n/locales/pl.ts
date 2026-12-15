@@ -5,6 +5,49 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const pl = {
+  chatAgent: {
+    chooseChatModel: "Wybierz model czatu, aby wznowić tę rozmowę.",
+    checkAnswersFailed:
+      "Nie można sprawdzić oczekujących odpowiedzi na pytania. Spróbuj ponownie.",
+    modelChanged: "Załadowany model uległ zmianie. Spróbuj ponownie wznowić.",
+    contextFailed: "Nie można sprawdzić kontekstu rozmowy",
+    retryOrChoose: "Spróbuj ponownie lub wybierz inny model.",
+    checking: "Sprawdzanie kontekstu",
+    resume: "Wznów odpowiedź",
+    currentModel: "Wznów z bieżącym modelem",
+    chooseToResume: "Wybierz model, aby wznowić",
+    capacityEstimate: "Ta rozmowa może potrzebować więcej miejsca na kontekst",
+    capacity: "Ta rozmowa potrzebuje więcej miejsca na kontekst",
+    compactHint:
+      "Przed kontynuowaniem skondensuj rozmowę lub wybierz model z większym oknem kontekstowym.",
+    unsupportedHint:
+      "Wybierz model z większym oknem kontekstowym. Zagęszczanie nie jest obsługiwane przez bieżący model i zaplecze.",
+    answersPreserved: "Odpowiedzi na Twoje pytania pozostaną dostępne.",
+    chooseModel: "Wybierz model",
+    compactResume: "Kompaktuj i wznów",
+    loadFailed: "Nie udało się wczytać pytań",
+    alreadyAnswered:
+      "Odpowiedź na to pytanie została już udzielona w innej zakładce.",
+    sendFailed: "Nie udało się wysłać odpowiedzi. Spróbuj ponownie.",
+    questions: "Pytania agenta",
+    question: "Pytanie",
+    previous: "Poprzednie pytanie",
+    nextQuestion: "Następne pytanie",
+    progress: "{current} z {total}",
+    expand: "Rozwiń pytania",
+    minimize: "Minimalizuj pytania",
+    skipped: "Pominięte",
+    received: "Otrzymane przez agenta",
+    submitted: "Przesłane",
+    canStillAnswer: "Pominięte · Nadal możesz odpowiedzieć na to pytanie.",
+    customLabel: "Napisz własną odpowiedź",
+    customPlaceholder: "Lub napisz własną odpowiedź",
+    skip: "Pomiń",
+    sending: "Wysyłam…",
+    next: "Następny",
+    sendAll: "Wyślij wszystko",
+    send: "Wyślij",
+  },
   turns: {
     label: "Tura {number}",
     bookmarkedLabel: "Tura {number}, z zakładką",

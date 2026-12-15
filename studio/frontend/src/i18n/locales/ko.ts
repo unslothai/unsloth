@@ -5,6 +5,48 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const ko = {
+  chatAgent: {
+    chooseChatModel: "이 대화를 재개하려면 채팅 모델을 선택하세요.",
+    checkAnswersFailed:
+      "대기 중인 질문 답변을 확인할 수 없습니다. 다시 시도해 보세요.",
+    modelChanged: "로드된 모델이 변경되었습니다. 재개를 다시 시도하십시오.",
+    contextFailed: "대화 내용을 확인할 수 없습니다.",
+    retryOrChoose: "다시 시도하거나 다른 모델을 선택하세요.",
+    checking: "컨텍스트 확인 중",
+    resume: "응답 재개",
+    currentModel: "현재 모델로 재개",
+    chooseToResume: "재개할 모델을 선택하세요",
+    capacityEstimate: "이 대화에는 더 많은 맥락 공간이 필요할 수 있습니다.",
+    capacity: "이 대화에는 더 많은 맥락 공간이 필요합니다.",
+    compactHint:
+      "계속하기 전에 대화를 압축하거나 더 큰 컨텍스트 창이 있는 모델을 선택하세요.",
+    unsupportedHint:
+      "더 큰 컨텍스트 창이 있는 모델을 선택하세요. 현재 모델 및 백엔드에서는 압축이 지원되지 않습니다.",
+    answersPreserved: "귀하의 질문 답변은 계속 제공됩니다.",
+    chooseModel: "모델 선택",
+    compactResume: "압축 및 재개",
+    loadFailed: "질문을 로드할 수 없습니다.",
+    alreadyAnswered: "이 질문은 이미 다른 탭에서 답변되었습니다.",
+    sendFailed: "답변을 보낼 수 없습니다. 다시 시도해 보세요.",
+    questions: "상담원 질문",
+    question: "질문",
+    previous: "이전 질문",
+    nextQuestion: "다음 질문",
+    progress: "{total}개 중 {current}개",
+    expand: "질문 확장",
+    minimize: "질문을 최소화하세요",
+    skipped: "건너뛰었습니다.",
+    received: "대리인이 받음",
+    submitted: "제출됨",
+    canStillAnswer: "건너뛰었습니다. 이 질문에 답하실 수 있습니다.",
+    customLabel: "자신만의 답변을 작성하세요",
+    customPlaceholder: "아니면 직접 답변을 작성해 보세요.",
+    skip: "건너뛰기",
+    sending: "보내는 중…",
+    next: "다음",
+    sendAll: "모두 보내기",
+    send: "보내기",
+  },
   turns: {
     label: "턴 {number}",
     bookmarkedLabel: "턴 {number}, 북마크됨",

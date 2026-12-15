@@ -6,6 +6,7 @@ Inference API routes for model loading and text generation.
 """
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+from core.inference.question_delivery import preserve_question_answers
 import copy
 import math
 import os
@@ -6847,11 +6848,25 @@ async def _select_request_tools(
     if not tools_on:
         # MCP-only request: skip built-ins, leave room for MCP tools.
         tools = []
-    elif payload.enabled_tools is not None:
-        tools = [t for t in ALL_TOOLS if t["function"]["name"] in payload.enabled_tools]
     else:
-        # Copy so the shared module-global tool list can't be mutated by callers.
-        tools = list(ALL_TOOLS)
+        from state.tool_policy import get_tool_policy
+
+        # The new question-only opt-in must not narrow --enable-tools' existing
+        # default catalog. Preserve all other explicit caller allowlists.
+        forced_defaults = (
+            set(payload.enabled_tools or []) == {"request_user_input"} and get_tool_policy() is True
+        )
+        if payload.enabled_tools is not None and not forced_defaults:
+            tools = [t for t in ALL_TOOLS if t["function"]["name"] in payload.enabled_tools]
+        else:
+            tools = list(ALL_TOOLS)
+    # Interactive questions need a Studio subscriber and a saved conversation.
+    if (
+        not ui_events
+        or not getattr(payload, "thread_id", None)
+        or "request_user_input" not in (payload.enabled_tools or [])
+    ):
+        tools = [t for t in tools if t["function"]["name"] != "request_user_input"]
     if tools_on and ui_events and payload.enabled_tools is not None:
         # Never in the default catalog: only a chat tab with the browser panel can run them, and it
         # asks by name. Without UI frames the action never reaches a tab, so the tool would only
@@ -36349,6 +36364,7 @@ def connection_memory_window(provider_type, provider_id, model) -> Optional[int]
     return 16 * 4 * MAX_BYTES
 
 
+@preserve_question_answers
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -36375,6 +36391,28 @@ async def produce_openai_chat_completions(
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
+    if _ui_events and payload.thread_id:
+        from core.inference.user_questions import (
+            question_context,
+            context_answer_versions,
+        )
+        from core.inference.resume_history import _is_resume
+
+        last_user = next((m for m in reversed(payload.messages) if m.role == "user"), None)
+        # Native prefill is also an explicit recovery turn, without the work-resume directive.
+        recovering = _continue_final_message(payload, thought = True) or (
+            last_user is not None and _is_resume(last_user.model_dump())
+        )
+        answers = await asyncio.to_thread(question_context, payload.thread_id, recovering)
+        if answers:
+            context = [ChatMessage(**message) for message in answers]
+            if _continue_final_message(payload, thought = True):
+                payload.messages = [*payload.messages[:-1], *context, payload.messages[-1]]
+            else:
+                payload.messages = [*payload.messages, *context]
+            from core.inference.question_delivery import stage_received
+
+            stage_received(payload.thread_id, context_answer_versions(answers))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
 

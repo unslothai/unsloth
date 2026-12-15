@@ -5,6 +5,51 @@ import type { DeepPartialMessageTree } from "../types";
 import type { en } from "./en.ts";
 
 export const fr = {
+  chatAgent: {
+    chooseChatModel:
+      "Choisissez un modèle de chat pour reprendre cette conversation.",
+    checkAnswersFailed:
+      "Impossible de vérifier les réponses aux questions en attente. Essayer à nouveau.",
+    modelChanged: "Le modèle chargé a changé. Essayez à nouveau de reprendre.",
+    contextFailed: "Impossible de vérifier le contexte de la conversation",
+    retryOrChoose: "Réessayez ou choisissez un autre modèle.",
+    checking: "Vérification du contexte",
+    resume: "Reprendre la réponse",
+    currentModel: "Reprendre avec le modèle actuel",
+    chooseToResume: "Choisissez un modèle à reprendre",
+    capacityEstimate:
+      "Cette conversation peut nécessiter plus d'espace contextuel",
+    capacity: "Cette conversation a besoin de plus d'espace contextuel",
+    compactHint:
+      "Compactez la conversation avant de continuer ou choisissez un modèle avec une fenêtre contextuelle plus grande.",
+    unsupportedHint:
+      "Choisissez un modèle avec une fenêtre contextuelle plus grande. Le compactage n'est pas pris en charge par le modèle et le backend actuels.",
+    answersPreserved: "Les réponses à vos questions resteront disponibles.",
+    chooseModel: "Choisir le modèle",
+    compactResume: "Compacter et reprendre",
+    loadFailed: "Impossible de charger les questions",
+    alreadyAnswered:
+      "Cette question a déjà reçu une réponse dans un autre onglet.",
+    sendFailed: "Impossible d'envoyer votre réponse. Essayer à nouveau.",
+    questions: "Questions des agents",
+    question: "Question",
+    previous: "Question précédente",
+    nextQuestion: "Question suivante",
+    progress: "{current} sur {total}",
+    expand: "Développer les questions",
+    minimize: "Réduire les questions",
+    skipped: "Sauté",
+    received: "Reçu par l'agent",
+    submitted: "Soumis",
+    canStillAnswer: "Ignoré · Vous pouvez toujours répondre à cette question.",
+    customLabel: "Écrivez votre propre réponse",
+    customPlaceholder: "Ou écrivez votre propre réponse",
+    skip: "Sauter",
+    sending: "Envoi…",
+    next: "Suivant",
+    sendAll: "Envoyer tout",
+    send: "Envoyer",
+  },
   turns: {
     label: "Tour {number}",
     bookmarkedLabel: "Tour {number}, en favori",
