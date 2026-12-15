@@ -325,6 +325,10 @@ def test_spanned_cells_keep_their_columns(page):
         '<div role="row"><span role="cell">$25</span><span role="cell">$250</span></div></div>'
     )
     assert page(grid).splitlines()[2] == "Pro | $25 | $250"
+    assert (
+        page(grid.replace('aria-rowspan="2"', 'aria-rowspan="0"')).splitlines()[2]
+        == "Pro | $25 | $250"
+    )
 
 
 @pytest.mark.parametrize(

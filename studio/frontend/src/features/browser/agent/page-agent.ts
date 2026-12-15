@@ -592,9 +592,9 @@ export function installPageAgent(): PageAgent {
         cell = [];
         const native = tag === "td" || tag === "th";
         const cols = native ? (el as HTMLTableCellElement).colSpan : Number(el.getAttribute("aria-colspan"));
-        const rows = native ? (el as HTMLTableCellElement).rowSpan : Number(el.getAttribute("aria-rowspan"));
-        // rowspan=0 runs to the end of the row group.
-        span = { cols: Math.min(Math.max(cols, 1) || 1, 1000), rows: rows === 0 && native ? 65534 : Math.max(rows, 1) || 1 };
+        const rows = native ? (el as HTMLTableCellElement).rowSpan : Number(el.getAttribute("aria-rowspan") ?? 1);
+        // A span of 0 runs to the end of the row group (HTML and ARIA 1.2).
+        span = { cols: Math.min(Math.max(cols, 1) || 1, 1000), rows: rows === 0 ? 65534 : Math.max(rows, 1) || 1 };
       }
       if (block && !codeLine) flush();
       if (codeLine && lineOpen) add("\n");
