@@ -260,6 +260,16 @@ def test_sign_in_required_is_found_inside_exception_groups():
     assert mcp_client.sign_in_required(ValueError("no")) is None
 
 
+def test_sign_in_failure_is_unwrapped_without_the_311_builtin(monkeypatch):
+    import builtins
+
+    group = BaseExceptionGroup("tasks", [ValueError("token exchange failed")])
+    monkeypatch.delattr(builtins, "BaseExceptionGroup")
+    error = ValueError("discovery failed")
+    assert mcp_connectors._innermost(error) is error
+    assert str(mcp_connectors._innermost(group)) == "token exchange failed"
+
+
 def test_web_rows_do_not_wait_minutes_for_a_browser():
     assert mcp_client.probe_timeout("https://x/mcp", True, "web") < 30
     assert mcp_client.probe_timeout("https://x/mcp", True, None) > 300

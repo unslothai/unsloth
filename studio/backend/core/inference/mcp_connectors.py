@@ -803,8 +803,14 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     return tools
 
 
+try:
+    _ExceptionGroup = BaseExceptionGroup
+except NameError:  # Python 3.10
+    from exceptiongroup import BaseExceptionGroup as _ExceptionGroup
+
+
 def _innermost(error: BaseException) -> BaseException:
-    while isinstance(error, BaseExceptionGroup) and error.exceptions:
+    while isinstance(error, _ExceptionGroup) and error.exceptions:
         error = error.exceptions[0]
     return error
 
