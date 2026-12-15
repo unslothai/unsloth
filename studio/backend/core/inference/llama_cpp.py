@@ -5530,7 +5530,7 @@ def _weak_link_cache_cap(
         if q8_cap_of is not None:
             _q8_got, q8_share = q8_cap_of(want)
             if q8_share is not None and q8_share >= share - 1e-9:
-                # The q8_0 walk reaches the share, and the KV selection steps there.
+                # The KV selection steps to q8_0.
                 return got, got_share
         return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
     return got, got_share
@@ -36508,9 +36508,7 @@ class LlamaCppBackend:
                                             )
 
                                             if _cache_share > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
-                                                # f16 first, then q8_0 where the KV cache may step, then the 0.75
-                                                # fallback (RTX 3090, PCIe 3 x4: 91K q8_0 at 0.89 decoded 162/133/128
-                                                # tok/s vs 121/110/107 at the fallback's 153K f16).
+                                                # f16 first, then q8_0 where the KV cache may step, then the 0.75 fallback.
                                                 _q8_cap_of = (
                                                     functools.partial(
                                                         _cache_cap_of,
@@ -36834,8 +36832,7 @@ class LlamaCppBackend:
                                 and _weak_link_met.get("f16") is False
                             ):
                                 _f16_reach = dict(_kv_step_reaches).get("f16", 0)
-                                # The pick returns f16 without walking q8_0 once f16 reaches the f16-enough context
-                                # (131,072, also the 4-slot floor), so walk q8_0 here.
+                                # The pick stops at f16 once f16 reaches the f16-enough context, before walking q8_0.
                                 _q8_reach = dict(_kv_step_reaches).get("q8_0") or _kv_step_reach(
                                     "q8_0"
                                 )
