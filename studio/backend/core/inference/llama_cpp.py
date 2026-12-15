@@ -36599,7 +36599,6 @@ class LlamaCppBackend:
                                                     and _want > _QWEN4_WINDOW_CTX
                                                     and _share is not None
                                                 ):
-                                                    # Window ctx replaces the full-residency floor for the draft-depth gate.
                                                     _got = _QWEN4_WINDOW_CTX
                                                     _spill_cache_cap["window"] = True
                                                 _spill_cache_floor_kv[cache_type_kv or "f16"] = (
