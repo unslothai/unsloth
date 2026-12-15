@@ -502,3 +502,26 @@ def test_the_desktop_model_name_reaches_the_main_model_like_an_omitted_one():
 
     assert inference._switch_model_for_payload(desktop_request) == inference._RELOAD_ONLY_MODEL
     assert inference._switch_model_for_payload(named) == "org/B-GGUF"
+
+
+@pytest.mark.parametrize("path", ["recover", "disconnect"])
+def test_the_key_is_revoked_even_when_the_profile_cannot_be_restored(client, monkeypatch, path):
+    http, calls = client
+    if path == "recover":
+        desktop.connect(BASE, "old", "model", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0})
+    else:
+        http.post("/claude-desktop/connect")
+
+    def locked():
+        raise PermissionError("_meta.json is locked")
+
+    monkeypatch.setattr(desktop, "disconnect", locked)
+
+    if path == "recover":
+        with pytest.raises(PermissionError):
+            route.recover()
+        assert calls["revoked"] == [(3, desktop.KEY_NAME)]
+    else:
+        with pytest.raises(PermissionError):
+            http.post("/claude-desktop/disconnect")
+        assert calls["revoked"] == [9]

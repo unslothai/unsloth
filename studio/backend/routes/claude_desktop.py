@@ -127,6 +127,14 @@ def _alive(holder: object) -> bool:
         return False
 
 
+def _restore_and_revoke(username: Optional[str] = None) -> None:
+    record = desktop.state()
+    try:
+        desktop.disconnect()
+    finally:
+        _revoke(record, username)
+
+
 def _holder(record: dict) -> Optional[dict]:
     return record.get("studio") or record.get("owner")
 
@@ -137,7 +145,7 @@ def _switch_back(timeout: float, holder: Optional[dict] = None) -> bool:
     # `unsloth start claude --app` doesn't take _lock and may have switched meanwhile.
     if holder is not None and _holder(desktop.state()) != holder:
         return False
-    _revoke(desktop.disconnect())
+    _restore_and_revoke()
     return True
 
 
@@ -216,7 +224,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
 
 def _disconnect(username: str, quit: bool) -> None:
     _quit(quit)
-    _revoke(desktop.disconnect(), username)
+    _restore_and_revoke(username)
 
 
 def _locked(operation, *args) -> None:
