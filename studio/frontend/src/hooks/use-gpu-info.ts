@@ -148,16 +148,13 @@ function appleUnifiedLoadBudgetGb(
 }
 
 /** Non-Apple pool the OS also lives in: `min(pool, carve-out + free host RAM) - max(2 GiB, 20% of pool)`,
- *  floored like the Apple budget. An unload frees only Studio's share, so without a used reading the
- *  ceiling stays the live budget. */
+ *  floored like the Apple budget. Also the post-unload ceiling: the used reading is system-wide, so no
+ *  share of it is known to be Studio's. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
-  usedGb: number | null,
-  afterUnload = false,
 ): number {
-  let freeGb = finiteNonNegative(data?.memory?.available_gb);
-  if (afterUnload && freeGb !== null && usedGb !== null) freeGb += usedGb;
+  const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
     SHARED_POOL_OS_RESERVE_MIN_GB,
     totals.total * SHARED_POOL_OS_RESERVE_FRACTION,
@@ -253,12 +250,7 @@ function toGpuInfo(
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(
-            data,
-            memoryTotals,
-            finiteNonNegative(loadDevice?.vram_used_gb),
-            afterUnload,
-          )
+        ? sharedPoolLoadBudgetGb(data, memoryTotals)
         : null;
   return {
     ...base,

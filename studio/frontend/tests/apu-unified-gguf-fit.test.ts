@@ -110,7 +110,6 @@ test("a ROCm Strix Halo pool keeps max(2 GiB, 20%) for the OS", () => {
   assert.equal(gpu.memoryTotalGb, 120);
   // min(120 pool, 118 free) - 24 = 94.
   assert.equal(gpu.unifiedLoadBudgetGb, 94);
-  // No used reading, so an unload is not credited.
   assert.equal(gpu.unifiedLoadCeilingGb, 94);
   assert.equal(fitOn(gpu, 80), "fits");
   // Inside the 97% VRAM Budget (116.4 GiB) but into the OS reserve: a warning, not "fits".
@@ -128,15 +127,15 @@ test("the Vulkan iGPU row the reporter loads through gets the same reserve", () 
   assert.equal(fitOn(gpu, 110), "marginal");
 });
 
-test("free memory held elsewhere narrows the budget, and an unload credits only Studio's share", () => {
+test("free memory held elsewhere narrows the budget, and an unload is never credited", () => {
   const gpu = strixHaloRocm({ availableGb: 18 });
   // 18 free - 24 reserve: nothing left, never negative.
   assert.equal(gpu.unifiedLoadBudgetGb, 0);
-  // No used reading: an unload may free nothing the other process holds, so the ceiling stays live.
   assert.equal(gpu.unifiedLoadCeilingGb, 0);
   assert.equal(fitOn(gpu, 50, true), "marginal");
 
-  const withResident = inferenceOn(
+  // vram_used_gb is system-wide on ROCm: other processes' share stays after Studio unloads.
+  const withUsed = inferenceOn(
     {
       available: true,
       backend: "rocm",
@@ -155,9 +154,7 @@ test("free memory held elsewhere narrows the budget, and an unload credits only 
     },
     { availableGb: 18 },
   );
-  // min(120, 18 free + 60 freed) - 24 = 54.
-  assert.equal(withResident.unifiedLoadCeilingGb, 54);
-  assert.equal(fitOn(withResident, 50, true), "fits");
+  assert.equal(withUsed.unifiedLoadCeilingGb, 0);
 });
 
 test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
