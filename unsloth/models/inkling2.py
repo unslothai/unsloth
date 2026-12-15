@@ -1084,6 +1084,7 @@ def inkling2_lora_gguf_adapter(
     model,
     adapter_dir,
     converted = (),
+    adapter_name = None,
 ):
     """Copy of the adapter saved in ``adapter_dir`` that llama.cpp's convert_lora_to_gguf.py can map, in a new
     temporary directory the caller removes.
@@ -1116,8 +1117,9 @@ def inkling2_lora_gguf_adapter(
         lora_config = json.load(f)
     alpha = float(lora_config.get("lora_alpha") or 0)
 
-    # Converter reads the default adapter; fold its live scaling even if another is active.
-    if "default" in (getattr(model, "peft_config", None) or {}):
+    if adapter_name is not None:
+        adapter = adapter_name
+    elif "default" in (getattr(model, "peft_config", None) or {}):
         adapter = "default"
     else:
         adapter = getattr(model, "active_adapter", None)
