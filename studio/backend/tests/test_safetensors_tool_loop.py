@@ -3469,6 +3469,23 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the patch once you say yes.",
             "I'll need your approval before I delete anything.",
             "I'll proceed after your confirmation.",
+            "I'll apply the edits. Let me know and I'll apply them.",
+            "I'll apply the edits. Let me know which ones you want and I'll apply them.",
+            "I'll apply the edits. Tell me which to keep, then I'll update the file.",
+            "I'll apply the edits. If you'd like, I'll apply them now.",
+            "I'll apply the edits. If so, I'll apply them.",
+            "I'll apply the edits. If these look good, I'll apply them.",
+            "I'll apply the edits. If you're happy with this, I'll make them.",
+            "I'll apply the edits if you'd like.",
+            "I'll apply the edits. I'll wait for your reply.",
+            "I'll apply the edits. I'll wait to hear from you.",
+            "I'll apply the edits. Want me to? I'll wait.",
+            "I'll apply the edits. I'll hold off until you confirm.",
+            "I'll apply the edits. I'll stand by for your instructions.",
+            "I'll apply the edits once you reply.",
+            "I'll apply the edits once you've had a look.",
+            "I'll apply the edits. Approve and I'll proceed.",
+            "I'll apply the edits. Give me the go-ahead and I'll start.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3506,6 +3523,10 @@ class TestGGUFSafetensorsHealingParity:
             "Here's my plan: 1. Search the docs. 2. Confirm the version.",
             'I\'ll write "Continue?" to prompt.txt.',
             'I\'ll add a "Continue?" prompt to the script.',
+            "I'll wait for the server to start, then check the logs.",
+            "I'll wait a moment and check the status again.",
+            "I'll run the tests. If it works, I'll deploy it.",
+            "I'll run the script. If that works, I'll move on to the next file.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
