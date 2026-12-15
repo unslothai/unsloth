@@ -2618,7 +2618,7 @@ export function codeToolsOn(
   );
 }
 
-/** Full access must not switch on a provider-hosted, billed sandbox; a self-hosted endpoint has none. */
+/** Full access must not switch on a provider-hosted, billed sandbox; other connections get the local tools. */
 function connectionOwnsCodeSandbox(checkpoint: string): boolean {
   const parsed = parseExternalModelId(checkpoint);
   if (!parsed) return false;
