@@ -78,8 +78,6 @@ def test_new_modes_run_only_at_the_short_length_on_the_variant_areas():
 
 
 def test_only_the_motion_modes_turn_motion_on():
-    """A mode with motion on, measured against a base with it reduced, is charged for every open
-    animation's frames: only the `+motion` modes may do that, so the cost lands on motion itself."""
     by_name = {m["name"]: m for m in am.app_modes()}
 
     def motion(mode):

@@ -516,7 +516,6 @@ def test_message_click_is_a_trusted_click_that_must_move_focus():
 
 
 def _matches(selector: str, attrs: dict) -> bool:
-    """Enough of CSS for OVER: alternatives of [a], [a=v], [a="v"], [a$="v"] and :not([...]) on one element."""
     term = r'(:not\()?\[([\w-]+)(?:(\$?=)"?([^"\]]*)"?)?\]\)?'
 
     def simple(op, name, value):
@@ -539,12 +538,10 @@ def _matches(selector: str, attrs: dict) -> bool:
 @pytest.mark.parametrize(
     "attrs, overlay",
     [
-        # The sidebar's expanded sections and message disclosures: open content, not a layer Escape closes.
         ({"data-slot": "collapsible-content", "data-state": "open"}, False),
         ({"data-slot": "accordion-content", "data-state": "open"}, False),
         ({"data-slot": "reasoning-content", "data-state": "open"}, False),
         ({"data-slot": "tool-fallback-content", "data-state": "open"}, False),
-        # Real overlays stay overlays.
         ({"data-slot": "dropdown-menu-content", "data-state": "open"}, True),
         ({"data-slot": "popover-content", "data-state": "open"}, True),
         ({"data-slot": "select-content", "data-state": "open"}, True),
@@ -556,8 +553,6 @@ def _matches(selector: str, attrs: dict) -> bool:
     ],
 )
 def test_an_expanded_section_is_not_an_overlay(attrs, overlay):
-    # Counted as an overlay, the sidebar's two open sections made reset() press Escape before every area;
-    # each key holds the glass (glass-motion.ts) and its blur came back inside the next area's window.
     assert _matches(am.OVER, attrs) == overlay, attrs
     assert f"const OVER = '{am.OVER}'" in am.PROBE
 

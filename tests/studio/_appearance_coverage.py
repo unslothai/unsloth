@@ -35,13 +35,8 @@ CUSTOM_MEASURED = {
     "uiFontSize": 20,
     "codeFontSize": 20,
 }
-# Measured by the `+motion` modes, on their own: Reduce motion Off (the default until Reduce motion
-# turned on by default). Not part of CUSTOM_MEASURED: every `+custom` / `+motion` mode is compared with
-# a base that keeps motion reduced, so a `+custom` mode with motion on charged the menus' and dialogs'
-# open animations (frames the base never draws) to the look settings. composer_menu in
-# liquid-3d+custom read 3.5-4.8x that way (1.0-1.2 s CPU, nearly all of the excess the 100 ms zoom
-# re-rasterized every frame at the 20px font size), while the menu still opened promptly (medians: the
-# zoom started 47 ms after the key and ended 172 ms after it, at 1 and at 40 turns alike).
+# Not in CUSTOM_MEASURED: +custom modes are compared with a base that keeps motion reduced, so motion on
+# would charge open-animation frames to the look settings.
 MOTION_MEASURED = {"reduceMotion": "off"}
 MOTION_EXPECT = ["force-motion"]
 # Root attributes / classes the `+custom` modes must show, so a renamed key cannot measure nothing.

@@ -95,10 +95,8 @@ RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
 # `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# Ceilings, not targets: these may not rise. api_monitor: 2.5x, as Reduce motion cuts its 300 ms fade
-# (1.2-1.8x locally; with the fade back it reads 3.0-3.9x). message_click needs none: it read 2.2-5x
-# because reset() pressed Escape before it (see OVER), and the glass hold each key starts ended inside
-# its window, the blur coming back on every glass surface.
+# Ceilings, not targets: they may not rise. api_monitor's 2.5x covers Reduce motion cutting its 300 ms fade.
+# message_click has none: reset() presses no Escape for disclosures (see OVER).
 # glass-motion.ts no longer swaps the blur for its fill on a press: that swap and swap back cost more
 # than the press's own frame or two (a bare hold read 110-170 ms in frosted / liquid-3d).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
@@ -153,8 +151,6 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 "expect": cov.CUSTOM_EXPECT,
             }
         )
-        # Motion on its own, against the same base: the `+custom` modes keep motion reduced like
-        # their base, so neither comparison charges one setting for the other's frames.
         out.append(
             {
                 "name": f"{name}+motion",
@@ -805,9 +801,8 @@ def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
 # --- page side ------------------------------------------------------------------------------------
 
 # Open surfaces; not the bare popper wrapper, which a tooltip (focus returning to a trigger) also uses.
-# Not a disclosure either: an expanded sidebar section or reasoning block is open content, not a layer
-# Escape dismisses. Counting the sidebar's two sections made reset() press Escape before every area, and
-# each key holds the glass (glass-motion.ts), whose blur then came back inside the next area's window.
+# Expanded sections are open content, not layers Escape dismisses. Counting them made reset() press
+# Escape before every area, and each key holds the glass blur (glass-motion.ts) into the next window.
 DISCLOSURES = (
     "collapsible-content",
     "accordion-content",
