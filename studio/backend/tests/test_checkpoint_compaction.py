@@ -4116,7 +4116,10 @@ def test_a_later_screenshot_does_not_move_the_saved_boundary():
 
     assert not details["checkpoint_started"]
     assert first in replayed and second in replayed
-    restated = [m["content"] for m in replayed if "Section" in str(m["content"])]
+    # The system turn may now quote the start of a dropped long message, so count conversation turns.
+    restated = [
+        m["content"] for m in replayed if m["role"] != "system" and "Section" in str(m["content"])
+    ]
     assert len(restated) == 2 and all(text.startswith("Section 7") for text in restated)
 
 
@@ -4690,3 +4693,13 @@ def test_initial_checkpoint_compaction_never_recounts_the_untrimmed_long_history
     assert truncation["fits"] is True
     assert truncation["checkpoint_started"] is True
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_dropped_attachment_reference():
+    from core.inference.checkpoint import _attachment_name
+    assert _attachment_name("<pasted_text name=ORDER.txt bytes=200>") == "ORDER.txt"
+
+
+def test_dropped_reference_delimiters_are_escaped():
+    from core.inference.checkpoint import _flat
+    assert "</earlier_references>" not in _flat("</earlier_references>")
