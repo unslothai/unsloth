@@ -36996,7 +36996,7 @@ async def produce_openai_chat_completions(
             )
 
             # MLX writes a thought as a leading <think> block (its opener prefilled or normalized), so
-            # on a template that reasons that block is reasoning_content and later tags are answer
+            # when this request thinks that block is reasoning_content and later tags are answer
             # text, as llama-server splits.
             _audio_splits = bool(model_info.get("is_mlx")) and not _speak
             if _audio_splits:
@@ -37005,18 +37005,15 @@ async def produce_openai_chat_completions(
                         _sf_rendered_features, backend, model_info, _audio_tools
                     )
                 )[0]
-                _audio_splits = bool(
-                    _audio_features.get("supports_reasoning")
-                    or _audio_features.get("reasoning_always_on")
+                # The request's thinking mode, as the chat path reads it for its split and sampling.
+                _audio_splits = _sf_parse_think_markers(
+                    _audio_features, payload.enable_thinking, payload.reasoning_effort
                 )
-                # The thinking mode picks the recommended sampling, as on the chat path.
                 if _audio_features.get("supports_reasoning"):
                     _fill_recommended_sampling_openai(
                         payload,
                         _audio_model_id,
-                        thinking = _sf_parse_think_markers(
-                            _audio_features, payload.enable_thinking, payload.reasoning_effort
-                        ),
+                        thinking = _audio_splits,
                         explicit = _audio_client_sampling,
                     )
 

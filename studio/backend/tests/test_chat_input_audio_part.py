@@ -870,16 +870,18 @@ def test_an_audio_question_carries_the_reasoning_controls_to_the_backend(monkeyp
 
 @pytest.mark.parametrize("stream", [True, False])
 @pytest.mark.parametrize(
-    ("is_mlx", "speak", "reasons", "splits"),
+    ("is_mlx", "speak", "reasons", "thinking", "splits"),
     [
-        (True, False, True, True),
-        (False, False, True, False),
-        (True, True, True, False),
-        (True, False, False, False),
+        (True, False, True, None, True),
+        (False, False, True, None, False),
+        (True, True, True, None, False),
+        (True, False, False, None, False),
+        # Thinking turned off keeps a leading tag block in the answer, as the chat path does.
+        (True, False, True, False, False),
     ],
 )
 def test_an_audio_reply_thought_is_reasoning_content_as_on_gguf(
-    monkeypatch, stream, is_mlx, speak, reasons, splits
+    monkeypatch, stream, is_mlx, speak, reasons, thinking, splits
 ):
     import json
     from types import SimpleNamespace
@@ -899,6 +901,8 @@ def test_an_audio_reply_thought_is_reasoning_content_as_on_gguf(
     monkeypatch.setattr(inference_route, "_sf_rendered_features", lambda *a, **k: features)
     body = {"model": "m", "messages": [{"role": "user", "content": ""}], "audio_base64": AUDIO_B64}
     body["stream"] = stream
+    if thinking is not None:
+        body["enable_thinking"] = thinking
     if speak:
         body["modalities"] = ["text", "audio"]
     with _route_client() as client:
