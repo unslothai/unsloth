@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon split_fused for contiguous packed Q / K / V (MPT and DBRX Wqkv, multi-query GPTBigCode c_attn,
-GPT-2 Conv1D c_attn split by columns) and DBRX's flattened [E * I, H] expert stacks: every block is
-orthogonalized on its own, checked against a float64 Newton-Schulz oracle on real gradients. Opt-in via
-UNSLOTH_MUON_SPLIT_PACKED=1; without it the update is the whole-matrix one, as before."""
-
 import importlib.util
 import math
 import os
@@ -73,7 +68,6 @@ def _model(arch):
     return transformers.AutoModelForCausalLM.from_config(_config(arch)).float()
 
 
-# arch -> [(parameter name suffix, axis, block sizes)]
 _LAYOUTS = {
     "mpt": [("Wqkv.weight", 0, (H, H, H))],
     "dbrx": [
@@ -132,22 +126,18 @@ def test_packed_weights_registered_as_blocks(arch):
     for weight, axis, sizes in _targets(model, arch):
         spec = kwargs["fused_blocks"].get(id(weight))
         assert spec == (axis, M._row_blocks(sizes)), (arch, tuple(weight.shape), spec)
-        # The single-GPU 8-bit default reads fused_blocks_for, which keeps these out.
         assert id(weight) not in M.fused_blocks_for(model)
-    # Frozen weights are not registered.
     for weight, _, _ in _targets(model, arch):
         weight.requires_grad_(False)
     assert not M.packed_blocks_for(model)
 
 
 def test_multi_head_bigcode_is_not_split():
-    # Multi-head GPTBigCode interleaves q / k / v per head: no contiguous row blocks.
     model = _model("bigcode_mha")
     assert not M.packed_blocks_for(model)
 
 
 def test_dbrx_backend_subclass_is_matched():
-    # transformers 4.x builds DbrxSdpaAttention / DbrxFlashAttention2 subclasses of DbrxAttention.
     model = _model("dbrx")
     (attn,) = [m for m in model.modules() if type(m).__name__ == "DbrxAttention"]
     attn.__class__ = type("DbrxSdpaAttention", (type(attn),), {})
@@ -186,8 +176,7 @@ def test_trainer_kwargs_split_packed_matches_fp64_oracle(arch, split):
 
 @pytest.mark.parametrize("arch", list(_LAYOUTS))
 def test_8bit_momentum_split_packed(arch, monkeypatch):
-    # Row blocks keep their split with 8-bit momentum; GPT-2's column blocks cannot slice the row-wise
-    # quantized buffer, so that weight stays one matrix there (the same update as before this change).
+    # The row-wise 8-bit momentum cannot be sliced by column, so GPT-2's c_attn stays one matrix.
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
     model = _model(arch)
