@@ -381,9 +381,6 @@ def test_full_finetune_qat_save_reloads_quantized(tmp_path):
 @pytest.mark.parametrize("model_cls", ["qwen2", "llama"])
 @pytest.mark.parametrize("scheme", ["int8", "cactus"])
 def test_full_finetune_qat_save_reloads_tied_embeddings(tmp_path, model_cls, scheme):
-    # Tied-embedding models (Qwen2/2.5/3, Llama-3.2, Gemma) share embed_tokens.weight and lm_head.weight;
-    # QAT convert turns lm_head.weight into a TorchAOBaseTensor while leaving embed_tokens plain, so
-    # leaving tie_word_embeddings=True makes from_pretrained() crash in tie_weights() via torch.equal().
     from transformers import AutoModelForCausalLM, LlamaConfig, Qwen2Config
 
     if model_cls == "qwen2":
@@ -448,6 +445,5 @@ def test_untie_config_embeddings_and_fsdp2_restore():
     with _module_tree_kept(m):
         assert _untie_config_embeddings(m.config) is True
         assert m.config.text_config.tie_word_embeddings is False
-    # FSDP2 in-place QAT export restores the writer rank's live config.
     assert m.config.text_config.tie_word_embeddings is True
     assert m.config.tie_word_embeddings is False

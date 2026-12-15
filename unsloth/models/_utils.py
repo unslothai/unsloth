@@ -10675,7 +10675,6 @@ class TorchAOConfig:
 
 
 def _untie_config_embeddings(config) -> bool:
-    """Clear `tie_word_embeddings` on `config` and nested text configs; True if any was tied."""
     if config is None:
         return False
     thinker = getattr(config, "thinker_config", None)
@@ -11468,9 +11467,7 @@ def _convert_torchao_model(model):
     if in_emb_quantized or out_proj_quantized:
         kwargs["include_input_output_embeddings"] = True
         kwargs["modules_to_not_convert"] = []
-        # Quantizing lm_head (or embed_tokens) into a TorchAOBaseTensor breaks weight sharing; leaving
-        # tie_word_embeddings = True makes transformers' tie_weights() run torch.equal() on the subclass
-        # during from_pretrained() and crash with NotImplementedError (aten.equal).
+        # Quantized embeddings break weight sharing; a tied config makes from_pretrained() crash in torch.equal().
         if _untie_config_embeddings(getattr(model, "config", None)):
             import inspect
             if "untie_embedding_weights" in inspect.signature(TorchAoConfig.__init__).parameters:
