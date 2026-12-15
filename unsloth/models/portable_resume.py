@@ -1266,6 +1266,60 @@ def _check_merged_groups(
             )
 
 
+_MOMENT_KEYS = ("exp_avg", "exp_avg_sq", "max_exp_avg_sq")
+
+
+def _trained_layout_moments(
+    model,
+    named,
+    maps = None,
+):
+    """Expert LoRA moments in the other factor orientation, permuted like the weights (Adam's state is elementwise)."""
+    params = dict(_named_parameters(model))
+
+    def full_shape(n):
+        smap = None if maps is None else maps.get(n)
+        return tuple(_local(params[n]).shape) if smap is None else tuple(smap[0])
+
+    by_adapter = {}
+    for n, entry in named["state"].items():
+        if ".lora_A." not in n or n not in params or not isinstance(entry, dict):
+            continue
+        value = entry.get("exp_avg")
+        if torch.is_tensor(value) and value.ndim == 2 and tuple(value.shape) != full_shape(n):
+            by_adapter.setdefault(n.split(".lora_A.", 1)[1].split(".", 1)[0], []).append(n)
+    if not by_adapter:
+        return named
+    try:
+        from unsloth_zoo.temporary_patches.moe_lora_factor_swap import _from_vanilla
+    except Exception:  # noqa: BLE001 - Zoo before 2026.11.1 saves no swapped factors
+        return named
+    from .ep_native import _whole_expert_counts
+
+    state = dict(named["state"])
+    for adapter, names_a in by_adapter.items():
+        pairs = [(a, a.replace(".lora_A.", ".lora_B.", 1)) for a in names_a]
+        pairs = [(a, b) for a, b in pairs if isinstance(state.get(b), dict)]
+        for key in _MOMENT_KEYS:
+            moments = {
+                n: state[n][key]
+                for pair in pairs
+                for n in pair
+                if torch.is_tensor(state[n].get(key)) and state[n][key].ndim == 2
+            }
+            if not moments:
+                continue
+            with _whole_expert_counts(model):
+                try:
+                    moved = _from_vanilla(model, moments, adapter)
+                except Exception:  # noqa: BLE001 - conversion failed: the moments stay as saved
+                    continue
+            for n, value in moved.items():
+                if value is not moments[n] and tuple(value.shape) == full_shape(n):
+                    state[n] = {**state[n], key: value}
+    return {**named, "state": state}
+
+
 def _load_named(
     model,
     inner,
@@ -1283,6 +1337,7 @@ def _load_named(
             {**g, "params": [_clean_name(n) for n in g["params"]]} for g in named["param_groups"]
         ],
     }
+    named = _trained_layout_moments(model, named, maps)
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
     merge_fp32 = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or isinstance(
         inner, _adamw_4bit().AdamW4bitFromTrainer
