@@ -922,7 +922,6 @@ def test_a_cached_module_is_not_served_to_another_browser(monkeypatch):
     firefox_out = browser_mod._inline_module_scripts(page, "https://example.com/", None, firefox)
     assert "Safari/537.36" in chrome_out
     assert "Firefox/162.0" in firefox_out
-    # The same browser is still served from the cache.
     assert (
         browser_mod._inline_module_scripts(page, "https://example.com/", None, _CHROME_UA)
         == chrome_out
