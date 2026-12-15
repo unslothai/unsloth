@@ -161,7 +161,6 @@ def _worker(rank, world, port, out, mode):
         )  # different data per rank, DDP averages the gradients
         reduces = [0]
         if mode in ("offload_auto", "offload_even"):
-            # UNSLOTH_OFFLOAD_OPTIMIZER_STATE: the real offloader steps each chunk on its own (CPU state stays put).
             S = _load("_muon_hg_ddp_offload", "state_offload.py")
             S._CHUNK_SAFE_MODULES = S._CHUNK_SAFE_MODULES + ("_muon_hg_ddp",)
             offloader = S._StateOffloader(opt, pin_memory = False, chunk_bytes = 1 << 30)
@@ -194,7 +193,7 @@ def _worker(rank, world, port, out, mode):
                 params[1].grad = None
             opt.step()
             if mode == "offload_auto" and step == 0 and rank == 1:
-                # The resident set this rank sized to its own free memory: one weight per chunk from now on.
+                # Stands in for rank 1's resident set shrinking to its free memory: one weight per chunk from here on.
                 offloader.chunk_bytes = 1
             for other in opts:
                 other.step()
@@ -347,16 +346,13 @@ def test_an_explicit_group_never_agrees_again_on_one_ranks_dormant_weight():
 
 
 def test_state_offload_with_per_rank_chunks_takes_cublas_without_hanging():
-    """UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT=auto: after the first steps each rank chunks the step by its own free
-    memory, so rank 1 steps the three 16x16 weights one at a time while rank 0 stacks them. Agreeing per chunk paired
-    different collectives (a hang); the replicas stay on cuBLAS instead and stay equal."""
+    """Per-rank chunks (RESIDENT=auto): agreeing per chunk would pair different collectives and hang: cuBLAS stays."""
     rows = _spawn(2, "offload_auto")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == 0 and r["reduces"] == 0 for r in rows), rows
 
 
 def test_state_offload_with_even_chunks_keeps_the_half_gram():
-    """Default resident setting: every rank chunks alike, the agreement and the half-Gram stay as without offload."""
     rows = _spawn(2, "offload_even")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] > 0 for r in rows), rows

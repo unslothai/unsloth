@@ -1795,8 +1795,7 @@ class UnslothMuon(torch.optim.Optimizer):
         state = self._half_gram_agreement
         follows = getattr(self.__dict__.get("_unsloth_state_offloader"), "chunks_follow_rank", None)
         if callable(follows) and follows():
-            # State offload steps each rank's own chunks (a resident set sized to its free memory): stacks, and
-            # so the calls here, differ per rank, so no collective; cuBLAS keeps the replicas' updates equal.
+            # Per-rank chunks make stacks differ: no collective; wanted stacks go to cuBLAS, equal on every replica.
             state.table.update(dict.fromkeys(state.wanted, False))
             state.wanted.clear()
             return
