@@ -178,3 +178,79 @@ def test_the_emitted_pair_stays_recorded_for_the_whole_load():
     init, emitted = assigned
     assert isinstance(init, ast.List) and not init.elts
     assert isinstance(emitted, ast.Name) and emitted.id == "_kv_resident_now"
+
+
+def _window_plan(**overrides):
+    opts = dict(
+        model_path = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        caps = {"supports_kv_resident": True},
+        detected = [(0, 11931)],
+        total_mib = 12288,
+        available_mib = 61440,
+        slots = 1,
+        backend = "cuda",
+        rows = True,
+        mtp = True,
+        kv = None,
+        env = {},
+    )
+    return lc._qwen4_window_ctx_ok(**{**opts, **overrides})
+
+
+def test_window_budget_and_matching_argv():
+    assert _window_plan()
+    assert lc._QWEN4_WINDOW_HOST_BYTES == 960 * 1024**2
+    assert lc._QWEN4_WINDOW_DEVICE_BYTES == 680 * 1024**2
+    assert lc._QWEN4_WINDOW_PLAN_DEVICE_BYTES == 360 * 1024**2
+    cmd = [a for a in _CMD if a not in ("--cache-type-k", "--cache-type-v", "q8_0")]
+    cmd[cmd.index("-c") + 1] = "49152"
+    assert _flags(cmd = cmd, resident_share = 0.31) == []
+    assert _flags(cmd = cmd, resident_share = 0.31, cache_window = True) == ["--kv-resident", "30720"]
+    for extra in (["-c", "32768"], ["-c", "65536"], ["--parallel", "2"], ["--kv-resident", "0"]):
+        assert _flags(cmd = cmd + extra, resident_share = 0.31, cache_window = True) == []
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"model_path": "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"},
+        {"caps": {}},
+        {"slots": 2},
+        {"available_mib": 49151},
+        {"total_mib": 16384},
+        {"detected": [(0, 11800), (1, 11800)]},
+        {"detected": [(0, 8100)]},
+        {"detected": [(0, 11775)]},
+        {"rows": False},
+        {"mtp": False},
+        {"kv": "q8_0"},
+        {"backend": "rocm"},
+        {"env": {"LLAMA_ARG_CTX_SIZE": "32768"}},
+        {"env": {"UNSLOTH_KV_RESIDENT": "off"}},
+        {"env": {"LLAMA_KV_RESIDENT": "8192"}},
+        {"env": {"GGML_CUDA_KV_RESIDENT": "0"}},
+        {"env": {"LLAMA_ARG_KV_OFFLOAD": "0"}},
+        {"env": {"LLAMA_ARG_NO_KV_OFFLOAD": ""}},
+    ],
+)
+def test_window_plan_exclusions(kw, monkeypatch):
+    assert not _window_plan(**kw)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not _window_plan()
+
+
+@pytest.mark.parametrize(
+    "value, on",
+    [
+        (None, True),
+        ("1", True),
+        ("", True),
+        ("0", False),
+        ("off", False),
+        ("false", False),
+        ("no", False),
+    ],
+)
+def test_window_default_on_with_kill_switch(value, on):
+    env = {} if value is None else {lc._QWEN4_WINDOW_CTX_ENV: value}
+    assert lc._qwen4_window_ctx_enabled(env) is on

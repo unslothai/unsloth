@@ -81,6 +81,16 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+# PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
+try:
+    from peft.utils import transformers_weight_conversion as _twc
+except (ImportError, AttributeError):
+    pass
+else:
+    from .import_fixes import _patch_peft_moe_keep_linear_targets
+    _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
+    del _patch_peft_moe_keep_linear_targets, _twc
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
@@ -389,6 +399,29 @@ def _zoo_takes_architecture_skip_modules():
     )
 
 
+@functools.lru_cache(maxsize = None)
+def _zoo_takes_rope_scaling_resolver():
+    # An older unsloth_zoo would hand the kwarg to transformers, which refuses it.
+    import inspect
+    from unsloth_zoo.cpu import loader
+    return (
+        "rope_scaling_resolver" in inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    )
+
+
+def _cpu_rope_scaling_resolver(config, rope_scaling, max_seq_length):
+    """The GPU loader's RoPE overrides for the checkpoint the CPU route loads: a caller's rope_scaling normalized
+    as on GPU, and automatic linear scaling when max_seq_length is past the checkpoint's window."""
+    rope = _load_by_file("_rope_scaling", "models", "_rope_scaling.py")
+    overrides = rope.load_rope_overrides(config, rope_scaling, max_seq_length)
+    if rope_scaling is None and "rope_scaling" in overrides:
+        print(
+            f"Unsloth (CPU): this model handles {config.max_position_embeddings} tokens; RoPE scaling of "
+            f"{round(overrides['rope_scaling']['factor'], 3)} extends it to max_seq_length = {max_seq_length}."
+        )
+    return overrides
+
+
 def _attach_inkling2_lora_targets(model):
     """Inkling 2's q/k/v/o_proj wrap .linear, which PEFT cannot target; expose the GPU loader's alias map."""
     config = getattr(model, "config", None)
@@ -443,6 +476,9 @@ def _cpu_from_pretrained(
         kwargs["architecture_skip_modules"] = _load_by_file(
             "_quantization_skip", "models", "_quantization_skip.py"
         )._architecture_skip_modules
+    if _zoo_takes_rope_scaling_resolver() and "rope_scaling_resolver" not in kwargs:
+        # The GPU loaders' RoPE handling (legacy "type", rope_theta on transformers 5, automatic scaling).
+        kwargs["rope_scaling_resolver"] = _cpu_rope_scaling_resolver
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
@@ -805,6 +841,13 @@ class UnslothTrainer(_SFTTrainer):
             for group in grouped:
                 group[_EMBEDDING_SPLIT_MARKER] = marker
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
+        # Trainer.create_optimizer skips its embedding override once self.optimizer exists; mirror unsloth/trainer.py.
+        if "bitsandbytes" in str(optimizer_cls) and optimizer_kwargs.get("optim_bits", None) == 8:
+            import bitsandbytes
+            manager = bitsandbytes.optim.GlobalOptimManager.get_instance()
+            for module in model.modules():
+                if isinstance(module, torch.nn.Embedding):
+                    manager.register_module_override(module, "weight", {"optim_bits": 32})
         if layout_changed:
             previous_layout = _group_layout(layout(previous_groups))
             previous_layouts = {None: previous_layout, True: previous_layout}

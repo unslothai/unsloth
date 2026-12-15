@@ -181,7 +181,7 @@ class LoadRequest(BaseModel):
         le = MAX_REQUESTABLE_CONTEXT,
         description = (
             "Maximum sequence length. Send 0 to let a backend that sizes its own window "
-            "(llama.cpp or MLX) choose the context itself."
+            "(llama.cpp, MLX or the Strata engine) choose the context itself."
         ),
     )
     max_seq_length_auto_derived: bool = Field(

@@ -1075,3 +1075,36 @@ def test_an_absent_adapter_cannot_corrupt_present_tokens_in_the_reference_path(p
     assert torch.isfinite(A.grad[0]).all() and torch.isfinite(B.grad[0]).all()
     assert A.grad[0].abs().max() > 0
     assert torch.isfinite(X.grad).all()
+
+
+def test_torch_path_traces_fullgraph_on_cpu():
+    torch._dynamo.reset()
+    try:
+        torch.manual_seed(0)
+        m = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.GELU(), torch.nn.Linear(32, 8))
+        ml.inject_multi_lora(m, ["0", "2"], 2, r = 4)
+        for _, layer in ml._layers(m):
+            for B in layer.lora_B:
+                torch.nn.init.normal_(B, std = 0.05)
+        x = torch.randn(6, 16)
+        ml.set_multi_lora_batch(m, torch.tensor([0, 1, -1, 0, 1, 1]))
+        eager = m(x)
+        compiled = torch.compile(m, fullgraph = True, backend = "eager")(x)
+        compiled.sum().backward()
+        torch.testing.assert_close(compiled, eager)
+        assert all(p.grad is not None for p in m.parameters() if p.requires_grad)
+    finally:
+        torch._dynamo.reset()
+
+
+def test_torch_path_trains_a_base_built_under_inference_mode():
+    with torch.inference_mode():
+        m = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.Linear(32, 8))
+    ml.inject_multi_lora(m, ["0", "1"], 2, r = 4)
+    ml.set_multi_lora_batch(m, torch.tensor([0, 1, -1]))
+    ml.set_multi_lora_triton(False)
+    try:
+        m(torch.randn(3, 16, requires_grad = True)).sum().backward()
+    finally:
+        ml.set_multi_lora_triton(True)
+    assert all(p.grad is not None for p in m.parameters() if p.requires_grad)

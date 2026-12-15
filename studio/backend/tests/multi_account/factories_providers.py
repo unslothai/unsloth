@@ -17,6 +17,7 @@ CODEX_FLOW_ID = "prov-codex-flow"
 COPILOT_PROVIDER_ID = "prov-copilot-config"
 COPILOT_FLOW_ID = "prov-copilot-flow"
 MCP_SERVER_ID = "prov-mcp-server"
+MCP_PROBE_ID = "prov-mcp-probe"
 PROMPT_ENTRY_ID = "prov-prompt-entry"
 PROMPT_LIST_ID = "prov-prompt-list"
 RETIRABLE_USERNAME = "prov-retirable"
@@ -325,6 +326,19 @@ def seed_google_approval(account) -> dict[str, str]:
     return {"approval_id": GOOGLE_APPROVAL_ID}
 
 
+@seeder("prov-mcp-probe")
+def seed_mcp_probe(account) -> dict[str, str]:
+    from concurrent.futures import Future
+
+    from models.mcp_servers import McpServerProbeResult
+    from routes import mcp_servers as routes_mcp
+
+    probe = Future()
+    probe.set_result(McpServerProbeResult(ok = True, tool_count = 1))
+    routes_mcp._signin_probes[MCP_PROBE_ID] = (account.account_id, probe)
+    return {"probe_id": MCP_PROBE_ID}
+
+
 @seeder("prov-prompt-entry")
 def seed_prompt_entry(account) -> dict[str, str]:
     from storage import studio_db
@@ -533,6 +547,7 @@ FACTORIES = {
         {"session_id": GOOGLE_SESSION_ID, "decision": "deny"},
         success = 204,
     ),
+    "routes.mcp_servers:GET:/probes/{probe_id}": Factory("prov-mcp-probe", fragment = '"ok":true'),
     "routes.prompts:PUT:/entries/{entry_id}": Factory(
         "prov-prompt-entry",
         PROMPT_ENTRY_BODY,

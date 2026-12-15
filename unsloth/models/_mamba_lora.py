@@ -376,6 +376,15 @@ def _calls_fused(fn):
     return code is not None and any(name in code.co_names for name in _FUSED_FNS)
 
 
+def _reads_raw_weight(fn):
+    """Whether ``fn`` reads an adapted leaf's ``.weight`` directly (``self.dt_proj.weight @ x``)."""
+    try:
+        source = inspect.getsource(inspect.unwrap(fn))
+    except (OSError, TypeError):
+        return False
+    return any(f"self.{leaf}.weight" in source for leaf in _RAW_WEIGHT_LEAVES)
+
+
 def _leaves_called(fn):
     """Raw-weight leaves the non-fused path calls as modules, so an adapter on them runs there.
 
@@ -449,6 +458,7 @@ def _patch_class(cls):
 
     # transformers 4.x: forward picks cuda_kernels_forward or a same-signature torch path.
     slow_takes = None
+    fused = True
     slow = getattr(cls, "slow_forward", None) or getattr(cls, "torch_forward", None)
     cuda_forward = getattr(cls, "cuda_kernels_forward", None)
     if callable(cuda_forward) and callable(slow):
@@ -461,10 +471,12 @@ def _patch_class(cls):
         legacy = True
     else:
         # transformers 5: one forward whose fused branch short-circuits unless the kernel returns None.
-        if not _calls_fused(forward):
+        # FalconMambaMixer (5.25+) and JambaMambaMixer call no fused kernel but read dt_proj.weight raw.
+        fused = _calls_fused(forward)
+        if not fused and not _reads_raw_weight(forward):
             return False
         legacy = False
-    if not _gate_module_fns(cls) and not legacy:
+    if not legacy and fused and not _gate_module_fns(cls):
         return False
     called = _leaves_called(slow if legacy else forward)
 
@@ -503,9 +515,11 @@ def _patch_class(cls):
             finally:
                 while len(raw) > depth:
                     raw.pop()
-        names = _gate_module_fns(cls)
+        names = _gate_module_fns(cls) if fused else []
         modules = {leaf: self._modules[leaf] for leaf in leaves}
-        weights = {leaf: _merged_weight(modules[leaf]) for leaf in leaves} if names else {}
+        weights = (
+            {leaf: _merged_weight(modules[leaf]) for leaf in leaves} if (names or not fused) else {}
+        )
         fused_cover = [leaf for leaf in leaves if weights.get(leaf) is not None]
         use_slow = sum(leaf in called for leaf in leaves) > len(fused_cover)
         merged = []
