@@ -26,7 +26,9 @@ from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
+ROW_MOD_STREAMED_ENV = "UNSLOTH_H3_ROW_MOD_STREAMED"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
+_HOOK_TARGET_ATTR = "_unsloth_h3_row_mod_hook"
 _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
@@ -49,6 +51,10 @@ def _env_on(name: str) -> bool:
 def rocm_refused(torch: Any) -> bool:
     """ROCm build with the ROCm form switched off (``UNSLOTH_H3_ROW_MOD_ROCM=0``)."""
     return is_rocm_torch(torch) and not _env_on(ROW_MOD_ROCM_ENV)
+
+
+def row_mod_streamed_enabled() -> bool:
+    return _env_on(ROW_MOD_STREAMED_ENV)
 
 
 def _launch_opts() -> dict:
@@ -575,8 +581,35 @@ def matches_stock_block(block: Any) -> bool:
     return tuple(_norm(s) for s in body) == tuple(_norm(s) for s in _STOCK_BODY)
 
 
+def _is_stock_bound_forward(fn: Any, block: Any) -> bool:
+    return (
+        getattr(fn, "__func__", None) is type(block).forward
+        and getattr(fn, "__self__", None) is block
+    )
+
+
+def _hook_forward_target(block: Any) -> Optional[Any]:
+    import functools
+
+    registry = getattr(block, "_diffusers_hook", None)
+    fn_refs = list(getattr(registry, "_fn_refs", None) or ())
+    if not fn_refs:
+        return None
+    fwd = block.__dict__.get("forward")
+    if not isinstance(fwd, functools.partial):
+        return None
+    closure = getattr(getattr(fwd, "func", None), "__closure__", None) or ()
+    if not any(cell.cell_contents is fn_refs[-1] for cell in closure):
+        return None
+    if any(getattr(ref, "original_forward", None) is not None for ref in fn_refs):
+        return None
+    return next(
+        (ref for ref in fn_refs if _is_stock_bound_forward(getattr(ref, "forward", None), block)),
+        None,
+    )
+
+
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
     with _LOCK:
         for key in _ERRORED:
             _VERDICTS.pop(key, None)
@@ -593,19 +626,36 @@ def install(transformer: Any, logger: Any = None) -> int:
     # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
     if not callable(getattr(triton, "jit", None)):
         return 0
+    streamed_ok = row_mod_streamed_enabled()
     n = 0
+    hooked = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
-        if block.__dict__.get(_FORWARD_MARK) or "forward" in block.__dict__:
-            continue  # an instance forward someone else installed: leave it
+        if block.__dict__.get(_FORWARD_MARK):
+            continue
+        if "forward" in block.__dict__:
+            if not streamed_ok:
+                continue
+            target = _hook_forward_target(block)
+            if target is None or not matches_stock_block(block):
+                continue
+            original = target.forward
+            target.forward = types.MethodType(_row_mod_block_forward, block)
+            block.__dict__[_HOOK_TARGET_ATTR] = (target, original)
+            block.__dict__[_FORWARD_MARK] = True
+            n += 1
+            hooked += 1
+            continue
         if not matches_stock_block(block):
             continue
         block.forward = types.MethodType(_row_mod_block_forward, block)
         block.__dict__[_FORWARD_MARK] = True
         n += 1
     if n and logger is not None:
+        suffix = f" ({hooked} below offload hooks)" if hooked else ""
         logger.info(
-            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks",
+            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks%s",
             n,
+            suffix,
         )
     return n
 
@@ -614,6 +664,21 @@ def uninstall(transformer: Any) -> int:
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
         if block.__dict__.pop(_FORWARD_MARK, None):
-            block.__dict__.pop("forward", None)
+            saved = block.__dict__.pop(_HOOK_TARGET_ATTR, None)
+            if saved is not None:
+                target, original = saved
+                if (
+                    getattr(getattr(target, "forward", None), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    target.forward = original
+                # a removed offload hook hands its forward (the row-op form) back to the block itself
+                if (
+                    getattr(block.__dict__.get("forward"), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    block.__dict__.pop("forward", None)
+            else:
+                block.__dict__.pop("forward", None)
             n += 1
     return n
