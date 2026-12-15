@@ -8952,6 +8952,65 @@ def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatc
     assert backend.generate(**captured["kwargs"]) is expected
 
 
+@pytest.mark.parametrize("duration, expected", [(None, 124), (5.9, 141)])
+def test_h3_reference_fits_only_the_consumed_prefix(monkeypatch, duration, expected):
+    pytest.importorskip("av")
+    from core.inference import video_minimax_h3 as h3
+
+    backend = _h3_ref_backend(monkeypatch, [])
+    monkeypatch.delenv("UNSLOTH_H3_NATIVE_REF_PREFIX", raising = False)
+    request = dict(
+        prompt = "follow <Video 1>",
+        reference_videos = [{"video": _reference_video_data_url(seconds = 6.0, size = (64, 64))}],
+        duration_s = duration,
+    )
+    fit = h3._fit_h3_video_frame
+    fitted = []
+
+    def counted(frame, *args, **kwargs):
+        fitted.append(frame.pts)
+        return fit(frame, *args, **kwargs)
+
+    class Accepted(Exception):
+        pass
+
+    def before_commit():
+        raise Accepted()
+
+    monkeypatch.setattr(h3, "_fit_h3_video_frame", counted)
+    monkeypatch.setenv("UNSLOTH_H3_REF_FIT_PREFIX", "0")
+    with pytest.raises(Accepted):
+        backend.begin_generate(**request, before_commit = before_commit)
+    assert len(fitted) == 144
+    whole = fitted[:]
+    fitted.clear()
+    monkeypatch.delenv("UNSLOTH_H3_REF_FIT_PREFIX")
+    with pytest.raises(Accepted):
+        backend.begin_generate(**request, before_commit = before_commit)
+    assert fitted == whole[:expected]
+
+
+def test_h3_fit_prefix_preserves_trim_coverage_and_audio(monkeypatch):
+    import base64
+
+    np = pytest.importorskip("numpy")
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REF_FIT_PREFIX", raising = False)
+    url = _reference_video_data_url(seconds = 8.0, size = (64, 64), fps = 12)
+    blob = base64.b64decode(url.split(",", 1)[1])
+    cut = dict(trim_start_seconds = 0.5, trim_end_seconds = 7.5)
+    original, audio, rate = decode_h3_reference_video(blob, **cut)
+    kept, samples, hz = decode_h3_reference_video(blob, frame_limit = 124, **cut)
+    assert len(original) == 168 and len(kept) == 124
+    assert [f.tobytes() for f in kept] == [f.tobytes() for f in original[:124]]
+    assert hz == rate == 44100 and len(samples) == 7 * rate and np.array_equal(samples, audio)
+    with pytest.raises(ValueError, match = "ends after"):
+        decode_h3_reference_video(
+            blob, trim_start_seconds = 0.5, trim_end_seconds = 9.0, frame_limit = 124
+        )
+
+
 def test_h3_native_refuses_a_later_video_soundtrack_after_a_silent_video(monkeypatch):
     pytest.importorskip("av")
     backend = _h3_ref_backend(monkeypatch, [])
