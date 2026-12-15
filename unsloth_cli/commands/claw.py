@@ -50,6 +50,24 @@ class _ClawGroup(TyperGroup):
         ctx.allow_interspersed_args = True
         return click.Command.parse_args(self, ctx, args)
 
+    def make_parser(self, ctx: click.Context):
+        # Unknown short tokens pass whole, as in `unsloth run`: Click would split `-ctv q8_0`
+        # into `-ct q8_0` plus our -v.
+        parser = super().make_parser(ctx)
+        match_short = getattr(parser, "_match_short_opt", None)
+        short_opts = getattr(parser, "_short_opt", None)
+        if match_short is None or short_opts is None:
+            return parser
+
+        def _match_short_opt(arg, state):
+            if len(arg) > 2 and arg[:2] not in short_opts:
+                state.largs.append(arg)
+                return
+            match_short(arg, state)
+
+        parser._match_short_opt = _match_short_opt
+        return parser
+
 
 claw_app = typer.Typer(
     cls = _ClawGroup,

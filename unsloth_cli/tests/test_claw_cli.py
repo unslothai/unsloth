@@ -650,6 +650,23 @@ def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, m
     ]
 
 
+def test_llama_short_flags_reach_unsloth_run_whole(home, studio, monkeypatch):
+    """`-ctv` and `-dev` end in our -v: Click must not split them."""
+    _write_paired_config()
+    forwarded = []
+    monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: None)
+    monkeypatch.setattr(
+        claw,
+        "_start_studio",
+        lambda base, model, run_args: forwarded.append(run_args) or (studio.base, None),
+    )
+    monkeypatch.setattr(claw, "_load_model", lambda *a: None)
+    studio.streams = [[{"type": "ping", "running": False}]]
+    flags = ["-ctv", "q8_0", "-dev", "CUDA0", "--context-length", "8192"]
+    CliRunner().invoke(app, ["claw", "--model", "org/m-GGUF", *flags, "-v"])
+    assert forwarded == [flags]
+
+
 def test_a_connection_model_loads_nothing_in_studio(home, studio, monkeypatch):
     """A connection model never goes to `unsloth run` or a local load."""
     config_model = "external::provider-id::gemini-3-pro"
