@@ -367,13 +367,22 @@ def _case_liveness(rank, tmp, arg):
     def alive():
         return sum(ref() is not None for ref in decoded)
 
+    def settled():
+        # gloo's worker thread can still hold the previous gather's input (the decoded shard) for a moment after
+        # the wait returns; it lets go on its own. A reference the export keeps stays while this rank waits here.
+        # Only the rank that does not write is asserted on; the writer keeps what it gathers.
+        deadline = time.monotonic() + (2.0 if rank != writer else 0.0)
+        while alive() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return alive()
+
     depth = [0]
 
     def counting_dequantize(raw, key, *a, **k):
         # Only an 8-bit key's float32 copy (a 32-bit key returns the live state itself); AdEMAMix recurses.
         top = depth[0] == 0 and raw[key].dtype == torch.uint8
         if top:
-            peak["decode"] = max(peak["decode"], alive())
+            peak["decode"] = max(peak["decode"], settled())
         depth[0] += 1
         try:
             value = dequantize(raw, key, *a, **k)
