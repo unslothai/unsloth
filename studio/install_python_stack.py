@@ -12205,7 +12205,7 @@ def install_python_stack() -> int:
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
-        _hipinfo = shutil.which("hipinfo")
+        _hipinfo = _hip_sdk_hipinfo()
         if _hipinfo:
             try:
                 _wr = subprocess.run(

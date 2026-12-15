@@ -4902,6 +4902,23 @@ $adapters = @(
             os.environ["PATH"] += os.pathsep + str(sdk / "bin")
             assert Path(mod._hip_sdk_hipinfo()).parent == sdk / "bin"
 
+    @pytest.mark.parametrize("path", [_STACK_PATH, _PREBUILT_PATH], ids = ["stack", "prebuilt"])
+    def test_no_bare_hipinfo_lookup(self, path):
+        """setup.ps1 activates the venv, so a PATH-wide which("hipinfo") finds its unsigned copy first."""
+        import ast
+
+        bare = [
+            n.lineno
+            for n in ast.walk(ast.parse(path.read_text(encoding = "utf-8")))
+            if isinstance(n, ast.Call)
+            and ast.unparse(n.func) == "shutil.which"
+            and n.args
+            and isinstance(n.args[0], ast.Constant)
+            and str(n.args[0].value).lower().startswith("hipinfo")
+            and not any(k.arg == "path" for k in n.keywords)
+        ]
+        assert bare == [], f"use _hip_sdk_hipinfo() instead of shutil.which at lines {bare}"
+
     def test_runtime_monitor_guards_amd_smi_absence(self):
         """amd.py must which()-check amd-smi before spawning (absence disables the poller)."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
