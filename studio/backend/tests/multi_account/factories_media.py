@@ -541,19 +541,16 @@ SKIPPED = {
         "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
     ),
     "routes.inference:POST:/chat/completions/resume/{stream_id}": (
-        "reads the in-memory resumable stream registry, not a stored object, so there is nothing "
-        "to seed; a stream answers only its own (account, subject) "
-        "(test_resume_is_scoped_to_its_owner_and_known_bytes)"
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
     ),
     "routes.inference:GET:/chat/completions/resume/{stream_id}": (
-        "reads the in-memory resumable stream registry, not a stored object, so there is nothing "
-        "to seed; a stream answers only its own (account, subject) "
-        "(test_resume_is_scoped_to_its_owner_and_known_bytes)"
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
     ),
     "routes.inference:DELETE:/chat/completions/resume/{stream_id}": (
-        "stops a stream in the in-memory resumable stream registry, not a stored object, so there "
-        "is nothing to seed; only its own (account, subject) can stop it "
-        "(test_explicit_cancel_is_owner_scoped_and_stops_the_generation)"
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
     ),
     "routes.video_restyle:GET:/video/restyle/{job_id}/{kind}.mp4": (
         "serves the in-memory restyle runner's current job, not a stored object, so there is "

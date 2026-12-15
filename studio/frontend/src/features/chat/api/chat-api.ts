@@ -2264,7 +2264,6 @@ export function createReasoningOnlyLengthCheck({
 }
 
 const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
-// How long a dropped reply keeps trying to reattach before it shows as interrupted.
 const RESUME_WINDOW_MS = 10 * 60_000;
 
 /** getRandomValues, not randomUUID: plain-http LAN pages are not a secure context. */
@@ -2274,19 +2273,7 @@ export function newResumableStreamId(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
-
-/** authFetch reports a request that never reached the backend as a marked Error, not a TypeError. */
+/** authFetch marks a request that never reached the backend instead of rethrowing the TypeError. */
 function isTransportFailure(error: unknown): boolean {
   return (
     error instanceof TypeError ||
@@ -2294,62 +2281,28 @@ function isTransportFailure(error: unknown): boolean {
   );
 }
 
-type ResumeWindow = { deadline: number; backoff: (signal: AbortSignal) => Promise<void> };
-
-function newResumeWindow(): ResumeWindow {
-  let delay = 500;
-  return {
-    deadline: Date.now() + RESUME_WINDOW_MS,
-    backoff: async (signal) => {
-      await waitOrAbort(delay, signal);
-      delay = Math.min(delay * 2, 5_000);
-    },
-  };
-}
-
-/** Reader for the rest of a dropped stream, "ended" once the server confirms it was read to its end, else null. */
+/** The rest of a dropped stream, "ended" once the server says it was read to its end, else null. */
 async function resumeChatStream(
   streamId: string,
   offset: number,
   signal: AbortSignal,
-  window: ResumeWindow,
   // A POST lost while queued (e.g. behind a model load) is not reserved yet, so its 404 is not final.
   notYetReserved = false,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
-  while (!signal.aborted && Date.now() < window.deadline) {
-    // A request stalled before its headers must not outlive the recovery window; Stop still aborts it.
-    const attempt = new AbortController();
-    const forward = () => attempt.abort();
-    signal.addEventListener("abort", forward, { once: true });
-    const timer = setTimeout(forward, Math.max(0, window.deadline - Date.now()));
+  const deadline = Date.now() + RESUME_WINDOW_MS;
+  for (let delay = 500; !signal.aborted && Date.now() < deadline; delay = Math.min(delay * 2, 5_000)) {
     try {
-      // Raced as a whole: a token refresh inside authFetch does not see the abort.
-      const response = await Promise.race([
-        // POST: a quick tunnel holds a streamed GET until it closes (see open-stream-response.ts).
-        authFetch(
-          `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
-          { method: "POST", signal: attempt.signal },
-        ),
-        new Promise<never>((_, reject) => {
-          if (attempt.signal.aborted) reject(new DOMException("aborted", "AbortError"));
-          attempt.signal.addEventListener("abort", () =>
-            reject(new DOMException("aborted", "AbortError")),
-          );
-        }),
-      ]);
-      // Stop keeps aborting the body read through `forward`; only the deadline timer ends here.
-      if (response.ok && response.body) return response.body.getReader();
-      signal.removeEventListener("abort", forward);
+      const response = await authFetch(
+        `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
+        { method: "POST", signal },
+      );
       if (response.status === 204) return "ended";
-      // Expired or evicted: whatever was left unread is lost.
+      if (response.ok && response.body) return response.body.getReader();
       if (response.status === 404 && !notYetReserved) return null;
     } catch (error) {
-      signal.removeEventListener("abort", forward);
       if (signal.aborted) throw error;
-    } finally {
-      clearTimeout(timer);
     }
-    await window.backoff(signal);
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   return null;
 }
@@ -2360,10 +2313,7 @@ export async function* streamChatCompletions(
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
-  /**
-   * A dropped connection reattaches instead of ending the reply. The server no longer stops on a
-   * disconnect, so `stop` must end it on Stop or when this reader gives up.
-   */
+  /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
   options?: { resumable?: { id: string; stop: () => void } },
 ): AsyncGenerator<OpenAIChatChunk> {
   const streamId = options?.resumable?.id ?? null;
@@ -2402,14 +2352,12 @@ export async function* streamChatCompletions(
     }
     reader = response.body.getReader();
   } catch (error) {
-    // The request can reach the server even when its response never makes it back.
     const resumed =
       streamId && !signal.aborted && isTransportFailure(error)
-        ? await resumeChatStream(streamId, 0, signal, newResumeWindow(), true)
+        ? await resumeChatStream(streamId, 0, signal, true)
         : null;
     if (!resumed || resumed === "ended") {
       signal.removeEventListener("abort", stopStream);
-      // Giving up must not leave a producer the POST may have started running unseen.
       if (streamId && !signal.aborted) stopStream();
       throw error;
     }
@@ -2422,16 +2370,12 @@ export async function* streamChatCompletions(
   let sawTerminalSignal = false;
   let received = 0;
   let resumedAt: number | null = null;
-  // One recovery window per stall: only new bytes open a fresh one.
-  let window: ResumeWindow | null = null;
-  // Only "ended" confirms the reply is over; null means recovery ran out without hearing back.
   const reattach = async (): Promise<boolean | "ended"> => {
     if (!streamId) return "ended";
-    if (window === null || resumedAt !== received) window = newResumeWindow();
-    else await window.backoff(signal);
-    const next = await resumeChatStream(streamId, received, signal, window);
-    if (next === null) return false;
-    if (next === "ended") return "ended";
+    // A resumed stream cut again before any byte backs off instead of spinning.
+    if (resumedAt === received) await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const next = await resumeChatStream(streamId, received, signal);
+    if (next === null || next === "ended") return next ?? false;
     reader = next;
     resumedAt = received;
     return true;
@@ -2457,11 +2401,9 @@ export async function* streamChatCompletions(
       }
       const { done, value } = chunk;
       if (done) {
-        // A proxy can cut a resumed stream as cleanly as the first; the server 404s once nothing is left.
-        // Asked even after a finish_reason: a tool loop sends one per round before the reply ends.
+        // A proxy can close a stream cleanly mid-reply, and a tool loop sends a finish_reason per round.
         const reattached = await reattach();
         if (reattached === true) continue;
-        // Not completed: the finally stops a producer this tab is abandoning.
         if (!reattached || !sawTerminalSignal) {
           throw new StreamInterruptedError();
         }
@@ -2568,7 +2510,6 @@ export async function* streamChatCompletions(
     signal.removeEventListener("abort", stopStream);
     // Abort only on early exit: cancelling after [DONE] can mark a finished request cancelled.
     if (!completed) {
-      // A reader giving up is a stop, not a dropped connection.
       if (!signal.aborted) stopStream();
       try {
         await reader.cancel();

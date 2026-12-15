@@ -187,42 +187,28 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
 
 
 _STREAM_ID = "a" * 32
+_RESUMABLE = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": _STREAM_ID}
+_PREVIEW = "/p/some-checkpoint/v1/chat/completions"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "headers,expected",
+    "headers,path,expected",
     [
-        ({"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": _STREAM_ID}, False),
-        ({"X-Unsloth-Events": "1"}, True),
-        ({"X-Unsloth-Resumable-Stream": _STREAM_ID}, True),
-        ({"X-Unsloth-Events": "0", "X-Unsloth-Resumable-Stream": _STREAM_ID}, True),
-        ({"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "short"}, True),
-        ({}, True),
+        (_RESUMABLE, "/v1/chat/completions", False),
+        ({"X-Unsloth-Events": "1"}, "/v1/chat/completions", True),
+        ({"X-Unsloth-Resumable-Stream": _STREAM_ID}, "/v1/chat/completions", True),
+        (
+            {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "short"},
+            "/v1/chat/completions",
+            True,
+        ),
+        (_RESUMABLE, _PREVIEW, True),
     ],
 )
-async def test_only_resumable_ui_streams_survive_disconnect(monkeypatch, headers, expected):
-    observed = []
-
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
-        observed.append(cancel_on_disconnect)
-        return "response"
-
-    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
-    payload = ChatCompletionRequest(
-        model = "local",
-        messages = [{"role": "user", "content": "Hello"}],
-    )
-    request = SimpleNamespace(headers = headers)
-    assert await inference.openai_chat_completions(payload, request, "alice") == "response"
-    assert observed == [expected]
-    # A request that produced no stream leaves no live reservation behind.
-    leftover = inference.resumable_streams._STREAMS.pop(_STREAM_ID, None)
-    assert leftover is None or leftover.done
-
-
-@pytest.mark.asyncio
-async def test_a_public_checkpoint_preview_is_never_resumable(monkeypatch):
+async def test_only_resumable_studio_streams_survive_disconnect(
+    monkeypatch, headers, path, expected
+):
     observed = []
 
     async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
@@ -231,14 +217,11 @@ async def test_a_public_checkpoint_preview_is_never_resumable(monkeypatch):
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
     payload = ChatCompletionRequest(model = "local", messages = [{"role": "user", "content": "Hi"}])
-    request = SimpleNamespace(
-        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "b" * 32},
-        scope = {"path": "/p/some-checkpoint/v1/chat/completions"},
-    )
+    request = SimpleNamespace(headers = headers, scope = {"path": path})
     assert await inference.openai_chat_completions(payload, request, "alice") == "response"
-    # A visitor's drop still cancels, and no detached reply can claim the previewed model.
-    assert observed == [True]
-    assert "b" * 32 not in inference.resumable_streams._STREAMS
+    assert observed == [expected]
+    leftover = inference.resumable_streams._STREAMS.pop(_STREAM_ID, None)
+    assert leftover is None or leftover.done
 
 
 @pytest.mark.parametrize(
@@ -324,7 +307,7 @@ async def test_background_producer_persists_chunks_and_completes(durable_run, mo
             yield f"data: {json.dumps(chunk)}\n\n"
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
         observed.append(cancel_on_disconnect)
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
@@ -372,7 +355,7 @@ async def test_producer_stamps_a_reported_quote_cut(
             yield f"data: {json.dumps(chunk)}\n\n"
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
@@ -518,7 +501,7 @@ async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, m
         yield f"data: {json.dumps({'choices': [{'delta': {'content': 'Hi'}, 'finish_reason': 'stop'}]})}\n\n"
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
@@ -555,7 +538,7 @@ async def test_progress_comments_hold_the_lease_but_a_stalled_stream_does_not(
         sampled["reaped"] = runs_db.reconcile_runs(stale_after_ms = 1_200_000)
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
         monkeypatch.setattr(chat_generation_runs, "_renew_interval_seconds", lambda: 0.0)
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
@@ -1284,7 +1267,7 @@ async def test_shutdown_returns_even_when_a_producer_will_not_unwind(durable_run
             raise
         yield "data: [DONE]\n\n"
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)

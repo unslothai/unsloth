@@ -196,7 +196,7 @@ class InferenceActivityReservation:
                 self._state = "started"
 
     def start_admitted(self) -> None:
-        """Count work whose request already passed the unload gate as active; waiting on it again could deadlock a swap."""
+        """Start work whose request already passed the unload gate; waiting on it again could deadlock a swap."""
         with self._state_lock:
             if self._state != "pending":
                 return
@@ -426,7 +426,6 @@ def untrack_current_media_request(scope) -> None:
     media_keepwarm.end_request(owner, counted = False)
 
 
-# The request's in-flight count and slot claim moved to a background producer.
 _COUNT_TRANSFERRED_SCOPE_KEY = "_unsloth_keepwarm_count_transferred"
 
 
@@ -471,11 +470,6 @@ def _note_admitted_end() -> None:
     global _admitted_inference
     with _lock:
         _admitted_inference = max(0, _admitted_inference - 1)
-
-
-def take_admitted_inference(scope) -> bool:
-    """Move a request's admitted mark to a background producer, which ends it with _note_admitted_end."""
-    return isinstance(scope, dict) and bool(scope.pop(_ADMITTED_SCOPE_KEY, False))
 
 
 def untrack_admitted_inference(scope) -> None:
@@ -871,8 +865,6 @@ class LlamaKeepWarmMiddleware:
                 and not path.endswith(_NON_LLM_SLOT_SUFFIXES)
                 and not scope.get(_RESPONSE_FAILED_SCOPE_KEY)
                 and not scope.get(_UNTRACKED_SCOPE_KEY)
-                # Claimed by the producer that took the count over, possibly long before this ends.
-                and not scope.get(_COUNT_TRANSFERRED_SCOPE_KEY)
             ):
                 _claim_non_preview_slot()
             # Balance note_admitted_inference in the finally so no exit path leaks it; before the early returns.

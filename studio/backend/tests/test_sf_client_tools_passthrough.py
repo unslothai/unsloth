@@ -1132,8 +1132,6 @@ def test_streaming_generator_error_closes_cleanly(monkeypatch):
 
 
 def test_streaming_disconnect_resets_once(monkeypatch):
-    # A plain API caller (no UI-events header): disconnect cancels the generation, and the
-    # backend state resets exactly once.
     class _DisconnectRequest(_Request):
         headers = {}
 
@@ -1155,7 +1153,6 @@ def test_streaming_disconnect_resets_once(monkeypatch):
 
 
 def test_resumable_ui_stream_survives_disconnect(monkeypatch):
-    # The tab drops after the first chunk; the generation still finishes and the rest is resumable.
     stream_id = "b" * 32
 
     class _DisconnectRequest(_Request):

@@ -35829,7 +35829,7 @@ class _DisconnectPolicyRequest:
 
     async def is_disconnected(self) -> bool:
         if not self._cancel_on_disconnect:
-            # A resumable stream's Stop ends it the way a dropped connection ends any other.
+            # A resumable stream's Stop reads as the disconnect that ends any other stream.
             return self._stopped is not None and self._stopped()
         return await self._request.is_disconnected()
 
@@ -36280,14 +36280,15 @@ async def openai_chat_completions(
 
 
 def _reserve_resumable_stream(request: Request, collect: bool, subject: str) -> Optional[str]:
-    """A Studio UI stream the tab can reattach to; the events header is client-set, so API keys never qualify."""
-    if collect or not _ui_stream_events_enabled(request) or current_account().via_api_key:
-        return None
-    # A public checkpoint preview is not a Studio turn: its visitor's drop still cancels, and its
-    # reply must not claim the model the way a Studio chat does.
+    """A Studio UI turn the tab can reattach to; never API keys or public previews."""
     from core.inference.llama_keepwarm import _is_preview_path
 
-    if _is_preview_path(getattr(request, "scope", {}).get("path") or ""):
+    if (
+        collect
+        or not _ui_stream_events_enabled(request)
+        or current_account().via_api_key
+        or _is_preview_path(getattr(request, "scope", {}).get("path") or "")
+    ):
         return None
     stream_id = request.headers.get(RESUMABLE_STREAM_HEADER)
     if not resumable_streams.reserve(stream_id, (current_account_id(), subject)):
@@ -36295,7 +36296,7 @@ def _reserve_resumable_stream(request: Request, collect: bool, subject: str) -> 
     return stream_id
 
 
-# POST: quick tunnels hold a streamed GET until it closes. The hidden GET is the same endpoint.
+# POST: quick tunnels hold a streamed GET until it closes.
 @router.post("/chat/completions/resume/{stream_id}")
 @router.get("/chat/completions/resume/{stream_id}", include_in_schema = False)
 async def resume_chat_completions(
@@ -36303,11 +36304,10 @@ async def resume_chat_completions(
     offset: int = Query(0, ge = 0),
     current_subject: str = Depends(get_current_subject),
 ):
-    """Reattach a dropped Studio UI chat stream from byte ``offset``."""
+    """Reattach a dropped Studio UI chat stream from byte ``offset``; 204 once read to its end."""
     body = resumable_streams.resume(stream_id, (current_account_id(), current_subject), offset)
     if body is None:
         raise HTTPException(status_code = 404, detail = "Chat stream not found")
-    # Read to its end; a 404 (expired or evicted) instead leaves the turn interrupted.
     if body is resumable_streams.ENDED:
         return Response(status_code = 204)
     return StreamingResponse(
@@ -36321,7 +36321,7 @@ async def resume_chat_completions(
 async def cancel_resumable_chat_completions(
     stream_id: str, current_subject: str = Depends(get_current_subject)
 ):
-    """Stop: ends the generation behind a Studio UI chat stream, connected or not."""
+    """Stop the generation behind a Studio UI chat stream, connected or not."""
     if not resumable_streams.cancel(stream_id, (current_account_id(), current_subject)):
         raise HTTPException(status_code = 404, detail = "Chat stream not found")
     return Response(status_code = 204)

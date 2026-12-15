@@ -555,7 +555,6 @@ async def logout(
     from state import resumable_streams
     from utils.account_context import current_account_id
 
-    # Signing out is one of the two things (with Stop) that end a reply the tab dropped.
     resumable_streams.cancel_owner((current_account_id(), current_subject))
     if current_subject == storage.DEFAULT_ADMIN_USERNAME:
         try:
