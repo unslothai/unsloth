@@ -1077,29 +1077,61 @@ class TestEstimate:
         stale = breakdown(selected_gpu_ids = [0], llama_extra_args = ["--device", "Vulkan1"])
         assert stale.lookup_table_on_disk is False
 
-    @pytest.mark.parametrize(
-        "ram_gib, extras, on_disk",
-        [
-            (16, None, True),
-            (256, None, False),
-            (16, ["-lzm", "off"], False),
-            (16, ["-lzm", "auto"], False),
-            (16, ["--load-mode", "mmap"], False),
-        ],
-        ids = ["oversized", "fits_ram", "lazy_off", "explicit_auto", "explicit_mmap"],
-    )
-    def test_an_oversized_integrated_gpu_load_streams_the_table_as_the_launch_does(
-        self, breakdown, monkeypatch, ram_gib, extras, on_disk
-    ):
-        """Auto keeps the table resident on an iGPU, but the launch maps a load RAM cannot hold
-        and appends --lazy-mode on (_page_an_oversized_unmapped_load)."""
-        _caps(monkeypatch, supports_lazy_mode = True, supports_load_mode_auto = True)
+    @pytest.fixture
+    def igpu(self, monkeypatch):
+        _caps(
+            monkeypatch,
+            supports_lazy_mode = True,
+            supports_load_mode = True,
+            supports_load_mode_auto = True,
+        )
         _static(monkeypatch, "_is_vulkan_backend", lambda b = None: True)
         _gpus(monkeypatch, (0, 30000, 0))
+
+    @pytest.mark.parametrize(
+        "ram_gib, kw, on_disk",
+        [
+            (16, {}, True),
+            (256, {}, False),
+            (16, {"llama_extra_args": ["-lzm", "off"]}, False),
+            (16, {"llama_extra_args": ["-lzm", "auto"]}, False),
+            (16, {"load_mode": "dio"}, False),
+            (16, {"load_mode": "none"}, True),
+            (16, {"llama_extra_args": ["--load-mode", "dio"]}, False),
+        ],
+        ids = ["oversized", "fits_ram", "lazy_off", "explicit_auto", "dio", "none", "extra_dio"],
+    )
+    def test_an_oversized_integrated_gpu_load_streams_the_table_as_the_launch_does(
+        self, breakdown, monkeypatch, igpu, ram_gib, kw, on_disk
+    ):
+        """Auto keeps the table resident on an iGPU, but the launch maps a load RAM cannot hold
+        and appends --lazy-mode on (_page_an_oversized_unmapped_load); DirectIO is never mapped."""
         _ram(monkeypatch, ram_gib)
-        b = breakdown(llama_extra_args = extras)
+        b = breakdown(**kw)
         assert b.lookup_table_on_disk is on_disk
         assert b.weights_bytes == int(round(self.WEIGHTS)) - (FLASH_NEXT_TABLE if on_disk else 0)
+
+    @pytest.mark.parametrize("ram_gib, on_disk", [(56, False), (16, True)])
+    def test_a_swapped_engram_table_sizes_the_paging_preflight(
+        self, breakdown, monkeypatch, igpu, ram_gib, on_disk
+    ):
+        """A 5 GiB table in place of the bundled one leaves a GGUF that 56 GiB of RAM holds."""
+        _ram(monkeypatch, ram_gib)
+        b = breakdown(engram_table_bytes = 5 * GIB)
+        assert b.lookup_table_on_disk is on_disk
+
+    def test_manual_layers_size_the_paging_preflight_as_launched(
+        self, breakdown, monkeypatch, igpu
+    ):
+        """A partial --gpu-layers N --fit off leaves the iGPU pool uncredited, so host RAM must
+        hold the load (the one-block fixture is partial only at 0). A 100 GB reading beside
+        16 GiB of RAM is a carve-out the Auto fit credits."""
+        _gpus(monkeypatch, (0, 100_000, 0))
+        _ram(monkeypatch, 16)
+        _static(monkeypatch, "_total_system_memory_mib", lambda: 16 * 1024)
+        assert breakdown().lookup_table_on_disk is False
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = 0)
+        assert manual.lookup_table_on_disk is True
 
     def test_an_explicit_lazy_mode_on_prices_every_flagged_table(self, breakdown, monkeypatch):
         modes = []

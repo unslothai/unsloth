@@ -16632,6 +16632,8 @@ def _gguf_memory_breakdown(
     selected_gpu_ids: Optional[list[int]] = None,
     n_cpu_moe: Optional[int] = None,
     layer_split: Optional[_ManualLayerSplit] = None,
+    # Only decides whether an oversized iGPU load is mapped, leaving its lookup table on disk.
+    load_mode: Optional[str] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     """None if nothing sizes. Files are cached; the KV and compute buffers are re-derived per call."""
     from core.inference.llama_server_args import (
@@ -16929,8 +16931,11 @@ def _gguf_memory_breakdown(
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
     lazy_table_bytes = lookup_table_bytes
+    # The GGUF bytes llama-server reads, for the launch's host-RAM preflight; None reads the file.
+    _lt_file_bytes = None
     if engram_table_bytes is not None:
         delta = engram_table_bytes - lookup_table_bytes
+        _lt_file_bytes = max(0, LlamaCppBackend._get_gguf_size_bytes(gguf_path) + delta)
         weights_bytes += delta
         main_bytes += delta
         lookup_table_bytes = engram_table_bytes
@@ -16938,23 +16943,24 @@ def _gguf_memory_breakdown(
         lazy_table_bytes = lazy_read_bytes(
             _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
         )
-    if lazy_table_bytes:
-        lookup_table_on_disk = _lt_backend.lookup_tables_stream_by_default(
-            _lt_extras,
-            _lt_env,
-            gpu_ids = selected_gpu_ids,
-            tensor_parallel = tensor_parallel,
-        )
     # On an iGPU auto keeps the table resident, but a load host RAM cannot hold is mapped with
-    # --lazy-mode on at launch, which leaves the table on disk.
+    # --lazy-mode on at launch (paged), which leaves the table on disk.
     _lt_paged = False
-    if lazy_table_bytes and not lookup_table_on_disk and _lt_mode == "auto":
-        _lt_paged = lookup_table_on_disk = _lt_backend.lookup_tables_paged_when_oversized(
+    if lazy_table_bytes:
+        lookup_table_on_disk, _lt_paged = _lt_backend.lookup_table_launch_placement(
             gguf_path,
             _lt_extras,
             _lt_env,
             gpu_ids = selected_gpu_ids,
             tensor_parallel = tensor_parallel,
+            load_mode = load_mode,
+            file_bytes = _lt_file_bytes,
+            # Manual layers launch as --gpu-layers N --fit off; Auto's flags come from its plan.
+            placement_args = (
+                ["--gpu-layers", str(gpu_layers), "--fit", "off"]
+                if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0
+                else ()
+            ),
         )
     if not lookup_table_on_disk and engram_table_bytes is None:
         try:
@@ -24677,6 +24683,7 @@ async def estimate_memory(
             n_cpu_moe = request.n_cpu_moe,
             selected_gpu_ids = pinned_gpu_ids,
             layer_split = _manual_estimate_split(request, gguf_path),
+            load_mode = request.load_mode,
         )
         breakdown = price(n_ctx = request.n_ctx or 0)
         if breakdown is None:

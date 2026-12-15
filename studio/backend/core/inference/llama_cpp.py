@@ -16374,17 +16374,40 @@ class LlamaCppBackend:
         tensor_parallel: Optional[bool] = None,
     ) -> bool:
         """Whether a launch on this host leaves lazily read lookup tables on disk."""
+        return self.lookup_table_launch_placement(
+            None, extra_args, env, gpu_ids = gpu_ids, tensor_parallel = tensor_parallel
+        )[0]
+
+    def lookup_table_launch_placement(
+        self,
+        model_path: Optional[str],
+        extra_args: Optional[Iterable[str]] = None,
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        gpu_ids: Optional[Iterable[int]] = None,
+        tensor_parallel: Optional[bool] = None,
+        load_mode: Optional[str] = None,
+        file_bytes: Optional[int] = None,
+        placement_args: Sequence[str] = (),
+    ) -> tuple[bool, bool]:
+        """``(on_disk, paged)`` for this model's lazily read lookup tables at launch.
+
+        ``paged``: auto keeps them resident on this GPU, but the load outgrows host RAM, so the
+        launch maps it and appends ``--lazy-mode on`` (``_page_an_oversized_unmapped_load``).
+        Without ``model_path`` only the default answer. ``load_mode`` is the request's Load Mode,
+        ``file_bytes`` the GGUF size with a swapped Engram table, ``placement_args`` the layer
+        flags Studio emits."""
         _env = dict(os.environ if env is None else env)
         try:
             binary = self._find_llama_server_binary()
             caps = self.probe_server_capabilities(binary)
             if not caps.get("supports_lazy_mode"):
-                return False
+                return False, False
             mode = _effective_lazy_mode(
                 extra_args, _env, flag = str(caps.get("lazy_mode_flag") or "--lazy-mode")
             )
             if mode != "auto":
-                return mode in ("on", "on-direct")
+                return mode in ("on", "on-direct"), False
             tensor = (
                 _effective_tensor_parallel(extra_args, False, _env)
                 if tensor_parallel is None
@@ -16399,10 +16422,10 @@ class LlamaCppBackend:
                     rows = list(self._get_gpu_memory(binary, for_llama_server = True) or ())
                 # An empty Vulkan inventory is a failed probe: it may be an iGPU, where auto is off.
                 if not rows and (vulkan or _gpu_device_node_present()):
-                    return False
+                    return False, False
             shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
             picked = [int(i) for i in gpu_ids] if gpu_ids else None
-            return not self._lazy_auto_resolves_off(
+            if not self._lazy_auto_resolves_off(
                 gpu_indices = picked,
                 detected_gpus = [(idx, free) for idx, free, _total in rows],
                 shared_gpu_ids = shared,
@@ -16413,48 +16436,43 @@ class LlamaCppBackend:
                 device_list = None if picked else False,
                 tensor_parallel = tensor_parallel,
                 integrated_gpu_ids = shared,
-            )
-        except Exception:
-            return False
-
-    def lookup_tables_paged_when_oversized(
-        self,
-        model_path: Optional[str],
-        extra_args: Optional[Iterable[str]] = None,
-        env: Optional[Mapping[str, str]] = None,
-        *,
-        gpu_ids: Optional[Iterable[int]] = None,
-        tensor_parallel: Optional[bool] = None,
-    ) -> bool:
-        """Whether the launch maps this load and appends ``--lazy-mode on`` because host RAM
-        cannot hold it, on a GPU where ``--lazy-mode auto`` keeps the tables resident (an iGPU):
-        the checks ``_page_an_oversized_unmapped_load`` makes, sized by the host preflight."""
-        if not model_path:
-            return False
-        _env = dict(os.environ if env is None else env)
-        try:
-            binary = self._find_llama_server_binary()
-            caps = self.probe_server_capabilities(binary)
-            tensor = (
-                _effective_tensor_parallel(extra_args, False, _env)
-                if tensor_parallel is None
-                else bool(tensor_parallel)
-            )
-            self._reconcile_split_mode_env(_env, tensor_parallel = tensor)
-            if self._child_runs_on_cpu(binary, extra_args, _env, tensor_parallel = tensor):
-                return False
-            vulkan = self._is_vulkan_backend(binary)
-            with _without_torch_gpu_probe():
-                rows = list(self._get_gpu_memory(binary, for_llama_server = True) or ())
-            if gpu_ids:
-                picked = {int(i) for i in gpu_ids}
+            ):
+                return True, False
+            if not model_path or cpu_child or not rows:
+                return False, False
+            if picked:
                 rows = [row for row in rows if row[0] in picked] or rows
-            if not rows:
-                return False
             shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
             detected = [(idx, free) for idx, free, _total in rows]
-            argv = [str(binary or ""), "-m", str(model_path), *(str(a) for a in extra_args or ())]
-            if not self._auto_load_mode_unmapped(
+            # The Model Memory settings own the load mode at launch, as in the Metal preview.
+            settings = _model_memory_settings_or_none() or (False, False)
+            scrub_memory_env(_env, settings)
+            supports_load_mode = load_mode_support(caps)
+            managed, extras = apply_model_memory_policy(
+                extra_args,
+                supports_load_mode = supports_load_mode,
+                weights_in_host_memory = True,
+                gpu_offload_confirmed = False,
+                env = _env,
+                settings = settings,
+            )
+            selected, extras = apply_load_mode_policy(
+                extras,
+                supports_load_mode = supports_load_mode,
+                weights_in_host_memory = True,
+                requested_load_mode = load_mode,
+                settings = settings,
+            )
+            argv = [
+                str(binary or ""),
+                "-m",
+                str(model_path),
+                *managed,
+                *selected,
+                *(str(a) for a in placement_args),
+                *(str(a) for a in extras),
+            ]
+            auto_unmapped = self._auto_load_mode_unmapped(
                 caps,
                 gpu_indices = [idx for idx, _free in detected],
                 detected_gpus = detected,
@@ -16466,29 +16484,37 @@ class LlamaCppBackend:
                 device_list = False,
                 tensor_parallel = tensor,
                 integrated_gpu_ids = shared,
-            ):
-                return False
-            _mlock, reserves_ram = resolve_effective_memory_state(argv, _env, auto_unmapped = True)
-            if not reserves_ram:
-                return False
-            paged, overridden = force_pageable_load(argv, _env, auto_unmapped = True)
-            if not overridden or not self._paged_lookup_table_flags(model_path, caps, paged, _env):
-                return False
-            return bool(
-                self._launch_host_shortfall_message(
-                    argv,
-                    detected,
-                    _env,
-                    shared_gpu_ids = shared,
-                    honor_opt_out = False,
-                    integrated_gpu_ids = shared,
-                )
             )
+            lazy: list = []
+
+            def lazy_table_flags(paged_argv: list) -> list:
+                lazy[:] = self._paged_lookup_table_flags(model_path, caps, paged_argv, _env)
+                return lazy
+
+            self._page_an_oversized_unmapped_load(
+                argv,
+                _env,
+                lambda: bool(
+                    self._launch_host_shortfall_message(
+                        argv,
+                        detected,
+                        _env,
+                        shared_gpu_ids = shared,
+                        honor_opt_out = False,
+                        integrated_gpu_ids = shared,
+                        file_bytes = file_bytes,
+                    )
+                ),
+                auto_unmapped = auto_unmapped,
+                lazy_table_flags = lazy_table_flags,
+                announce = False,
+            )
+            return bool(lazy), bool(lazy)
         except Exception:  # noqa: BLE001 -- unpriced: keep the resident answer
             logger.debug(
-                "Lookup tables: could not tell whether the launch pages them.", exc_info = True
+                "Lookup tables: could not tell where the launch keeps them.", exc_info = True
             )
-            return False
+            return False, False
 
     def _managed_lazy_mode_flags(
         self,
@@ -21357,8 +21383,11 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         honor_opt_out: bool = True,
         integrated_gpu_ids: Iterable[int] = (),
+        file_bytes: Optional[int] = None,
     ) -> Optional[str]:
-        """Advisory shortfall warning, never blocks; UNSLOTH_ALLOW_HOST_OFFLOAD=1 silences only the message, never the pageable-load override."""
+        """Advisory shortfall warning, never blocks; UNSLOTH_ALLOW_HOST_OFFLOAD=1 silences only the message, never the pageable-load override.
+
+        ``file_bytes`` replaces the GGUF size read from disk (a swapped Engram table)."""
         argv = [str(a) for a in cmd or ()]
         if not argv:
             return None
@@ -21375,7 +21404,9 @@ class LlamaCppBackend:
         ).strip():
             return None
         try:
-            model_bytes = self._gguf_read_bytes(model_path)
+            model_bytes = (
+                self._gguf_read_bytes(model_path) if file_bytes is None else int(file_bytes)
+            )
         except Exception:
             return None
         gpus = [] if child_has_no_gpu else list(detected_gpus or ())
@@ -22271,11 +22302,13 @@ class LlamaCppBackend:
         auto_unmapped: bool = False,
         lazy_table_flags: Optional[Callable[[list], list]] = None,
         fit_headroom_flags: Optional[Callable[[list], list]] = None,
+        announce: bool = True,
     ) -> tuple[list, Optional[str]]:
         """Returns (cmd, note); rewrites an oversized non-pageable load to mmap so it finishes; judges effective env state, not argv; never blocks.
 
         ``auto_unmapped``: auto is none for this child, so an unset mode is rewritten too, and
-        ``lazy_table_flags(argv)`` / ``fit_headroom_flags(argv)`` are appended."""
+        ``lazy_table_flags(argv)`` / ``fit_headroom_flags(argv)`` are appended. ``announce=False``
+        (the estimate's preview) skips the warning and returns no note."""
         original = cmd if isinstance(cmd, list) else list(cmd or ())
         _mlock_now, _reserves_ram_now = resolve_effective_memory_state(
             original, env, auto_unmapped = auto_unmapped
@@ -22307,6 +22340,8 @@ class LlamaCppBackend:
             except Exception:  # noqa: BLE001 -- the mapping still applies without the margin
                 logger.debug("Fit headroom: could not read the launch's margin.", exc_info = True)
         paged = [*paged, *headroom]
+        if not announce:
+            return paged, None
         logger.warning(
             "Overriding the unmapped load mode (%s) for an oversized model: it would "
             "allocate the whole model in host RAM instead of paging it in.%s%s",

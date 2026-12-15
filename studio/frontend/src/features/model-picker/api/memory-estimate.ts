@@ -99,6 +99,8 @@ export interface MemoryEstimateRequest {
   selectedGpuIds?: number[] | null;
   tensorSplit?: number[] | null;
   llamaExtraArgs?: string[] | null;
+  /** The Load Mode pick, so an oversized iGPU load prices its lookup table where it lands. */
+  loadMode?: string | null;
 }
 
 const UNAVAILABLE: MemoryEstimate = {
@@ -201,6 +203,7 @@ function estimateRequestBody(
     selected_gpu_ids: payload.selectedGpuIds ?? null,
     tensor_split: payload.tensorSplit ?? null,
     llama_extra_args: payload.llamaExtraArgs ?? null,
+    load_mode: payload.loadMode ?? null,
   });
 }
 
