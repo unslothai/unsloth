@@ -93,6 +93,12 @@ def _case(rank, world, tmp, mode):
     epn = load_models_module("ep_native")
     qes = load_models_module("qat_expert_stacks")
     out = {"file": epn.__file__}
+    # Not about host RAM: on a busy runner below the system reserve the ~1 MB host masters were refused.
+    from _roomy_host import pin_roomy_host
+
+    pin_roomy_host(
+        types.SimpleNamespace(setattr = setattr)
+    )  # this rank's own process: nothing to undo
     x = torch.tensor([[3, 17, 42, 99, 5, 7]])
     os.environ["UNSLOTH_EP_SIZE"] = "1"
     ref = _model()
