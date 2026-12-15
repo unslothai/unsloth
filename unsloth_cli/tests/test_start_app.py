@@ -1590,3 +1590,22 @@ def test_claude_app_rolls_the_profile_back_when_setup_is_interrupted(
 
     assert not desktop.connected()
     assert desktop.state() == {}
+
+
+def test_claude_app_revokes_its_key_even_when_the_profile_cannot_be_restored(
+    studio, claude_desktop, monkeypatch
+):
+    desktop = start._claude_desktop
+    revoked = []
+    monkeypatch.setattr(
+        start, "_revoke_app_key", lambda base, key_id: revoked.append(key_id) or True
+    )
+
+    def locked():
+        raise PermissionError("_meta.json is locked")
+
+    monkeypatch.setattr(desktop, "disconnect", locked)
+
+    CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert revoked == [7]

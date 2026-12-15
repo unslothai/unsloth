@@ -8319,11 +8319,13 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         _claude_desktop.connect(base, key, entry["id"], key_id = key_id, owner = _codex_app_owner())
     except BaseException as exc:
         # connect() records this command as the owner before touching the profiles.
-        if (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid():
-            with contextlib.suppress(OSError):
-                _claude_desktop.disconnect()
-        if key_id is not None:
-            _revoke_app_key(base, key_id)
+        try:
+            if (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid():
+                with contextlib.suppress(OSError):
+                    _claude_desktop.disconnect()
+        finally:
+            if key_id is not None:
+                _revoke_app_key(base, key_id)
         _shutdown_auto_served()
         if isinstance(exc, OSError):
             _fail(f"Couldn't switch Claude Desktop: {exc}")
@@ -8348,8 +8350,10 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
                 with contextlib.suppress(SystemExit, typer.Exit):
                     closed = _quit_claude_desktop(ask = False) and owned()
             if closed:
-                _claude_desktop.disconnect()
-                revoked = key_id is None or _revoke_app_key(base, key_id)
+                try:
+                    _claude_desktop.disconnect()
+                finally:
+                    revoked = key_id is None or _revoke_app_key(base, key_id)
             _shutdown_auto_served()
             with contextlib.suppress(OSError):
                 if held and not closed:
