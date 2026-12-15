@@ -121,8 +121,6 @@ _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = 
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
-# (engine id, window) from the fingerprint path alone, so a slow /props cannot hold the window back.
-_served_health: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[int]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -8016,12 +8014,9 @@ class ExternalProviderClient:
         window, failed = None, False
         try:
             # both reads share one deadline because the first token waits for them.
-            if self.provider_type == "custom":
-                window = await self._read_custom_window(model)
-            else:
-                window = await asyncio.wait_for(
-                    self._read_served_window(model), timeout = _SERVED_WINDOW_TIMEOUT_S
-                )
+            window = await asyncio.wait_for(
+                self._read_served_window(model), timeout = _SERVED_WINDOW_TIMEOUT_S
+            )
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)
@@ -8040,48 +8035,6 @@ class ExternalProviderClient:
                 del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
         return window
-
-    async def _read_custom_window(self, model: str) -> Optional[int]:
-        """/models, then the engine's own report (Strata's /health), under one deadline. A custom server's /models
-        may be missing, empty or stalled, so a lagging one is raced; a /models window wins when there is one."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + _SERVED_WINDOW_TIMEOUT_S
-        listing = asyncio.ensure_future(self._read_served_window(model))
-        health = None
-        try:
-            # A prompt /models is read alone, as before; one that lags is raced by the health probe.
-            await asyncio.wait({listing}, timeout = _SERVED_WINDOW_TIMEOUT_S / 10)
-            if not listing.done():
-                health = asyncio.ensure_future(self.served_engine_window(model))
-                await asyncio.wait({listing}, timeout = max(0.0, deadline - loop.time()))
-            if listing.done():
-                try:
-                    window = listing.result()
-                except httpx.ConnectError:
-                    raise
-                except (httpx.HTTPError, ValueError):
-                    window = None
-                if window is not None:
-                    return window
-            if health is None:
-                health = asyncio.ensure_future(self.served_engine_window(model))
-            await asyncio.wait({health}, timeout = max(0.0, deadline - loop.time()))
-            if not health.done():
-                # Only the deadline records a miss: the template read later in this request skips the wait.
-                self._record_health_miss(model)
-            elif health.result() is not None:
-                return health.result()
-            if not listing.done():
-                raise asyncio.TimeoutError
-            return None
-        finally:
-            for task in (listing, health):
-                if task is None:
-                    continue
-                if not task.done():
-                    task.cancel()
-                elif not task.cancelled():
-                    task.exception()  # retrieved, so a late failure is not logged as unhandled
 
     async def listed_context_window(self, model: str) -> Optional[int]:
         """A custom gateway's /v1/models window (context_length and kin), read with the served one."""
@@ -8129,7 +8082,7 @@ class ExternalProviderClient:
         """(engine, chat template) of a custom server, cached for a minute."""
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
-        from core.inference.engine_specs import SERVER_ENGINES
+        from core.inference.engine_specs import SERVER_ENGINES, identify
 
         now = time.monotonic()
         key = (self.base_url, self._credential_digest(), model)
@@ -8137,44 +8090,16 @@ class ExternalProviderClient:
         if cached is not None and cached[0] > now:
             self._engine = SERVER_ENGINES.get(cached[1])
             return self._engine, cached[2]
-        engine, _ = await self._served_health(model)
-        template = None
-        try:
-            response = await _client().get(
-                self.base_url.removesuffix("/v1") + "/props",
-                params = {"model": model},
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
-            props = response.json() if response.status_code == 200 else None
-            template = props.get("chat_template") if isinstance(props, dict) else None
-            template = template if isinstance(template, str) and template.strip() else None
-        except httpx.ConnectError:
-            return None, None
-        except (httpx.HTTPError, ValueError):
-            pass
-        for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
-            del _served_engines[stale]
-        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
-        self._engine = engine
-        return engine, template
-
-    async def _served_health(self, model: str) -> tuple[Optional[Any], Optional[int]]:
-        """(engine, window) from the engines' fingerprint path, cached for a minute, misses included."""
-        from core.inference.engine_specs import SERVER_ENGINES, identify
-
-        now = time.monotonic()
-        key = (self.base_url, self._credential_digest(), model)
-        cached = _served_health.get(key)
-        if cached is not None and cached[0] > now:
-            return SERVER_ENGINES.get(cached[1]), cached[2]
         root = self.base_url.removesuffix("/v1")
         paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
         bodies: dict[str, Any] = {}
-        for path in sorted(paths):
+        for path in sorted(paths | {"/props"}):
             try:
                 response = await _client().get(
-                    root + path, headers = self._auth_headers(), timeout = _SERVED_WINDOW_TIMEOUT_S
+                    root + path,
+                    params = {"model": model} if path == "/props" else None,
+                    headers = self._auth_headers(),
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
                 )
                 if response.status_code == 200:
                     bodies[path] = response.json()
@@ -8185,26 +8110,14 @@ class ExternalProviderClient:
         engine = identify(
             lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
         )
-        # Strata reports its window on /health (max_context).
-        window = (
-            _positive_int(engine.served_context(bodies.get(engine.fingerprint[0]), bodies.get))
-            if engine is not None
-            else None
-        )
-        for stale in [k for k, (expiry, *_) in _served_health.items() if expiry <= now]:
-            del _served_health[stale]
-        _served_health[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, window)
-        return engine, window
-
-    def _record_health_miss(self, model: str) -> None:
-        key = (self.base_url, self._credential_digest(), model)
-        _served_health[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, None, None)
-
-    async def served_engine_window(self, model: str) -> Optional[int]:
-        """The window a recognised custom server reports outside /models, such as Strata's /health."""
-        if self.provider_type != "custom" or self.api_type != "chat_completions":
-            return None
-        return (await self._served_health(model))[1]
+        props = bodies.get("/props")
+        template = props.get("chat_template") if isinstance(props, dict) else None
+        template = template if isinstance(template, str) and template.strip() else None
+        for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
+            del _served_engines[stale]
+        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
+        self._engine = engine
+        return engine, template
 
     async def served_chat_template(self, model: str) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)

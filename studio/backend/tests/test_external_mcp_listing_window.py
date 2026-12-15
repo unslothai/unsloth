@@ -6,13 +6,10 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
-from core.inference import external_provider as ep_mod
 from core.inference import tools as tools_mod
 
 
@@ -184,126 +181,3 @@ def test_a_local_gguf_with_the_same_window_does_not_price_the_listing(monkeypatc
         raise _Selected(tools_mod._loaded_token_counter(65_536))
 
     assert _route(monkeypatch, 65_536, select = select) is None
-
-
-def _custom_server(
-    models: dict | None,
-    health: dict | None,
-    delay: dict | None = None,
-    hits: list | None = None,
-):
-    """A custom server: ``None`` for a path answers 404, ``delay`` maps a path to a stall in seconds."""
-    delay = delay or {}
-
-    async def respond(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        if hits is not None:
-            hits.append(path)
-        await asyncio.sleep(delay.get(path, 0.0))
-        body = {"/v1/models": models, "/health": health}.get(path)
-        return httpx.Response(200 if body is not None else 404, json = body or {})
-
-    return lambda: httpx.AsyncClient(transport = httpx.MockTransport(respond))
-
-
-def _strata_client(monkeypatch, **server):
-    for cache in (
-        ep_mod._served_windows,
-        ep_mod._listed_windows,
-        ep_mod._served_engines,
-        ep_mod._served_health,
-    ):
-        cache.clear()
-    monkeypatch.setattr(ep_mod, "_client", _custom_server(**server))
-    return ep_mod.ExternalProviderClient("custom", "http://127.0.0.1:9/v1", "")
-
-
-_LISTING = {"data": [{"id": "qwen4", "owned_by": "strata"}]}
-_STRATA_HEALTH = {"service": "strata", "status": "ok", "loaded": True, "max_context": 262_144}
-
-
-@pytest.mark.parametrize(
-    "models",
-    [_LISTING, None, {"data": []}],
-    ids = ["listing without a window", "no /models", "empty /models"],
-)
-def test_a_strata_connection_reports_its_health_window(monkeypatch, models):
-    client = _strata_client(monkeypatch, models = models, health = _STRATA_HEALTH)
-    assert _drive(client.served_context_window("qwen4")) == 262_144
-
-
-def test_an_unrecognised_custom_server_has_no_window(monkeypatch):
-    client = _strata_client(monkeypatch, models = _LISTING, health = None)
-    assert _drive(client.served_context_window("qwen4")) is None
-
-
-def test_a_stalled_template_read_does_not_hold_back_the_window(monkeypatch):
-    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.5)
-    client = _strata_client(
-        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/props": 5.0}
-    )
-    started = time.monotonic()
-    assert _drive(client.served_context_window("qwen4")) == 262_144
-    assert time.monotonic() - started < 0.5
-
-
-def test_a_stalled_health_is_probed_once_per_request(monkeypatch):
-    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.2)
-    hits = []
-    client = _strata_client(
-        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/health": 5.0}, hits = hits
-    )
-
-    async def window_then_template():
-        # The order the external route reads them in.
-        return await client.served_context_window("qwen4"), await client.served_engine("qwen4")
-
-    started = time.monotonic()
-    window, (engine, _template) = _drive(window_then_template())
-    assert (window, engine) == (None, None)
-    assert hits.count("/health") == 1
-    assert time.monotonic() - started < 1.0
-
-
-def test_a_stalled_listing_does_not_hold_back_the_health_window(monkeypatch):
-    monkeypatch.setattr(ep_mod, "_SERVED_WINDOW_TIMEOUT_S", 0.3)
-    client = _strata_client(
-        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/v1/models": 5.0}
-    )
-    started = time.monotonic()
-    assert _drive(client.served_context_window("qwen4")) == 262_144
-    assert time.monotonic() - started < 1.0
-    # The window is what gets cached, so the next request defers too without probing again.
-    assert _drive(client.served_context_window("qwen4")) == 262_144
-
-
-def test_a_cancelled_request_does_not_hide_the_window_from_the_next(monkeypatch):
-    hits = []
-    client = _strata_client(
-        monkeypatch, models = _LISTING, health = _STRATA_HEALTH, delay = {"/health": 0.3}, hits = hits
-    )
-
-    async def cancel_then_retry():
-        first = asyncio.ensure_future(client.served_context_window("qwen4"))
-        while "/health" not in hits:
-            await asyncio.sleep(0.01)
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        return await client.served_context_window("qwen4")
-
-    assert _drive(cancel_then_retry()) == 262_144
-
-
-def test_an_expired_health_window_is_not_reused_when_the_refresh_fails(monkeypatch):
-    def refuse(request):
-        raise httpx.ConnectError("refused", request = request)
-
-    monkeypatch.setattr(
-        ep_mod, "_client", lambda: httpx.AsyncClient(transport = httpx.MockTransport(refuse))
-    )
-    client = ep_mod.ExternalProviderClient("custom", "http://127.0.0.1:9/v1", "")
-    key = (client.base_url, client._credential_digest(), "qwen4")
-    ep_mod._served_health.clear()
-    ep_mod._served_health[key] = (time.monotonic() - 1, "strata", 262_144)
-    assert _drive(client.served_engine_window("qwen4")) is None
