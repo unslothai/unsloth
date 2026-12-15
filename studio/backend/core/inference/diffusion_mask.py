@@ -57,6 +57,7 @@ def klein_crop_inputs(image: Any, mask: Any, *, blurred: bool) -> tuple[Any, Any
         return image, mask
     from PIL import Image
 
+    # Flux2KleinInpaintPipeline shrinks only the image above 1 MP, then crops and overlays with the full-size mask.
     scale = math.sqrt(area / (w * h))
     size = (int(w * scale), int(h * scale))
     aligned = mask.resize(size, Image.BILINEAR if blurred else Image.NEAREST)
