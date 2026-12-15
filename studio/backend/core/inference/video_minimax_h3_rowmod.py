@@ -589,7 +589,6 @@ def _is_stock_bound_forward(fn: Any, block: Any) -> bool:
 
 
 def _hook_forward_target(block: Any) -> Optional[Any]:
-    """Innermost Diffusers HookFunctionReference wrapping the stock block forward, or None."""
     import functools
 
     registry = getattr(block, "_diffusers_hook", None)
@@ -611,7 +610,6 @@ def _hook_forward_target(block: Any) -> Optional[Any]:
 
 
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap matching blocks' forward for the row-op form; returns the count. Never raises."""
     with _LOCK:
         for key in _ERRORED:
             _VERDICTS.pop(key, None)

@@ -294,7 +294,6 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
     assert all(b.__dict__.get(R._FORWARD_MARK) for b in blocks)
     assert all(R._HOOK_TARGET_ATTR in b.__dict__ for b in blocks)
 
-    # Two modulate calls per block (norm1, norm2) show the row-op form runs under the hooks
     mod_calls = [0]
     real_modulate = R.modulate
 
@@ -363,7 +362,6 @@ def test_uninstall_after_the_offload_hook_was_removed_leaves_no_row_op_forward(m
 def test_a_fifty_block_streamed_h3_denoiser_engages_every_block_below_its_hooks(
     monkeypatch, caplog
 ):
-    """The shipped H3 video denoiser has 50 blocks; every one carries a group_offloading hook when it streams."""
     import logging
 
     torch = pytest.importorskip("torch")
