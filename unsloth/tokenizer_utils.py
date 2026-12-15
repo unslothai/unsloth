@@ -205,9 +205,7 @@ def _strip_bos_from_chat_template_text(chat_template, gap = ""):
     if not isinstance(chat_template, str) or not chat_template:
         return chat_template
     # `gap` (from _auto_bos_gap) goes too: llama.cpp re-adds that space after its own BOS.
-    pattern = r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}" + (
-        f"(?:{re.escape(gap)})?" if gap else ""
-    )
+    pattern = r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}" + (" ?" if gap else "")
     stripped = re.sub(pattern, "", chat_template, count = 1)
     # Drop only the `bos_token +` term: Llama 2's `{{ }}` and Llama 3's `{% set %}` must survive.
     return re.sub(r"\bbos\_token\s*\+\s*", "", stripped, count = 1)
