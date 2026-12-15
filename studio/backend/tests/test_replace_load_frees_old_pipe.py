@@ -19,7 +19,7 @@ from torch.multiprocessing.reductions import StorageWeakRef
 
 from core.inference import diffusion_multigpu as mg
 
-from .test_diffusion_backend import _FakePipe, _FakePipeline, fake_runtime  # noqa: F401
+from .test_diffusion_backend import _FakePipe, _FakePipeline, _unmeasured_torchao, fake_runtime  # noqa: F401
 
 
 class _Holder:

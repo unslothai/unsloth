@@ -11,7 +11,14 @@ import weakref
 from .test_replace_load_frees_old_pipe import _Holder, _storage_ref, _teardown_spy, _wait_loaded
 from core.inference.video import VideoBackend
 
-from .test_video_backend import _FakePipeline, fake_runtime  # noqa: F401
+# The module's autouse fixtures too: without them a CPU-only host's RAM check refuses LTX-2 (a 52 GB runner did).
+from .test_video_backend import (  # noqa: F401
+    _assume_the_restricted_load_is_available,
+    _FakePipeline,
+    _pin_video_fetch_to_the_named_repo,
+    _roomy_host_ram,
+    fake_runtime,
+)
 
 
 def test_video_replacement_load_frees_the_old_pipe_before_the_new_load(
