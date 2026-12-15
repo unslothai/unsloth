@@ -1160,6 +1160,10 @@ def _saved_hyper(live, saved):
     return saved
 
 
+def _is_adamw_bf16(inner):
+    return type(inner).__name__ == "AdamWBF16"
+
+
 def _adapt_torchao_adam(inner, saved):
     quantized = _torchao_low_bit(inner)
     state = saved.get("state", {})
@@ -1167,6 +1171,7 @@ def _adapt_torchao_adam(inner, saved):
     if not quantized and not (
         (
             isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or _is_adamw_bf16(inner)
             or isinstance(inner, _adamw_4bit().AdamW4bit)
             or _is_bnb_adam(inner)
         )
@@ -1346,6 +1351,8 @@ def _load_named(
                     raise RuntimeError(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
                     )
+                if not _is_adamw_bf16(inner):
+                    entry.pop("sr_seed", None)
                 local = _local(p)
                 smap = None if maps is None else maps.get(n)
                 full_shape = tuple(local.shape) if smap is None else tuple(smap[0])
@@ -1529,15 +1536,53 @@ def _remap_embedding_bits(
 
     if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
-    if any(
-        "param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *inner.param_groups)
+    # A separate embedding LR isolates these weights; the old optim_bits=32 group would override 4/8 bits.
+    if (
+        not portable
+        and getattr(inner, "embedding_bits", None) in (4, 8)
+        and getattr(getattr(trainer, "args", None), "embedding_learning_rate", None) is not None
+        and any(g.get("optim_bits") == 32 for g in saved)
+        and signature(saved)
+        == [
+            (len(g["params"]), bool(g["params"]) and all(p.numel() in numels for p in g["params"]))
+            for g in inner.param_groups
+        ]
     ):
+        groups = [
+            {k: v for k, v in g.items() if k != "optim_bits"} if g.get("optim_bits") == 32 else g
+            for g in saved
+        ]
+        return dict(state_dict, param_groups = groups)
+    groups = (*saved, *inner.param_groups)
+    if any("param_names" in g for g in groups):
         return state_dict
-    decay = set(trainer.get_decay_parameter_names(trainer.model))
-    plain = [[], []]
-    for name, p in trainer.model.named_parameters():
-        if p.requires_grad:
-            plain[int(name not in decay)].append(p)
+    if any("unsloth_embedding_split" in g for g in groups):
+        from .._optimizer_groups import _TOKEN_ROWS_SPLIT, _trainable_token_row_ids
+
+        if (
+            portable
+            or split_groups is not None
+            or not saved
+            or abs(len(saved) - len(inner.param_groups)) != 1
+            or any(g.get("unsloth_embedding_split") != _TOKEN_ROWS_SPLIT for g in groups)
+        ):
+            return state_dict
+        start = min(len(saved), len(inner.param_groups)) - 1
+        ids = {id(p) for g in inner.param_groups[start:] for p in g["params"]}
+        rows = _trainable_token_row_ids(trainer.model)
+        tables = {
+            id(p) for p in trainer.model.parameters() if p.requires_grad and p.numel() in numels
+        }
+        if not rows or not tables or ids != rows | tables:
+            return state_dict
+        plain = [g["params"] for g in inner.param_groups[:start]]
+        plain.append([p for p in trainer.model.parameters() if id(p) in ids])
+    else:
+        decay = set(trainer.get_decay_parameter_names(trainer.model))
+        plain = [[], []]
+        for name, p in trainer.model.named_parameters():
+            if p.requires_grad:
+                plain[int(name not in decay)].append(p)
     if split_groups is not None:
         # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older ones leave it to TP.
         import transformers.trainer as trainer_module
@@ -1645,11 +1690,12 @@ def _written_by_adamw_4bit(saved):
 
 def _prepare_packed_adam(trainer, inner, saved):
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+    bf16_adam = _is_adamw_bf16(inner)
     # TP rank files: torch Adam decodes AdamW4bit codes per shard in _load_optimizer_local_state;
     # bitsandbytes / torchao would load the replicated embedding / lm_head codes as moments.
     if (torch_adam and saved.get("dtensor")) or not _written_by_adamw_4bit(saved):
         return saved
-    if not torch_adam and not _is_bnb_adam(inner) and not _torchao_low_bit(inner):
+    if not (torch_adam or bf16_adam or _is_bnb_adam(inner) or _torchao_low_bit(inner)):
         return saved
     # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
     # first. TP rank files were regrouped by mesh already (_tp_load_optimizer_and_scheduler).
@@ -1690,11 +1736,11 @@ def _adam_backend_switch(inner, state_dict):
         return False
     if _is_bnb(inner):
         return _is_bnb_adam(inner) and all(
-            isinstance(v, dict) and v.keys() == {"step", "exp_avg", "exp_avg_sq"}
+            isinstance(v, dict) and v.keys() - {"sr_seed"} == {"step", "exp_avg", "exp_avg_sq"}
             for v in state.values()
         )
     return (
-        type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        (type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner))
         and not any(g.get("amsgrad") for g in inner.param_groups)
         and all(
             isinstance(v, dict)
