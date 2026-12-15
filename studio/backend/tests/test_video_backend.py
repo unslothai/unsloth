@@ -8197,10 +8197,8 @@ def test_h3_reference_video_uses_default_picture_track(monkeypatch, fmt, default
         flags = [
             bool(getattr(v.disposition, "value", v.disposition) & 1) for v in source.streams.video
         ]
-    # The fixture must carry the intended flags; with none marked the first track stays.
     assert flags == [i == default for i in range(2)]
     picked = 0 if default is None else default
-    # The decoders must read the flag on the installed PyAV: audio is stream 0, so video ordinal k is stream k + 1.
     with av.open(io.BytesIO(blob)) as source:
         assert source.streams.video[h3._h3_video_track(source)].index == picked + 1
     whole, waveform, rate = h3.decode_h3_reference_video(blob)
@@ -8232,7 +8230,6 @@ def test_h3_video_track_keeps_the_first_track_without_a_marked_default(monkeypat
     assert _h3_video_track(media(0, 0)) == 0
     assert _h3_video_track(media(0, 1, 1)) == 1
     assert _h3_video_track(media(1, 1)) == 0
-    # Older PyAV exposes no disposition: keep the first track.
     bare = types.SimpleNamespace(streams = types.SimpleNamespace(video = [object(), object()]))
     assert _h3_video_track(bare) == 0
     monkeypatch.setenv("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "0")
@@ -8513,7 +8510,6 @@ def _frame_index_video(
         video = out.add_stream("libx264", rate = fps)
         video.width, video.height = width, height
         video.pix_fmt = "yuv420p"
-        # All keyframes by default. Transport-stream tests need a fixed, longer GOP.
         video.codec_context.thread_count = 1
         video.options = {"g": str(gop), "sc_threshold": "0", "crf": "0", "tune": "zerolatency"}
         for index in range(int(seconds * fps)):
@@ -8531,7 +8527,6 @@ def test_h3_reference_video_retries_a_late_transport_seek(monkeypatch, gop):
     from core.inference.video_minimax_h3 import decode_h3_reference_video
 
     monkeypatch.delenv("UNSLOTH_H3_RETRY_LATE_SEEK", raising = False)
-    # A seek can land at the next decodable keyframe, or leave none before EOF.
     blob = _frame_index_video(seconds = 4, width = 128, container = "mpegts", gop = gop)
     whole, _, _ = decode_h3_reference_video(blob)
     cut, _, _ = decode_h3_reference_video(blob, trim_start_seconds = 0.5, trim_end_seconds = 2.5)
@@ -8558,7 +8553,6 @@ def test_h3_reference_video_late_seek_retries_from_an_earlier_target(monkeypatch
         return read(*args, seek_lead = seek_lead)
 
     monkeypatch.setattr(h3, "_read_h3_video_timestamps", counted)
-    # Keyframes every 3 s: the retry seeks earlier instead of decoding the whole prefix.
     blob = _frame_index_video(seconds = 12, width = 128, container = "mpegts", gop = 72)
     whole, _, _ = h3.decode_h3_reference_video(blob)
     leads.clear()
@@ -8686,7 +8680,6 @@ def test_h3_reference_video_ordinal_trim_preserves_subframe_start(monkeypatch, r
         for packet in video.encode():
             out.mux(packet)
     blob = buf.getvalue()
-    # At 30 fps, 0.25 s starts halfway through frame 7. At slot 2 the clock reaches frame 10.
     trim = (start, start + 2)
     expected = [int((Fraction(start) + Fraction(i, 24)) * rate) for i in range(48)]
     frames, _ = h3._decode_h3_video_trim_by_ordinal(blob, av, trim)

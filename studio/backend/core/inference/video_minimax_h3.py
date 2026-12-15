@@ -941,10 +941,7 @@ def _fit_h3_video_frame(
 
 
 def _h3_video_track(container: Any) -> int:
-    """Video ordinal for both metadata and decode, independent of interleaved audio tracks.
-
-    PyAV before 14.2 has no ``Stream.disposition`` and keeps video 0.
-    """
+    """Video ordinal (not ``stream.index``) of the default track; 0 if none is marked."""
     videos = container.streams.video
     if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
         for index, stream in enumerate(videos):
@@ -998,8 +995,6 @@ def _decode_h3_video_by_timestamp(
         return _read_h3_video_timestamps(blob, av, trim, seek_lead = 0.0)
     except _H3LateVideoSeek:
         pass
-    # A late seek: retry from earlier seek targets, then from the start without seeking.
-    # A failed attempt stops at its first picture, so the cost stays near one keyframe interval.
     lead = H3_LATE_SEEK_FIRST_LEAD_SECONDS
     while trim is not None and lead < trim[0]:
         try:
@@ -1009,7 +1004,6 @@ def _decode_h3_video_by_timestamp(
     return _read_h3_video_timestamps(blob, av, trim, seek_lead = None)
 
 
-# First extra lead for a late-seek retry; each further attempt seeks four times earlier.
 H3_LATE_SEEK_FIRST_LEAD_SECONDS = 1.0
 
 
@@ -1020,7 +1014,6 @@ class _H3LateVideoSeek(Exception):
 def _read_h3_video_timestamps(
     blob: bytes, av: Any, trim: Optional[tuple[float, float]], *, seek_lead: Optional[float]
 ) -> tuple[list, Optional[float], float]:
-    """Decode by timestamp. ``seek_lead`` seeks that many seconds before the trim; None never seeks."""
     whole_clip = trim is None
     start, end = trim or (0.0, H3_REF_VIDEO_MAX_SECONDS)
     target_count = int(round((end - start) * H3_FPS))
@@ -1157,8 +1150,7 @@ def _decode_h3_video_trim_by_ordinal(
         keep_phase = os.environ.get("UNSLOTH_H3_ORDINAL_TRIM_PHASE", "1") != "0"
 
         def _source_frame(slot: int) -> int:
-            # Round once on the source clock. Flooring the trim and offset separately
-            # loses the fractional frame whenever the source and output rates differ.
+            # Round once on the source clock; separate floors lose the fractional frame at mixed rates.
             if keep_phase:
                 return math.floor((trim[0] + slot / H3_FPS) * source_fps + 1e-6)
             return start_source_frame + int(slot * source_fps / H3_FPS)
