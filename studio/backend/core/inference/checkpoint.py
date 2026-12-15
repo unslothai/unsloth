@@ -107,7 +107,12 @@ _REF_HEADER = (
 _REF_SEARCHABLE = "Retrieve the full text with search_conversation before relying on it."
 _REF_NOT_SEARCHABLE = "You cannot retrieve it on this turn, so ask the user if you need it."
 _REF_BLOCK = re.compile(
-    re.escape(_REF_OPEN) + r"\n" + re.escape(_REF_HEADER) + r"(.*?)" + re.escape(_REF_CLOSE) + r"\s*",
+    re.escape(_REF_OPEN)
+    + r"\n"
+    + re.escape(_REF_HEADER)
+    + r"(.*?)"
+    + re.escape(_REF_CLOSE)
+    + r"\s*",
     re.DOTALL,
 )
 _REF_DELIMITERS = re.compile(r"</?(?:earlier_references|carried_forward)>", re.IGNORECASE)
@@ -157,7 +162,10 @@ def _cap_references(entries: list[str]) -> list[str]:
 
 def _prior_references(text: str) -> list[str]:
     return [
-        line[2:] for body in _REF_BLOCK.findall(text) for line in body.splitlines() if line.startswith("- ")
+        line[2:]
+        for body in _REF_BLOCK.findall(text)
+        for line in body.splitlines()
+        if line.startswith("- ")
     ]
 
 
@@ -852,7 +860,10 @@ def fit_checkpoint_context(
             for index, message in enumerate(candidate):
                 if message.get("role") in ("system", "developer"):
                     content = _REF_BLOCK.sub("", _text_of(message)).rstrip()
-                    candidate[index] = {**message, "content": f"{content}\\n\\n{text}" if content else text}
+                    candidate[index] = {
+                        **message,
+                        "content": f"{content}\\n\\n{text}" if content else text,
+                    }
                     break
             else:
                 candidate.insert(0, {"role": "system", "content": text})

@@ -19,7 +19,7 @@ def _recap(*user_turns):
     return "\n".join(str(item) for item in carried_forward_items(messages))
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse = True)
 def _archive_available(monkeypatch):
     # Without an embedding model the archive reads as degraded and no reset happens at all.
     monkeypatch.setattr(lc, "_archive_is_degraded", lambda: False)
@@ -28,8 +28,12 @@ def _archive_available(monkeypatch):
 def _fit(messages):
     count = lambda ms: sum(len(str(m.get("content") or "")) // 4 for m in ms)
     return lc._fit_context(
-        messages, context_length=160000, max_tokens=131072, count_tokens=count, can_reset=True,
-        context_policy="checkpoint",
+        messages,
+        context_length = 160000,
+        max_tokens = 131072,
+        count_tokens = count,
+        can_reset = True,
+        context_policy = "checkpoint",
     )
 
 
