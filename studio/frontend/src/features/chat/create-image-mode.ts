@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isExternalModelId } from "./external-providers.ts";
 import type { McpServerConfig } from "./api/mcp-servers-api";
 import type {
   CatalogGroup,
@@ -80,6 +81,26 @@ export function withCreateImageToolChoice<
       function: { name: createImageToolName(serverId) },
     },
   };
+}
+
+/** Fit mode can evict chat too, so it defers as well. A resident image is replaced
+ * now: the tool refuses to switch an existing generator. */
+export function deferImageLoadToTurn(
+  checkpoint: string | null | undefined,
+  replacingImage: boolean,
+  swapAllowed: boolean,
+  swapAvailable: boolean | undefined,
+  plan: { plan_failed?: boolean },
+): boolean {
+  return (
+    !!checkpoint &&
+    !isExternalModelId(checkpoint) &&
+    !replacingImage &&
+    swapAllowed &&
+    // Only the immediate loader can fetch files missing from the plan.
+    !plan.plan_failed &&
+    swapAvailable === true
+  );
 }
 
 export function withLocalCreateImage<
