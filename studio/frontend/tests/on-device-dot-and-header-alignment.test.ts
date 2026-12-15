@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { enText } from "./helpers/en-text.ts";
 import { atDefaultUiScale } from "./helpers/kit.ts";
 
 function read(path: string): string {
@@ -364,23 +365,23 @@ test("each fit verdict is an info mark that explains itself", () => {
   assert.ok(PICKERS_AND_VERDICTS.includes("oom: OFFLOADS"));
   // A torch pipeline has no --fit, so that one keeps a refusal.
   assert.ok(PICKERS_AND_VERDICTS.includes("exceeds: WONT_FIT"));
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      "hint: \"Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.\"",
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.wontFitHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.wontFitHint"),
+    "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
   );
   assert.ok(!PICKERS_AND_VERDICTS.includes("Larger than your VRAM and system RAM together"));
   // `tight` comes from checkVramFit's torch estimate that still fits the card.
   assert.ok(PICKERS_AND_VERDICTS.includes("tight: DEVICE_TIGHT"));
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      'hint: "Uses nearly all your VRAM, with little headroom for anything else."',
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.tightFitHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.tightFitHint"),
+    "Uses nearly all your VRAM, with little headroom for anything else.",
   );
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      'hint: "Model may not fit but still works with offloading. Expect slower inference."',
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.offloadsHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.offloadsHint"),
+    "Model may not fit but still works with offloading. Expect slower inference.",
   );
   assert.ok(
     HUB_CARD.includes(
@@ -390,7 +391,8 @@ test("each fit verdict is an info mark that explains itself", () => {
   // Marginal always takes --fit even on an idle card, so it must not promise a resident load.
   const mightFitHint =
     "Larger than your VRAM Budget allows, so part of it offloads even on an idle GPU. It is still smaller than the card, so raising the budget can keep it resident.";
-  assert.ok(PICKERS_AND_VERDICTS.includes(mightFitHint));
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.overBudgetHint"'));
+  assert.equal(enText("composerModelPicker.fit.overBudgetHint"), mightFitHint);
   assert.ok(HUB_CARD.includes(mightFitHint));
   assert.ok(
     !PICKERS_AND_VERDICTS.includes("If other apps are using VRAM"),
@@ -410,13 +412,15 @@ test("each fit verdict is an info mark that explains itself", () => {
     "partial and oom both",
   );
 
-  assert.ok(PICKERS_AND_VERDICTS.includes('label: "Over budget"'));
-  assert.ok(PICKERS_AND_VERDICTS.includes('label: "Does not fit"'));
+  assert.ok(PICKERS_AND_VERDICTS.includes('labelKey: "composerModelPicker.fit.overBudget"'));
+  assert.ok(PICKERS_AND_VERDICTS.includes('labelKey: "composerModelPicker.fit.doesNotFit"'));
+  assert.equal(enText("composerModelPicker.fit.overBudget"), "Over budget");
+  assert.equal(enText("composerModelPicker.fit.doesNotFit"), "Does not fit");
   // Torch inference raises on any CPU/disk offload (raise_if_offloaded), so exceeds won't load.
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      "hint: \"Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.\"",
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.wontFitHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.wontFitHint"),
+    "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
   );
   assert.ok(PICKERS_AND_VERDICTS.includes("aria-label={verdict.label}"));
   assert.ok(

@@ -39,8 +39,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import queue
 import threading
+import time
 import urllib.parse
 
 from dataclasses import dataclass, field
@@ -115,13 +117,12 @@ from core.inference.tools import (
     mcp_image_targets,
     never_needs_approval,
 )
+from loggers import get_logger
 from state.tool_approvals import (
-    DECISION_EXPIRED,
-    TOOL_APPROVAL_EXPIRED_MESSAGE,
-    TOOL_REJECTED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
     decision_reason,
+    denied_tool_message,
     new_approval_id,
     note_host_access,
     sandbox_paths_for_card,
@@ -150,6 +151,34 @@ _TOOL_PROVIDER_FAILED = (
     "Unsloth did not execute this tool call because the provider failed before finishing "
     "its response."
 )
+
+logger = get_logger(__name__)
+
+_PROVIDER_RETRY_CODES = frozenset({408, 500, 502, 503, 504, 524, 529})
+_PROVIDER_RETRY_TYPES = frozenset({"provider_unavailable", "overloaded_error", "timeout"})
+_PROVIDER_RETRY_BASE_S = 2.0
+_PROVIDER_RETRY_STATUS = "Waiting for the provider to recover (retry {attempt} of {limit})"
+
+
+def _provider_retry_limit() -> int:
+    try:
+        return max(0, int(os.environ.get("UNSLOTH_STUDIO_PROVIDER_RETRIES", "3")))
+    except ValueError:
+        return 3
+
+
+def _is_transient_provider_error(error: Any) -> bool:
+    if not isinstance(error, dict):
+        return False
+    try:
+        if int(error.get("code")) in _PROVIDER_RETRY_CODES:
+            return True
+    except (TypeError, ValueError):
+        pass
+    metadata = error.get("metadata")
+    kinds = {error.get("type"), metadata.get("error_type") if isinstance(metadata, dict) else None}
+    return not kinds.isdisjoint(_PROVIDER_RETRY_TYPES)
+
 
 _TOOL_CHOICE_NONE = (
     "Unsloth did not execute this tool call because tool calls are turned off for this request "
@@ -422,6 +451,7 @@ class ToolLoopRun:
     promoted_image_parts: tuple = ()
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
+    loaded_mcp_tools: tuple = ()
 
 
 @dataclass(frozen = True)
@@ -1637,6 +1667,7 @@ async def _stream_with_studio_tools(
         deduplicate_tool_calls = policy.deduplicate_tool_calls is not False,
         session_id = session_id,
         thread_id = thread_id,
+        loaded_mcp_tools = run.loaded_mcp_tools,
     )
     if hasattr(transport, "before_send"):
         transport.before_send = controller.messages_to_send
@@ -1652,6 +1683,7 @@ async def _stream_with_studio_tools(
     fruitless_turns = 0
     # Headroom for no-op, nudge and final-answer passes; unlimited keeps its own budget, not a smaller cap, or productive runs get cut short.
     max_provider_turns = max(1, remaining) + 2 * MAX_ACT_REPROMPTS + 4
+    provider_retries = 0
 
     while not cancel_event.is_set():
         if provider_turns >= max_provider_turns:
@@ -1670,9 +1702,19 @@ async def _stream_with_studio_tools(
         # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
         held_final: str | None = None
         provider_error_line: str | None = None
+        provider_error: Any = None
 
         # External APIs cannot separate decoding schemas from the prompt's tools.
         active_tools = controller.active_tools(include_deferred = True)
+        loaded = (
+            [t for t in active_tools if (t.get("function") or {}).get("name") not in heal_names]
+            if heal_names
+            else []
+        )
+        turn_heal_tools = tools + loaded if loaded else tools
+        turn_heal_names = (
+            heal_gate(policy.auto_heal, turn_heal_tools, tool_choice) if loaded else heal_names
+        )
         tools_available = (
             tool_choice != "none" and bool(active_tools) and (unlimited or remaining > 0)
         )
@@ -1725,6 +1767,7 @@ async def _stream_with_studio_tools(
                                 turn.text.append(value)
                                 yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
                     provider_error_line = line
+                    provider_error = error
                     break
                 if "usage" in payload:
                     if _is_usage_only(payload):
@@ -1739,10 +1782,10 @@ async def _stream_with_studio_tools(
                 if not isinstance(choice, dict):
                     yield line
                     continue
-                if heal_names and healer is None and choices:
+                if turn_heal_names and healer is None and choices:
                     healer = StreamToolCallHealer(
-                        heal_names,
-                        tools,
+                        turn_heal_names,
+                        turn_heal_tools,
                         native = getattr(transport, "native_tool_format", None),
                         skip_leading_think = True,
                         prefilled_thought_closers = getattr(
@@ -1881,6 +1924,43 @@ async def _stream_with_studio_tools(
             policy.on_provider_turn_end()
 
         provider_failed = provider_error_line is not None
+        retry_limit = _provider_retry_limit()
+        if (
+            provider_failed
+            and provider_retries < retry_limit
+            and _is_transient_provider_error(provider_error)
+            # Only reasoning reached the client, so a retry duplicates nothing else.
+            and not (
+                turn.text
+                or turn.by_index
+                or turn.hosted_results
+                or turn.provider_compaction
+                or turn.reasoning_extra
+            )
+        ):
+            provider_retries += 1
+            logger.warning(
+                "Provider stream failed (%s); retrying the model call (%d/%d)",
+                provider_error,
+                provider_retries,
+                retry_limit,
+            )
+            yield _status_sse(
+                _PROVIDER_RETRY_STATUS.format(attempt = provider_retries, limit = retry_limit)
+            )
+            delay = min(_PROVIDER_RETRY_BASE_S * 2 ** (provider_retries - 1), 30.0)
+            deadline = time.monotonic() + delay
+            beat = time.monotonic()
+            while not cancel_event.is_set() and (left := deadline - time.monotonic()) > 0:
+                await asyncio.sleep(min(left, 0.25))
+                if time.monotonic() - beat >= TOOL_HEARTBEAT_INTERVAL_S:
+                    beat = time.monotonic()
+                    yield _SSE_KEEPALIVE
+            yield _status_sse("")
+            provider_turns -= 1
+            continue
+        if not provider_failed:
+            provider_retries = 0
         if not provider_failed and turn.provider_compaction is not None:
             compaction_message = turn.compaction_replay_message()
             assert compaction_message is not None
@@ -2163,11 +2243,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 # An unanswered approval is not a user decision; do not say the user declined.
-                denied_text = (
-                    TOOL_APPROVAL_EXPIRED_MESSAGE
-                    if denied_reason == DECISION_EXPIRED
-                    else TOOL_REJECTED_MESSAGE
-                )
+                denied_text = denied_tool_message(denied_reason)
                 yield _sse(
                     {
                         "type": "tool_end",

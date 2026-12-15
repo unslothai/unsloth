@@ -183,7 +183,29 @@ def _int8_convrot_linear_class() -> Any:
             h = build_convrot_hadamard(self.group_size, device = x.device, dtype = x.dtype)
             rotated = rotate_convrot_activation(x, h, self.group_size)
             if getattr(self, "scale_weight_first", False):
-                weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
+                if (
+                    not _thread_compiling()
+                    and not torch.is_grad_enabled()
+                    and x.dtype == torch.float16
+                    and x.device.type in ("cpu", "cuda")
+                    and self.weight.device == self.weight_scale.device == x.device
+                    and self.weight.dtype == torch.int8
+                    and self.weight_scale.dtype == torch.float32
+                    and self.weight_scale.shape == (self.out_features, 1)
+                ):
+                    from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
+
+                    # Same bits as the expression below (fp32 multiply, one half rounding), without two full fp32
+                    # weight copies: the fused kernel writes half directly, else bounded fp32 row chunks.
+                    weight = dequant_rows(
+                        self.weight,
+                        self.weight_scale,
+                        x.dtype,
+                        torch.Tensor.float,
+                        triton_ok = fused_dequant_enabled(),
+                    )
+                else:
+                    weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
                 out = torch.nn.functional.linear(rotated, weight)
                 if self.bias is not None:
                     out = out + self.bias.to(out.dtype)

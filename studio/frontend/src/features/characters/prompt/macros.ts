@@ -56,6 +56,7 @@ function stripComments(text: string): string {
 
 // Stands for {{trim}} until the end; stripped from inserted names so a name cannot fake one.
 const TRIM = "\u0000";
+const LEGACY_OR_BRACED = /<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>|\{\{([^{}]*)\}\}/gi;
 
 export function applyMacros(text: string, context: MacroContext): string {
   if (!text) return "";
@@ -67,15 +68,15 @@ export function applyMacros(text: string, context: MacroContext): string {
   const limit = context.limit ?? Infinity;
   // Output length so far is the match offset plus what earlier replacements added.
   let grown = 0;
-  const out = stripComments(literal(text)).replace(/<BOT>|<USER>|\{\{([^{}]*)\}\}/gi, (whole, inner: string | undefined, offset: number) => {
+  const out = stripComments(literal(text)).replace(LEGACY_OR_BRACED, (whole, inner: string | undefined, offset: number) => {
     const room = limit - (offset + grown);
     const value = room > 0 ? expand(whole, inner).slice(0, room) : "";
     grown += value.length - whole.length;
     return value;
   });
   function expand(whole: string, inner: string | undefined): string {
-    if (inner === undefined) return literal(whole.toUpperCase() === "<BOT>" ? context.char : context.user);
-    const raw = inner.trim();
+    // <BOT> and <CHAR> are {{char}}; <USER>, <GROUP> and <CHARIFNOTGROUP> are their braced names.
+    const raw = inner === undefined ? whole.slice(1, -1).replace(/^bot$/i, "char") : inner.trim();
     const lower = raw.toLowerCase();
     switch (lower) {
       case "char":
@@ -115,6 +116,9 @@ export function applyMacros(text: string, context: MacroContext): string {
         return options.length ? options[Math.floor(random() * options.length)] : "";
       }
       if (name === "roll") return roll(rest, random);
+      // CCv3: comment and hidden_key never reach the prompt.
+      if (name === "comment" || name === "hidden_key") return "";
+      if (name === "reverse") return literal([...rest.trim()].reverse().join(""));
     }
     return literal(whole);
   }
@@ -128,7 +132,7 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
-/** Only the name macros, for text that must read the same on every send. */
+/** Only the name macros, for text that must read the same on every send; not <CHAR>, as Vec<char> in a user turn is code. */
 export function applyNameMacros(text: string, char: string, user: string): string {
   return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (_whole, braced: string | undefined, angled: string | undefined) =>
     /^(char|bot)$/i.test(braced ?? angled ?? "") ? char : user,

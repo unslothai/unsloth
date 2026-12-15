@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
     MCP_TOOL_PREFIX,
@@ -14966,6 +14967,36 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
     return {**exchange, "names": names}
 
 
+def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
+    """MCP tools beyond the listing for a loop that sends each as a full schema: the latest matches and run
+    tools first, then the newest searched in ``messages``, while they fit the share one search may load."""
+    tool_names = {(t.get("function") or {}).get("name") for t in tools or [] if isinstance(t, dict)}
+    if MCP_TOOL_SEARCH_NAME not in tool_names or not messages:
+        return ()
+    box = _MCP_LISTING_MATCHES.get() or {}
+    # Unlike mcp_match_exchange, history counts without a thread or a match box.
+    order = [
+        name
+        for name in dict.fromkeys(
+            [*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))]
+        )
+        if name not in tool_names
+    ]
+    if not isinstance(ctx, int) or ctx <= 0:
+        return tuple(order)
+    specs = mcp_tool_specs(order)
+    left = ctx * _MCP_TOOL_LOAD_SHARE
+    kept = []
+    for name in order:
+        if name not in specs:
+            continue
+        cost = _text_token_cost(json.dumps(specs[name], separators = (",", ":")), ctx)
+        if cost <= left:
+            kept.append(name)
+            left -= cost
+    return tuple(kept)
+
+
 def _mcp_searched_names(messages: list[dict]) -> list[str]:
     """Names only: the tool loop checks each against the catalog once."""
     search_ids = {
@@ -15597,7 +15628,7 @@ async def get_enabled_mcp_tools(
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")))
+                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])
@@ -16133,6 +16164,10 @@ def execute_tool(
             editor = EDITORS.get(server.get("builtin_id") or "")
             if editor is not None:
                 result += f" {editor.not_ready}"
+        elif isinstance(result, str) and result.startswith(
+            f"Error: MCP tool '{tool_name}' did not run: {REFUSED_SERVER}"
+        ):
+            result = result.replace(REFUSED_SERVER, f"'{display}' refused", 1)
         if mcp_image is not None and isinstance(result, str):
             # Returned images may be resized copies of the user's; none of them reach the model on this call.
             result, returned_images, _ = result.partition(MCP_IMAGES_SENTINEL)

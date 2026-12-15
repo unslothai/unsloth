@@ -83,6 +83,8 @@ type Section = {
   fallback: unknown;
   read: () => unknown;
   apply: (remote: unknown) => void;
+  /** Runs once the account record is applied, as a normal change, so what it changes syncs back. */
+  afterLoad?: (remote: unknown) => void;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -100,6 +102,7 @@ function storeSection<S extends object>(
   field: Section["field"],
   store: PersistedStore<S>,
   skip?: ReadonlySet<string>,
+  afterLoad?: Section["afterLoad"],
 ): Section {
   const fallback = prefsOf(store.getInitialState(), skip);
   return {
@@ -116,6 +119,7 @@ function storeSection<S extends object>(
         store.persist.getOptions().merge?.(saved, store.getState()) ?? saved;
       store.setState(prefsOf(next, skip) as Partial<S>);
     },
+    afterLoad,
     subscribe: store.subscribe,
   };
 }
@@ -132,7 +136,9 @@ function sections(): Record<keyof Pending, Section> {
     },
     browser: storeSection("browser", useBrowserPrefsStore, LOCAL_BROWSER_PREFS),
     chat: storeSection("chat", useChatPreferencesStore, LOCAL_CHAT_PREFS),
-    plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore),
+    plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore, undefined, (remote) =>
+      usePlusMenuPrefsStore.getState().upgradeSyncedLayout(remote),
+    ),
     material: storeSection("material", useMaterialStore, LOCAL_MATERIAL),
     timeFormat: {
       field: "timeFormat",
@@ -273,6 +279,10 @@ export function startClientPreferencesSync(): () => void {
         last[section] = all[section].read();
       }
       applying = false;
+      for (const section of PENDING_SECTIONS) {
+        const value = remote[all[section].field];
+        if (value != null && touched[section] !== true) all[section].afterLoad?.(value);
+      }
       for (const section of PENDING_SECTIONS) {
         const value = remote[all[section].field];
         const local = last[section];

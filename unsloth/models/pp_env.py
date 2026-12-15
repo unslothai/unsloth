@@ -783,8 +783,12 @@ def pp_trainer_refusals(
     if getattr(args, "label_smoothing_factor", 0) or 0:
         problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
     loss_type = getattr(args, "loss_type", None)
-    if isinstance(loss_type, str) and loss_type.lower() != "nll" and "SFT" in type(args).__name__:
-        # TRL's SFTTrainer.compute_loss applies DFT (and later variants); the pipeline schedule never calls it.
+    if (
+        isinstance(loss_type, str)
+        and loss_type.lower() != "nll"
+        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
+    ):
+        # MRO: UnslothTrainingArguments lacks "SFT"; SFTTrainer.compute_loss applies DFT, the schedule never calls it.
         problems.append(
             f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
         )
@@ -794,9 +798,12 @@ def pp_trainer_refusals(
         problems.append(
             "accelerate FSDP / ParallelismConfig (UNSLOTH_FSDP2=1 shards the dp dimension)"
         )
-    for flag in ("load_best_model_at_end", "push_to_hub"):
-        if getattr(args, flag, False):
-            problems.append(flag)
+    if getattr(args, "load_best_model_at_end", False) and getattr(args, "save_only_model", False):
+        problems.append(
+            "load_best_model_at_end with save_only_model = True (no per-rank checkpoints)"
+        )
+    if getattr(args, "push_to_hub", False):
+        problems.append("push_to_hub")
     config = getattr(args, "accelerator_config", None)
     if getattr(config, "dispatch_batches", None):
         problems.append("accelerator_config.dispatch_batches")
@@ -1962,12 +1969,9 @@ def _dp_gather(accelerator, stage):
             tensor = tensor.clone()[None]
         if dp == 1:
             return tensor
-        import torch.distributed as dist
+        from .tp_native import _dp_gather_rows
 
-        work = tensor.contiguous()
-        out = [torch.empty_like(work) for _ in range(dp)]
-        dist.all_gather(out, work, group = mesh.get_group())
-        return torch.cat(out, dim = 0)
+        return _dp_gather_rows(tensor, dp, mesh.get_group())
 
     def gather(tensor):
         return recursively_apply(one, tensor, error_on_other_type = True)
@@ -2041,6 +2045,7 @@ def pp_trainer_setup(trainer):
         _TP_DATA,
         _dp_sync_before_step,
         _install_tp_accelerate_hooks,
+        _tp_load_best_model,
         _tp_load_optimizer_and_scheduler,
         _tp_save_optimizer_and_scheduler,
         _tp_train_sampler,
@@ -2070,6 +2075,7 @@ def pp_trainer_setup(trainer):
         ("_save_optimizer_and_scheduler", _pp_save_optimizer_and_scheduler),
         ("_load_optimizer_and_scheduler", _tp_load_optimizer_and_scheduler),
         ("_load_from_checkpoint", _pp_load_from_checkpoint),
+        ("_load_best_model", _tp_load_best_model),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False

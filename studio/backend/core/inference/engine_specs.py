@@ -59,6 +59,7 @@ class ServerEngine:
     sets_device_mask = False
     # gfx targets the engine ships AMD builds for; empty: no per-card check on ROCm.
     rocm_gfx: tuple = ()
+    picks_context = False
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -90,6 +91,9 @@ class ServerEngine:
 
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
         return True
+
+    def served_context(self, health: Any, get: Callable[[str], Any]) -> int:
+        return 0
 
     def owns_listener(self, workdir: Path, port: int) -> bool:
         """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
