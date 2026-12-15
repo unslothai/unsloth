@@ -4790,12 +4790,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         except Exception as e:
             logger.info(f"Unsloth: Could not reshard {RLTrainer_name}'s reference precompute: {e}")
 
-    if trainer_file == "dpo_trainer":
+    if trainer_file in ("dpo_trainer", "kto_trainer"):
         try:
             _wrap_dpo_precompute_cache_key(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(
-                f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha: {e}"
+                f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
 
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
@@ -5122,9 +5122,25 @@ def _wrap_fsdp2_precompute_reshard(trainer_class):
     trainer_class._precompute_ref_logps = _precompute_ref_logps
 
 
+def _rope_cache_key(model):
+    """The config fields that set the rotary frequencies, or None for a model without RoPE."""
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    config = getattr(model, "config", None)
+    config = getattr(config, "text_config", None) or config
+    fields = ("rope_parameters", "rope_scaling", "rope_theta", "max_position_embeddings")
+    key = tuple((name, repr(getattr(config, name, None))) for name in fields)
+    return (
+        key
+        if any(name != "max_position_embeddings" and value != "None" for name, value in key)
+        else None
+    )
+
+
 def _wrap_dpo_precompute_cache_key(trainer_class):
-    """TRL >= 0.29 keys its precomputed reference log-probs cache on (dataset fingerprint, model hash), but LD-DPO
-    reference log-probs also depend on ld_alpha, so fold it into the fingerprint for the lookup."""
+    """TRL >= 0.29 keys its precomputed DPO / KTO reference log-probs cache on (dataset fingerprint, hash of the
+    reference's state dict). Scores also depend on LD-DPO's ld_alpha and on the RoPE settings (inv_freq is a
+    non-persistent buffer, so e.g. a longer max_seq_length's RoPE scaling hashes the same), so fold both in."""
     original = getattr(trainer_class, "_precompute_ref_logps", None)
     if not callable(original) or getattr(original, "_unsloth_ld_alpha_key", False):
         return
@@ -5133,11 +5149,20 @@ def _wrap_dpo_precompute_cache_key(trainer_class):
     def _precompute_ref_logps(self, dataset, *args, **kwargs):
         ld_alpha = getattr(getattr(self, "args", None), "ld_alpha", None)
         fingerprint = getattr(dataset, "_fingerprint", None)
-        if ld_alpha is None or not isinstance(fingerprint, str):
+        if not isinstance(fingerprint, str):
+            return original(self, dataset, *args, **kwargs)
+        ref_model = getattr(self, "ref_model", None)
+        rope = _rope_cache_key(self.model if ref_model is None else ref_model)
+        if ld_alpha is None and rope is None:
             return original(self, dataset, *args, **kwargs)
         from datasets.fingerprint import Hasher
 
-        dataset._fingerprint = Hasher.hash((fingerprint, "unsloth_ld_alpha", float(ld_alpha)))
+        key = fingerprint
+        if ld_alpha is not None:
+            key = Hasher.hash((key, "unsloth_ld_alpha", float(ld_alpha)))
+        if rope is not None:
+            key = Hasher.hash((key, "unsloth_rope", rope))
+        dataset._fingerprint = key
         try:
             return original(self, dataset, *args, **kwargs)
         finally:

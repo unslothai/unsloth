@@ -1082,6 +1082,82 @@ def _unsloth_dpo_copy_policy_into_reference(
         _wrap_forward_in_bf16_autocast(ref_model, compute_dtype)
 
 
+def _unsloth_complete_reference_adapter(model):
+    # TRL copies "default" into its new "ref" adapter by matching ".default.", which misses PEFT ParameterDict
+    # entries whose names end in ".default": embedding LoRA (lora_embedding_A / B) and trainable token rows.
+    if "ref" not in (getattr(model, "peft_config", None) or {}):
+        return
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if not name.endswith(".default"):
+                continue
+            try:
+                ref = model.get_parameter(name[: -len("default")] + "ref")
+            except AttributeError:
+                continue
+            if ref is not param and ref.shape == param.shape:
+                ref.copy_(param)
+
+
+def preference_trainer_complete_reference_adapter(function_name, function):
+    # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
+    if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
+        return function
+    return re.sub(
+        r"(?m)^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n"
+        r"(?P=indent)for name, param in model\.named_parameters\(\):\n"
+        r"(?:(?P=indent)[ \t]+[^\n]*\n)*?"
+        r"(?P=indent)[ \t]+ref_param\.data\.copy_\(param\.data\)[ \t]*\n",
+        lambda m: m[0] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
+        function,
+        count = 1,
+    )
+
+
+def _unsloth_resize_reference_vocab(policy, ref_model, policy_sd, ref_sd):
+    # resize_model_vocab / add_new_tokens grew the policy's vocabulary tables, but TRL reloads the reference at the
+    # checkpoint's size. Resize only those tables (and an output bias) to the policy's row count, else do nothing.
+    if policy_sd.keys() != ref_sd.keys():
+        return False
+    mismatched = [
+        key
+        for key, value in policy_sd.items()
+        if type(value) is torch.Tensor
+        and type(ref_sd[key]) is torch.Tensor
+        and value.shape != ref_sd[key].shape
+    ]
+    if not mismatched or not callable(getattr(ref_model, "resize_token_embeddings", None)):
+        return False
+    pairs = []
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        left = getattr(policy, getter, lambda: None)()
+        right = getattr(ref_model, getter, lambda: None)()
+        if left is None and right is None:
+            continue
+        if type(left) is not type(right) or getattr(left, "weight", None) is None:
+            return False
+        pairs.append((left.weight, right.weight))
+        if getattr(left, "bias", None) is not None and getattr(right, "bias", None) is not None:
+            pairs.append((left.bias, right.bias))
+    allowed = {(a.data_ptr(), b.data_ptr()) for a, b in pairs}
+    rows = {a.shape[0] for a, _ in pairs}
+    for key in mismatched:
+        src, dst = policy_sd[key], ref_sd[key]
+        if (
+            (src.data_ptr(), dst.data_ptr()) not in allowed
+            or src.ndim != dst.ndim
+            or src.shape[1:] != dst.shape[1:]
+        ):
+            return False
+    if len(rows) != 1:
+        return False
+    # The policy overwrites every new row next: keep their random init off the training RNG.
+    device = pairs[0][1].device
+    with torch.random.fork_rng(devices = [device] if device.type == "cuda" else []):
+        ref_model.resize_token_embeddings(rows.pop(), mean_resizing = False)
+    return True
+
+
 def dpo_trainer_reference_snapshot(function_name, function):
     if function_name != "__init__" or "_unsloth_dpo_model_is_instance" in function:
         return function
@@ -1100,6 +1176,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
             "if _unsloth_dpo_model_is_instance and not is_deepspeed_zero3_enabled():\n"
             # Unbound calls: rl.py strips every literal `.state_dict()` (legacy vLLM weight loads).
             "    _unsloth_policy_sd = torch.nn.Module.state_dict(self.model)\n"
+            "    _unsloth_resize_reference_vocab(self.model, self.ref_model, _unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model))\n"
             # Checked first: load_state_dict writes matching tensors before raising on the rest.
             "    if _unsloth_dpo_reference_loadable(_unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model), self.model):\n"
             "        _unsloth_dpo_copy_policy_into_reference(self.ref_model, _unsloth_policy_sd, self.model)\n"
@@ -1129,6 +1206,10 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
     RL_PRE_ITEMS[_preference_trainer].append(
         inspect.getsource(_unsloth_dpo_copy_policy_into_reference)
     )
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_resize_reference_vocab))
+for _preference_trainer in ("dpo_trainer", "kto_trainer"):
+    RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
