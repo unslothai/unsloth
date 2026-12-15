@@ -839,9 +839,7 @@ def test_move_hf_repo_preserves_external_blob_when_peer_scan_incomplete(move_env
     shared_blob = shared_dir / "shared.safetensors"
     shared_blob.write_bytes(b"shared-external-blob")
 
-    moving_repo, _ = _write_hf_repo(
-        hf_cache, "models--org--moving", external_blob_path = shared_blob
-    )
+    moving_repo, _ = _write_hf_repo(hf_cache, "models--org--moving", external_blob_path = shared_blob)
     moving_snap = moving_repo / "snapshots" / "rev1"
     peer_repo, _ = _write_hf_repo(hf_cache, "models--org--peer", external_blob_path = shared_blob)
     peer_snapshots = peer_repo / "snapshots"
@@ -852,7 +850,12 @@ def test_move_hf_repo_preserves_external_blob_when_peer_scan_incomplete(move_env
     # 1. Incomplete os.walk on peer repo must preserve shared_blob rather than unlinking it.
     real_walk = model_mover.os.walk
 
-    def walk_failing_peer(top, *args, onerror = None, **kwargs):
+    def walk_failing_peer(
+        top,
+        *args,
+        onerror = None,
+        **kwargs,
+    ):
         if Path(top) == peer_snapshots and onerror is not None:
             onerror(PermissionError(errno.EACCES, "unreadable peer snapshot"))
             return iter(())
