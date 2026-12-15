@@ -113,3 +113,64 @@ def test_apply_and_revert_are_no_ops_when_helpers_are_unavailable(monkeypatch):
     assert pb.apply_patch(target, "fn", lambda: 2) is False
     assert pb.revert_patch(target, "fn") is False
     assert target.fn() == 1
+
+
+def _fake_zoo_import(monkeypatch, imported: list[str]):
+    """Route `import unsloth` / the zoo helper import through a recorder: the zoo refuses without the sentinel,
+    and `import unsloth` sets it the way the real package does (and would apply its temporary patches)."""
+    import builtins
+
+    real_import = builtins.__import__
+    utils = types.ModuleType("unsloth_zoo.temporary_patches.utils")
+    utils.patch_function = lambda *a, **k: True
+    utils.restore_original = lambda *a, **k: True
+
+    def _import(
+        name,
+        globals = None,
+        locals = None,
+        fromlist = (),
+        level = 0,
+    ):
+        if name == "unsloth":
+            imported.append(name)
+            import os
+
+            os.environ["UNSLOTH_IS_PRESENT"] = "1"
+            return types.ModuleType("unsloth")
+        if name == "unsloth_zoo.temporary_patches.utils":
+            import os
+
+            if "UNSLOTH_IS_PRESENT" not in os.environ:
+                raise _SENTINEL_ERROR
+            imported.append(name)
+            return utils
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _import)
+    return utils
+
+
+def test_helpers_retry_never_imports_unsloth(monkeypatch):
+    # `import unsloth` patches transformers' Gemma 3 attention / RMSNorm process-wide, which moved the in-process
+    # LTX-2.3 text encoder's prompt embeddings; the retry only needs the zoo sentinel.
+    monkeypatch.delenv("UNSLOTH_IS_PRESENT", raising = False)
+    monkeypatch.setattr(pb, "_retry_could_help", lambda exc: True)
+    imported: list[str] = []
+    utils = _fake_zoo_import(monkeypatch, imported)
+    helpers = pb._helpers()
+    assert helpers is not None and helpers["patch"] is utils.patch_function
+    assert "unsloth" not in imported
+    assert imported == ["unsloth_zoo.temporary_patches.utils"]
+
+
+def test_helpers_retry_skipped_leaves_the_sentinel_unset(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_IS_PRESENT", raising = False)
+    monkeypatch.setattr(pb, "_retry_could_help", lambda exc: False)
+    imported: list[str] = []
+    _fake_zoo_import(monkeypatch, imported)
+    assert pb._helpers() is None
+    import os
+
+    assert "UNSLOTH_IS_PRESENT" not in os.environ
+    assert imported == []
