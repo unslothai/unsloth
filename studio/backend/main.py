@@ -1114,6 +1114,12 @@ async def lifespan(app: FastAPI):
 
     reap_hub_orphan_workers()
     try:
+        from hub.services.models.move_journal import recover_pending_moves
+        _run_as(_owner_account, recover_pending_moves)
+    except Exception:
+        _lifespan_log.warning("Could not recover interrupted model moves at startup.")
+
+    try:
         from hub.utils.download_manifest import migrate_ordinary_v2_manifests_for_downgrade
         migrated_manifests = migrate_ordinary_v2_manifests_for_downgrade()
         if migrated_manifests:

@@ -114,11 +114,7 @@ def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
                 os.rename(src_file, dst_file)
             return
         raise
-    try:
-        src_file.unlink()
-    except OSError:
-        dst_file.unlink(missing_ok = True)
-        raise
+    # Keep the original link until every file in the set has been published.
 
 
 def _publish_dir_no_replace(src_dir: Path, dst_dir: Path) -> None:

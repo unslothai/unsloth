@@ -77,6 +77,7 @@ def _write_hf_repo(
 
 @pytest.fixture
 def move_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     hf_cache = tmp_path / "hf_cache"
     folder_a = tmp_path / "custom_a"
     folder_b = tmp_path / "custom_b"
@@ -508,8 +509,8 @@ def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypat
 
     real_stage_hf = move_cache._stage_hf_repo_blocking
 
-    def stage_then_activate_load(src_repo, dst_parent):
-        staged = real_stage_hf(src_repo, dst_parent)
+    def stage_then_activate_load(src_repo, dst_parent, work):
+        staged = real_stage_hf(src_repo, dst_parent, work)
         monkeypatch.setattr(
             local_model_actions,
             "_load_state_blocks_delete",
@@ -1201,6 +1202,8 @@ def test_move_hf_rebases_component_directory_alias(move_env):
     asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
     alias = dst / repo.name / "snapshots" / "rev1" / "alias"
     assert (alias / "config.json").read_bytes() == b"{}"
+    assert not list(repo.parent.glob(".unsloth-move-*"))
+    assert not list((move_env["tmp_path"] / ".model-moves").glob("*.json"))
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX permission bits")
@@ -1722,7 +1725,7 @@ def test_second_shard_exdev_rolls_back_before_staging(move_env, monkeypatch, fai
     def interrupt_second(src, target):
         attempts.append(target.name)
         if len(attempts) == 2:
-            assert not shards[0].exists()
+            assert shards[0].samefile(dst / shards[0].name)
             raise OSError(errno.EXDEV, "cross-device link")
         if len(attempts) == 3:
             assert all(path.exists() for path in shards)

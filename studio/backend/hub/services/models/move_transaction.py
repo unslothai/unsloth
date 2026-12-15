@@ -6,48 +6,22 @@
 from __future__ import annotations
 
 import os
-import secrets
-import shutil
-from contextlib import ExitStack
 from pathlib import Path
 
 from fastapi import HTTPException
 from hub.services.models import move_cache
 from hub.services.models import move_storage as storage
+from hub.services.models.move_journal import (
+    MoveJournal,
+    fingerprint,
+    flush_staging,
+    rename_unused,
+    sync_dir,
+)
 from hub.services.models.move_plan import MovePlan, _files_identical
 from loggers import get_logger
-from utils.paths.path_utils import MOVE_STAGING_PREFIX
 
 logger = get_logger(__name__)
-
-
-def _remove(path: Path) -> None:
-    if path.is_symlink() or not path.is_dir():
-        path.unlink(missing_ok = True)
-    else:
-        shutil.rmtree(path)
-
-
-def _fingerprint(root: Path) -> dict:
-    """Detect source changes during long copies, including added and removed files."""
-
-    def signature(path):
-        st = path.lstat()
-        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_mode
-
-    entries = {root: signature(root)}
-    if not root.is_symlink() and root.is_dir():
-        for folder, dirs, files in os.walk(root, onerror = storage._raise_walk_error):
-            for name in (*dirs, *files):
-                path = Path(folder) / name
-                entries[path] = signature(path)
-    return entries
-
-
-def _restore(src: Path, dst: Path) -> None:
-    if os.path.lexists(dst):
-        raise FileExistsError("Cannot overwrite a path created during rollback")
-    os.rename(src, dst)
 
 
 class MoveTransaction:
@@ -64,8 +38,9 @@ class MoveTransaction:
         self.leave_symlink = leave_symlink
         self.parent = plan.primary_destination.parent
         self.staged: dict[Path, Path] = {}
-        self.backups: list[Path] = []
-        self.signatures: dict[Path, dict] = {}
+        self.journal: MoveJournal | None = None
+        self.safe_to_discard = True
+        self.signatures: dict[Path, str] = {}
         self.rewrites = []
         self.external_blobs = []
         self.original_repo = self.source
@@ -75,14 +50,16 @@ class MoveTransaction:
         plan = self.plan
         copies = list(plan.companion_copies)
         for src in plan.sources:
-            self.signatures[src] = _fingerprint(src)
+            self.signatures[src] = fingerprint(src)
         if self.leave_symlink:
             storage._preflight_leave_symlink(
                 self.source.parent, plan.primary_destination, is_dir = plan.kind != "files"
             )
+        self.journal = MoveJournal()
+        work = self.journal.begin(plan, bool(copies) or not plan.same_device, self.leave_symlink)
         if plan.kind == "hf_cache":
             staged, _, self.original_repo, self.external_blobs = move_cache._stage_hf_repo_blocking(
-                self.source, self.parent
+                self.source, self.parent, work
             )
             self.staged[plan.primary_destination] = staged
         elif plan.kind == "dir":
@@ -93,21 +70,31 @@ class MoveTransaction:
                 storage._preflight_dir_symlink_rewrites(self.parent, self.rewrites)
             else:
                 self.staged[plan.primary_destination] = storage._stage_dir_blocking(
-                    self.source, self.parent
+                    self.source, work
                 )
         elif not plan.same_device:
             copies.extend(plan.transfers)
         if copies:
             for src, _ in copies:
                 if src not in self.signatures:
-                    self.signatures[src] = _fingerprint(src)
-            for _, staged_file, dst in storage._stage_files_blocking(tuple(copies), self.parent):
+                    self.signatures[src] = fingerprint(src)
+            for _, staged_file, dst in storage._stage_files_blocking(tuple(copies), work):
                 self.staged[dst] = staged_file
+
+        if work:
+            flush_staging(work)
+        self.entries = self.journal.prepare(plan, self.signatures, self.staged, self.rewrites)
 
     def _validate(self) -> None:
         storage._reject_protected_or_invalid_target(self.source, self.parent, self.protected)
+        self.journal.record.verify_location(self.journal.path)
+        for _, dst in (*self.plan.companion_copies, *self.plan.transfers):
+            if os.path.lexists(dst):
+                raise HTTPException(
+                    status_code = 409, detail = "A model component already exists at the destination."
+                )
         for src, before in self.signatures.items():
-            if _fingerprint(src) != before:
+            if fingerprint(src) != before:
                 raise HTTPException(
                     status_code = 409,
                     detail = "Model files changed during the move. Retry when writes have finished.",
@@ -118,61 +105,76 @@ class MoveTransaction:
                     status_code = 409, detail = "A shared model file changed during the move."
                 )
 
-    def _park(self, src: Path, undo: ExitStack) -> None:
-        backup = src.with_name(f"{MOVE_STAGING_PREFIX}backup-{secrets.token_hex(12)}")
-        _restore(src, backup)
-        undo.callback(_restore, backup, src)
-        self.backups.append(backup)
-
-    def _publish(self, src: Path, dst: Path, undo: ExitStack) -> None:
-        staged = self.staged.get(dst)
-        publish = (
-            storage._publish_dir_no_replace if src.is_dir() else storage._publish_file_no_replace
-        )
-        publish(staged or src, dst)
-        if staged:
-            undo.callback(_remove, dst)
-        else:
-            undo.callback(_restore, dst, src)
+    def _publish(self) -> None:
+        for src, dst in (*self.plan.companion_copies, *self.plan.transfers):
+            publish = (
+                storage._publish_dir_no_replace
+                if src.is_dir()
+                else storage._publish_file_no_replace
+            )
+            publish(self.staged.get(dst, src), dst)
+        try:
+            for path, _, rebased, is_dir in self.rewrites:
+                storage._replace_symlink(path, rebased, is_dir)
+        except OSError as exc:
+            raise HTTPException(
+                status_code = 400, detail = "Could not rebase model directory links."
+            ) from exc
+        # Flush the new names before unlinking any original. A commit record
+        # alone cannot order writes across the two model drives.
+        for parent in {path.parent for path, *_ in self.rewrites}:
+            sync_dir(parent)
+        sync_dir(self.parent)
+        for entry in self.entries:
+            if entry.action not in ("move", "retire"):
+                continue
+            src, dst = entry.src, entry.dst
+            if entry.backup:
+                rename_unused(src, entry.backup)
+            elif os.path.lexists(src):
+                # A successful hard link leaves both names until the full set exists.
+                if src.is_symlink() or not src.samefile(dst):
+                    raise FileExistsError("The original path was replaced during the move")
+                src.unlink()
+            if self.leave_symlink:
+                try:
+                    os.symlink(dst.resolve(), src, target_is_directory = dst.is_dir())
+                    if not src.samefile(dst):
+                        raise OSError("Unusable compatibility link")
+                except OSError as exc:
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "Could not preserve the original paths. Move cancelled.",
+                    ) from exc
 
     def commit(self) -> None:
         self._validate()
-        with ExitStack() as undo:
-            for src, dst in (*self.plan.companion_copies, *self.plan.transfers):
-                self._publish(src, dst, undo)
-            try:
-                for path, original, rebased, is_dir in self.rewrites:
-                    storage._replace_symlink(path, rebased, is_dir)
-                    undo.callback(storage._replace_symlink, path, original, is_dir)
-            except OSError as exc:
-                raise HTTPException(
-                    status_code = 400, detail = "Could not rebase model directory links."
-                ) from exc
-            try:
-                for src, dst in (*self.plan.transfers, *self.plan.retired):
-                    if dst in self.staged or (src, dst) in self.plan.retired:
-                        self._park(src, undo)
-                    if self.leave_symlink:
-                        os.symlink(dst.resolve(), src, target_is_directory = dst.is_dir())
-                        undo.callback(src.unlink, missing_ok = True)
-                        if not src.samefile(dst):
-                            raise OSError("Unusable compatibility link")
-            except OSError as exc:
-                raise HTTPException(
-                    status_code = 409, detail = "Could not preserve the original paths. Move cancelled."
-                ) from exc
-            undo.pop_all()
-            self.committed = True
+        self.safe_to_discard = False
+        try:
+            self._publish()
+            self.journal.commit()
+        except BaseException:
+            self.journal.record.rollback()
+            self.safe_to_discard = True
+            raise
+        self.committed = True
 
     def cleanup(self) -> None:
-        for path in self.backups if self.committed else self.staged.values():
+        if not self.journal:
+            return
+        complete = self.safe_to_discard
+        try:
+            if self.committed:
+                self.journal.record.finish()
+                complete = True
+        except OSError:
+            logger.warning("Retaining model move backups for manual inspection.")
+        finally:
             try:
-                _remove(path)
+                self.journal.close(complete = complete)
             except OSError:
-                logger.warning(
-                    "Could not remove a temporary model move path. Manual cleanup may be needed."
-                )
-        if self.committed:
+                logger.warning("Model move cleanup deferred until next startup.")
+        if self.committed and complete:
             if self.external_blobs:
                 try:
                     move_cache.reclaim_unused_blobs(self.original_repo, self.external_blobs)
