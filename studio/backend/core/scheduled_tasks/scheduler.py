@@ -1183,7 +1183,12 @@ _IMAGE_SENTINEL_TOOLS = frozenset({"python", "terminal", "code_execution", "gene
 _EDITED_SANDBOX_RECEIPT_RE = re.compile(r"^Edited [^\r\n]+ \([1-9]\d* replacements?\)(?:\n|$)")
 
 
-def _tool_result(name: str, result: str, *, session_id: str = "") -> Any:
+def _tool_result(
+    name: str,
+    result: str,
+    *,
+    session_id: str = "",
+) -> Any:
     from core.inference import mcp_images, search_images
 
     if name == "web_search":
@@ -1200,9 +1205,7 @@ def _tool_result(name: str, result: str, *, session_id: str = "") -> Any:
         return shaped if len(shaped) > 1 else result
     if name in _SANDBOX_FILE_TOOLS or name in _IMAGE_SENTINEL_TOOLS:
         text, files = _split_sandbox_files(result) if name in _SANDBOX_FILE_TOOLS else (result, [])
-        text, images = (
-            _split_sandbox_images(text) if name in _IMAGE_SENTINEL_TOOLS else (text, [])
-        )
+        text, images = _split_sandbox_images(text) if name in _IMAGE_SENTINEL_TOOLS else (text, [])
         if (
             images
             or files
@@ -1237,7 +1240,10 @@ def _split_sandbox_files(result: str) -> tuple[str, list[dict]]:
         and bool(entry["name"])
         and (
             entry.get("size") is None
-            or (isinstance(entry.get("size"), (int, float)) and not isinstance(entry.get("size"), bool))
+            or (
+                isinstance(entry.get("size"), (int, float))
+                and not isinstance(entry.get("size"), bool)
+            )
         )
         for entry in parsed
     ):
