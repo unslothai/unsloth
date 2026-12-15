@@ -207,8 +207,7 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from
-      // (its <CHAR>, <BOT> and <USER> in any case included).
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card (any-case <BOT>/<CHAR>/<USER> too).
       description: applyNameMacros(
         character.description.replace(/<(?:BOT|CHAR)>/gi, "{{char}}").replace(/<USER>/gi, "{{user}}"),
         "{{user}}",

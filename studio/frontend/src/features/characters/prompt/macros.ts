@@ -132,11 +132,8 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
-/**
- * Only the name macros, for text that must read the same on every send. In a user turn
- * Vec<char>, List<User> or Option<bot> is code, so there is no <CHAR>, and <BOT> and
- * <USER> count only in capitals, as cards write them.
- */
+/** Only the name macros, for text that must read the same on every send. A user turn's
+ * Vec<char>, List<User> or Option<bot> is code: no <CHAR>, and <BOT>/<USER> only in capitals. */
 export function applyNameMacros(text: string, char: string, user: string): string {
   return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (whole, braced: string | undefined, angled: string | undefined) => {
     if (angled !== undefined && angled !== angled.toUpperCase()) {
