@@ -6253,9 +6253,9 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	background-color: oklch(0.72 0 0 / 0.4);
 }
 
-/* Keep the full 8px drag target while painting 4px near the outer edge. */
+/* Keep the full 8px drag target while painting 5px near the outer edge. */
 .sidebar-scroll-fade::-webkit-scrollbar-thumb {
-	border-inline: 3px solid transparent;
+	border-inline: 2px solid transparent;
 	border-inline-end-width: 1px;
 	background-clip: padding-box;
 }

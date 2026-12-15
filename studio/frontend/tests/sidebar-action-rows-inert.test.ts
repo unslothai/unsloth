@@ -164,7 +164,7 @@ test("the sidebar list measures its scroll rail", async () => {
   }
   assert.match(
     INDEX,
-    /\.sidebar-scroll-fade::-webkit-scrollbar-thumb \{\s*border-inline: 3px solid transparent;\s*border-inline-end-width: 1px;\s*background-clip: padding-box;/,
+    /\.sidebar-scroll-fade::-webkit-scrollbar-thumb \{\s*border-inline: 2px solid transparent;\s*border-inline-end-width: 1px;\s*background-clip: padding-box;/,
   );
   // A mask covers the scrollbar, so the top fade keeps the rail column opaque.
   assert.match(
