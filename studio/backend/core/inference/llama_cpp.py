@@ -20311,7 +20311,10 @@ class LlamaCppBackend:
             ):
                 return []
             from utils.hardware import rocm_windows_free_is_untrusted
-            from utils.hardware.hardware import rocm_linux_kernel_free_mib
+            from utils.hardware.hardware import (
+                _rocm_props_unified_status,
+                rocm_linux_kernel_free_mib,
+            )
 
             cap_by_reserved = rocm_windows_free_is_untrusted()
             # One spawn per load: placement asks _get_gpu_memory several times.
@@ -20335,6 +20338,12 @@ class LlamaCppBackend:
                     idx = ordinal
                 if idx in unified_ids or not arch_keeps(idx):
                     continue
+                try:
+                    # Legacy-HIP APUs (gfx1103 with is_integrated unset) miss the arch-set classifier.
+                    if _rocm_props_unified_status(torch.cuda.get_device_properties(ordinal)):
+                        continue
+                except Exception:
+                    pass
                 free_mib = row["free_mib"]
                 # Linux: DRM free also counts the desktop and Vulkan users HIP misses (None elsewhere).
                 kernel_free_mib = rocm_linux_kernel_free_mib(

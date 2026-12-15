@@ -305,3 +305,16 @@ def test_a_torch_import_that_raises_oserror_is_contained(gr33n, monkeypatch):
     monkeypatch.setattr(builtins, "__import__", _import)
     assert LlamaCppBackend._get_gpu_memory_torch(BINARY, True) == []
     assert llama_cpp._TORCH_GPU_READ_FAILED.get() is False
+
+
+def test_a_legacy_hip_apu_is_not_listed_as_discrete(gr33n, monkeypatch):
+    # gfx1103 on a pre-6.2 runtime: is_integrated unset, so only the unnamed-APU arch set knows it.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_llama_gfx_archs", staticmethod(lambda b = None: None)
+    )
+    sys.modules["torch"].cuda.get_device_properties = lambda o: types.SimpleNamespace(
+        gcnArchName = "gfx1103" if o == 2 else "gfx1201", name = "AMD Radeon(TM) Graphics"
+    )
+    gr33n["read"] = _hip_error
+    rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+    assert [r[0] for r in rows] == [0, 1]
