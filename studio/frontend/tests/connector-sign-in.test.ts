@@ -285,3 +285,28 @@ test("a provisional sign-in records the server it created so its detail view can
   assert.equal(states["new:gmail"]?.target, "srv");
   harness.unmount();
 });
+
+test("a second consent request during sign-in is what reopening the window opens", async (context) => {
+  const browser = browserWindow(context);
+  const harness = hookHarness();
+  const replies = [
+    { status: "finishing", flow_id: "flow", authorization_url: null },
+    { status: "waiting", flow_id: "flow", authorization_url: "https://provider.test/authorize?scope=more" },
+  ];
+  const { useConnectorSignIn } = loadSignIn(harness, {
+    tauri: false,
+    translate: () => (key) => key,
+    poll: async () => replies.shift() ?? new Promise(() => undefined),
+  });
+  const useSignIn = () => useConnectorSignIn(() => undefined);
+  await harness.render(useSignIn).start("s1");
+  await browser.tick();
+  assert.equal(harness.render(useSignIn).states.s1?.authorizationUrl, "https://provider.test/authorize");
+  await browser.tick();
+  const state = harness.render(useSignIn).states.s1;
+  assert.equal(state?.status, "waiting");
+  assert.equal(state?.authorizationUrl, "https://provider.test/authorize?scope=more");
+  harness.render(useSignIn).reopen("s1");
+  assert.deepEqual(browser.opened.at(-1)?.popup.location, { href: "https://provider.test/authorize?scope=more" });
+  harness.unmount();
+});

@@ -171,8 +171,12 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
           }
           setStates((current) => {
             const previous = current[serverId];
-            if (!previous || previous.status === flow.status) return current;
-            return { ...current, [serverId]: { ...previous, status: flow.status } };
+            if (!previous) return current;
+            const url = flow.status === "waiting" && isSafeAuthorizationUrl(flow.authorization_url)
+              ? flow.authorization_url
+              : previous.authorizationUrl;
+            if (previous.status === flow.status && previous.authorizationUrl === url) return current;
+            return { ...current, [serverId]: { ...previous, status: flow.status, authorizationUrl: url } };
           });
         } catch (error) {
           if (flows.current.get(serverId) !== flowId) return;
