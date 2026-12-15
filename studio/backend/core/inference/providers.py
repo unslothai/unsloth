@@ -954,6 +954,39 @@ def _managed_account_caller() -> bool:
     return not is_owner_context()
 
 
+def _inference_key_caller() -> bool:
+    """An inference-only API key: it may chat, but not choose where this host connects."""
+    from utils.account_context import current_account
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    return current_account().via_api_key and current_load_policy() is LoadPolicy.NEVER
+
+
+INFERENCE_KEY_PUBLIC_ONLY_TEXT = (
+    "An inference-only API key may only use public-network provider base URLs. Save the "
+    "provider in Studio and pass its provider_id, or use a full-access key."
+)
+
+
+def refuse_private_url_for_inference_key(base_url: str) -> None:
+    """Refuse a request-supplied loopback / LAN base URL from an inference-only API key.
+
+    Saved providers are the owner's choice and are not checked here. The owner's
+    managed-account opt-in for private provider URLs applies to these keys too.
+    """
+    if not _inference_key_caller():
+        return
+    try:
+        parts = urlsplit(base_url)
+        hostname = (parts.hostname or "").rstrip(".")
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Provider base URL is malformed.") from exc
+    if _public_registry_hostname(hostname) or _managed_private_urls_allowed():
+        return
+    _reject_non_public(hostname, port, parts.scheme.lower(), INFERENCE_KEY_PUBLIC_ONLY_TEXT)
+
+
 def _managed_private_urls_allowed() -> bool:
     """Imported locally so tests/test_provider_base_url_validation.py can load this module standalone."""
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
