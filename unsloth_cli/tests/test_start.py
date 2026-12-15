@@ -12930,6 +12930,34 @@ def test_require_gguf_for_agent_accepts_an_mlx_model(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
+    ("status", "accepted"),
+    [
+        # #23603: Strata loads GGUF only, from a shard path with no quant recorded.
+        ({"engine": "strata", "gguf_variant": None}, True),
+        ({"engine": "strata", "gguf_variant": "IQ1_M"}, True),
+        ({"engine": "vllm", "gguf_variant": "Q4_K_M"}, True),
+        ({"engine": "vllm", "gguf_variant": None}, False),
+        ({"engine": "auto", "gguf_variant": None}, False),
+    ],
+)
+def test_require_gguf_for_agent_reads_a_managed_engines_gguf(monkeypatch, capsys, status, accepted):
+    model = "Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002"
+    monkeypatch.setattr(start, "_is_hub_model_id", lambda name: False)
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: {"is_gguf": False, "is_mlx": False, "active_model": model, **status},
+    )
+    for agent in (start._CLAUDE_GGUF_AGENT, start._CODEX_GGUF_AGENT):
+        if accepted:
+            start._require_gguf_for_agent(agent, BASE, "sk-test", model)
+        else:
+            with pytest.raises(typer.Exit):
+                start._require_gguf_for_agent(agent, BASE, "sk-test", model)
+    assert ("needs a GGUF model" in capsys.readouterr().err) is not accepted
+
+
+@pytest.mark.parametrize(
     ("health", "loads_mlx"),
     [
         ({"device_type": "mac", "apple_silicon": True, "chat_only_reason": None}, True),
