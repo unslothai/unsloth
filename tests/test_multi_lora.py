@@ -1078,8 +1078,6 @@ def test_an_absent_adapter_cannot_corrupt_present_tokens_in_the_reference_path(p
 
 
 def test_torch_path_traces_fullgraph_on_cpu():
-    """The PyTorch fallback (CPU, or UNSLOTH_MULTI_LORA_TRITON=0) must trace under fullgraph: Dynamo
-    cannot trace tensor.is_inference(), so the dequant clone check stays out of compiled code."""
     torch._dynamo.reset()
     try:
         torch.manual_seed(0)

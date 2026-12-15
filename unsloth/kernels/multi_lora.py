@@ -602,8 +602,7 @@ def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLo
         Wd = W
         if W_quant is not None:
             Wd = fast_dequantize(W, W_quant, dtype = X.dtype)
-            # fast_dequantize runs under inference mode; F.linear saves Wd for dX. Dynamo cannot trace
-            # is_inference(), so a compiled forward (fullgraph) skips the check.
+            # Inference tensors can't be saved for dX; skip under compile (Dynamo can't trace is_inference()).
             if (
                 not torch.compiler.is_compiling()
                 and Wd.is_inference()
