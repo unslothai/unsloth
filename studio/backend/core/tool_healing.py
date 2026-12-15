@@ -1834,9 +1834,9 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     if has_close:
         close = _THINK_CLOSE_RE.search(text)
         if close is not None:
-            opener = _THINK_OPEN_RE.search(text)
+            # think_spans holds only openers outside calls, so a literal <think> in a rehearsed argument is ignored.
             if (
-                (opener is None or close.start() < opener.start())
+                (not think_spans or close.start() < think_spans[0][0])
                 and _enclosing_call_end(close.start()) == -1
                 and any(cs >= close.end() for cs, ce in merged)
             ):

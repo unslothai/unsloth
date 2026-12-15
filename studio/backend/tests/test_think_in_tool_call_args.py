@@ -50,3 +50,17 @@ def test_literal_think_in_tool_argument_before_unclosed_streaming_think_block():
 
     calls = parse_tool_calls_from_text(text)
     assert [c["function"]["name"] for c in calls] == ["edit_file"]
+
+
+def test_literal_think_in_rehearsed_argument_keeps_prefilled_reasoning():
+    text = (
+        'Plan: <tool_call>{"name": "terminal", "arguments": {"cmd": "grep <think> log"}}</tool_call> then edit.'
+        "</think>"
+        '<tool_call>{"name": "edit_file", "arguments": {"text": "x"}}</tool_call>'
+    )
+
+    close_end = text.index("</think>") + len("</think>")
+    assert _think_spans_outside_tool_markup(text) == [(0, close_end)]
+
+    calls = parse_tool_calls_from_text(text)
+    assert [c["function"]["name"] for c in calls] == ["edit_file"]
