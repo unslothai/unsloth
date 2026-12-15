@@ -27332,33 +27332,31 @@ class LlamaCppBackend:
 
     # ── Diffusion runner (DiffusionGemma) ──
 
-    def _find_diffusion_assets(self) -> Optional[tuple[list, str, Optional[str]]]:
-        """Shim: UNSLOTH_DG_SHIM (.py) first, else the installed unsloth_zoo shim; binary: DG_VISUAL_BIN first, else beside llama-server; None if neither."""
+    def _diffusion_visual_bin_candidates(self) -> list[str]:
+        """DG_VISUAL_BIN alone (verbatim) when set, else the visual-server paths beside llama-server."""
+        override = os.environ.get("DG_VISUAL_BIN")
+        if override:
+            return [override]
+        name = "llama-diffusion-gemma-visual-server" + (".exe" if os.name == "nt" else "")
+        # include_denied: a transiently locked llama-server still pins the install dir.
+        base = self._find_llama_server_binary(include_denied = True)
+        if not base:
+            return []
+        base_dir = Path(base).parent
+        return [
+            str(base_dir / name),
+            str(base_dir / "build" / "bin" / name),
+            str(base_dir / "build" / "bin" / "Release" / name),
+        ]
+
+    @staticmethod
+    def _find_diffusion_shim() -> Optional[tuple[list, Optional[str]]]:
+        """UNSLOTH_DG_SHIM (.py, its dir goes on PYTHONPATH) first, else the installed unsloth_zoo shim via -m."""
         import importlib.util
 
-        # Visual-server binary: env override, else beside llama-server or in build/bin.
-        visual_bin = os.environ.get("DG_VISUAL_BIN")
-        if not visual_bin:
-            name = "llama-diffusion-gemma-visual-server" + (".exe" if os.name == "nt" else "")
-            # include_denied: a transiently locked llama-server still pins the install dir.
-            base = self._find_llama_server_binary(include_denied = True)
-            if base:
-                base_dir = Path(base).parent
-                for cand in (
-                    base_dir / name,
-                    base_dir / "build" / "bin" / name,
-                    base_dir / "build" / "bin" / "Release" / name,
-                ):
-                    if cand.is_file():
-                        visual_bin = str(cand)
-                        break
-        if not (visual_bin and Path(visual_bin).is_file()):
-            return None
-
-        # Shim: a file override (its dir goes on PYTHONPATH), else the zoo package via -m.
         shim_file = os.environ.get("UNSLOTH_DG_SHIM")
         if shim_file and Path(shim_file).is_file():
-            return ([sys.executable, shim_file], visual_bin, str(Path(shim_file).parent))
+            return ([sys.executable, shim_file], str(Path(shim_file).parent))
 
         # find_spec on the top-level package does not run its __init__.
         try:
@@ -27368,13 +27366,68 @@ class LlamaCppBackend:
         if spec is not None and spec.submodule_search_locations:
             pkg_dir = Path(list(spec.submodule_search_locations)[0])
             if (pkg_dir / "diffusion_studio" / "shim.py").is_file():
-                return (
-                    [sys.executable, "-m", "unsloth_zoo.diffusion_studio.shim"],
-                    visual_bin,
-                    None,
-                )
-
+                return ([sys.executable, "-m", "unsloth_zoo.diffusion_studio.shim"], None)
         return None
+
+    def _find_diffusion_assets(self) -> Optional[tuple[list, str, Optional[str]]]:
+        """(shim command, visual-server binary, extra PYTHONPATH), or None if either is missing."""
+        visual_bin = next(
+            (c for c in self._diffusion_visual_bin_candidates() if Path(c).is_file()), None
+        )
+        if visual_bin is None:
+            return None
+        shim = self._find_diffusion_shim()
+        if shim is None:
+            return None
+        return (shim[0], visual_bin, shim[1])
+
+    def _diffusion_assets_missing_message(self) -> str:
+        """Names which DiffusionGemma runner part is missing and every path searched for it."""
+        problems = []
+        override = os.environ.get("DG_VISUAL_BIN")
+        candidates = self._diffusion_visual_bin_candidates()
+        if not any(os.path.isfile(c) for c in candidates):
+            if override:
+                problems.append(f"DG_VISUAL_BIN is set to {override}, which is not a file")
+            elif not candidates:
+                problems.append(
+                    "the llama-diffusion-gemma-visual-server binary was not found because no "
+                    "llama.cpp install with llama-server was found to look beside; set "
+                    "DG_VISUAL_BIN to the binary"
+                )
+            else:
+                # The deepest searched dir holding llama-server: the root one is only a link or wrapper into build/bin.
+                server_name = "llama-server" + (".exe" if os.name == "nt" else "")
+                target = next(
+                    (
+                        c
+                        for c in reversed(candidates)
+                        if os.path.isfile(os.path.join(os.path.dirname(c), server_name))
+                    ),
+                    candidates[0],
+                )
+                problems.append(
+                    "the llama-diffusion-gemma-visual-server binary is missing from the "
+                    "llama.cpp install (looked for "
+                    + ", ".join(candidates)
+                    + "). A newer llama.cpp release may ship it (`unsloth studio update`); "
+                    f"otherwise build that target (examples enabled) and place it at {target}, "
+                    "or set DG_VISUAL_BIN to it"
+                )
+        try:
+            shim_missing = self._find_diffusion_shim() is None
+        except OSError:
+            shim_missing = True
+        if shim_missing:
+            shim_file = os.environ.get("UNSLOTH_DG_SHIM")
+            problems.append(
+                "the DiffusionGemma shim is missing: install unsloth_zoo (which ships "
+                "unsloth_zoo.diffusion_studio.shim) or set UNSLOTH_DG_SHIM to a shim file"
+                + (f" (UNSLOTH_DG_SHIM={shim_file} is not a file)" if shim_file else "")
+            )
+        if not problems:  # appeared since the failed lookup
+            return "DiffusionGemma runner not found; it is present now, so retry the load."
+        return "DiffusionGemma runner not found: " + "; ".join(problems) + "."
 
     def diffusion_split_supported(self) -> bool:
         """Whether a launch honours --ngl, mirroring the launch gate: a split the launcher drops must be guarded as GPU-resident; False if no shim or probe fails."""
@@ -27522,12 +27575,7 @@ class LlamaCppBackend:
         GGUF larger than VRAM over GPU and RAM, auto keeps layers on GPU unless they don't fit."""
         assets = self._find_diffusion_assets()
         if assets is None:
-            raise RuntimeError(
-                "DiffusionGemma runner not found. Install unsloth_zoo (which ships "
-                "unsloth_zoo.diffusion_studio.shim) or set UNSLOTH_DG_SHIM to a shim "
-                "file, and provide the visual-server binary via DG_VISUAL_BIN or next "
-                "to llama-server in the install tree."
-            )
+            raise RuntimeError(self._diffusion_assets_missing_message())
         shim_cmd, visual_bin, extra_pythonpath = assets
         self._diffusion_visual_bin = visual_bin
 
