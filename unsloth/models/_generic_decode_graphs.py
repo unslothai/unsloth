@@ -2379,7 +2379,54 @@ def _host_embeds(model, kwargs):
     embeds = embeds.detach()
     if embeds.device != ids.device:
         embeds = embeds.to(ids.device)
+    if _reads_input_ids(model):
+        # Its forward needs the ids too (Qwen4 PLE: without them it reverses inputs_embeds against the
+        # host table): keep them, and hand the rows to the embedding module instead (_embed_forward).
+        return {**kwargs, _EMBED_ROWS: embeds}
     return {**kwargs, "input_ids": None, "inputs_embeds": embeds}
+
+
+_EMBED_ROWS = "_unsloth_host_embed_rows"
+
+
+def _reads_input_ids(model):
+    """True when the forward reads input_ids past the input embedding (Qwen4 per-layer embeddings)."""
+    config = getattr(model, "config", None)
+    for cfg in (config, getattr(config, "text_config", None)):
+        if getattr(cfg, "ple_layer_ids", None):
+            return True
+    return False
+
+
+def _embed_forward(forward, module):
+    """forward taking the host embedding rows as an extra keyword: while it runs (the recorded step) the
+    offloaded embedding returns them, skipping its hooks' host copies; its .eager drops them and looks the
+    rows up as the forward does."""
+    inner_eager = _eager(forward)
+
+    def eager(**kwargs):
+        kwargs.pop(_EMBED_ROWS, None)
+        return inner_eager(**kwargs)
+
+    def run(**kwargs):
+        rows = kwargs.pop(_EMBED_ROWS)
+        state = module.__dict__
+        saved = state.get("forward", _NgramContext)
+        hooks = (module._forward_pre_hooks, module._forward_hooks)
+        state["forward"] = lambda *args, **kw: rows
+        module._forward_pre_hooks = collections.OrderedDict()
+        module._forward_hooks = collections.OrderedDict()
+        try:
+            return forward(**kwargs)
+        finally:
+            module._forward_pre_hooks, module._forward_hooks = hooks
+            if saved is _NgramContext:
+                state.pop("forward", None)
+            else:
+                state["forward"] = saved
+
+    run.eager = eager
+    return run
 
 
 def decode_step(
@@ -2548,6 +2595,8 @@ def decode_step(
             return _refusal(state, f"{error} (host n-gram rows)")
         kwargs = {**kwargs, _NGRAM_ROWS: rows}
         forward = _ngram_forward(forward, ngram)
+    if _EMBED_ROWS in kwargs:
+        forward = _embed_forward(forward, _offloaded_input_embedding(model))
     regions = eager_regions() if eager_regions is not None else contextlib.nullcontext()
     with regions:
         entry = state.graphs.get(key)

@@ -337,3 +337,54 @@ def test_real_capture_matches_eager_qwen4(monkeypatch):
     assert torch.equal(eager, graphed), s
     assert s["captures"] == 1 and s["replays"] == 46 and not s["refusals"], s
     assert s["check"]["mismatches"] == 0, s
+
+
+class _HostEmbedding(torch.nn.Module):
+    """Unsloth's offloaded input embedding: weight off the decoder's device (meta here, for host RAM), rows
+    returned on the decoder's device; a lookup while recording fails as a real capture's host copy does."""
+
+    def __init__(self, real, host):
+        super().__init__()
+        self.weight = torch.nn.Parameter(
+            torch.empty_like(real.weight, device = "meta"), requires_grad = False
+        )
+        self.table = real.weight.detach().clone()
+        self.host = host
+        self.calls = 0
+        self._unsloth_offload_hooks_installed = True
+
+    def forward(self, ids):
+        if self.host.recording:
+            raise RuntimeError("Cannot copy between CPU and CUDA tensors during CUDA graph capture")
+        self.calls += 1
+        return torch.nn.functional.embedding(ids, self.table)
+
+
+@host_only
+@pytest.mark.parametrize("ngram", [False, True])
+@pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
+def test_qwen4_offloaded_input_embedding_replays(host, model, monkeypatch, bsz, pads, ngram):
+    # offload_embedding keeps the input embedding in host RAM. Qwen4's PLE layers read input_ids, so a
+    # decode step handed only inputs_embeds reverses them against the host table (cuda vs cpu) and fails.
+    real = model.get_input_embeddings()
+    model.__dict__.pop(GG._ATTR, None)
+    ids, mask = _ids(bsz, pads = pads)
+    new = 24
+    eager = _generate(model, ids, mask, False, new, [])
+    if ngram:
+        # Both host lookups at once, as the real checkpoint: the n-gram table also stays in host RAM.
+        _host_table(model, host, monkeypatch)
+    embedding = _HostEmbedding(real, host)
+    model.set_input_embeddings(embedding)
+    monkeypatch.setattr(type(model), "device", property(lambda self: torch.device("cpu")))
+    try:
+        graphed = _generate(model, ids, mask, True, new, [])
+        s = GG.stats(model)
+    finally:
+        model.set_input_embeddings(real)
+        model.__dict__.pop(GG._ATTR, None)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
+    assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
+    # The hooks and the module's own lookup are restored after every recorded step.
+    assert "forward" not in embedding.__dict__ and embedding.calls > 0
