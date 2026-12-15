@@ -254,9 +254,6 @@ def test_a_failing_fused_launch_behind_a_stored_winner_falls_back_to_stock(monke
 
 
 def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_uninstall(monkeypatch):
-    """Uncompiled streamed MiniMax-H3 video blocks carry Diffusers group_offloading hooks on block.forward;
-    install() must bind _row_mod_block_forward below the hook chain, run bit-identically, honor its kill switch,
-    leave externally wrapped forwards untouched, and restore cleanly on uninstall()."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("triton")
     mod = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
@@ -270,7 +267,6 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
     blocks = list(model.transformer_blocks)
     assert blocks
 
-    # Attach real Diffusers block_level group_offloading hooks (CPU -> CPU) so every block has "forward" in __dict__
     hooks.apply_group_offloading(
         model,
         onload_device = torch.device("cpu"),
@@ -280,7 +276,6 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
     )
     assert all("forward" in b.__dict__ for b in blocks)
 
-    # Synthetic block call inputs for bit-exact parity check
     dim = int(tiny.TINY_TRANSFORMER["attention_head_dim"]) * int(
         tiny.TINY_TRANSFORMER["num_attention_heads"]
     )
@@ -295,12 +290,11 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
 
-    # Install binds below Diffusers offload hooks on every streamed block
     assert R.install(model) == len(blocks)
     assert all(b.__dict__.get(R._FORWARD_MARK) for b in blocks)
     assert all(R._HOOK_TARGET_ATTR in b.__dict__ for b in blocks)
 
-    # Verify both the offload hook AND _row_mod_block_forward actually execute and remain bit-identical
+    # Two modulate calls per block (norm1, norm2) show the row-op form runs under the hooks
     mod_calls = [0]
     real_modulate = R.modulate
 
@@ -315,7 +309,6 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
     for g, w in zip(got, want):
         assert torch.equal(g, w)
 
-    # Uninstall restores original fn_ref.forward while keeping Diffusers offload hooks intact
     assert R.uninstall(model) == len(blocks)
     assert all(R._FORWARD_MARK not in b.__dict__ for b in blocks)
     assert all(R._HOOK_TARGET_ATTR not in b.__dict__ for b in blocks)
@@ -327,12 +320,10 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
     for a, w in zip(after, want):
         assert torch.equal(a, w)
 
-    # Kill switch skips hooked blocks
     monkeypatch.setenv(R.ROW_MOD_STREAMED_ENV, "0")
     assert R.install(model) == 0
     monkeypatch.delenv(R.ROW_MOD_STREAMED_ENV)
 
-    # An external wrapper placed on top of the Diffusers hook must be left untouched
     saved_outer = blocks[0].forward
     blocks[0].forward = lambda *a, **k: saved_outer(*a, **k)
     assert R.install(model) == len(blocks) - 1
@@ -341,8 +332,6 @@ def test_streamed_group_offloaded_h3_blocks_install_row_mod_below_hooks_and_unin
 
 
 def test_uninstall_after_the_offload_hook_was_removed_leaves_no_row_op_forward(monkeypatch):
-    """Removing a block's offload hook hands the row-op forward (bound below it) back to the block; uninstall()
-    must still clear it, so the block runs its class forward again."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("triton")
     mod = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")

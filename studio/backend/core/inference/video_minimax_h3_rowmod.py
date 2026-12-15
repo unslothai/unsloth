@@ -54,7 +54,6 @@ def rocm_refused(torch: Any) -> bool:
 
 
 def row_mod_streamed_enabled() -> bool:
-    """Install below Diffusers offload hooks on uncompiled streamed blocks (``UNSLOTH_H3_ROW_MOD_STREAMED=0`` off)."""
     return _env_on(ROW_MOD_STREAMED_ENV)
 
 
@@ -612,8 +611,7 @@ def _hook_forward_target(block: Any) -> Optional[Any]:
 
 
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap every matching block's forward for the row-op form (below Diffusers offload hooks when streamed);
-    returns the count. Never raises."""
+    """Swap matching blocks' forward for the row-op form; returns the count. Never raises."""
     with _LOCK:
         for key in _ERRORED:
             _VERDICTS.pop(key, None)
