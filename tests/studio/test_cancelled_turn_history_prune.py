@@ -89,6 +89,7 @@ def _send_path_slice() -> str:
         "  const supportsStudioToolsForThisTurn = false, studioLocalCodeTools: string[] = [];\n"
         # An ordinary chat: prepareCharacterRun (stubbed in HARNESS) answers null.
         "  const resolvedThreadId = undefined, runConfig = undefined;\n"
+        "  const characterTurn = null, speakerModelMeta = undefined;\n"
         # No test here carries provider compaction, so its replay target stays unset.
         "  const externalProvider = undefined, externalSelection = undefined;\n"
         "  const providerCompactionTargetConnectionKey = null;\n"

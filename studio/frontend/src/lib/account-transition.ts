@@ -80,6 +80,7 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_scheduled_tasks_seen:",
   "unsloth_scheduled_tasks_unseen:",
   "unsloth_model_picker_intro_dismissed:",
+  "unsloth_plus_menu_intro_dismissed:",
   "unsloth_plus_menu_hint:",
 ] as const;
 /** Per-tab flags about the browser session, not the account. Never add content. */

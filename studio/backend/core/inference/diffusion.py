@@ -73,6 +73,7 @@ from .diffusion_families import (
     DIFFUSION_CANCELLED_MSG,
     DIFFUSION_NOT_LOADED_MSG,
     IDEOGRAM4_FAMILY_NAME,
+    IDEOGRAM46_FAMILY_NAME,
     LUMINA2_FAMILY_NAME,
     DiffusionFamily,
     DiffusionModelReplacedError,  # re-exported: callers import it from either module
@@ -175,6 +176,13 @@ from .diffusion_ideogram4 import (
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
     load_ideogram4_pipeline,
+)
+from .diffusion_ideogram4_6 import (
+    edit_kwargs as ideogram46_edit_kwargs,
+    load_ideogram46_pipeline,
+    reference_budget_error as ideogram46_reference_budget_error,
+    reference_snap_size as ideogram46_reference_snap_size,
+    snapback_available as ideogram46_snapback_available,
 )
 from .diffusion_hidream import (
     HIDREAM_FAMILY_NAME,
@@ -656,6 +664,7 @@ from .diffusion_transformer_quant import (
     mark_source_precision,
     nvfp4_gated_base,
     native_int8_act,
+    RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
     rdna_auto_w8a8_reason,
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
@@ -2047,6 +2056,7 @@ def _generation_chunks(
     pipe: Any = None,
     rows_alone: bool = False,
     rows_pairs: bool = False,
+    row_order: Optional[list[int]] = None,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
     per modular call, so each image is its own chunk: every one then gets its own encode, denoise and decode phase, and
@@ -2058,13 +2068,62 @@ def _generation_chunks(
     if rows_alone:
         if not rows_pairs:
             return [[job] for job in jobs]
-        # _flux3_rows_pairs: two rows of one prompt per call, one per card at batch 1; an odd last row alone
+        # Keep existing same-prompt pairs first. Each denoiser still sees batch 1.
         chunks, i = [], 0
         while i < len(jobs):
             take = 2 if i + 1 < len(jobs) and jobs[i][0] == jobs[i + 1][0] else 1
             chunks.append(list(jobs[i : i + take]))
             i += take
-        return chunks
+        if len(chunks) < 2 or not getattr(pipe, "is_distilled", False):
+            return chunks
+        from .diffusion_flux3 import batch_rows_disabled, flux3_row_key
+
+        if (
+            batch_rows_disabled()
+            or (os.environ.get("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS") or "").strip() == "0"
+        ):
+            return chunks
+        # The modular bridge encodes each prompt alone and rechecks actual embedding shapes.
+        keys = {}
+
+        def window(prompt: str) -> Any:
+            if prompt not in keys:
+                keys[prompt] = flux3_row_key(pipe, prompt)
+            return keys[prompt]
+
+        paired = []
+        for chunk in chunks:
+            if len(chunk) == 1 and paired and len(paired[-1]) == 1:
+                key = window(paired[-1][0][0])
+                if key is not None and key == window(chunk[0][0]):
+                    paired[-1].extend(chunk)
+                    continue
+            paired.append(chunk)
+        if (
+            row_order is None
+            or len(paired) < 3
+            or (os.environ.get("UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER") or "").strip() == "0"
+        ):
+            return paired
+
+        # Index by input position: identical (prompt, seed) jobs can repeat.
+        slots: list[list[int]] = []
+        waiting = {}
+        offset = 0
+        for chunk in paired:
+            key = window(chunk[0][0]) if len(chunk) == 1 else None
+            peer = waiting.pop(key, None)
+            if peer is not None:
+                peer.append(offset)
+            else:
+                slots.append(list(range(offset, offset + len(chunk))))
+                if key is not None:
+                    waiting[key] = slots[-1]
+            offset += len(chunk)
+        if len(slots) == len(paired):
+            return paired
+        row_order.extend(i for group in slots for i in group)
+        return [[jobs[i] for i in group] for group in slots]
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -2079,6 +2138,20 @@ def _generation_chunks(
             chunk for run in prompt_length_runs(pipe, jobs) for chunk in chunk_jobs(run, batch_size)
         ]
     return chunk_jobs(jobs, batch_size)
+
+
+def _append_flux3_rows(
+    images: list, seeds: list, order: list[int], ready: dict, chunk: list, out: list
+) -> None:
+    """Publish only the completed input prefix; a failed or OOM-split chunk consumes no positions."""
+    if len(out) != len(chunk):
+        raise RuntimeError("FLUX.3 returned a different number of images than requested")
+    for image, (_, seed) in zip(out, chunk):
+        ready[order[len(images) + len(ready)]] = (image, seed)
+    while len(images) in ready:
+        image, seed = ready.pop(len(images))
+        images.append(image)
+        seeds.append(seed)
 
 
 def _component_index(
@@ -2832,6 +2905,9 @@ def _family_model_class(diffusers: Any, name: str) -> Any:
     ):
         from .diffusion_minimax_h3_image import in_tree_class as h3_image_class
         return h3_image_class(name)
+    if name in ("Ideogram46Pipeline", "Ideogram46Transformer2DModel"):
+        from .diffusion_ideogram4_6 import in_tree_class as ideogram46_class
+        return ideogram46_class(name)
     return getattr(diffusers, name)
 
 
@@ -4923,13 +4999,30 @@ def _rocm_hosted_int8_route_reason(
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
-        # Exit before the eager readiness (its kernel probe): AUTO/fp8 and no-hosted-file families must not probe.
-        if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+        auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
+        # Exit before the eager readiness (its kernel probe): fp8 and no-hosted-file families must not probe; AUTO
+        # only where it picks W8A8 itself (an rdna_auto_w8a8 row; the table lookup comes first).
+        if not auto and normalize_transformer_quant(transformer_quant) != TQ_INT8:
             return None
         if not rocm_image_hosted_int8_family_ok(fam):
             return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
+        if auto:
+            # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, and only for the
+            # rows measured with that file on gfx1151 (the Qwen rows keep their own AUTO build).
+            if getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY:
+                return None
+            if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
+                SPEED_DEFAULT,
+                SPEED_MAX,
+            ):
+                return None
+            if rdna_auto_w8a8_reason(target, getattr(fam, "name", None)) is None:
+                return None
+            if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
+                return None
+            return rocm_image_hosted_int8_reason(fam, TQ_INT8, target)
         compiling = (
             speed_mode is None or normalize_speed_mode(speed_mode) in (SPEED_DEFAULT, SPEED_MAX)
         ) and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -5367,6 +5460,7 @@ def _image_cast_candidates(
             KREA2_FAMILY_NAME,
             ANIMA_FAMILY_NAME,
             IDEOGRAM4_FAMILY_NAME,
+            IDEOGRAM46_FAMILY_NAME,
         ):
             return []
         return candidates(
@@ -5380,6 +5474,41 @@ def _image_cast_candidates(
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
         logger.warning("diffusion.cast_cache: skipped (%s)", exc)
         return []
+
+
+def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
+    """A pipeline load that will build its denoiser as ROCm RDNA W8A8 from the dense shards: an explicit int8 pick with
+    a measured ``rdna_explicit_w8a8`` row, or AUTO with an ``rdna_auto_w8a8`` row; resident (no forced offload) and a
+    compiling speed tier. Only starts the parity probe early, so a miss costs nothing but that. Never raises."""
+    try:
+        if fam is None or _has_active_lora(kwargs.get("loras")):
+            return False
+        if _memory_request_forces_offload(
+            kwargs.get("memory_mode"), bool(kwargs.get("cpu_offload"))
+        ):
+            return False
+        speed = kwargs.get("speed_mode")
+        if speed is not None and normalize_speed_mode(speed) not in (SPEED_DEFAULT, SPEED_MAX):
+            return False
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not is_rocm_torch(torch):
+            return False
+        with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+            target = target_fn()
+            if getattr(target, "device", None) != "cuda" or dense_transformer_supported(target):
+                return False
+            name = getattr(fam, "name", None)
+            raw = kwargs.get("transformer_quant")
+            if raw is None or str(raw).strip().lower() in ("", "auto"):
+                return rdna_auto_w8a8_reason(target, name) is not None
+            if normalize_transformer_quant(raw) != TQ_INT8:
+                return False
+            return rdna_explicit_w8a8_reason(target, name) is not None
+    except Exception:  # noqa: BLE001 - an early start only
+        return False
 
 
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
@@ -5786,8 +5915,12 @@ def _measured_sizes(
         return {}
 
 
-def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
-    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
+def _seeded_verdict_ok(
+    state: Any,
+    verdict: Optional[dict],
+    size: Optional[int] = None,
+) -> bool:
+    """Seeded rows may render at ``size``: bit-exact replay, or a neighbour-exact win a G2c verdict measured at it."""
     from . import diffusion_batch_race
     from .diffusion_batch_quality import path_of, seeded_quality_ok
 
@@ -5797,7 +5930,7 @@ def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
         isinstance(verdict, dict)
         and bool(verdict.get("promoted"))
         and bool(verdict.get("neighbour_exact"))
-        and seeded_quality_ok(state, path_of(verdict))
+        and seeded_quality_ok(state, path_of(verdict), size = size)
     )
 
 
@@ -8237,11 +8370,18 @@ class DiffusionBackend:
                     shortfall,
                 )
                 raise UnifiedMemoryShortfallError(shortfall)
-            if kind == "pipeline" and kwargs.get("_pipeline_prequant_planned") == "int8":
+            if kind == "pipeline" and (
+                kwargs.get("_pipeline_prequant_planned") == "int8"
+                or _rdna_w8a8_quantise_planned(
+                    fam, kwargs, lambda: self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+                )
+            ):
                 # The probe compiles need only the card and the family: start them beside the downloads and the
                 # encoder read, once every pre-download refusal passed. load_pipeline's own kick (at the denoiser
                 # read) then finds them running. Only on an idle engine and a live load: a resident model may still
                 # render or race until load_pipeline unloads it, so a model switch keeps the kick at the denoiser read.
+                # A ROCm RDNA W8A8 build quantised at load (no hosted file: Krea-2) starts the RDNA parity probe here
+                # too, instead of at its first quantised Linear after the encoder read.
                 try:
                     target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
                     # The slow cold imports first, outside the lock the cancel path takes.
@@ -9280,9 +9420,10 @@ class DiffusionBackend:
             if planned is None or not plan_keeps_transformer_resident(planned):
                 return None
             logger.info(
-                "diffusion.denoiser_prequant: an explicit int8 pick on this ROCm GPU reads the hosted int8 "
+                "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
                 "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
-                "(UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0 keeps the dense shards)"
+                "(UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0 keeps the dense shards)",
+                "an explicit int8 pick" if raw is not None else "AUTO's int8 W8A8 pick",
             )
             return TQ_INT8
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
@@ -11751,6 +11892,8 @@ class DiffusionBackend:
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
+                    # Hosted-file-only rows: a quantise at load from the dense shards lost the cold start (Krea-2).
+                    and getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     # Compiling tiers only; the fused W8A8 linear compiles regardless.
                     and (
@@ -12591,6 +12734,37 @@ class DiffusionBackend:
                                     text_encoder = ideogram_te,
                                     **({"fp8_storage": True} if ideogram_fp8_storage else {}),
                                 )
+                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
+                                ideogram_te = te_prequant_pipe_kwargs(
+                                    fam,
+                                    fetch_base,
+                                    te_quant_mode = text_encoder_quant,
+                                    target = target,
+                                    dtype = dtype,
+                                    hf_token = hf_token,
+                                    logger = logger,
+                                    local_files_only = local_files_only,
+                                    dense_source = fetch_base if local_files_only else None,
+                                ).get("text_encoder")
+                                self._raise_if_load_cancelled(_load_token)
+                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
+                                    fam,
+                                    fetch_base,
+                                    dtype,
+                                    hf_token = hf_token,
+                                    text_encoder_ready = ideogram_te is not None,
+                                    lora_active = _has_active_lora(loras),
+                                )
+                                pipe = load_ideogram46_pipeline(
+                                    fetch_base,
+                                    dtype,
+                                    hf_token = hf_token,
+                                    check_cancelled = lambda: self._raise_if_load_cancelled(
+                                        _load_token
+                                    ),
+                                    text_encoder = ideogram_te,
+                                    fp8_storage = ideogram_fp8_storage,
+                                )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -13117,6 +13291,10 @@ class DiffusionBackend:
                                         ),
                                         variant = _decision_variant,
                                         cast_cached = _decision_cast_cached,
+                                        cast_candidates = _cast_cands,
+                                        cancel_check = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -14772,6 +14950,10 @@ class DiffusionBackend:
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
                     from .diffusion_tp2 import place_atomically as _tp2_place
 
+                    # TP copies shards from host weights: on ROCm a private-mapped source turns anonymous
+                    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+                    share_pipeline_mapped_weights(pipe, logger)
                     plan_without_tp = plan
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
@@ -16915,6 +17097,8 @@ class DiffusionBackend:
         dense_denoiser: bool = False,
         force: bool = False,
         cast_cached: tuple = (),
+        cast_candidates: Optional[list] = None,
+        cancel_check: Optional[Callable[[], None]] = None,
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
@@ -16970,6 +17154,37 @@ class DiffusionBackend:
             force = force,
             refuse_when_ineligible = refuse_rocm,
         )
+        if (
+            decision.refuse
+            and refuse_rocm
+            and not lora_active
+            and cast_candidates
+            and "transformer" in comps
+            and str(dtype).removeprefix("torch.") == "bfloat16"
+        ):
+            from .diffusion_cast_cache import map_zimage_from_source
+            from .diffusion_small_host import host_reserve_mib
+
+            # A cache miss would normally write after publish, which a refused load never reaches.
+            transformer = map_zimage_from_source(
+                cast_candidates,
+                room_mib = (available or 0) - host_reserve_mib(total),
+                logger = logger,
+                cancel_check = cancel_check,
+            )
+            if transformer is not None:
+                pipe_kwargs["transformer"] = transformer
+                # Reprice with a supplied module and no further source-cast attempt.
+                return self._small_host_decision(
+                    source,
+                    pipe_kwargs,
+                    target,
+                    dtype,
+                    lora_active = lora_active,
+                    dense_denoiser = dense_denoiser,
+                    force = force,
+                    cast_cached = cast_cached,
+                )
         if decision.engaged or decision.refuse:
             logger.info(
                 "diffusion.small_host: engaged=%s (%s); stored-dtype components=%s",
@@ -17312,6 +17527,16 @@ class DiffusionBackend:
             ):
                 # Local fp8 mirror never matches base_repo by name; detect fp8 from shard headers (nf4 stays packed).
                 is_narrow_base = ideogram4_repo_is_fp8(repo_id)
+            if not is_narrow_base and fam.name == IDEOGRAM46_FAMILY_NAME and repo_id:
+                # The bf16 base is priced from its own bytes; the vendor fp8 repo widens to bf16 at load (nf4 stays
+                # packed), by id, or by shard header for a local copy.
+                is_narrow_base = _release_repo_id(
+                    repo_id
+                ).lower() == "ideogram-ai/ideogram-4.6-dev-fp8" or bool(
+                    local_repo is not None
+                    and local_repo.is_dir()
+                    and ideogram4_repo_is_fp8(repo_id)
+                )
             table = None
             if is_narrow_base:
                 table = family_bf16_components_gb(fam, fam.base_repo)
@@ -17884,6 +18109,7 @@ class DiffusionBackend:
         from core.inference import diffusion_lora
         from .diffusion_tp2 import carries_loras as _tp2_carries_loras
         from .diffusion_tp2 import check_loras as _tp2_check_loras
+        from .diffusion_tp2 import adapter_file_refusal as _tp2_adapter_file_refusal
 
         pipe = state.pipe
         # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
@@ -17976,6 +18202,11 @@ class DiffusionBackend:
                 lora_files.unload_adapters(pipe)
             setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
             for name, path, _weight in desired:
+                # a loader can drop what the shards cannot run (diffusers strips DoRA's dora_scale), leaving a
+                # plain LoRA for the layer check below: refuse from the file itself first
+                why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
+                if why is not None:
+                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
@@ -17988,6 +18219,8 @@ class DiffusionBackend:
             # Reset graphs too, else a base-model render replays the removed adapters.
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+            if isinstance(exc, LoraSelectionError):
+                raise  # the caller's to fix (400), not a failed load (500)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
@@ -18888,16 +19121,28 @@ class DiffusionBackend:
                         "reference_resolution applies only to the reference and edit workflows."
                     )
                 source_sized = _is_source_sized(workflow, fam)
+                # Ideogram 4.6 with no size: the pipeline returns the first reference's exact size (snapback needs it).
+                ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
                         if not conditioned:
                             raise ValueError("width and height are required for this workflow.")
-                        width, height = match_source_size(
-                            fam, init_pil.size, ref_resolution or 1024
-                        )
+                        if fam.name == IDEOGRAM46_FAMILY_NAME:
+                            width, height = ideogram46_reference_snap_size(*init_pil.size)
+                            ideogram46_source_size = True
+                        else:
+                            width, height = match_source_size(
+                                fam, init_pil.size, ref_resolution or 1024
+                            )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
                     width = height = 1024
+                if fam.name == IDEOGRAM46_FAMILY_NAME and conditioned and init_pil is not None:
+                    budget_error = ideogram46_reference_budget_error(
+                        [im.size for im in (init_pil, *ref_extra)]
+                    )
+                    if budget_error is not None:
+                        raise ValueError(budget_error)
 
                 # ControlNet (diffusers): txt2img only. Builds the family CN pipeline around resident modules.
                 if controlnet is not None:
@@ -19096,6 +19341,21 @@ class DiffusionBackend:
                         kwargs["width"] = iw
                     if "height" in call_params:
                         kwargs["height"] = ih
+                if state.family.name == IDEOGRAM46_FAMILY_NAME:
+                    kwargs.pop("image", None)
+                    if init_pil is not None:
+                        kwargs.pop("width", None)
+                        kwargs.pop("height", None)
+                        kwargs.update(
+                            ideogram46_edit_kwargs(
+                                [init_pil, *ref_extra],
+                                width,
+                                height,
+                                size_from_source = ideogram46_source_size,
+                            )
+                        )
+                    if "snapback" in call_params:
+                        kwargs["snapback"] = ideogram46_snapback_available()
                 if shift is not None or base_shift is not None or max_shift is not None:
                     shift_w, shift_h = kwargs.get("width"), kwargs.get("height")
                     if (not shift_w or not shift_h) and init_pil is not None:
@@ -19161,6 +19421,7 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                row_order: list[int] = []
                 chunks = _generation_chunks(
                     state.family,
                     jobs,
@@ -19169,6 +19430,15 @@ class DiffusionBackend:
                     pipe = pipe,
                     rows_alone = rows_alone,
                     rows_pairs = rows_pairs,
+                    row_order = (
+                        row_order
+                        if rows_pairs
+                        and workflow == "txt2img"
+                        and _hires_pass is None
+                        and not layer_count
+                        and variation_seed_list is None
+                        else None
+                    ),
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
                 from .diffusion_qwenimage21 import text_length_runs
@@ -19778,6 +20048,7 @@ class DiffusionBackend:
                 self._gen = gen
                 images: list[Any] = []
                 per_image_seeds: list[int] = []
+                ready_rows: dict = {}
                 chunk_shapes: list[int] = []
                 graphs_before = fresh_compile_count()
                 compile_cache.note_use(state.compile_cache_ctx)
@@ -19855,6 +20126,15 @@ class DiffusionBackend:
                                 chunk_kwargs["negative_prompt"] = [
                                     chunk_kwargs["negative_prompt"]
                                 ] * len(chunk)
+                        if state.family.name == IDEOGRAM46_FAMILY_NAME:
+                            # reference_images is one list per prompt; the negative prompt is one string for all.
+                            _refs = chunk_kwargs.get("reference_images")
+                            if _refs and isinstance(chunk_kwargs.get("prompt"), list):
+                                chunk_kwargs["reference_images"] = [list(_refs[0])] * len(
+                                    chunk_kwargs["prompt"]
+                                )
+                            if isinstance(chunk_kwargs.get("negative_prompt"), list):
+                                chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
                         # Per chunk, since a prompts list varies in length.
                         t5_len = flux_t5_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
                         if t5_len is not None:
@@ -20113,8 +20393,13 @@ class DiffusionBackend:
                         else:
                             if soft_overlay is not None:
                                 out = [overlay_with_mask(o, *soft_overlay) for o in out]
-                            images.extend(out)
-                            per_image_seeds.extend(s for _, s in chunk)
+                            if row_order:
+                                _append_flux3_rows(
+                                    images, per_image_seeds, row_order, ready_rows, chunk, out
+                                )
+                            else:
+                                images.extend(out)
+                                per_image_seeds.extend(s for _, s in chunk)
                         chunk_shapes.append(len(chunk))
                         # a pipeline that never enters the decoder is read once it returns
                         chunk_placements.extend(
@@ -20555,7 +20840,7 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
+        return all(_seeded_verdict_ok(state, measured.get(k), k) for k in sizes)
 
     def coalesce_seeded_sizes(
         self,
@@ -20578,7 +20863,7 @@ class DiffusionBackend:
         if not sizes:
             return frozenset()
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k), k))
 
     def batch_race(
         self,
@@ -21943,7 +22228,8 @@ def _explicit_pipeline_components(fam: Any) -> Optional[tuple[str, ...]]:
         return FLUX3_COMPONENTS
     if is_anima_family(fam):
         return ANIMA_COMPONENTS
-    if name in (KREA2_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME):
+    if name in (KREA2_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
+        # Ideogram 4.6's repo also carries magic_prompt_lora/ (2.9 GB), which no render reads.
         return ("scheduler", "text_encoder", "tokenizer", "transformer", "vae")
     if name == MINIMAX_H3_IMAGE_FAMILY_NAME:
         # Encoder comes from download_plan's te_files, never the bundled text_encoder/.

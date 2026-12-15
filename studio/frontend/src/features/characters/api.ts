@@ -8,6 +8,7 @@ import type {
   CharacterChatSummary,
   CharacterDraft,
   ChatScene,
+  AssistantTemplate,
   Persona,
   SceneSettings,
 } from "./types";
@@ -62,7 +63,7 @@ export async function createCharacter(draft: Partial<CharacterDraft> & { name: s
 }
 
 export type CharacterPatch = Partial<CharacterDraft> & {
-  clear?: ("depthPrompt" | "characterBook" | "voice")[];
+  clear?: ("depthPrompt" | "characterBook" | "voice" | "assistant" | "model")[];
 };
 
 export async function updateCharacter(id: string, patch: CharacterPatch): Promise<Character> {
@@ -83,6 +84,21 @@ export async function duplicateCharacter(id: string): Promise<Character> {
   return json(
     await authFetch(`${CHARACTERS_API}/${encodeURIComponent(id)}/duplicate`, { method: "POST" }),
     "Could not duplicate the character",
+  );
+}
+
+export async function listAssistantTemplates(): Promise<AssistantTemplate[]> {
+  const result = await json<{ templates: AssistantTemplate[] }>(
+    await authFetch(`${CHARACTERS_API}/assistant-templates`),
+    "Could not load assistant templates",
+  );
+  return result.templates;
+}
+
+export async function addAssistantTemplate(id: string): Promise<Character> {
+  return json(
+    await authFetch(`${CHARACTERS_API}/assistant-templates/${encodeURIComponent(id)}`, { method: "POST" }),
+    "Could not add the assistant",
   );
 }
 
@@ -228,6 +244,7 @@ export async function createCharacterChat(input: {
   userName?: string;
   projectId?: string | null;
   settings?: SceneSettings;
+  reasoningLevels?: string[];
   /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
   greetings?: Record<string, string[]>;
 }): Promise<CreatedCharacterChat> {

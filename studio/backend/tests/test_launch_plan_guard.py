@@ -107,13 +107,24 @@ def test_every_cell_launches(plan):
 
 
 def test_no_default_moe_cache_cpu_share(plan):
-    """#22404 / #22522 put --moe-cache-cpu-share 1 on PCIe 3 links: decode fell to 0.40-0.70x. Opt-in only (#22968)."""
+    """Opt-in (#22968) except the thin-link default; share 1 on PCIe 3 cut decode to 0.40-0.70x (#22404, #22522)."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
-        if "--moe-cache-cpu-share" in argv or "LLAMA_ARG_MOE_CACHE_CPU_SHARE" in env:
-            bad.append(
-                f"{cid}: share={_flag(argv, '--moe-cache-cpu-share')} {row['summary'] if 'summary' in row else ''}"
-            )
+        if "--moe-cache-cpu-share" not in argv and "LLAMA_ARG_MOE_CACHE_CPU_SHARE" not in env:
+            continue
+        width = H.PROFILES[cell["profile"]].get("width", 16)
+        thin_link = cell["gen"] == 3 or (cell["gen"] == 4 and width <= 8)
+        if (
+            _flag(argv, "--moe-cache-cpu-share") == "0.75"
+            and "LLAMA_ARG_MOE_CACHE_CPU_SHARE" not in env
+            and cell["group"] == "cuda-linux"
+            and cell["vram_gb"] <= 10
+            and thin_link
+        ):
+            continue
+        bad.append(
+            f"{cid}: share={_flag(argv, '--moe-cache-cpu-share')} {row['summary'] if 'summary' in row else ''}"
+        )
     _report(bad, "default a MoE cache CPU share nobody asked for")
 
 
@@ -163,14 +174,16 @@ def test_rollback_drafter_micro_batch_above_keep_tail(plan, request):
 
 
 def test_rocm_expert_copy_kept_when_it_fits(plan):
-    """Skip the ROCm expert copy (MATERIALIZE=0, #22718) only when experts cannot fit. Windows only: Linux HIP never copies."""
+    """Skip the ROCm expert copy (MATERIALIZE=0, #22718) only when experts cannot fit beside the
+    lookup table every token reads (#23388). Windows only: Linux HIP never copies."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if cell["group"] != "rocm-win" or env.get("LLAMA_MOE_CACHE_MATERIALIZE") != "0":
             continue
         experts = plan["facts"][cell["model"]]["expert_bytes"]
+        table = plan["facts"][cell["model"]].get("table_bytes", 0)
         avail = H._ram_avail_gb(cell["ram_gb"]) * GIB
-        if experts + max(2 * GIB, experts // 16) + 4 * GIB <= avail:
+        if experts + max(2 * GIB, experts // 16) + table + 4 * GIB <= avail:
             bad.append(
                 f"{cid}: experts {experts / GIB:.1f} GiB, {avail / GIB:.1f} GiB available, copy skipped"
             )
@@ -215,7 +228,7 @@ def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
     got = H.golden_lines(plan["results"], plan["models_dir"])
-    with open(H.GOLDEN) as f:
+    with open(H.GOLDEN, encoding = "utf-8") as f:
         want = [ln.rstrip("\n") for ln in f if ln.strip() and not ln.startswith("#")]
     if got == want:
         return

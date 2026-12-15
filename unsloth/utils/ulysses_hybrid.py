@@ -9,6 +9,7 @@ import builtins
 import functools
 import inspect
 import os
+import weakref
 
 import torch
 import torch.distributed as dist
@@ -723,6 +724,32 @@ def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
     return mask.masked_fill_(allowed.logical_not_(), torch.finfo(dtype).min)[None, None]
 
 
+def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
+    # is_compiling first (Dynamo can't trace is_inference_mode_enabled). Plain tensors only: no FakeTensor mask cached.
+    return (
+        not torch.compiler.is_compiling()
+        and implementation == "sdpa"
+        and type(query) is torch.Tensor
+        and query.device.type == "cpu"
+        and cu_seqlens is None
+        and torch.is_grad_enabled()
+        and not torch.is_inference_mode_enabled()
+    )
+
+
+def _shared_window_mask(owner, total, query, window):
+    """Only a weak reference is kept, so no [T, T] tensor outlives its graph."""
+    key = (total, query.device, query.dtype, window)
+    cached = getattr(owner, "_window_mask", None)
+    base = cached[1]() if cached is not None and cached[0] == key else None
+    if base is not None:
+        return base[None, None]
+    mask = _whole_sequence_mask(total, query.device, query.dtype, window, None)
+    # Weakref the [T, T] root, not the view: saved slices (transformers 4.x sdpa) keep only the root alive.
+    owner._window_mask = (key, weakref.ref(mask if mask._base is None else mask._base))
+    return mask
+
+
 # Masked sdpa past this many tokens runs in query chunks, not one [T, T] mask (12 GiB at 64K in 16-bit).
 _DENSE_MASK_MAX_TOKENS = 8192
 # Elements of one chunk's [rows, keys] mask: 384 MiB at 16-bit (bool plus the additive mask).
@@ -809,7 +836,22 @@ def _chunked_masked_attention(
 
     total = query.shape[2]
     grad = torch.is_grad_enabled() and any(x.requires_grad for x in (query, key, value))
-    if grad and query.dtype in (torch.float16, torch.bfloat16):
+    bands = None
+    if (
+        grad
+        and window is not None
+        and window <= rows
+        and rows % 16 == 0
+        and total >= 8 * rows
+        and query.dtype == key.dtype == value.dtype
+        and query.dtype in (torch.float16, torch.bfloat16)
+    ):
+        # An aligned window fits in the preceding and current blocks. Each KV row
+        # has at most two contributions, so there is only one rounded addition.
+        # Split the even and odd windows separately to bound each slice backward.
+        sizes = [rows] + [min(2 * rows, total - i) for i in range(rows, total, 2 * rows)]
+        bands = [(x.split(sizes, dim = 2), x.split(2 * rows, dim = 2)) for x in (key, value)]
+    elif grad and query.dtype in (torch.float16, torch.bfloat16):
         # dk / dv sum over chunks: in 16-bit the error grows with the chunk count (1.5x dense at 64 chunks).
         key, value = key.float(), value.float()
     outs = []
@@ -834,7 +876,12 @@ def _chunked_masked_attention(
             mask = _chunk_mask(lo, hi, key_lo, q.device, q.dtype, window, cu_seqlens)
             return attention_fn(shard, q, k.to(q.dtype), v.to(q.dtype), mask, **kwargs)[0]
 
-        args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        if bands is None:
+            args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        else:
+            i = lo // rows
+            offset = key_lo - max(0, lo - rows)
+            args = (q_rows, *(pair[i % 2][i // 2].narrow(2, offset, hi - key_lo) for pair in bands))
         outs.append(checkpoint(run, *args, use_reentrant = False) if grad else run(*args))
     return torch.cat(outs, dim = 1)
 
@@ -934,6 +981,7 @@ def _ulysses_hf_attention(
     implementation,
     packed_seq_lengths = None,
     caller_lengths = None,
+    _mask_owner = None,
     **kwargs,
 ):
     """Ulysses around the model's own attention function: q / k / v go from sequence shards to head shards,
@@ -1007,11 +1055,12 @@ def _ulysses_hf_attention(
         # Long sdpa sequences run in query chunks (no [T, T] mask); eager and short ones keep the dense mask.
         chunk_rows = _mask_chunk_rows(implementation, total)
         # No data-dependent padding check here: it graph-broke compiled packed attention.
-        mask = (
-            None
-            if chunk_rows
-            else _whole_sequence_mask(total, query.device, query.dtype, window, cu_seqlens)
-        )
+        if chunk_rows:
+            mask = None
+        elif _mask_owner is not None and _shares_window_mask(implementation, query, cu_seqlens):
+            mask = _shared_window_mask(_mask_owner, total, query, window)
+        else:
+            mask = _whole_sequence_mask(total, query.device, query.dtype, window, cu_seqlens)
     if chunk_rows:
         out = _chunked_masked_attention(
             shard,
@@ -1063,23 +1112,34 @@ def _caller_padding_rows(
         return out.masked_fill(~real[:, :, None, None], 0)
     if window is not None:
         return out
+    # Split Q/K/V only when several rows reuse them; one correction would join unused rows in backward.
+    output_rows = out.unbind(0)
+    split_qkv = sum(0 < n < total for n in lengths) > 1
+    if split_qkv:
+        q_rows, k_rows, v_rows = (x.split(1, dim = 0) for x in (query, key, value))
     rows = []
     for row, length in enumerate(lengths):
         if length <= 0 or length >= total:
-            rows.append(out[row])
+            rows.append(output_rows[row])
             continue
         # Every real key precedes the padding queries: no mask and is_causal = False, so no
         # [pad, real] mask is materialised (sdpa and eager both honour the explicit flag).
+        if split_qkv:
+            q, k, v = q_rows[row], k_rows[row], v_rows[row]
+        elif len(lengths) == 1:
+            q, k, v = query, key, value
+        else:
+            q, k, v = (x[row : row + 1] for x in (query, key, value))
         pad, _ = attention_fn(
             shard,
-            query[row : row + 1, :, length:],
-            key[row : row + 1, :, :length],
-            value[row : row + 1, :, :length],
+            q[:, :, length:],
+            k[:, :, :length],
+            v[:, :, :length],
             None,
             **{**kwargs, "is_causal": False},
         )
         pad = pad.reshape(total - length, out.shape[2], -1)
-        rows.append(torch.cat([out[row, :length], pad.to(out.dtype)], dim = 0))
+        rows.append(torch.cat([output_rows[row][:length], pad.to(out.dtype)], dim = 0))
     return torch.stack(rows, dim = 0)
 
 
@@ -1107,6 +1167,7 @@ def _ulysses_attention_wrapper(current, implementation, get_cp_manager):
             group = manager.group,
             attention_fn = current,
             implementation = implementation,
+            _mask_owner = manager,
             caller_lengths = _caller_pad_lengths(
                 manager, query.shape[0], query.shape[2] * manager.size
             ),

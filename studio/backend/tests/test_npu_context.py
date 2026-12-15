@@ -172,7 +172,7 @@ def test_rounding_prices_the_active_allocation_for_auto_and_pins(tmp_path, free_
     assert "above the 16384 tokens" in caplog.text
 
 
-# Every chat tag whose v1.0.12 model card (or qwen3_core_backend.hpp) caps it at 32k.
+# Every chat tag whose v1.0.12 / v1.0.16 model card (or qwen3_core_backend.hpp) caps it at 32k.
 @pytest.mark.parametrize(
     "tag,reported",
     [
@@ -184,6 +184,8 @@ def test_rounding_prices_the_active_allocation_for_auto_and_pins(tmp_path, free_
         ("lfm2.5-it:1.2b", 128000),
         ("lfm2.5-tk:1.2b", 128000),
         ("lfm3:1.7b", 128000),
+        # lemond reports no max for it (FastFlowLM 1.0.16).
+        ("lfm3-dspark:1.7b", None),
     ],
 )
 def test_roomy_machine_and_explicit_pin_respect_the_engine_limit(tmp_path, free_ram, tag, reported):

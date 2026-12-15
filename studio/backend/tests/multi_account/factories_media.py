@@ -536,6 +536,10 @@ SKIPPED = {
     "routes.npu:POST:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
     "routes.npu:GET:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
     "routes.npu:POST:/models/{model_id}/download/cancel": _NPU_INSTALLATION_MODEL,
+    "routes.inference:GET:/cancel/{cancel_id}": (
+        "reads the in-memory cancel registry, not a stored object, so there is nothing to seed; "
+        "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
+    ),
     "routes.video_restyle:GET:/video/restyle/{job_id}/{kind}.mp4": (
         "serves the in-memory restyle runner's current job, not a stored object, so there is "
         "nothing to seed; media_path answers only the job's own account "

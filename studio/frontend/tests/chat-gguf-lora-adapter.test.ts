@@ -11,6 +11,7 @@ import {
   withoutLoraAdapter,
 } from "../src/features/model-picker/model-config/lora-adapter-args.ts";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const A = "/home/me/exports/run/run-adapter-peft/Qwen3-0.6B-lora-q8_0.gguf";
@@ -153,9 +154,17 @@ test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and
     "features/model-picker/components/model-config-page.tsx",
   );
   const row = page.slice(page.indexOf("function LoraAdapterRow("));
-  assert.match(row, /<SelectItem value=\{OTHER_LORA_PATH\}>Other path to LoRA<\/SelectItem>/);
+  assert.match(
+    row,
+    /<SelectItem value=\{OTHER_LORA_PATH\}>\{t\("modelConfigPage\.lora\.otherPath"\)\}<\/SelectItem>/,
+  );
+  assert.equal(enText("modelConfigPage.lora.otherPath"), "Other path to LoRA");
+  assert.equal(enText("modelConfigPage.lora.path"), "Path to LoRA");
   assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
-  assert.match(row, /hasChoices \? "Other path to LoRA" : "Path to LoRA"/);
+  assert.match(
+    row,
+    /hasChoices\s*\? t\("modelConfigPage\.lora\.otherPath"\)\s*: t\("modelConfigPage\.lora\.path"\)/,
+  );
   // The field no longer sits beside the dropdown; it replaces it.
   assert.match(row, /\{pathMode \? \(/);
 });

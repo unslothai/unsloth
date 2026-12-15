@@ -26,7 +26,9 @@ from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
+ROW_MOD_STREAMED_ENV = "UNSLOTH_H3_ROW_MOD_STREAMED"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
+_HOOK_TARGET_ATTR = "_unsloth_h3_row_mod_hook"
 _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
@@ -49,6 +51,10 @@ def _env_on(name: str) -> bool:
 def rocm_refused(torch: Any) -> bool:
     """ROCm build with the ROCm form switched off (``UNSLOTH_H3_ROW_MOD_ROCM=0``)."""
     return is_rocm_torch(torch) and not _env_on(ROW_MOD_ROCM_ENV)
+
+
+def row_mod_streamed_enabled() -> bool:
+    return _env_on(ROW_MOD_STREAMED_ENV)
 
 
 def _launch_opts() -> dict:
@@ -172,6 +178,8 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
+    if type(x) is not torch.Tensor:  # FakeTensor and other subclasses
+        return False
     if not (getattr(x, "is_cuda", False) and x.dtype in (torch.bfloat16, torch.float16)):
         return False
     if rocm_refused(torch) or _rows(x) is None:
@@ -183,7 +191,13 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         return False
     if idx.shape[0] != _rows(x)[0]:
         return False
-    return all(_table_ok(t, x) for t in tables)
+    # the kernels read idx[row] at idx_ptr + row and every table at one row stride
+    if idx.shape[0] > 1 and idx.stride(0) != 1:
+        return False
+    if not all(_table_ok(t, x) for t in tables) or len({t.stride(0) for t in tables}) > 1:
+        return False
+    # no autograd graph for the raw launch: grad-enabled inputs keep the differentiable stock ops
+    return not (torch.is_grad_enabled() and any(t.requires_grad for t in (x, *tables)))
 
 
 def _on_card(t: Any) -> Any:
@@ -415,8 +429,18 @@ def _launch_failed(x: Any, exc: BaseException) -> None:
         _ERRORED.add(key)
 
 
+def _raw_launch_blind() -> bool:
+    try:
+        from .diffusion_native_w8a8_cuda import eager_traced
+        return eager_traced()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
-    if not (row_mod_enabled() and _eligible(x, idx, *tables)):
+    if not row_mod_enabled() or _raw_launch_blind():
+        return False
+    if not _eligible(x, idx, *tables):
         return False
     v = verdict(x)
     return bool(v and v["use"])
@@ -446,6 +470,11 @@ def modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     return reference_modulate(x, scale, shift, idx)
 
 
+def _grad_on() -> bool:
+    import torch
+    return torch.is_grad_enabled()
+
+
 def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
     if _tracing():
         return reference_gated_residual(residual, gate, out, idx)
@@ -453,6 +482,7 @@ def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
         out.dtype == residual.dtype
         and out.shape == residual.shape
         and _rows(out) is not None
+        and not (out.requires_grad and _grad_on())
         and _use(residual, idx, gate)
     ):
         try:
@@ -480,11 +510,14 @@ def _row_mod_block_forward(
     residual = hidden_states
     norm_hidden_states = modulate(self.norm1(hidden_states), scale_msa, shift_msa, adaln_indices)
     attn_output = self.attn(norm_hidden_states, rotary_emb, attention_mask)
+    del norm_hidden_states
     hidden_states = gated_residual(residual, gate_msa, attn_output, adaln_indices)
+    del attn_output
 
     residual = hidden_states
     norm_hidden_states = modulate(self.norm2(hidden_states), scale_mlp, shift_mlp, adaln_indices)
     ff_output = self.ff(norm_hidden_states)
+    del norm_hidden_states
     hidden_states = gated_residual(residual, gate_mlp, ff_output, adaln_indices)
 
     return hidden_states
@@ -548,8 +581,35 @@ def matches_stock_block(block: Any) -> bool:
     return tuple(_norm(s) for s in body) == tuple(_norm(s) for s in _STOCK_BODY)
 
 
+def _is_stock_bound_forward(fn: Any, block: Any) -> bool:
+    return (
+        getattr(fn, "__func__", None) is type(block).forward
+        and getattr(fn, "__self__", None) is block
+    )
+
+
+def _hook_forward_target(block: Any) -> Optional[Any]:
+    import functools
+
+    registry = getattr(block, "_diffusers_hook", None)
+    fn_refs = list(getattr(registry, "_fn_refs", None) or ())
+    if not fn_refs:
+        return None
+    fwd = block.__dict__.get("forward")
+    if not isinstance(fwd, functools.partial):
+        return None
+    closure = getattr(getattr(fwd, "func", None), "__closure__", None) or ()
+    if not any(cell.cell_contents is fn_refs[-1] for cell in closure):
+        return None
+    if any(getattr(ref, "original_forward", None) is not None for ref in fn_refs):
+        return None
+    return next(
+        (ref for ref in fn_refs if _is_stock_bound_forward(getattr(ref, "forward", None), block)),
+        None,
+    )
+
+
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
     with _LOCK:
         for key in _ERRORED:
             _VERDICTS.pop(key, None)
@@ -566,19 +626,36 @@ def install(transformer: Any, logger: Any = None) -> int:
     # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
     if not callable(getattr(triton, "jit", None)):
         return 0
+    streamed_ok = row_mod_streamed_enabled()
     n = 0
+    hooked = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
-        if block.__dict__.get(_FORWARD_MARK) or "forward" in block.__dict__:
-            continue  # an instance forward someone else installed: leave it
+        if block.__dict__.get(_FORWARD_MARK):
+            continue
+        if "forward" in block.__dict__:
+            if not streamed_ok:
+                continue
+            target = _hook_forward_target(block)
+            if target is None or not matches_stock_block(block):
+                continue
+            original = target.forward
+            target.forward = types.MethodType(_row_mod_block_forward, block)
+            block.__dict__[_HOOK_TARGET_ATTR] = (target, original)
+            block.__dict__[_FORWARD_MARK] = True
+            n += 1
+            hooked += 1
+            continue
         if not matches_stock_block(block):
             continue
         block.forward = types.MethodType(_row_mod_block_forward, block)
         block.__dict__[_FORWARD_MARK] = True
         n += 1
     if n and logger is not None:
+        suffix = f" ({hooked} below offload hooks)" if hooked else ""
         logger.info(
-            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks",
+            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks%s",
             n,
+            suffix,
         )
     return n
 
@@ -587,6 +664,21 @@ def uninstall(transformer: Any) -> int:
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
         if block.__dict__.pop(_FORWARD_MARK, None):
-            block.__dict__.pop("forward", None)
+            saved = block.__dict__.pop(_HOOK_TARGET_ATTR, None)
+            if saved is not None:
+                target, original = saved
+                if (
+                    getattr(getattr(target, "forward", None), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    target.forward = original
+                # a removed offload hook hands its forward (the row-op form) back to the block itself
+                if (
+                    getattr(block.__dict__.get("forward"), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    block.__dict__.pop("forward", None)
+            else:
+                block.__dict__.pop("forward", None)
             n += 1
     return n
