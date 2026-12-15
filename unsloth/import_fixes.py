@@ -6567,6 +6567,44 @@ def patch_trainer_max_steps_none():
     Trainer.__init__ = __init__
 
 
+def patch_trainer_torchao_block_size():
+    # optim = "adamw_torch_4bit" / "adamw_torch_8bit" with optim_args = "block_size=128": transformers passes the
+    # parsed string through, and torchao's `numel % block_size` then fails on the first update.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.__dict__.get("get_optimizer_cls_and_kwargs")
+    original = getattr(original, "__func__", original)
+    if original is None or getattr(original, "_unsloth_torchao_block_size", False):
+        return
+
+    @functools.wraps(original)
+    def get_optimizer_cls_and_kwargs(*args, **kwargs):
+        optimizer_cls, optimizer_kwargs = original(*args, **kwargs)
+        block_size = (
+            optimizer_kwargs.get("block_size") if isinstance(optimizer_kwargs, dict) else None
+        )
+        if isinstance(block_size, str) and str(getattr(optimizer_cls, "__module__", "")).startswith(
+            "torchao."
+        ):
+            try:
+                value = int(block_size.strip())
+            except ValueError:
+                value = 0
+            if value <= 0:
+                raise ValueError(
+                    f"Unsloth: optim_args block_size={block_size!r} must be a positive integer."
+                )
+            optimizer_kwargs = {**optimizer_kwargs, "block_size": value}
+        return optimizer_cls, optimizer_kwargs
+
+    get_optimizer_cls_and_kwargs._unsloth_torchao_block_size = True
+    Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
 def patch_trainer_resume_converted_weights():
     if importlib.util.find_spec("transformers") is None:
         return
