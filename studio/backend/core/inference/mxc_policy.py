@@ -71,6 +71,24 @@ def dacl_fallback_enabled() -> bool:
         return False
 
 
+def _appcontainer_local_appdata(workdir: str) -> str:
+    """Launch LOCALAPPDATA root so AppContainer's rewritten TEMP matches the created profile.
+
+    Windows rewrites the child's TEMP/TMP to ``%LOCALAPPDATA%\\Packages\\<id>\\AC\\Temp`` from the
+    launch environment, but creates the package under the user's real LocalAppData. A workdir
+    override made TEMP point at a folder that never existed (#23646). Fall back to *workdir* only
+    when the host profile root is missing, so the MXC validator still receives a value.
+    """
+    host = os.environ.get("LOCALAPPDATA")
+    if host:
+        try:
+            if os.path.isdir(host):
+                return os.path.realpath(host)
+        except OSError:
+            pass
+    return workdir
+
+
 def _reject_grants_over_dacl_journal(grants: list[str]) -> None:
     # A workload that can write the journal chooses which ACLs wxc-exec rewrites on recovery.
     journal = os.path.normcase(os.path.realpath(mxc_runtime.dacl_state_path()))
@@ -620,8 +638,14 @@ def build_launch_request(
     # Downloads use the tool binaries on the isolated PATH, with no session-installed executables.
     if not rc_dir:
         workload_env = _with_session_packages(workload_env, workdir)
-    # MXC ProcessContainer validator requires LOCALAPPDATA; point it inside the session, not at the real profile
-    workload_env.setdefault("LOCALAPPDATA", workdir)
+    # MXC ProcessContainer validator requires LOCALAPPDATA. AppContainer launch rewrites TEMP/TMP to
+    # %LOCALAPPDATA%\Packages\<id>\AC\Temp using this value as the root, while CreateAppContainerProfile
+    # still creates the package under the user's real LocalAppData. Pointing LOCALAPPDATA at the sandbox
+    # workdir made TEMP name a path that was never created, so uv's Windows trampoline printed
+    # "warning: Failed to set cwd to temp dir" on every Python tool call (#23646). Prefer the host
+    # LocalAppData so the rewritten TEMP matches the profile; Windows then sets the child's
+    # LOCALAPPDATA to the package AC folder itself, and MXC grants keep the rest of the host profile closed.
+    workload_env.setdefault("LOCALAPPDATA", _appcontainer_local_appdata(workdir))
     if rc_dir:
         wgetrc = os.path.join(rc_dir, "wgetrc")
         workload_env.update(
