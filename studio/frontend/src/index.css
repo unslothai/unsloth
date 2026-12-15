@@ -5638,7 +5638,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-/* Match the sidebar’s 8px thumb inside a 16px drag target. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
 }
@@ -8275,8 +8274,7 @@ html[data-glass^="liquid"][data-glass-menus] :is([data-slot$="menu-content"], [d
 html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float-surface) {
   box-shadow: var(--glass-rim), var(--glass-lift);
 }
-/* Clip scrolling rows below the pinned label so the Glass tint stays continuous.
-   Paint the label outside the clip, using the section's line height and insets. */
+/* Rows clip below the pinned label, drawn outside the clip, so the Glass tint stays one layer. */
 html:is([data-glass], [data-glass-clear])[data-glass-menus] .composer-plus-menu[data-slot] {
   --plus-bg: var(--glass-page-popover);
   --plus-description: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
