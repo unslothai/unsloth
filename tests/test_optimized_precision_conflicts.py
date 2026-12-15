@@ -283,7 +283,7 @@ def loader():
         # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
         inkling2_default_load_device_map = lambda device_map: device_map,
         # #23655: no case enables on-the-fly FP4, so an offload request never routes through FastModel for it.
-        onthefly_fp4_active = lambda: False,
+        onthefly_fp4_active = lambda: None,
     )
     # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
     # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.
