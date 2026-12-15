@@ -619,6 +619,79 @@ def race_clear(
     return abs(a - b) >= margin * max(a, b)
 
 
+# A first-call race times microsecond launches, so a busy host CPU (e.g. a neighbouring process compiling Triton
+# kernels) can make an exact fast path lose it. Such a loss is not trusted at once: the fast path keeps running
+# (it is exact, so the output is the same) and the race is timed again at these offsets (seconds) after the
+# first one. Any clear win settles on the fast path; a loss in every race settles on stock and only then is stored.
+# ``UNSLOTH_DIFFUSION_RACE_RECHECK=0`` restores the single race whose loss is final.
+RACE_RECHECK_ENV = "UNSLOTH_DIFFUSION_RACE_RECHECK"
+RACE_RECHECK_DELAYS = (1.0, 4.0, 15.0)
+
+
+def race_recheck_enabled() -> bool:
+    return (os.environ.get(RACE_RECHECK_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+class RaceRecheck:
+    """Keys whose exact fast path lost its first timed race, with the time the next race is due. Callers hold
+    their own lock around ``arm`` / ``lost_again`` / ``clear``; ``due`` is a lock-free read for the hot path."""
+
+    def __init__(self, delays: tuple = RACE_RECHECK_DELAYS) -> None:
+        self.delays = tuple(float(d) for d in delays)
+        self._pending: dict = {}  # key -> (due monotonic time, races so far, first race time)
+
+    def __bool__(self) -> bool:
+        return bool(self._pending)
+
+    def arm(
+        self,
+        key: Any,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Start rechecking ``key``; False (nothing armed) when rechecks are off."""
+        if not self.delays or not race_recheck_enabled():
+            return False
+        now = time.monotonic() if now is None else now
+        self._pending[key] = (now + self.delays[0], 1, now)
+        return True
+
+    def pending(self, key: Any) -> bool:
+        return key in self._pending
+
+    def due(
+        self,
+        key: Any,
+        now: Optional[float] = None,
+    ) -> bool:
+        got = self._pending.get(key)
+        if got is None:
+            return False
+        return (time.monotonic() if now is None else now) >= got[0]
+
+    def lost_again(self, key: Any) -> bool:
+        """Record another loss; True while more races remain, False once the loss is settled (key dropped)."""
+        got = self._pending.get(key)
+        if got is None:
+            return False
+        _due, n, first = got
+        if n >= len(self.delays):
+            self._pending.pop(key, None)
+            return False
+        self._pending[key] = (first + self.delays[n], n + 1, first)
+        return True
+
+    def clear(self, key: Any = None) -> None:
+        if key is None:
+            self._pending.clear()
+        else:
+            self._pending.pop(key, None)
+
+
 class CardStore:
     """A module's on-device check verdicts, per CUDA card, in a lazily built ``Namespace`` keyed by the probe
     fingerprint (card, driver, torch, CUDA, Triton, torchao, env) plus the digest of ``sources``. ``get`` is a miss
