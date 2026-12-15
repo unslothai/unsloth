@@ -529,16 +529,19 @@ def _companion_used_by_sibling_gguf(companion: Path, moving_sources: tuple[Path,
     try:
         entries = list(companion.parent.iterdir())
     except OSError:
-        return False
+        return True
     for entry in entries:
-        if entry.is_dir() or entry.suffix.lower() != ".gguf":
-            continue
+        try:
+            if entry.is_dir() or entry.suffix.lower() != ".gguf":
+                continue
+        except OSError:
+            return True
         if _identity(entry) in moving_ids or _is_mmproj(entry.name):
             continue
         try:
             detected = detect_mmproj_file(str(entry))
-        except Exception:  # noqa: BLE001 -- conservative on unreadable sibling headers
-            continue
+        except Exception:  # noqa: BLE001 -- fail closed when sibling inspection errors
+            return True
         if detected and _identity(detected) == comp_id:
             return True
     return False
