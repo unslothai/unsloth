@@ -1274,11 +1274,7 @@ def _trained_layout_moments(
     named,
     maps = None,
 ):
-    """Expert LoRA moments saved in the other factor orientation, permuted as the weights are. Zoo's
-    moe_lora_factor_swap (Llama 4, Qwen3-VL-MoE) factors a stack over swapped dims only where its patch is active
-    (the CPU backend's one process runs stock PEFT, its expert parallel run does not), and the adapter load maps
-    the weights across; the map is an entry permutation, so Adam's elementwise state follows it exactly. Only
-    pairs whose saved shape differs from this model's are touched."""
+    """Expert LoRA moments in the other factor orientation, permuted like the weights (Adam's state is elementwise)."""
     params = dict(_named_parameters(model))
 
     def full_shape(n):
@@ -1296,7 +1292,7 @@ def _trained_layout_moments(
         return named
     try:
         from unsloth_zoo.temporary_patches.moe_lora_factor_swap import _from_vanilla
-    except Exception:  # noqa: BLE001 - no swapped factors before it; the shape check names the tensor
+    except Exception:  # noqa: BLE001 - Zoo before 2026.11.1 saves no swapped factors
         return named
     from .ep_native import _whole_expert_counts
 
