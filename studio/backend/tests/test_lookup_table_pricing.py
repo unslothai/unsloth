@@ -1145,9 +1145,7 @@ class TestEstimate:
         """The launch pins a Vulkan pick with --device, so the iGPU joins the card: auto maps
         nothing, and a full offload credits the iGPU pool."""
         _gpus(monkeypatch, (0, 100_000, 0), (1, 4000, 8192))
-        manual = breakdown(
-            gpu_memory_mode = "manual", gpu_layers = gpu_layers, selected_gpu_ids = [0, 1]
-        )
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers, selected_gpu_ids = [0, 1])
         assert manual.lookup_table_on_disk is on_disk
 
     def test_the_loaded_model_does_not_move_the_paging_preflight(
