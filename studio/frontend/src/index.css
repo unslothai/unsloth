@@ -5653,10 +5653,10 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	border-inline: 4px solid transparent;
 	/* The inline borders subtract 4px only from the horizontal radius. */
 	border-radius: 8px / 4px;
-	background: rgb(99 99 99 / 0.4) padding-box;
+	background: rgb(99 99 99 / calc(0.4 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	background-color: rgb(164 164 164 / 0.4);
+	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {
