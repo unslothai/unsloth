@@ -1941,8 +1941,8 @@ def check_tokenizer(
         return tokenizer
 
     max_embedding_size = model.model.embed_tokens.weight.shape[0]
-    added_tokens_fast = tokenizer.added_tokens_decoder
-    added_tokens_fast = {index: str(value) for index, value in added_tokens_fast.items()}
+    raw_added_decoder = tokenizer.added_tokens_decoder
+    added_tokens_fast = {index: str(value) for index, value in raw_added_decoder.items()}
     sorted_keys = sorted(added_tokens_fast)
     added_tokens_fast = {key: added_tokens_fast[key] for key in sorted_keys}
 
@@ -1951,53 +1951,163 @@ def check_tokenizer(
             bad_indices = list(added_tokens_fast.keys())[j:]
             bad_tokens = list(added_tokens_fast.values())[j:]
             if not _reload:
-                # special_tokens_map drops the extra special tokens on transformers 5.x
-                special_tokens = frozenset(str(x) for x in tokenizer.all_special_tokens)
+                # special_tokens_map drops the extra special tokens on transformers 5.x, and
+                # add_tokens(..., special_tokens=True) can mark backend tokens special without
+                # registering them in all_special_tokens.
+                backend_special_tokens = {
+                    str(v) for v in raw_added_decoder.values() if getattr(v, "special", False)
+                }
+                special_tokens = (
+                    frozenset(str(x) for x in tokenizer.all_special_tokens) | backend_special_tokens
+                )
                 added_encoder = tokenizer.added_tokens_encoder
+                # Restrict removable slots to standard tokenizer roles so model-specific slots
+                # (e.g. image_token via direct kwarg or extra_special_tokens) stay protected.
+                standard_slots = frozenset(
+                    {
+                        "bos_token",
+                        "eos_token",
+                        "unk_token",
+                        "sep_token",
+                        "pad_token",
+                        "cls_token",
+                        "mask_token",
+                    }
+                )
                 # dir(tokenizer) misses the *_token attributes on transformers 5.x
                 generic_tokens = [
-                    (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
+                    (x, y)
+                    for x, y in tokenizer.special_tokens_map.items()
+                    if type(y) is str and x in standard_slots
                 ]
+                # Extra/model-specific special tokens live in non-standard special_tokens_map
+                # entries on transformers 4.x/5.x and in extra_special_tokens / init_kwargs
+                # (including model_specific_special_tokens) on transformers 5.x.
+                extra_special_tokens = set()
+
+                def _collect_extra_tokens(value):
+                    if isinstance(value, dict):
+                        extra_special_tokens.update(str(x) for x in value.values() if x is not None)
+                    elif isinstance(value, (list, tuple, set)):
+                        extra_special_tokens.update(str(x) for x in value if x is not None)
+                    elif value is not None:
+                        extra_special_tokens.add(str(value))
+
+                for name, value in tokenizer.special_tokens_map.items():
+                    if name not in standard_slots:
+                        _collect_extra_tokens(value)
+                for attr in (
+                    "additional_special_tokens",
+                    "extra_special_tokens",
+                    "_extra_special_tokens",
+                ):
+                    _collect_extra_tokens(getattr(tokenizer, attr, None))
+                init_kwargs = getattr(tokenizer, "init_kwargs", None)
+                if isinstance(init_kwargs, dict):
+                    for key in (
+                        "additional_special_tokens",
+                        "extra_special_tokens",
+                        "model_specific_special_tokens",
+                    ):
+                        _collect_extra_tokens(init_kwargs.get(key))
                 slots_by_token = {
                     token: [name for name, check in generic_tokens if check == token]
                     for token in bad_tokens
                 }
                 # Every OOB token must be either a non-special added token or mapped to at least
-                # one removable named *_token slot (not solely an extra special token).
+                # one removable named *_token slot, and must not also be referenced in extra
+                # special tokens (which have no named *_token slot cleared below).
                 can_be_removed = all(
                     token in added_encoder
+                    and token not in extra_special_tokens
                     and (token not in special_tokens or bool(slots_by_token[token]))
                     for token in bad_tokens
                 )
                 can_be_removed1 = bad_tokens
 
                 if can_be_removed:
+                    fast_state = None
                     if getattr(tokenizer, "is_fast", False):
                         # Fast tokenizers read added tokens from the Rust backend, so drop them there.
                         import json
 
-                        state = json.loads(tokenizer._tokenizer.to_str())
-                        state["added_tokens"] = [
-                            x for x in state["added_tokens"] if x["content"] not in can_be_removed1
+                        fast_state = json.loads(tokenizer._tokenizer.to_str())
+                        fast_state["added_tokens"] = [
+                            x
+                            for x in fast_state["added_tokens"]
+                            if x["content"] not in can_be_removed1
                         ]
-                        tokenizer._tokenizer = tokenizer._tokenizer.from_str(json.dumps(state))
+                        tokenizer._tokenizer = tokenizer._tokenizer.from_str(
+                            json.dumps(fast_state)
+                        )
                     else:
+                        removed = set(can_be_removed1)
                         for bad_token in can_be_removed1:
                             remove_id = tokenizer._added_tokens_encoder[bad_token]
                             del tokenizer._added_tokens_decoder[remove_id]
                             del tokenizer._added_tokens_encoder[bad_token]
+                        if hasattr(tokenizer, "unique_no_split_tokens") and isinstance(
+                            tokenizer.unique_no_split_tokens, list
+                        ):
+                            tokenizer.unique_no_split_tokens = [
+                                t for t in tokenizer.unique_no_split_tokens if t not in removed
+                            ]
+                        if hasattr(tokenizer, "tokens_trie"):
+                            prev_tokens = getattr(tokenizer.tokens_trie, "_tokens", ())
+                            remaining = [t for t in prev_tokens if t not in removed]
+                            tokenizer.tokens_trie = type(tokenizer.tokens_trie)()
+                            if hasattr(tokenizer, "_update_trie"):
+                                tokenizer._update_trie(remaining)
+                            else:
+                                for token_str in remaining:
+                                    tokenizer.tokens_trie.add(token_str)
+                        if hasattr(tokenizer, "_update_total_vocab_size"):
+                            tokenizer._update_total_vocab_size()
+                        elif hasattr(tokenizer, "total_vocab_size"):
+                            tokenizer.total_vocab_size = len(tokenizer.get_vocab())
                     for bad_token in can_be_removed1:
                         for name_token in slots_by_token[bad_token]:
                             setattr(tokenizer, name_token, None)
                             setattr(tokenizer, name_token + "_id", None)
                     # Ids left in the base vocab or emitted by a post-processor template must fit too.
-                    probe_ids = [max(tokenizer.get_vocab().values(), default = -1)]
-                    probe_ids += tokenizer("a").input_ids
+                    probe_ok = False
                     try:
-                        probe_ids += tokenizer("a", "a").input_ids
+                        model_unk_ok = True
+                        if isinstance(fast_state, dict):
+                            model_state = fast_state.get("model")
+                            if isinstance(model_state, dict):
+                                model_unk = model_state.get("unk_token")
+                                model_vocab = model_state.get("vocab")
+                                if isinstance(model_unk, str) and isinstance(model_vocab, dict):
+                                    model_unk_ok = model_unk in model_vocab
+                                elif isinstance(model_vocab, list) and (
+                                    model_state.get("type") == "Unigram"
+                                    or "unk_id" in model_state
+                                ):
+                                    unk_id = model_state.get("unk_id")
+                                    if unk_id is None:
+                                        model_unk_ok = bool(model_state.get("byte_fallback"))
+                                    else:
+                                        model_unk_ok = (
+                                            isinstance(unk_id, int)
+                                            and not isinstance(unk_id, bool)
+                                            and 0 <= unk_id < len(model_vocab)
+                                        )
+                        vocab_values = list(tokenizer.get_vocab().values())
+                        probe_ids = list(tokenizer("a").input_ids)
+                        try:
+                            probe_ids += list(tokenizer("a", "a").input_ids)
+                        except NotImplementedError:
+                            pass
+                        probe_ok = model_unk_ok and all(
+                            isinstance(token_id, int)
+                            and not isinstance(token_id, bool)
+                            and 0 <= token_id < max_embedding_size
+                            for token_id in (*vocab_values, *probe_ids)
+                        )
                     except Exception:
-                        pass
-                    if max(probe_ids, default = -1) < max_embedding_size:
+                        probe_ok = False
+                    if probe_ok:
                         logger.warning_once(
                             f"Unsloth loaded a broken tokenizer `{model_name}`, but managed to repair it!\n"
                             f"Tokens {bad_tokens} with ids {bad_indices} exceeds the max vocab size of {max_embedding_size}.\n"
