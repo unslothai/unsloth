@@ -6648,7 +6648,10 @@ def patch_trainer_resume_converted_weights():
             and isinstance(checkpoint_dir, (str, os.PathLike))
             and "ref" in peft.peft_config
             and peft.active_adapters == ["default"]
-            and os.path.isfile(os.path.join(checkpoint_dir, "adapter_model.safetensors"))
+            and any(
+                os.path.isfile(os.path.join(checkpoint_dir, name))
+                for name in ("adapter_model.safetensors", "adapter_model.bin")
+            )
         )
         if is_peft and (root_policy or hasattr(peft, "_unsloth_full_finetuning")):
             import torch

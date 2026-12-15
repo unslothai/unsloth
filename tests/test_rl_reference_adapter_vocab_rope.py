@@ -273,7 +273,7 @@ def test_installed_trl_ref_adapter_copy_is_completed(trainer_file, cls_name):
     trl = pytest.importorskip("trl")
     path = pathlib.Path(trl.__file__).parent / "trainer" / f"{trainer_file}.py"
     if not path.is_file():
-        pytest.skip(f"TRL {trl.__version__} has no {trainer_file}.py")
+        pytest.skip(reason = f"TRL {trl.__version__} has no {trainer_file}.py")
     # From the file: conftest imports unsloth, which swaps in the compiled trainers.
     text = path.read_text(encoding = "utf-8")
     cls = next(
@@ -282,7 +282,7 @@ def test_installed_trl_ref_adapter_copy_is_completed(trainer_file, cls_name):
     init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
     source = ast.get_source_segment(text, init, padded = True)
     if not re.search(r"\.add_adapter\(\s*[\"']ref[\"']", source):
-        pytest.skip(f"TRL {trl.__version__} {cls_name} adds no ref adapter")
+        pytest.skip(reason = f"TRL {trl.__version__} {cls_name} adds no ref adapter")
     patched = hook("__init__", source)
     assert patched.count("_unsloth_complete_reference_adapter(model)") == 1
     compile(textwrap.dedent(patched), "<patched>", "exec")
@@ -297,7 +297,7 @@ def test_generated_trainers_build(trainer):
     module = importlib.import_module(f"trl.trainer.{trainer}_trainer")
     source = inspect.getsource(module)
     if 'add_adapter("ref"' not in source:
-        pytest.skip("this TRL does not add a ref adapter")
+        pytest.skip(reason = "this TRL does not add a ref adapter")
     name = {"dpo": "DPOTrainer", "kto": "KTOTrainer", "grpo": "GRPOTrainer", "rloo": "RLOOTrainer"}[
         trainer
     ]
