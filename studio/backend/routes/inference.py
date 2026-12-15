@@ -32405,7 +32405,6 @@ def _compaction_share(payload) -> float:
 async def served_memory_window(
     provider_type, context_window, compaction_threshold, compaction_share, read_served
 ):
-    # The window and auto-compact trigger the self-hosted compaction setup resolves.
     loaded = None
     if provider_type == "ollama" or not context_window:
         loaded = await read_served()

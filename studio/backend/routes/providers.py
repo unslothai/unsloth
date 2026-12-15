@@ -1696,7 +1696,6 @@ async def load_served_window(
 
 
 async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
-    # Keyed like the chat request, so both read one cached answer.
     from routes.inference import _request_may_use_saved_provider_key
 
     row = await asyncio.to_thread(providers_db.get_provider, provider_id)

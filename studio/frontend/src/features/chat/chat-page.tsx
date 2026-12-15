@@ -3463,7 +3463,6 @@ export function ChatPage({
       providerId: activeExternalProvider?.id ?? null,
       model: modelId,
       compactionPercent: memoryCompactionPercent,
-      // The catalogue window the chat request sends with auto-compact on.
       contextWindow:
         memoryCompactionPercent && activeExternalProviderType && modelId
           ? (resolveModelCatalogEntry(activeExternalProviderType, modelId)
