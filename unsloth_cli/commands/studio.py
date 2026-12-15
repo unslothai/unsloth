@@ -2612,14 +2612,14 @@ def run(
             "decode speed, MoE usually don't."
         ),
     ),
-    engine: Literal["auto", "vllm", "sglang"] = typer.Option(
+    engine: Literal["auto", "vllm", "sglang", "strata"] = typer.Option(
         "auto",
         "--engine",
         rich_help_panel = _RUN_PANEL_MODEL,
         help = (
-            "Serve a safetensors model with vLLM or SGLang instead of Unsloth Studio's default "
-            "backend. Installed on first use after a confirmation (--yes skips it); "
-            "Linux NVIDIA, or Windows through WSL2."
+            "Serve a safetensors model with vLLM or SGLang (Linux NVIDIA, or Windows through "
+            "WSL2), or a GGUF quant with Strata, instead of Unsloth Studio's default backend. "
+            "Installed on first use after a confirmation (--yes skips it)."
         ),
     ),
     engine_precision: Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"] = typer.Option(
@@ -2680,6 +2680,7 @@ def run(
         unsloth studio run --model some-model --chat-template-file /path/to/tpl.jinja
         unsloth studio run --model unsloth/Qwen3-27B-GGUF --gguf-variant Q8_0 --tensor-parallel
         unsloth studio run --model unsloth/Qwen3-8B --engine vllm --engine-parallelism data
+        unsloth studio run --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL --engine strata
     """
     # Passed via env, so an older re-exec target ignores it instead of treating it as a llama-server arg.
     inherited_start_api_key_marker = _consume_start_api_key_marker_env()
@@ -2781,7 +2782,26 @@ def run(
             raise typer.Exit(1)
         model = parsed_repo
         gguf_variant = gguf_variant or embedded_variant
-    if engine != "auto" and (gguf_variant or extra_llama_args):
+    if engine == "strata":
+        unused = [
+            flag
+            for flag, given in (
+                ("llama-server flags", extra_llama_args),
+                ("--engram", engram),
+                ("--engine-precision", engine_precision != "auto"),
+                ("--engine-parallelism", engine_parallelism != "tensor"),
+                ("--parallel", parallel != _PARALLEL_DEFAULT_RUN),
+                ("--speculative-type", speculative_type is not None),
+                ("--spec-draft-n-max", spec_draft_n_max is not None),
+                ("--tensor-parallel", tensor_parallel),
+                ("--gpu-memory-mode", gpu_memory_mode != "auto"),
+            )
+            if given
+        ]
+        if unused:
+            typer.echo(f"Error: --engine strata does not use {' or '.join(unused)}.", err = True)
+            raise typer.Exit(2)
+    elif engine != "auto" and (gguf_variant or extra_llama_args):
         typer.echo(
             f"Error: --engine {engine} serves safetensors checkpoints; GGUF variants and "
             "llama-server flags apply only to the default backend.",

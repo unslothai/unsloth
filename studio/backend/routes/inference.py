@@ -4118,6 +4118,8 @@ from core.inference.providers import (
     provider_hosted_tools,
     provider_model_runs_local_tools,
     provider_runs_local_tools,
+    pin_public_egress,
+    refuse_private_url_for_inference_key,
     validate_provider_base_url,
 )
 from core.inference.external_provider import (
@@ -33374,6 +33376,10 @@ async def _proxy_to_external_provider(
     if managed is None:
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+            if saved_provider_snapshot is None and await asyncio.to_thread(
+                refuse_private_url_for_inference_key, base_url
+            ):
+                pin_public_egress()
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
 
@@ -58459,6 +58465,7 @@ async def unload_diffusion_model(
 async def diffusion_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    explicit_image: bool = False,
 ):
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
@@ -58500,7 +58507,7 @@ async def diffusion_status(
         and not load_id
         and _loads_anything()
         and not account_access.resident_hidden("chat")
-        and chat_can_swap(),
+        and chat_can_swap(explicit_image = explicit_image),
     }
     # Answered long after the resolving request ended, so no handle is in context.
     return redact_host_paths(DiffusionStatusResponse(**status_dict), via_api_key = via_api_key)

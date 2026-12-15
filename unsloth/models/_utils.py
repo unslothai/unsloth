@@ -3628,7 +3628,6 @@ def _adapter_fits_text_model(
 
                 from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
 
-                # weights_only is only safe on torch >= 2.6 (CVE-2025-32434).
                 refuse_pickle_checkpoint_on_old_torch(path)
                 names = list(torch.load(path, map_location = "cpu", weights_only = True))
             break

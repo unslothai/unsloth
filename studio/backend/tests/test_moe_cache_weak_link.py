@@ -181,3 +181,51 @@ def test_inkling_cpu_ngram_keeps_the_verify_batch_under_32_rows(caps, flags, env
         return
     assert out == ["--spec-type", "ngram-mod", *lc._build_ngram_mod_flags(_NEW, n_min = 30, n_max = 30)]
     assert 1 + int(out[out.index("--spec-ngram-mod-n-max") + 1]) < 32
+
+
+@pytest.mark.parametrize(
+    "links, gpu_ids, expected",
+    [
+        # RTX 3090 on PCIe 3 x4 beside an RTX 6000 Ada on PCIe 4 x16: only the 3090's own link counts.
+        ({0: 31.5, 1: 3.94}, [1], lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK),
+        ({0: 31.5, 1: 3.94}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
+        ({0: 31.5, 1: 3.94}, [0, 1], lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK),
+        # PCIe 4 x2 has the measured bandwidth; PCIe 3 x8 and 4 x4 are unmeasured and keep the default.
+        ({0: 3.938}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK),
+        ({0: 7.88}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
+        ({0: 7.876}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
+        # An unreadable link on any selected GPU keeps the default share.
+        ({}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
+        ({0: 3.94}, [2], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
+        ({0: 3.94}, [0, 2], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
+    ],
+)
+def test_a_weak_link_on_a_selected_gpu_keeps_a_larger_expert_cache(
+    monkeypatch, links, gpu_ids, expected
+):
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: links))
+    assert LlamaCppBackend._spill_cache_share_cuda(gpu_ids) == expected
+
+
+@pytest.mark.parametrize("pci_indices", [False, None])
+def test_cuda_ordinals_keep_the_default_share(monkeypatch, pci_indices):
+    # MIG listings and the torch / HIP fallbacks report ordinals, which nvidia-smi's index does not name.
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", pci_indices)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: {0: 3.94, 1: 3.94})
+    )
+    assert LlamaCppBackend._spill_cache_share_cuda([0]) == lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+
+
+def test_the_host_links_are_read_per_gpu(monkeypatch):
+    from utils.hardware import gpu_query
+
+    out = "0, 4, 16, 16\n1, 3, 16, 4\n2, 4, 16, 8\n3, bad, 16, 16\n"
+    monkeypatch.setattr(
+        gpu_query,
+        "run_nvidia_smi",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout = out, stderr = ""),
+    )
+    links = LlamaCppBackend._nvidia_host_links()
+    assert links == pytest.approx({0: 31.504, 1: 3.94, 2: 15.752})

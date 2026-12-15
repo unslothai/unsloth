@@ -2875,7 +2875,7 @@ _SETUP_UV_LOOKED=""
 _SETUP_UV_DIR=""
 _SETUP_UV_TOO_OLD=""
 # install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
-# compromised emSign CAs (GHSA-hq85-5cpj-mr62).
+# compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
 
 # Mirrors install.sh's _uv_is_astral (#21474); keep the two in step.

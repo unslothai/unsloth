@@ -33,7 +33,7 @@ H3_FLASH_FASTER_ARCHS = frozenset({(8, 0), (8, 9)})
 H3_INT8_AUTO_OFF_ARCHS: frozenset = frozenset()
 
 # Wherever Auto engages INT8 attention for H3 video, the first N denoise steps of every render run the 16-bit kernel
-# and INT8 runs after (device-generic; Auto engages it only on the CUDA kernel today, never on ROCm). INT8 on every
+# and INT8 runs after (device-generic; also used for the gfx1151 video race). INT8 on every
 # step moved frames and audio past the fp32-reference gate on L4 and A100-40 alike (its drift from off is about the
 # same on every card); teacher-forced on L4, step 0 carried 4.2x the kernel-swap floor's audio velocity error and
 # later steps 0.8-1.6x. Regated against the fp32 reference with the bf16 kernel-swap floor as the margin (L4, A100-40,
@@ -276,6 +276,7 @@ def _strided_processor_for(base: Any) -> Any:
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
         _unsloth_int8 = False
         _unsloth_int8_min_tokens = 0
+        _unsloth_gfx1151_video = False
         _unsloth_int8_image_2k = False
         # {secondary card: its own race's floor} (diffusion_int8_attention.card_floor); replaced per install, never
         # mutated in place
@@ -376,6 +377,10 @@ def _strided_processor_for(base: Any) -> Any:
                 # installed and at least the floor on this call's card (a secondary card that lost its own race keeps
                 # this processor's 16-bit path below, the incumbent it raced against)
                 _i8.takes_int8(self, query)
+                and (
+                    not self._unsloth_gfx1151_video
+                    or (query.shape[0] == 1 and query.shape[1] <= 20000)
+                )
                 # The gfx1151 image race covers a single 4096-patch canvas plus a short prompt.
                 and (
                     not self._unsloth_int8_image_2k
@@ -548,6 +553,123 @@ def install_strided_attention(
     return swapped
 
 
+# 864x480x124 at 24 fps packs 14985 video + 414 stereo audio + prompt rows.
+# Use a ragged length so timing includes the last partial key tile.
+_GFX1151_VIDEO_ROWS = 15431
+GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
+# {(card index, flash load, native backend): INT8 won}
+_GFX1151_VIDEO_RACES: dict = {}
+
+
+def _video_race_won(ms: dict, flash: bool) -> bool:
+    # The ROCm flash guard can reroute a length to native. Beat both when it can.
+    incumbent = min(ms["native"], ms["flash"]) if flash else ms["native"]
+    return 0 < ms["int8"] < 0.85 * incumbent
+
+
+def install_gfx1151_video_auto(
+    transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
+) -> int:
+    """Race only the resident, hosted Linux H3 video blocks. Leave the refiner alone."""
+    import sys
+    import torch
+
+    if (
+        sys.platform != "linux"
+        or not _enabled(GFX1151_VIDEO_RACE_ENV)
+        or dtype != torch.bfloat16
+        or not is_rocm_torch(torch)
+        or _i8.mode(policy) != "auto"
+        or type(transformer).__name__ != "MiniMaxH3Transformer3DModel"
+    ):
+        return 0
+
+    from .diffusion_int8_gemm import rdna_native_rotated
+
+    saved = {}
+    installed = False
+    try:
+        dev = torch.device(device)
+        if dev.type != "cuda":
+            return 0
+        index = _i8._device_index(dev)
+        if _i8._gfx_arch(index) != "gfx1151" or _i8._secondary_cards(index, transformer):
+            return 0
+        modules = [block.attn for block in transformer.transformer_blocks]
+        if len(modules) != 50 or not all(
+            m.heads == 56
+            and m.head_dim == 128
+            and type(m.processor) is _diffusers_h3_processor()
+            and m.processor._parallel_config is None
+            and all(
+                rdna_native_rotated(p) and p.weight_q.device.index == index
+                for p in (m.to_q, m.to_k, m.to_v)
+            )
+            for m in modules
+        ):
+            return 0
+        backends = {_backend_value(m.processor._attention_backend) for m in modules}
+        if backends not in ({None}, {"native"}, {"flash"}):
+            return 0
+        flash = "flash" in backends
+        native = None if None in backends else "native"
+        with torch.no_grad(), torch.cuda.device(dev):
+            check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
+            if not check.get("ok") or not (check.get("long") or {}).get("ok"):
+                return 0
+            # One race per card and incumbent per process: a reload reuses it
+            key = (index, flash, native)
+            if key not in _GFX1151_VIDEO_RACES:
+                q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+                arms = {
+                    "native": lambda: _video_dispatch(q, k, v, native),
+                    "int8": lambda: _i8.int8_attention(q, k, v),
+                }
+                if flash:
+                    arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+                ms = _i8._median_ms(arms)
+                del q, k, v, arms
+                _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                logger.info("video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms)
+            if not _GFX1151_VIDEO_RACES[key]:
+                return 0
+
+        # The speed and accuracy checks cover only the attention kernel. Keep
+        # stock QKV, normalization, RoPE and the original dispatch on exact steps.
+        saved = {m: m.processor for m in modules}
+        if install_strided_attention(
+            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = False, stock_dispatch = True
+        ) != len(modules):
+            return 0
+        count = _i8.install_int8_attention(
+            transformer,
+            device = dev,
+            dtype = dtype,
+            modules = modules,
+            policy = policy,
+            floor = lambda *_: (check, 15000),
+            logger = logger,
+        )
+        if count != len(modules):
+            return 0
+        for m in modules:
+            m.processor._unsloth_gfx1151_video = True
+        installed = True
+        return count
+    except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
+        logger.info("video.h3_attn: gfx1151 video race skipped: %s", exc)
+        return 0
+    finally:
+        if not installed:
+            for m, proc in saved.items():
+                m.set_processor(proc)
+
+
+def _video_dispatch(q: Any, k: Any, v: Any, backend: Optional[str]) -> Any:
+    from diffusers.models.transformers.transformer_minimax_h3 import dispatch_attention_fn
+    return dispatch_attention_fn(q, k, v, backend = backend).contiguous()
+
+
 def strided_attention_count(transformer: Any) -> int:
     count = 0
     for m in _h3_attention_modules(transformer):
@@ -564,7 +686,16 @@ def strided_attention_count(transformer: Any) -> int:
 _EXACT_OP = "unsloth_h3::int8_attention_exact_start"
 _TICK_OP = "unsloth_h3::int8_exact_start_tick"
 # the processor's 16-bit kernel as an op argument: 0 = SDPA's own pick
-_EXACT_KERNELS = (None, _CUDNN, _FLASH, "_native_efficient", "_native_math")
+_EXACT_KERNELS = (
+    None,
+    _CUDNN,
+    _FLASH,
+    "_native_efficient",
+    "_native_math",
+    "rdna_native",
+    "rdna_flash",
+    "rdna_default",
+)
 _EXACT_HOOK_ATTR = "_unsloth_h3_int8_exact_start"
 # the denoiser attribute diffusion_cuda_graph reads to refuse graphs (block or whole forward) for this load
 GRAPH_UNSAFE_ATTR = "_unsloth_cuda_graph_unsafe"
@@ -588,6 +719,10 @@ def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     name = _EXACT_KERNELS[kernel] if 0 <= kernel < len(_EXACT_KERNELS) else None
+    if name == "rdna_default":
+        return _video_dispatch(q, k, v, None)
+    if name in ("rdna_native", "rdna_flash"):
+        return _video_dispatch(q, k, v, name.removeprefix("rdna_"))
     backend = {
         _CUDNN: SDPBackend.CUDNN_ATTENTION,
         _FLASH: SDPBackend.FLASH_ATTENTION,
@@ -758,6 +893,8 @@ def install_int8_exact_start(
     weakref.finalize(transformer, _EXACT_REGISTRY.pop, key, None)
     for proc in procs:
         name = h3_int8_exact_kernel(getattr(proc, "_attention_backend", None))
+        if getattr(proc, "_unsloth_gfx1151_video", False):
+            name = "rdna_" + (_backend_value(proc._attention_backend) or "default")
         proc._unsloth_int8_exact_kernel = (
             _EXACT_KERNELS.index(name) if name in _EXACT_KERNELS else 0
         )
