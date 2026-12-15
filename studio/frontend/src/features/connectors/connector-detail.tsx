@@ -82,7 +82,6 @@ export function ConnectorDetail({
   entry: ConnectorEntry | undefined;
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
-  // undefined: not loaded yet; null: the listing failed.
   tools: McpServerToolInfo[] | null | undefined;
   toolsLoading: boolean;
   busy: boolean;

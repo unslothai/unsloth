@@ -223,7 +223,7 @@ def _effective_row(row: dict) -> dict:
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row
         if not connector_for_row(row):
-            # A row edited by an older version must never inherit catalog credentials.
+            # Rows edited by older versions must never inherit catalog credentials.
             row.update(
                 connector_id = None,
                 oauth_client_id = None,

@@ -354,7 +354,6 @@ class McpAccessRefused(Exception):
         super().__init__(f"The server refused {_REFUSED[status]}. {fix}")
 
 
-# Only discovery reports rate limits; elsewhere a 429 is never a bad token.
 _PROBING = contextvars.ContextVar("mcp_probing", default = False)
 
 # The SDK reports a 401/403 as "Server returned an error response", so each call keeps the status itself.
@@ -797,11 +796,9 @@ def _issued_secret_method(info, metadata) -> None:
 
 
 def _send_issued_secret(auth) -> None:
-    """Supabase registers us as public but issues a secret and requires it on the token call."""
     adapter = getattr(auth, "token_storage_adapter", None)
     if adapter is None:
         return
-    # Persist once: restore reads client info before metadata, so re-guessing can override "none".
     set_info = adapter.set_client_info
 
     async def _set(info):
@@ -825,11 +822,9 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                 held = True
             try:
                 if held:
-                    # Pick up a token another connection refreshed while this one waited.
                     await auth._initialize()
                     tokens = auth.context.current_tokens
                     if refused is not None and tokens and tokens.access_token == refused:
-                        # Refused before expiry: refresh, or the SDK re-authorizes and drops it.
                         auth.context.token_expiry_time = time.time() - 1
                 async with aclosing(flow(request)) as gen:
                     response = None
@@ -935,7 +930,6 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
     flow = auth.async_auth_flow
 
     async def async_auth_flow(request):
-        # Signed out: fail before the SDK registers a new OAuth client on every probe.
         if not auth._initialized:
             await auth._initialize()
         if auth.context.current_tokens is None:
@@ -949,7 +943,7 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
                 except StopAsyncIteration:
                     return
                 response = yield sent
-                # A scope denial is not a revoked login; never broaden the grant or erase the token.
+                # A scope denial is not a revoked login: never erase the token.
                 if response.status_code == 403:
                     return
 
@@ -1070,7 +1064,6 @@ def _oauth(
     else:
         store = _oauth_store()
         if oauth_session:
-            # Interactive FastMCP credentials otherwise share a key across all rows at a URL.
             from key_value.aio.wrappers.prefix_keys import PrefixKeysWrapper
             store = PrefixKeysWrapper(store, prefix = oauth_session)
     # A pre-registered client skips Dynamic Client Registration (Google's MCP servers have no /register).
@@ -1123,7 +1116,6 @@ async def _check_tool_grant(url, name, oauth):
 
 
 async def oauth_sign_in_state(url: str, **oauth) -> str:
-    """signed_in, expired (a token that cannot refresh) or signed_out; never raises."""
     try:
         adapter = _oauth(url, **oauth).token_storage_adapter
         tokens = await adapter.get_tokens()
@@ -2292,7 +2284,6 @@ async def _list_resources(client, tools: McpToolList) -> None:
                 break
             cursors.add(cursor)
     except Exception as exc:  # noqa: BLE001 - resources are optional, the tools still load
-        # A partial result would put a revoked session back in the cache.
         if sign_in_required(exc) is not None:
             raise
         logger.debug("MCP resources/list failed: %s", exc)
@@ -2457,7 +2448,6 @@ def needs_discovery(server_id: str) -> bool:
 
 
 def _invalidate_oauth_catalog(server_id: Optional[str], session: Optional[str]) -> None:
-    # A chat worker can receive a late rejection after another account signed in.
     if server_id and session:
         with _tool_cache_lock:
             if getattr(get_cached_tools(server_id), "oauth_session", None) == session:
@@ -3196,7 +3186,6 @@ def call_tool_sync(
                 )
         async with connection as client:
             await _check_tool_grant(url, name, oauth)
-            # Connecting and checking the grant can outlast a server edit or deletion.
             if config_check is not None and not config_check():
                 raise RuntimeError("MCP server was updated or removed while connecting")
             # raise_on_error=False so an is_error result keeps its image content.

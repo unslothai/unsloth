@@ -330,7 +330,7 @@ export function useMcpMenu({
   }, [signins, servers, setDialogOpen]);
 
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
-  // chord as well as from this menu. Settings → Connectors signs servers in and out.
+  // chord as well as from this menu.
   useEffect(() => {
     if (!watch || dialogOpen || settingsOpen) return;
     let cancelled = false;

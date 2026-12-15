@@ -1576,7 +1576,6 @@ export function AppSidebar() {
   const chatOpen = !collapsedKeys.includes("recents");
   const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
   const [sleepingOpen, setSleepingOpen] = useState(false);
-  // Undefined until first use. Keep the dialog mounted after closing for focus and exit animations.
   const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>();
   const sleepSupported = useSyncExternalStore(subscribeChatSleepSupport, chatSleepSupported);
   const locale = useLocale();

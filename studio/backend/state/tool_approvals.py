@@ -155,7 +155,6 @@ def begin_tool_decision(
 
 
 def google_approval_preview(approval_id, session_id):
-    """The preview is private to the waiting session, never part of the chat stream."""
     from utils.account_context import current_account_id
 
     with _lock:

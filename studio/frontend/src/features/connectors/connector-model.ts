@@ -35,7 +35,7 @@ export function connectorForServer(
   server: McpServerConfig,
   catalog: readonly ConnectorEntry[],
 ): ConnectorEntry | undefined {
-  // Legacy presets can match by address. Never give a repointed row the provider's identity.
+  // Never give a repointed row the provider's identity.
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
@@ -154,7 +154,6 @@ export interface ConnectorStatus extends ConnectionStatus {
 const SIGN_IN_REQUIRED = /sign in to this connector/i;
 
 export function probeRequiresSignIn(probe: ConnectorProbe): boolean {
-  // Older Studio backends only returned an error message.
   return !probe.ok && (probe.signInRequired ?? SIGN_IN_REQUIRED.test(probe.error ?? ""));
 }
 
@@ -218,7 +217,6 @@ export function setToolsEnabled(
   tools: readonly { name: string }[],
   enabled: boolean,
 ): string[] {
-  // Listings vary across scopes and accounts. Keep choices for absent tools.
   const next = new Set(disabled);
   for (const { name } of tools) {
     if (enabled) next.delete(name);
@@ -241,7 +239,6 @@ export function tokenHeaders(
   return { [header]: value.startsWith(prefix.trim()) && prefix ? value : `${prefix}${value}` };
 }
 
-// Preserve advanced headers and callback settings on unrelated edits; cross-origin header cleanup is server-side.
 export function connectorEdits(
   server: McpServerConfig,
   input: {
@@ -297,7 +294,6 @@ export function googlePersonalSetup(desktop: boolean): string {
   return `https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=${type}&isAgent=true`;
 }
 
-// Import only credentials; Studio picks the issuer, token endpoint and callback.
 export function parseGoogleClient(text: string, desktop: boolean, callbackUrl: string) {
   try {
     const { installed, web } = JSON.parse(text);

@@ -67,7 +67,6 @@ export function selectedToolsRunInStudio(input: {
   providerHostsCodeExecution: boolean;
 }): boolean {
   if (input.external && !input.supportsStudioTools) return false;
-  // Studio dispatches MCP even when the provider runs code in its own sandbox.
   const mcpOn = input.mcpEnabledForChat && input.enabledMcpServers > 0;
   if (mcpOn || input.toolsEnabled || input.deepResearchEnabled) return true;
   return input.external ? selectCodeToolNames(input).local.length > 0 : input.codeToolsEnabled;

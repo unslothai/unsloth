@@ -42,7 +42,7 @@ class Connector:
     client_hint: Optional[str] = None
     client_env: Optional[tuple[str, str]] = None
     scopes: tuple[str, ...] = ()
-    # Google lists write ops even for read-only grants; expose only granted ones, including on direct calls.
+    # Google lists write tools even for read-only grants.
     allowed_tools: Optional[frozenset[str]] = None
 
 
@@ -298,10 +298,8 @@ def google_connector(url: str) -> Optional[Connector]:
 
 
 def scoped_tools(url: str, scope: Optional[str] = None) -> Optional[frozenset[str]]:
-    """Intersect the catalog policy with Google's actual, potentially partial grant."""
     entry = google_connector(url)
     if entry is None or scope is None:
-        # OAuth omits scope when it matches the request.
         return entry.allowed_tools if entry else None
     granted = set(scope.split()).intersection(entry.scopes)
     if not granted:
@@ -316,7 +314,6 @@ def scoped_tools(url: str, scope: Optional[str] = None) -> Optional[frozenset[st
 
 
 def google_approval_handler(entry, tool, session_id, output_callback, cancel_event, config_check):
-    """Support only Google's one-off approval form. Never delegate a decision to a model."""
     from fastmcp.client.elicitation import ElicitResult
     from state import tool_approvals
     from utils.account_context import via_api_key_context
@@ -373,11 +370,9 @@ def google_approval_handler(entry, tool, session_id, output_callback, cancel_eve
                 or not active()
             ):
                 return decline
-            # The MCP action accepts the form. Only the choice authorizes the operation.
             choice = "ALLOW_ONCE" if decision == "allow" else "DENY_ONCE"
             return ElicitResult(action = "accept", content = {"approval_choice": choice})
         finally:
-            # asyncio cancellation cannot stop the waiting thread by itself.
             tool_approvals.abort_tool_decision(slot, approval_id)
             slot["event"].set()
 
@@ -415,7 +410,6 @@ def is_google(connector_id: Optional[str]) -> bool:
 
 
 def google_rows(client_id: str, rows: list[dict]) -> list[dict]:
-    """One Google client serves every Google connector, so its secret is entered once."""
     return [
         row
         for row in rows
@@ -471,7 +465,6 @@ def validate_callback_url(value: str) -> str:
     return value
 
 
-# Long enough to create an account with the provider mid sign-in.
 SIGN_IN_WINDOW_SECONDS = 15 * 60.0
 _DISCOVERY_SECONDS = 45.0
 _FLOW_KEEP_SECONDS = 15 * 60.0
@@ -519,7 +512,6 @@ class SignInFlow:
             )
             response = await client.get(picker, follow_redirects = False)
             if picker != authorization_url and _refused(response, self.redirect_uri):
-                # OIDC lets a provider refuse a prompt it lacks; switch without the picker.
                 response = await client.get(authorization_url, follow_redirects = False)
             else:
                 authorization_url = picker
@@ -687,7 +679,6 @@ async def start_sign_in(
         for k, v in oauth_client_kwargs(server).items()
         if k not in ("oauth_flow", "oauth_callback_host")
     }
-    # Stage new logins separately so a cancelled switch or late callback keeps the current one.
     oauth["oauth_session"] = secrets.token_hex(16)
 
     flow = SignInFlow(
@@ -741,8 +732,6 @@ async def start_sign_in(
 
 
 async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
-    # Google lists tools anonymously, so run the PKCE grant directly against its fixed endpoints:
-    # discovery could swap the selected scopes for every scope the server supports.
     from mcp.shared.auth import OAuthMetadata
     from core.inference.mcp_client import (
         _managed_mcp_restricted,
@@ -763,7 +752,6 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     )
 
     async def authorize(authorization_url: str):
-        # Personal mode accepts only the client creator's account; let the user pick it.
         await flow.authorize(
             auth, authorization_url + "&access_type=offline&prompt=select_account%20consent"
         )

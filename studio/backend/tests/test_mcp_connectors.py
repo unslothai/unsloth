@@ -445,7 +445,6 @@ def test_gmail_granular_consent_survives_refresh_and_blocks_cached_calls(
     async def refresh():
         auth = mcp_client._oauth(row.url, **kwargs)
         await auth._initialize()
-        # Exercise the SDK's real refresh handling with no scope in the reply.
         response = HTTP.Response(200, json = {"access_token": "new", "token_type": "Bearer"})
         assert await auth._handle_refresh_response(response)
 

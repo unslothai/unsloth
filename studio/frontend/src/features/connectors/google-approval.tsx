@@ -31,7 +31,7 @@ function renderApproval(preview: GooglePreview, answer: (decision: Decision) => 
           {preview.app} · {preview.tool}
         </AlertDialogTitle>
         <AlertDialogDescription asChild>
-          {/* Treat all provider text as data. A preview must never load inline images or links. */}
+          {/* Provider text is data: never load inline images or links. */}
           <div className="overflow-y-auto whitespace-pre-wrap break-words">
             {preview.question && preview.message !== preview.question && (
               <p className="mb-3 font-medium text-foreground">{preview.question}</p>
@@ -52,7 +52,6 @@ function renderApproval(preview: GooglePreview, answer: (decision: Decision) => 
   );
 }
 
-// Only opaque IDs pass through the stream, so replays cannot supply a preview or remembered decision.
 export async function reviewGoogleAction(
   id: string,
   sessionId: string,

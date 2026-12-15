@@ -108,7 +108,7 @@ logger = structlog.get_logger(__name__)
 
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
-# The provider redirects here without Studio's bearer token; the unguessable state names the flow.
+# Reached without the bearer token; the unguessable state is the secret.
 public_router = APIRouter()
 
 # Local commands need a UI session; API keys keep http(s). Not a default: tests call it directly
@@ -717,7 +717,7 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
 
 async def _retire_oauth_grant(server: dict) -> None:
     storage = oauth_storage_kwargs(server)
-    # Legacy FastMCP credentials are shared per URL (trailing slash ignored) per account.
+    # Legacy FastMCP credentials are shared per URL.
     if not storage and any(
         row["id"] != server["id"]
         and row.get("use_oauth")
@@ -817,7 +817,6 @@ async def update_mcp_server(
             is_stdio(current["url"]) or is_stdio(changes.get("url", current["url"]))
         ):
             require_ui_session_for_local_commands(via_api_key)
-    # A new endpoint/auth makes cached tools wrong; catalogs already skip disabled servers.
     mcp_servers_db.update_server(server_id, changes)
     if changed - {"is_enabled"}:
         invalidate_tool_cache(server_id)
@@ -838,7 +837,6 @@ async def delete_mcp_server(
     old = mcp_servers_db.get_server(server_id)
     if not old:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
-    # A cancelled sign-in can only discard the provisional row it created.
     if if_updated_at is not None and if_updated_at != old["updated_at"]:
         raise HTTPException(status_code = 412, detail = "The MCP server changed during sign-in.")
     if old.get("builtin_id"):
@@ -878,7 +876,6 @@ def list_mcp_server_tools(
     via_api_key: ViaApiKey = False,
     permissions: bool = False,
 ):
-    """Image mappings use model tools. Permissions also cover app tools and resources."""
     server = mcp_servers_db.get_server(server_id)
     if not server:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
@@ -899,7 +896,6 @@ def list_mcp_server_tools(
         and (tool_visible_to(tool, "model") or (permissions and tool_visible_to(tool, "app")))
     ]
     if permissions and getattr(tools, "resources", None):
-        # Permissions are keyed by name, even if an app-only tool shares that name.
         if not any(tool["name"] == MCP_RESOURCE_TOOL for tool in listed):
             listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True})
     return listed

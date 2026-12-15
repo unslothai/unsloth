@@ -114,7 +114,6 @@ function setFlag(
   });
 }
 
-// Checks and tool listings can finish out of order or after an account switch.
 function useConnectorRequests() {
   const requests = useRef(new Map<string, symbol>());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
@@ -241,7 +240,6 @@ export function ConnectorsPage() {
       try {
         list = await listMcpServerTools(serverId, { permissions: true });
       } catch (error) {
-        // 409: the backend has no tool list for this server yet, e.g. after a restart.
         if (mcpErrorStatus(error) !== 409) throw error;
         const result = await refreshMcpServerTools(serverId);
         if (!result.ok) throw error;
@@ -354,7 +352,6 @@ export function ConnectorsPage() {
     setView({ kind: "detail", serverId: server.id });
     void loadTools(server.id);
     if (!wantsSignIn || !server.use_oauth) return;
-    // Browsers block a popup opened outside a click; the desktop app uses the system browser.
     if (isTauri) beginSignIn(server.id, { kind: "detail", serverId: server.id });
     else setSignInPrompt(server.id);
   }, [deepLink, loaded, listed, loadTools, beginSignIn]);

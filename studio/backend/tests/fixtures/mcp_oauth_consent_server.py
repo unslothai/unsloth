@@ -18,7 +18,6 @@ BASE = f"http://127.0.0.1:{PORT}"
 
 
 class ConsentProvider(InMemoryOAuthProvider):
-    """Waits for /consent/answer instead of approving at once, like a real sign-in."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

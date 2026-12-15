@@ -115,7 +115,6 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     }
   }, []);
 
-  // A cancelled create may still commit a provisional row; clean up only its own response.
   const attempts = useRef(new Map<string, { target?: string; deadline?: number }>());
 
   const settle = useCallback(
