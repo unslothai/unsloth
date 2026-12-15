@@ -521,11 +521,13 @@ def _has_image(content: list[dict]) -> bool:
 
 
 def _keep_stored_images(pending: list[dict], stored_rows: list[dict]) -> list[dict]:
-    # A replay re-reads attachment files, which may since be gone or overwritten: keep what was imported.
+    # A replay re-reads attachment files, which may be gone or overwritten: keep the imported user turn.
     stored = {m["id"]: m for m in stored_rows}
     return [
         {**message, "content": stored[message["id"]]["content"]}
-        if message["id"] in stored and _has_image(stored[message["id"]]["content"])
+        if message.get("role") == "user"
+        and message["id"] in stored
+        and _has_image(stored[message["id"]]["content"])
         else message
         for message in pending
     ]

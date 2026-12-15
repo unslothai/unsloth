@@ -539,3 +539,29 @@ def test_an_app_with_only_setup_is_offered_for_import(monkeypatch, tmp_path, cli
     assert client.get("/api/import/gemini/status").json()["available"] is False
     (home / "GEMINI.md").write_text("Answer briefly.")
     assert client.get("/api/import/gemini/status").json() == {"available": True, "chats": 0}
+
+
+def test_pi_branch_switch_keeps_late_tool_result_on_image_turn(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    image = {"type": "image", "mimeType": "image/png", "data": "AAA="}
+    call = {"type": "toolCall", "id": "k", "name": "read", "arguments": {"path": "a"}}
+    entries = [
+        _PI_HEAD,
+        _pi("e1", None, "user", "Hi"),
+        _pi("e0", "e1", "assistant", "Alt"),
+        _pi("e2", "e1", "assistant", [image, call]),
+        _pi("e3", "e2", "user", "Side"),
+        _pi("e4", "e3", "assistant", "Side reply"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries += [
+        _pi("e5", "e2", "toolResult", "file", toolCallId = "k"),
+        _pi("e6", "e5", "assistant", "Done"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    rows = _chat(pi.SOURCE, "s1")[1]
+    (call_row,) = [m for m in rows if any(p.get("type") == "tool-call" for p in m["content"])]
+    assert call_row["content"][0] == {"type": "image", "image": "data:image/png;base64,AAA="}
+    assert call_row["content"][1]["result"] == "file"
