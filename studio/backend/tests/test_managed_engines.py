@@ -1965,6 +1965,21 @@ def test_an_omitted_gpu_pick_is_every_gpu_for_pipeline_and_data(monkeypatch, par
     assert managed_engine.validate_load("vllm", request) == expected
 
 
+def test_strata_keeps_one_gpu_when_sent_a_stack_parallelism(monkeypatch):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("strata")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda _name, _platform, ids: ids)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "strata", engine_parallelism = "pipeline")
+    assert managed_engine.validate_load("strata", request) == [0]
+
+
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
 def test_multi_gpu_preflight_checks_every_device(engine, monkeypatch):
     from core.inference import managed_engine

@@ -37,7 +37,7 @@ from .engine_install import (
     stale,
     support_reason,
 )
-from .engine_specs import SERVER_ENGINES, Launch, model_format
+from .engine_specs import SERVER_ENGINES, STACK_ENGINES, Launch, model_format
 from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
@@ -166,7 +166,10 @@ def validate_load(engine: str, request) -> list[int]:
         gpu_ids = resolve_requested_gpu_ids(gpu_ids)
     else:
         gpu_ids = resolve_requested_gpu_ids(None)
-        if getattr(request, "engine_parallelism", "tensor") == "tensor":
+        if (
+            engine not in STACK_ENGINES
+            or getattr(request, "engine_parallelism", "tensor") == "tensor"
+        ):
             gpu_ids = gpu_ids[:1]
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
