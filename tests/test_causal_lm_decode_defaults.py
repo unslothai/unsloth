@@ -115,6 +115,7 @@ def _enable_graph_spy(monkeypatch):
 
 def test_decode_resolves_return_dict_default_on_eager_and_graphed_paths(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    monkeypatch.setattr(L, "DEVICE_COUNT", 1)
     fwd = L.CausalLM_fast_forward(L.LlamaModel_fast_forward_inference)
     tok = torch.tensor([[5]])
     pos = torch.tensor([[4]])
@@ -151,6 +152,7 @@ def test_decode_resolves_return_dict_default_on_eager_and_graphed_paths(monkeypa
 
 def test_decode_defaults_position_ids_unmasked_and_left_padded(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    monkeypatch.setattr(L, "DEVICE_COUNT", 1)
     fwd = L.CausalLM_fast_forward(L.LlamaModel_fast_forward_inference)
 
     for make_model, call in (
@@ -213,6 +215,7 @@ def test_decode_defaults_position_ids_unmasked_and_left_padded(monkeypatch):
 
 def test_graphed_decode_bypasses_tensor_logits_to_keep(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    monkeypatch.setattr(L, "DEVICE_COUNT", 1)
     calls = _enable_graph_spy(monkeypatch)
     fwd = L.CausalLM_fast_forward(L.LlamaModel_fast_forward_inference)
     model = _cpu_llama()
@@ -241,6 +244,7 @@ def test_graphed_decode_bypasses_tensor_logits_to_keep(monkeypatch):
 
 def test_graphed_decode_defaults_position_ids_for_llama_and_mistral(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    monkeypatch.setattr(L, "DEVICE_COUNT", 1)
     calls = _enable_graph_spy(monkeypatch)
     fwd = L.CausalLM_fast_forward(L.LlamaModel_fast_forward_inference)
     llama = _cpu_llama()
