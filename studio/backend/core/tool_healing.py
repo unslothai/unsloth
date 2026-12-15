@@ -1802,11 +1802,42 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
             merged.append([cs, ce])
     starts = [cs for cs, _ in merged]
 
+    quoted_ends: dict[int, int] = {}
+    rescan = [True]
+
+    def _call_end(i: int) -> int:
+        # The closed-pair regexes stop at a closer quoted in an argument; the balanced body ends the call.
+        if i in quoted_ends:
+            return quoted_ends[i]
+        cs, end = merged[i]
+        for start_re, closer, gemma in (
+            (_TC_JSON_START_RE, "</tool_call>", False),
+            (_TC_GEMMA_START_RE, "<tool_call|>", True),
+        ):
+            m = start_re.match(text, cs) if rescan[0] else None
+            if m is None:
+                continue
+            brace_end = _balanced_brace_end(text, m.end() - 1, gemma_quotes = gemma)
+            if brace_end is not None and brace_end < end:
+                break
+            close_at = -1 if brace_end is None else brace_end + 1
+            while 0 <= close_at < len(text) and text[close_at].isspace():
+                close_at += 1
+            if close_at != -1 and text.startswith(closer, close_at):
+                end = close_at + len(closer)
+            else:
+                # One failed scan past the span is the budget; retrying per call would be quadratic.
+                rescan[0] = False
+            break
+        quoted_ends[i] = end
+        return end
+
     def _enclosing_call_end(pos: int) -> int:
         i = bisect.bisect_right(starts, pos) - 1
-        if i >= 0 and pos < merged[i][1]:
-            return merged[i][1]
-        return -1
+        if i < 0:
+            return -1
+        end = _call_end(i)
+        return end if pos < end else -1
 
     think_spans: list[tuple[int, int]] = []
     if has_open:

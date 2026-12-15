@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import pytest
 
+from core.inference.tool_call_parser import (
+    parse_tool_calls_from_text as parse_tool_calls_from_text_main,
+)
 from core.tool_healing import (
     _think_spans_outside_tool_markup,
     parse_tool_calls_from_text,
@@ -63,4 +66,31 @@ def test_literal_think_in_rehearsed_argument_keeps_prefilled_reasoning():
     assert _think_spans_outside_tool_markup(text) == [(0, close_end)]
 
     calls = parse_tool_calls_from_text(text)
+    assert [c["function"]["name"] for c in calls] == ["edit_file"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<tool_call>{"name": "edit_file", "arguments": {"text": "<think> then </tool_call> then <think>"}}</tool_call>\n'
+        '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call>',
+        '<|tool_call>call:edit_file{text:<|"|><think> then <tool_call|> then <think><|"|>}<tool_call|>\n'
+        '<|tool_call>call:terminal{cmd:<|"|>ls<|"|>}<tool_call|>',
+    ],
+)
+def test_literal_think_after_quoted_closer_stays_argument_data(text):
+    assert _think_spans_outside_tool_markup(text) == []
+    calls = parse_tool_calls_from_text_main(text)
+    assert [c["function"]["name"] for c in calls] == ["edit_file", "terminal"]
+
+
+def test_literal_think_after_quoted_closer_does_not_swallow_next_think_block():
+    text = (
+        '<tool_call>{"name": "edit_file", "arguments": {"text": "a </tool_call> b <think> c"}}</tool_call>\n'
+        '<think>Rehearsing: <tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call></think>'
+    )
+
+    real_start = text.index("\n<think>") + 1
+    assert _think_spans_outside_tool_markup(text) == [(real_start, len(text))]
+    calls = parse_tool_calls_from_text_main(text)
     assert [c["function"]["name"] for c in calls] == ["edit_file"]
