@@ -57,7 +57,6 @@ class ServerEngine:
     body_omit: tuple = ()
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
-    # Launched with context 0, the engine picks its own window; served_context reads it back (0 = not reported).
     picks_context = False
 
     def digest(self) -> str:
