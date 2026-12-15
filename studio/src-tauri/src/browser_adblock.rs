@@ -4,8 +4,9 @@
 //! EasyList whole-host rules, enforced by `browser_proxy` for every page request.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, Once, OnceLock, RwLock};
 use std::time::Duration;
 use tauri::Manager;
 use tokio::sync::watch;
@@ -40,6 +41,7 @@ struct Lists {
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static LISTS: RwLock<Option<Lists>> = RwLock::new(None);
 static FIRST_LIST_BY: Mutex<Option<Instant>> = Mutex::new(None);
+static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn settled() -> &'static watch::Sender<bool> {
     static SETTLED: OnceLock<watch::Sender<bool>> = OnceLock::new();
@@ -96,6 +98,14 @@ pub(crate) async fn blocks(host: &str) -> bool {
     if !ENABLED.load(Ordering::Relaxed) {
         return false;
     }
+    // Started by the first page, so the list is never fetched unless pages are opened with blocking on.
+    if let Some(dir) = CACHE_DIR.get() {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            await_first_list();
+            tauri::async_runtime::spawn(keep_fresh(dir.clone()));
+        });
+    }
     let mut ready = settled().subscribe();
     let deadline = *FIRST_LIST_BY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(deadline) = deadline {
@@ -133,49 +143,49 @@ fn await_first_list() {
     settled().send_replace(false);
 }
 
-pub fn start(app: &tauri::AppHandle) {
-    let Ok(dir) = app.path().app_cache_dir() else {
-        return;
-    };
-    await_first_list();
-    tauri::async_runtime::spawn(async move {
-        let path = dir.join("easylist.txt");
-        let mut have = tokio::fs::read_to_string(&path)
-            .await
-            .is_ok_and(|text| load(&text));
-        if have {
-            settled().send_replace(true);
+pub fn init(app: &tauri::AppHandle) {
+    if let Ok(dir) = app.path().app_cache_dir() {
+        let _ = CACHE_DIR.set(dir);
+    }
+}
+
+async fn keep_fresh(dir: PathBuf) {
+    let path = dir.join("easylist.txt");
+    let mut have = tokio::fs::read_to_string(&path)
+        .await
+        .is_ok_and(|text| load(&text));
+    if have {
+        settled().send_replace(true);
+    }
+    loop {
+        let fresh_for = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .and_then(|age| MAX_AGE.checked_sub(age));
+        if let Some(left) = fresh_for.filter(|left| have && !left.is_zero()) {
+            tokio::time::sleep(left).await;
+            continue;
         }
-        loop {
-            let fresh_for = std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .and_then(|age| MAX_AGE.checked_sub(age));
-            if let Some(left) = fresh_for.filter(|left| have && !left.is_zero()) {
-                tokio::time::sleep(left).await;
+        match fetch().await {
+            Ok(text) if load(&text) => {
+                have = true;
+                settled().send_replace(true);
+                // Renamed into place, so a cut-off write is never read as the list.
+                let partial = dir.join("easylist.txt.part");
+                let _ = tokio::fs::create_dir_all(&dir).await;
+                if tokio::fs::write(&partial, text).await.is_ok() {
+                    let _ = tokio::fs::rename(&partial, &path).await;
+                }
+                tokio::time::sleep(MAX_AGE).await;
                 continue;
             }
-            match fetch().await {
-                Ok(text) if load(&text) => {
-                    have = true;
-                    settled().send_replace(true);
-                    // Renamed into place, so a cut-off write is never read as the list.
-                    let partial = dir.join("easylist.txt.part");
-                    let _ = tokio::fs::create_dir_all(&dir).await;
-                    if tokio::fs::write(&partial, text).await.is_ok() {
-                        let _ = tokio::fs::rename(&partial, &path).await;
-                    }
-                    tokio::time::sleep(MAX_AGE).await;
-                    continue;
-                }
-                Ok(_) => log::warn!("Ad block list from {SOURCE} was not usable"),
-                Err(error) => log::warn!("Ad block list download failed: {error}"),
-            }
-            settled().send_replace(true);
-            tokio::time::sleep(RETRY).await;
+            Ok(_) => log::warn!("Ad block list from {SOURCE} was not usable"),
+            Err(error) => log::warn!("Ad block list download failed: {error}"),
         }
-    });
+        settled().send_replace(true);
+        tokio::time::sleep(RETRY).await;
+    }
 }
 
 #[cfg(test)]
