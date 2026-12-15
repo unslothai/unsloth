@@ -1404,36 +1404,53 @@ export function installPageAgent(): PageAgent {
     }
   };
 
+  const watch = (act: () => void): Set<string> => {
+    const seen = new Set<string>();
+    const mark = (event: Event) => seen.add(event.type);
+    const types = ["submit", "click", "invalid"];
+    types.forEach((type) => window.addEventListener(type, mark, true));
+    try {
+      act();
+    } finally {
+      types.forEach((type) => window.removeEventListener(type, mark, true));
+    }
+    return seen;
+  };
+  const sentOr = (seen: Set<string>, otherwise: Record<string, unknown>): Record<string, unknown> =>
+    seen.has("submit")
+      ? { ok: true, note: "Submitted the form." }
+      : seen.has("invalid")
+        ? { ok: false, error: "the form did not send: a field is empty or invalid; snapshot to see which." }
+        : otherwise;
+
   const press = (name: string, on?: Element): Record<string, unknown> => {
     const active = on ?? (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
     const target = active ?? document.body ?? document.documentElement;
     // WebKit acts on a synthetic keypress (implicit submit, a button's click), and so may the page's
     // own key handler: acting again would send the form or click the button twice.
-    let acted = false;
-    let submitted = false;
-    const mark = (event: Event) => {
-      acted = true;
-      if (event.type === "submit") submitted = true;
-    };
-    window.addEventListener("submit", mark, true);
-    window.addEventListener("click", mark, true);
-    let proceed: boolean;
-    try {
+    let proceed = false;
+    const seen = watch(() => {
       proceed = key(target, name);
-    } finally {
-      window.removeEventListener("submit", mark, true);
-      window.removeEventListener("click", mark, true);
-    }
-    if (!proceed || acted) return submitted ? { ok: true, note: "Submitted the form." } : { ok: true };
+    });
+    if (!proceed || seen.has("submit") || seen.has("click")) return sentOr(seen, { ok: true });
     const tag = target.tagName.toLowerCase();
     if (name === "Enter") {
       const field = target as HTMLInputElement;
       const inputType = tag === "input" ? (field.type || "text").toLowerCase() : "";
       // Only a text field sends its form on Enter, the case the panel gates as a submit.
       if (tag === "input" && field.form && !NOT_TEXT.has(inputType)) {
-        // With the button describe() gated, so its formaction and formmethod apply here too.
-        field.form.requestSubmit(defaultButton(field.form) ?? null);
-        return { ok: true, note: "Submitted the form." };
+        // As a real Enter: a click on the button describe() gated, so the page's click handlers run too.
+        const form = field.form;
+        const button = defaultButton(form);
+        if (button?.matches(":disabled")) {
+          return { ok: false, error: "Enter did not send the form: its submit button is disabled; snapshot to see what it still needs." };
+        }
+        const fields = Array.from(form.elements).filter((node) => node instanceof HTMLInputElement && TEXT_INPUTS.has(node.type));
+        if (!button && fields.length > 1) {
+          return { ok: false, error: "Enter does not send a form with several fields and no submit button; click the control that sends it." };
+        }
+        const pressed = watch(() => (button ? button.click() : form.requestSubmit()));
+        return sentOr(pressed, { ok: true, note: "Pressed the form's submit button." });
       }
       if (tag === "button" || tag === "a" || BUTTON_INPUTS.has(inputType)) (target as HTMLElement).click();
       // A synthetic Enter inserts no line break.
