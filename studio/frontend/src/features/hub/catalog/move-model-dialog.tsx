@@ -19,12 +19,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { usePinnedModelsStore } from "@/features/model-picker";
 import { toast } from "@/lib/toast";
 import { useEffect, useMemo, useState } from "react";
 import {
+  type MoveLocalModelResult,
   getModelsFolder,
   moveLocalModel,
-  type MoveLocalModelResult,
 } from "../inventory/api";
 import { useScanFolders } from "../inventory/scan-folders-store";
 
@@ -128,10 +129,7 @@ export function buildMoveDestinationOptions(
 ): MoveDestinationOption[] {
   const candidates: Array<{ path: string; label?: string; status?: string }> =
     [];
-  if (
-    options?.hfCacheDir &&
-    canMoveToHfCache(options.source, sourcePath)
-  ) {
+  if (options?.hfCacheDir && canMoveToHfCache(options.source, sourcePath)) {
     candidates.push({
       path: options.hfCacheDir,
       label: "Hugging Face cache",
@@ -215,6 +213,9 @@ export function MoveModelDialog({
       toast.success(`Moved ${modelLabel}`, {
         description: result.destination_path || effectiveDestination,
       });
+      usePinnedModelsStore
+        .getState()
+        .retargetLocalPins(result.source_path, result.destination_path);
       onMoved?.(result);
       setSelectedDir("");
       setLeaveSymlink(false);
