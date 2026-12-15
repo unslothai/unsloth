@@ -505,14 +505,18 @@ export function usePlusMenuSearch(
         const headings = viewport.querySelectorAll<HTMLElement>(
           ".plus-menu-section",
         );
-        content.toggleAttribute("data-plus-sections", headings.length > 0);
+        let sticky = false;
         for (const heading of headings) {
           const stuck =
             viewport.scrollTop > 0 &&
             heading.getBoundingClientRect().top <= top + 1;
           heading.toggleAttribute("data-stuck", stuck);
+          // The image picker's static labels scroll away, so they are never copied.
+          if (getComputedStyle(heading).position !== "sticky") continue;
+          sticky = true;
           if (stuck) pinned = heading;
         }
+        content.toggleAttribute("data-plus-sections", sticky);
         const label = pinned?.textContent ?? undefined;
         if (content.dataset.plusHeading !== label) {
           if (label) content.dataset.plusHeading = label;
