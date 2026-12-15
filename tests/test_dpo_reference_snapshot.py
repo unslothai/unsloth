@@ -22,6 +22,7 @@ def _hooks():
         "_unsloth_dpo_copy_policy_into_reference",
         "_unsloth_complete_reference_adapter",
         "_unsloth_resize_reference_vocab",
+        "_unsloth_sync_reference_rope",
         "dpo_trainer_reference_snapshot",
     }
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
@@ -103,6 +104,7 @@ def _run(
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
         "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
+        "_unsloth_sync_reference_rope": _NS.get("_unsloth_sync_reference_rope"),
         "create_model_from_path": lambda path, **kwargs: _Policy(out, tied, offload).to(dtype),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
@@ -260,6 +262,7 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
         "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
+        "_unsloth_sync_reference_rope": _NS.get("_unsloth_sync_reference_rope"),
         "create_model_from_path": lambda path, **kwargs: _bf16_llama(1),
         "is_peft_model": lambda m: False,
         "get_config_model_id": lambda config: config,
@@ -281,3 +284,90 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
         plain, torch.nn.Module.state_dict(_bf16_llama(3))
     )
     assert not getattr(plain, "_unsloth_bf16_autocast_wrapped", False)
+
+
+_ROPES = {
+    "linear": {"rope_type": "linear", "factor": 4.0},
+    "yarn": {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 64},
+    "llama3": {
+        "rope_type": "llama3",
+        "factor": 8.0,
+        "low_freq_factor": 1.0,
+        "high_freq_factor": 4.0,
+        "original_max_position_embeddings": 16,
+    },
+    "dynamic": {"rope_type": "dynamic", "factor": 4.0},
+}
+
+
+def _rope_llama(seed, rope = None):
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    cfg = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        max_position_embeddings = 64,
+    )
+    if rope is not None:
+        # Transformers 5 keeps the base inside rope_parameters; 4.x reads rope_scaling.
+        if getattr(cfg, "rope_parameters", None) is not None:
+            cfg.rope_parameters = {**cfg.rope_parameters, **rope}
+        else:
+            cfg.rope_scaling = dict(rope)
+    torch.manual_seed(seed)
+    return LlamaForCausalLM(cfg).eval()
+
+
+def _rope_reference(monkeypatch, policy):
+    import transformers.integrations.deepspeed as ds
+
+    monkeypatch.setattr(ds, "is_deepspeed_zero3_enabled", lambda: False)
+    namespace = {
+        **{k: v for k, v in _NS.items() if k.startswith("_unsloth_")},
+        # TRL reloads the checkpoint: its config has no load-time RoPE scaling.
+        "create_model_from_path": lambda path, **kwargs: _rope_llama(1),
+        "is_peft_model": lambda m: False,
+        "get_config_model_id": lambda config: config,
+        "torch": torch,
+        "warnings": __import__("warnings"),
+    }
+    exec(textwrap.dedent(hook("__init__", TRL_INIT)), namespace)
+    trainer = types.SimpleNamespace()
+    with pytest.warns(UserWarning, match = "later TRL warning"):
+        namespace["__init__"](trainer, policy, None)
+    return trainer.ref_model.eval()
+
+
+def _rope_fields(model):
+    return [
+        repr(getattr(model.config, name, None))
+        for name in ("rope_parameters", "rope_scaling", "rope_theta", "max_position_embeddings")
+    ]
+
+
+@pytest.mark.parametrize("rope", sorted(_ROPES))
+def test_reference_keeps_load_time_rope_scaling(monkeypatch, rope):
+    # rope_scaling passed to from_pretrained (or Unsloth's automatic scaling) is in the policy's config and its
+    # non-persistent inv_freq only; the state dict copy alone leaves the reference on the checkpoint's RoPE.
+    policy = _rope_llama(0, _ROPES[rope])
+    reference = _rope_reference(monkeypatch, policy)
+    assert reference is not policy
+    assert torch.equal(reference.model.rotary_emb.inv_freq, policy.model.rotary_emb.inv_freq)
+    assert _rope_fields(reference) == _rope_fields(policy)
+    # Longer than max_position_embeddings, so dynamic scaling engages too.
+    ids = torch.randint(0, 64, (1, 96), generator = torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+
+
+def test_reference_rope_left_alone_when_it_matches(monkeypatch):
+    policy = _rope_llama(0)
+    reference = _rope_reference(monkeypatch, policy)
+    assert reference.model.rotary_emb is not policy.model.rotary_emb
+    ids = torch.randint(0, 64, (1, 32), generator = torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)

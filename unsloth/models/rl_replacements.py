@@ -1036,6 +1036,63 @@ def _unsloth_dpo_reference_loadable(
     return True
 
 
+def _unsloth_sync_reference_rope(model, ref):
+    """TRL reloads the checkpoint's config for an implicit reference, so RoPE scaling set at load time (rope_scaling,
+    or Unsloth's automatic scaling for a longer max_seq_length) is lost: inv_freq is a non-persistent buffer that a
+    state dict copy never moves. Give the reference the policy's rotary modules (they hold no weights) and RoPE config
+    fields. Does nothing when both already agree."""
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    while hasattr(ref, "_orig_mod"):
+        ref = ref._orig_mod
+    pairs = []
+    for name, module in model.named_modules(remove_duplicate = False):
+        source = getattr(module, "_buffers", {}).get("inv_freq")
+        if source is None or not name or next(module.parameters(), None) is not None:
+            continue
+        try:
+            target = ref.get_submodule(name)
+        except AttributeError:
+            continue
+        current = getattr(target, "_buffers", {}).get("inv_freq")
+        if current is None or target is module:
+            continue
+        pairs.append((name, module, target, source, current))
+    fields = ("rope_parameters", "rope_scaling", "rope_theta", "max_position_embeddings")
+    src = getattr(model, "config", None)
+    dst = getattr(ref, "config", None)
+    src, dst = getattr(src, "text_config", None) or src, getattr(dst, "text_config", None) or dst
+    config_differs = (
+        src is not None
+        and dst is not None
+        and any(
+            hasattr(src, field) and repr(getattr(src, field)) != repr(getattr(dst, field, None))
+            for field in fields
+        )
+    )
+    rope_differs = any(
+        source.shape != current.shape
+        or not torch.equal(source.detach().cpu(), current.detach().cpu())
+        or type(module) is not type(target)
+        for _, module, target, source, current in pairs
+    )
+    if not pairs or not (config_differs or rope_differs):
+        return False
+    import copy
+
+    for name, module, _, _, _ in pairs:
+        parent, _, child = name.rpartition(".")
+        setattr(ref.get_submodule(parent) if parent else ref, child, module)
+    if config_differs:
+        for field in fields:
+            if hasattr(src, field):
+                try:
+                    setattr(dst, field, copy.deepcopy(getattr(src, field)))
+                except Exception:
+                    pass
+    return True
+
+
 def _unsloth_dpo_copy_policy_into_reference(
     ref_model,
     policy_sd,
@@ -1174,6 +1231,8 @@ def dpo_trainer_reference_snapshot(function_name, function):
         + textwrap.indent(
             "from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled\n"
             "if _unsloth_dpo_model_is_instance and not is_deepspeed_zero3_enabled():\n"
+            # RoPE scaling set at load time lives in non-persistent buffers and the config, not the state dict.
+            "    _unsloth_sync_reference_rope(self.model, self.ref_model)\n"
             # Unbound calls: rl.py strips every literal `.state_dict()` (legacy vLLM weight loads).
             "    _unsloth_policy_sd = torch.nn.Module.state_dict(self.model)\n"
             "    _unsloth_resize_reference_vocab(self.model, self.ref_model, _unsloth_policy_sd, torch.nn.Module.state_dict(self.ref_model))\n"
@@ -1203,6 +1262,7 @@ def dpo_trainer_reference_snapshot(function_name, function):
 for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(dpo_trainer_reference_snapshot)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_dpo_reference_loadable))
+    RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_sync_reference_rope))
     RL_PRE_ITEMS[_preference_trainer].append(
         inspect.getsource(_unsloth_dpo_copy_policy_into_reference)
     )
