@@ -1126,7 +1126,34 @@ def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
     torch.testing.assert_close(nxt[:, :2], expected)
     assert not torch.allclose(nxt[:, 2:], sample[:, 2:] + (0.725 - 0.85) * out[:, 2:])
     clone = copy.deepcopy(sched)
-    assert clone.noise_generator is gen and clone.keep_tokens == (2, 6)
+    assert clone.noise_generator is gen and sched.keep_tokens == (2, 6)
+    assert clone.keep_tokens is None
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
+    keep = (15 * 11, 15 * 11 * 5)
+    video.keep_tokens = [keep, None] if per_row else keep
+    video.noise_generator = torch.Generator().manual_seed(7)
+    audio = copy.deepcopy(video)
+    control = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    control.noise_generator = torch.Generator().manual_seed(7)
+    sample = torch.zeros(2 if per_row else 1, 825, 4)
+    for sched in (audio, control):
+        sched.set_timesteps(sigmas = [1.0, 0.99375], device = "cpu")
+
+    def step(sched):
+        return sched.step(sample, sched.timesteps[0], sample, return_dict = False)[0]
+
+    assert torch.equal(step(audio), step(control))
+    assert torch.equal(video.noise_generator.get_state(), control.noise_generator.get_state())
+    assert video.keep_tokens == ([keep, None] if per_row else keep)
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):
@@ -1154,6 +1181,9 @@ class _FakePipe:
 
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
+    audio_sampling_rate = 16000
+    audio_hop_length = 160
+    audio_vae_temporal_compression_ratio = 4
 
     def __init__(self, scheduler):
         self.scheduler = scheduler
@@ -1181,6 +1211,7 @@ class _FakePipe:
         audio_guidance_scale = None,
         generator = None,
         frame_rate = None,
+        motion_speed = 1.0,
     ):
         import torch
 
@@ -1197,6 +1228,8 @@ class _FakePipe:
                 keep = getattr(self.scheduler, "keep_tokens", None),
                 stg = stg_scale,
                 audio_cfg = audio_guidance_scale,
+                frame_rate = frame_rate,
+                motion_speed = motion_speed,
             )
         )
         if callback_on_step_end is not None:
@@ -1238,6 +1271,28 @@ def _kwargs():
         guidance_scale = 1.0,
         frame_rate = 24.0,
     )
+
+
+@pytest.mark.parametrize("frames, fps", [(1, 49), (1, 50), (1, 60), (1, 120), (9, 120), (121, 24)])
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_keeps_audio_and_video_timing(monkeypatch, frames, fps, dev):
+    from core.inference.video_families import validate_video_request_shape
+
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    validate_video_request_shape(fam, 1280, 704, frames, fps)
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert kwargs["frame_rate"] == fps and "motion_speed" not in kwargs
+    assert len(pipe.calls) == (1 if dev else 2)
+    for call in pipe.calls:
+        rate = call["frame_rate"]
+        assert rate / call["motion_speed"] == pytest.approx(fps)
+        assert round(frames / rate * 25) == max(1, round(frames / fps * 25))
+        if round(frames / fps * 25):
+            assert rate == fps and call["motion_speed"] == 1.0
 
 
 def test_two_stage_t2v_follows_the_reference_recipe():
@@ -3676,3 +3731,15 @@ def test_te_whole_move_success_path_order_is_unchanged(monkeypatch):
     embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox", "b"], 6)
     assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
     assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+
+
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_audio_switch_off_keeps_the_request_rate(monkeypatch, dev):
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert [(c["frame_rate"], c["motion_speed"]) for c in pipe.calls] == [(60.0, 1.0)] * (
+        1 if dev else 2
+    )

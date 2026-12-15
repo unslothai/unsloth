@@ -8,6 +8,7 @@ import dataclasses
 import functools
 import inspect
 import os
+import sys
 import weakref
 
 import torch
@@ -20,6 +21,7 @@ __all__ = [
     "install_fsdp2_no_sync",
     "install_fsdp2_offload_clip",
     "install_fsdp2_peft_full_state_dict",
+    "install_fsdp2_trl_prepare_hook",
 ]
 
 _PATCHED = "_unsloth_fsdp2_patched"
@@ -708,6 +710,9 @@ def _localize_or_refuse_bnb(objects):
         if not isinstance(obj, torch.optim.Optimizer):
             continue
         inner = _inner_optimizer(obj)
+        retag = getattr(inner, "_unsloth_retag_token_rows", None)
+        if callable(retag):
+            retag()  # AdamW4bit's PEFT token rows are tagged on the parameters this swap replaced
         if not _is_bnb_optimizer_class(type(inner)):
             continue
         from .fsdp2_bnb_optim import (
@@ -909,6 +914,66 @@ def install_fsdp2_peft_full_state_dict():
     return True
 
 
+def _trl_prepare_fsdp_knows_fsdp2(function):
+    try:
+        return "fsdp_version" in inspect.getsource(function)
+    except (OSError, TypeError):
+        return False
+
+
+def _rebind_trl_prepare_fsdp(modules, original, wrapped):
+    for module in modules:
+        if module is not None and getattr(module, "prepare_fsdp", None) is original:
+            try:
+                module.prepare_fsdp = wrapped
+            except Exception:
+                pass
+
+
+def install_fsdp2_trl_prepare_hook(trainer = None, import_trl = False):
+    """Patch TRL's FSDP1-only prepare_fsdp for FSDP2; TRL imports it by name, so rebind those modules too."""
+    if not import_trl and "trl" not in sys.modules:
+        return False
+    try:
+        import trl.models.utils as trl_utils
+    except Exception:
+        return False
+    current = getattr(trl_utils, "prepare_fsdp", None)
+    if current is None:
+        return False
+    if getattr(current, _PATCHED, False):
+        original, wrapped = current.__wrapped__, current
+    elif _trl_prepare_fsdp_knows_fsdp2(current):
+        return False
+    else:
+        original = current
+
+        @functools.wraps(original)
+        def prepare_fsdp(model, accelerator):
+            plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
+            if getattr(plugin, "fsdp_version", 1) != 2:
+                return original(model, accelerator)
+            FSDPModule = _fsdp_module_class()
+            if FSDPModule is None or not isinstance(model, FSDPModule):
+                import accelerate.accelerator as accelerator_module
+
+                # Frozen first: accelerate >= 1.13 keeps frozen params out of the float32 master upcast.
+                model.requires_grad_(False)
+                model = accelerator_module.fsdp2_prepare_model(accelerator, model)
+            model.eval()
+            return model
+
+        setattr(prepare_fsdp, _PATCHED, True)
+        trl_utils.prepare_fsdp = wrapped = prepare_fsdp
+    modules = [
+        m for name, m in list(sys.modules.items()) if name == "trl" or name.startswith("trl.")
+    ]
+    if trainer is not None:
+        modules += [sys.modules.get(cls.__module__) for cls in type(trainer).__mro__]
+    _rebind_trl_prepare_fsdp(modules, original, wrapped)
+    return True
+
+
 def install_fsdp2_hooks():
     """Everything FSDP2 needs before an Accelerator exists; also for raw `Accelerator.prepare()` loops."""
     install_fsdp2_policy_provenance()
@@ -916,6 +981,7 @@ def install_fsdp2_hooks():
     install_fsdp2_no_sync()
     install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
+    install_fsdp2_trl_prepare_hook()
     from .fsdp2_save import install_dcp_bnb_state_dict
 
     install_dcp_bnb_state_dict()
@@ -931,6 +997,8 @@ def fsdp2_trainer_setup(trainer):
     install_fsdp2_no_sync()
     install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
+    # TRL prepares the reference model right after this Trainer.__init__ returns.
+    install_fsdp2_trl_prepare_hook(trainer, import_trl = True)
     from .fsdp2_save import install_dcp_bnb_state_dict
 
     install_dcp_bnb_state_dict()

@@ -109,6 +109,6 @@ for name, bs, ga in (("aligned", 2 if split else 1, 2), ("misaligned", 2 if spli
         error = str(e)
     grads = [h["grad_norm"] for h in trainer.state.log_history if "grad_norm" in h]
     result[name] = dict(seen = seen, error = error, grad_norms = grads)
-with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 dist.destroy_process_group()

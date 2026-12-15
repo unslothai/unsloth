@@ -211,6 +211,35 @@ def test_soundfile_duration_limit_stops_before_concatenating(monkeypatch):
     assert decoded_blocks == [4, 1]
 
 
+@pytest.mark.parametrize("winerror", [4551, 126])
+def test_audio_input_recovers_only_from_a_windows_policy_refusal(monkeypatch, winerror):
+    import builtins
+
+    raw = inference_route._mono_f32_to_wav_bytes(np.ones(4800, dtype = np.float32) * 0.25, 48000)
+    encoded = base64.b64encode(raw).decode("ascii")
+    real_import = builtins.__import__
+
+    def import_with_refusal(name, *args, **kwargs):
+        if name == "torchaudio":
+            cause = OSError("native load failed")
+            cause.winerror = winerror
+            raise OSError("Could not load this library") from cause
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(inference_route, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(builtins, "__import__", import_with_refusal)
+    if winerror == 126:
+        with pytest.raises(OSError, match = "Could not load this library"):
+            inference_route._decode_audio_base64(encoded)
+        return
+
+    pytest.importorskip("av")
+    samples = inference_route._decode_audio_base64(encoded)
+    assert samples.shape == (1600,)
+    assert samples.dtype == np.float32
+    np.testing.assert_allclose(samples[32:-32], 0.25, atol = 1e-4)
+
+
 def test_audio_input_decode_is_bounded_by_the_duration_limit(monkeypatch):
     """Non-GGUF audio decodes via torchaudio, which must not materialize the whole waveform before
     the duration check; a low-bitrate AMR/WMA under 25 MB can hold hours of PCM."""

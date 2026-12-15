@@ -976,7 +976,7 @@ test("every locale overlay carries the shortcut strings", async () => {
       `${locale} is missing the settings.keyboardShortcuts subtree`,
     );
     const subtree = source.slice(at, source.indexOf("\n    },", at));
-    for (const key of ["title", "resetAll", "conflictShadowed", "unassigned"]) {
+    for (const key of ["title", "resetAll", "conflictShadowed", "addShortcut", "remove"]) {
       assert.ok(
         subtree.includes(`${key}:`),
         `${locale} is missing settings.keyboardShortcuts.${key}`,
@@ -995,11 +995,33 @@ test("every locale overlay carries the shortcut strings", async () => {
   }
 });
 
-test("a cleared alternate keeps its row, so it can be restored", async () => {
-  // Clearing a slot stores null, so keying off the resolved value would hide its restore control.
+test("Reset all to defaults also resets the Send message dropdown", async () => {
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
-    /hasAlternate =\s*\n\s*defaultBindingFor\(def, "alternate", mac\) !== null/,
+    /const pristine =\s*Object\.keys\(overrides\)\.length === 0 && sendShortcut === "enter";[\s\S]*<SettingsResetButton\s+pristine=\{pristine\}/,
+  );
+  assert.match(KEYBOARD_SHORTCUTS_TAB, /resetAll\(\);\s*setSendShortcut\("enter"\);/);
+});
+
+test("a Send message chord saved before the dropdown-only row stays visible and removable", async () => {
+  const row = KEYBOARD_SHORTCUTS_TAB.slice(
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderSendRow"),
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderRow"),
+  );
+  assert.match(row, /resolveBinding\(overrides, def\.id, slot\)/);
+  assert.match(row, /onClick=\{\(\) => removeShortcut\(def\.id\)\}/);
+  assert.doesNotMatch(row, /PlusSignIcon/);
+});
+
+test("a cleared chord leaves + and the row's restore control", async () => {
+  // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /const freeSlot = SHORTCUT_SLOTS\.find\(\(slot\) => !shownSlots\.includes\(slot\)\);/,
+  );
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /\{Object\.hasOwn\(overrides, def\.id\) && !isRecording \? \(\s*<IconButton\s+icon=\{UndoIcon\}/,
   );
 });
 

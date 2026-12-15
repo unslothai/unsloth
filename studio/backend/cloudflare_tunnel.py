@@ -28,6 +28,8 @@ _REGISTERED_MARKER = "Registered tunnel connection"
 _RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 
 _READY_TIMEOUT = 15.0
+# A Restart response travels over the old connector, so it keeps serving this long after the swap.
+_HANDOFF_CLOSE_GRACE = 20.0
 # No URL means the trycloudflare.com request failed; cloudflared exits at once or on its own 15s timeout.
 _NO_URL_RETRY_DELAYS = (2.0, 5.0)
 # run.py starts the tunnel before the CLI banner, so no-URL retries only start if they end within this.
@@ -661,6 +663,7 @@ _tunnel_runtime_callback: Optional[Callable[[bool], None]] = None
 _tunnel_runtime_lock = threading.Lock()
 _tunnel_runtime_count = 0
 _tunnels_pending_stop = set()
+_detached_tunnels: list = []
 _TUNNEL_OWNERS = frozenset({"launch", "settings", "colab"})
 
 
@@ -1010,6 +1013,86 @@ def start_studio_tunnel(
         return None
 
 
+def _take_detached_locked() -> tuple:
+    found = tuple(_detached_tunnels)
+    _detached_tunnels.clear()
+    return found
+
+
+def handoff_studio_tunnel(
+    port: int, *, admission: Tuple[int, int], origin_host: str
+) -> Optional[str]:
+    """Replace the online tunnel; the old one serves for a grace, or comes back if the new one fails."""
+    global _active_tunnel
+
+    with _active_lock:
+        if (
+            not _accepting_starts
+            or _tunnel_state != "online"
+            or _active_tunnel is None
+            or _tunnels_pending_stop_snapshot()
+            # the previous old connector may still carry the tab issuing this Restart
+            or _detached_tunnels
+            or admission != (_tunnel_lifecycle, _tunnel_generation)
+        ):
+            return None
+        prior = _active_tunnel
+        # start_studio_tunnel would otherwise kill the connector carrying this request
+        _active_tunnel = None
+        _detached_tunnels.append(prior)
+    url = None
+    try:
+        url = start_studio_tunnel(
+            port, managed_by = "settings", admission = admission, origin_host = origin_host
+        )
+    finally:
+        if url:
+            closer = threading.Timer(_HANDOFF_CLOSE_GRACE, _stop_detached_tunnel, (prior,))
+            closer.daemon = True
+            closer.start()
+        else:
+            _restore_detached_tunnel(prior)
+    return url
+
+
+def _stop_detached_tunnel(tunnel) -> None:
+    with _active_lock:
+        if tunnel not in _detached_tunnels:
+            return
+        _detached_tunnels.remove(tunnel)
+    tunnel.stop()
+
+
+def _restore_detached_tunnel(tunnel) -> None:
+    global _active_tunnel, _tunnel_state, _tunnel_error
+
+    with _active_lock:
+        if tunnel not in _detached_tunnels:
+            return
+        _detached_tunnels.remove(tunnel)
+        url = getattr(tunnel, "url", None)
+        untouched = _tunnel_state == "online" and _tunnel_url == url
+        if (
+            _accepting_starts
+            and not _shutdown_requested
+            and _active_tunnel is None
+            and (_tunnel_state in {"off", "error"} or untouched)
+            and not _tunnels_pending_stop_snapshot()
+            and url
+            and tunnel.is_running()
+        ):
+            failure = _tunnel_error
+            _active_tunnel = tunnel
+            _set_online_locked(url)
+            _tunnel_error = failure
+            return
+        if untouched:
+            _set_tunnel_url_locked(None)
+            _tunnel_state = "error"
+            _tunnel_error = getattr(tunnel, "error", None) or "cloudflared exited"
+    tunnel.stop()
+
+
 def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
     """Terminate the active tunnel, if any. Idempotent."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
@@ -1022,6 +1105,8 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
             _shutdown_requested = True
             _cancel_retry.set()
             _tunnel_generation += 1
+            for detached in _take_detached_locked():
+                threading.Thread(target = detached.stop, daemon = True).start()
             return
         _shutdown_requested = True
         _cancel_retry.set()
@@ -1029,7 +1114,10 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
         stop_generation = _tunnel_generation
         tunnel = _active_tunnel
         pending = _tunnels_pending_stop_snapshot()
-        tunnels = list(dict.fromkeys(((tunnel,) if tunnel is not None else ()) + pending))
+        detached = _take_detached_locked()
+        tunnels = list(
+            dict.fromkeys(((tunnel,) if tunnel is not None else ()) + pending + detached)
+        )
         _tunnel_state = "stopping" if tunnels else "off"
         _set_tunnel_url_locked(None)
         _tunnel_error = None

@@ -114,7 +114,6 @@ export interface ModelConfigResponse {
 // laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.
 export type DecisionLayout = "laya" | "clef" | "llm";
 
-/** Clef and LLM decision runs have an LLM backbone, so they take QLoRA and the recipe's context; Laya is 16-bit at 1024 tokens. */
 export function decisionLayoutHasLlmBackbone(
   layout: DecisionLayout | null | undefined,
 ): boolean {

@@ -294,6 +294,14 @@ def _nearest_codes(padded, sorted_code, scale):
     return hi, torch.where(pick_lo, err_lo, err_hi).sum(dim = 1)
 
 
+def _v_floor_module(p):
+    import sys
+
+    mod = sys.modules.get("unsloth.optimizers.own_8bit")
+    check = getattr(mod, "v_floor", None)
+    return mod if check is not None and check(p) else None
+
+
 def _quantize_into(
     values,
     code,
@@ -301,6 +309,7 @@ def _quantize_into(
     out_absmax,
     chunk_blocks = None,
     device = None,
+    v_floor = False,
 ):
     """bnb blockwise quant of float32 values into uint8 codes (same shape) and one float32 absmax
     per 256 elements; scale is the largest positive or largest |negative| / |min code| (bnb map
@@ -316,6 +325,11 @@ def _quantize_into(
         return
     sorted_code, order = torch.sort(code)
     min_code = float(sorted_code[0].item())
+    floor_pos = None
+    if v_floor and min_code >= 0.0:
+        pos = torch.nonzero(sorted_code > 0.0, as_tuple = False)
+        if pos.numel() > 0:
+            floor_pos = int(pos[0].item())
     order = order.to(torch.uint8)
     codes_out = out_codes.view(-1)
     step = (chunk_blocks or _CHUNK_BLOCKS) * _BLOCKSIZE
@@ -325,7 +339,11 @@ def _quantize_into(
         blocks = (end - start + _BLOCKSIZE - 1) // _BLOCKSIZE
         if chunk.numel() != blocks * _BLOCKSIZE:  # the ragged tail block, zero padded
             chunk = torch.nn.functional.pad(chunk, (0, blocks * _BLOCKSIZE - chunk.numel()))
-        index, scale = _quantize_blocks(chunk.view(blocks, _BLOCKSIZE), sorted_code, min_code)
+        padded = chunk.view(blocks, _BLOCKSIZE)
+        index, scale = _quantize_blocks(padded, sorted_code, min_code)
+        if floor_pos is not None:
+            # Keep positive second moments off the zero code, or rare rows sharing a block's absmax step by m / eps.
+            index = torch.where((padded > 0.0) & (index < floor_pos), floor_pos, index)
         codes_out[start:end].copy_(order[index].reshape(-1)[: end - start])
         del index
         out_absmax[start // _BLOCKSIZE : start // _BLOCKSIZE + blocks].copy_(
@@ -447,6 +465,22 @@ class _LocalShardMixin:
         if with_grad:
             alias.grad = _local_grad(p.grad, DTensor).detach()
         self.state[alias] = state
+        if method == "update_step":
+            own = _v_floor_module(p)
+            if own is None:
+                import sys
+                if (
+                    sys.modules.get("unsloth.optimizers.own_8bit") is not None
+                    and torch.is_tensor(state.get("state1"))
+                    and state["state1"].dtype == torch.uint8
+                    and callable(getattr(self, "get_config", None))
+                    and gindex < len(getattr(self, "param_groups", ()))
+                    and pindex < len(self.param_groups[gindex].get("params", ()))
+                ):
+                    self.get_config(gindex, pindex, group)
+                    own = _v_floor_module(p)
+            if own is not None:
+                own._mark_v_floor(alias)
         try:
             if step is not None:
                 return step(plain, group, alias, gindex, pindex)
@@ -696,7 +730,11 @@ class _LocalShardMixin:
         self.init_state(group, p, gindex, pindex)
         raw = self.state[p]
         step = saved.get("step", 0)
-        raw["step"] = int(step.item() if torch.is_tensor(step) else step)
+        step = int(step.item() if torch.is_tensor(step) else step)
+        if torch.is_tensor(raw.get("step")):
+            raw["step"].fill_(step)  # a capturable optimizer's device counter
+        else:
+            raw["step"] = step
         adam = getattr(self, "optimizer_name", None) == "adam"
         for key in _state_keys(self):
             value = saved.get(key, saved.get(_TORCH_ADAM_KEYS[key]) if adam else None)
@@ -717,6 +755,7 @@ class _LocalShardMixin:
                     target,
                     raw[f"absmax{index}"],
                     device = getattr(p, "_local_tensor", p).device,
+                    v_floor = key == "state2" and _v_floor_module(p) is not None,
                 )
             else:
                 target.copy_(value.to(device = target.device, dtype = target.dtype))
@@ -739,6 +778,9 @@ class _LocalShardMixin:
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
+        # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.
+        if not self.initialized:
+            self.check_overrides()
         slots = [
             (group, p, gindex, pindex)
             for gindex, group in enumerate(self.param_groups)
@@ -1021,7 +1063,17 @@ def rename_optimizer_state_for(optimizer, full_state):
         is_local_shard_bnb_optimizer(optimizer)
         and getattr(optimizer, "optimizer_name", None) == "adam"
     )
-    to_torch = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _torchao_low_bit
+
+    to_torch = (
+        isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+        or _torchao_low_bit(optimizer)
+        # AdamWBF16 (float32 moments) keeps torch's exp_avg / exp_avg_sq names
+        or (
+            type(optimizer).__name__ == "AdamWBF16"
+            and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+        )
+    )
     if not (to_bnb or to_torch):
         return full_state
     renamed = False
