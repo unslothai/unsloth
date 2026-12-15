@@ -433,9 +433,7 @@ async def get_decision_export_info(
         from core.export.decision import adapter_load_bases
         from utils.paths.path_utils import is_network_or_device_path
 
-        # The folder's own configs name these bases and the preview probes them: on Windows a
-        # share path signs in to that host with the service account (NTLM). /load-checkpoint
-        # refuses them too.
+        # On Windows, probing a share signs in to that host as the service account (NTLM).
         if any(is_network_or_device_path(base) for base in adapter_load_bases(checkpoint_path)):
             raise HTTPException(
                 status_code = 400,
