@@ -155,6 +155,7 @@ def prepare_raw_text_dataset(
     append_eos: bool = False,
     text_column: str | None = None,
 ) -> RawTextPreparationResult:
+    """Normalize a canonical text column or reuse the supplied training source for evaluation."""
     notices: list[RawTextNotice] = []
     mode_title = mode_label[:1].upper() + mode_label[1:]
     split_scope = _split_scope(split_name)
@@ -163,6 +164,12 @@ def prepare_raw_text_dataset(
     col_names = resolve_column_names(dataset)
     if "text" not in col_names:
         string_cols = _string_columns(dataset)
+        if text_column is not None and text_column not in string_cols:
+            raise ValueError(
+                f"{mode_title} training requires a string '{text_column}' column in "
+                f"{split_scope} (columns: {col_names}). Use the same text column as "
+                "the train split or name the intended column 'text'."
+            )
         if not string_cols:
             raise ValueError(
                 f"{mode_title} training requires a string 'text' column but none "
@@ -171,7 +178,7 @@ def prepare_raw_text_dataset(
 
         text_cols = _text_columns(dataset, string_cols)
         # An eval split reuses the train split's column: per-split word counts can disagree.
-        if text_column in string_cols:
+        if text_column is not None:
             renamed_col = text_column
         else:
             renamed_col = _pick_text_column(dataset, text_cols)
