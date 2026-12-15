@@ -13268,6 +13268,39 @@ def _guided_ltx_call(monkeypatch, pipe):
     monkeypatch.setattr(type(pipe), "__call__", __call__)
 
 
+def test_ltx23_one_frame_keeps_audio_and_video_timing(fake_runtime, tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    backend = _load_ltx23_from_dir(tmp_path)
+    pipe = backend._state.pipe
+    pipe.audio_sampling_rate = 16000
+    pipe.audio_hop_length = 160
+    pipe.audio_vae_temporal_compression_ratio = 4
+    original = type(pipe).__call__
+
+    def timed(
+        self,
+        *,
+        frame_rate,
+        motion_speed = 1.0,
+        callback_on_step_end = None,
+        **kwargs,
+    ):
+        return original(
+            self,
+            frame_rate = frame_rate,
+            motion_speed = motion_speed,
+            callback_on_step_end = callback_on_step_end,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(type(pipe), "__call__", timed)
+    for fps in (49, 50, 60, 120):
+        backend.generate(prompt = "a sloth", num_frames = 1, fps = fps)
+        call = pipe.last_kwargs
+        assert round(1 / call["frame_rate"] * 25) == 1
+        assert call["frame_rate"] / call["motion_speed"] == pytest.approx(fps)
+
+
 def test_generate_distilled_turns_multimodal_guidance_off(fake_runtime, tmp_path, monkeypatch):
     # Distilled DiT: every #14447 guidance term must be off, else four DiT forwards per step.
     backend = _load_ltx23_from_dir(tmp_path)
