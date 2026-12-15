@@ -1217,7 +1217,7 @@ class ManagedEngine:
         if not self.context:
             self.context = self.server.served_context(health, get)
             if not self.context:
-                # Loaded but silent about its window: fail now, not at the hour-long stall limit.
+                # Loaded but silent about its window: fail after UNSIZED_READY_S, not at the hour-long stall limit.
                 self._unsized_since = self._unsized_since or time.monotonic()
                 if time.monotonic() - self._unsized_since > UNSIZED_READY_S:
                     raise RuntimeError(
