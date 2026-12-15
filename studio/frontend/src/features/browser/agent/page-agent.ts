@@ -81,6 +81,8 @@ export function installPageAgent(): PageAgent {
 
   const VIEW_CHARS = 8000;
   const PAGE_CHARS = 24000;
+  const FIND_VALUE_CHARS = 300;
+  const FIELD_CHARS = 2000;
   const MAX_LINKS = 400;
   const SKIP = new Set(["script", "style", "noscript", "template", "head", "meta", "link", "title", "unsloth-agent-cursor"]);
   const ROLES = new Set([
@@ -158,6 +160,15 @@ export function installPageAgent(): PageAgent {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
   };
   const quoted = (value: string) => JSON.stringify(value);
+  const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value);
+  const excerpt = (value: string, max: number, near: string[]): string => {
+    if (value.length <= max) return value;
+    const lower = value.toLowerCase();
+    const at = Math.min(...near.map((term) => lower.indexOf(term)).filter((i) => i >= 0), value.length);
+    if (at === value.length || at < max / 2) return clip(value, max);
+    const start = Math.min(at - Math.floor(max / 2), value.length - max + 1);
+    return clip(`…${value.slice(start)}`, max);
+  };
 
   // Form libraries draw their own box over a transparent native checkbox or radio.
   const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
@@ -194,6 +205,16 @@ export function installPageAgent(): PageAgent {
     style.visibility === "collapse" ||
     (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
+  // content-visibility skips no inline or display: contents box; their text is still drawn.
+  const unrendered = (el: Element, style: CSSStyleDeclaration): boolean =>
+    hidden(el, style) ||
+    (style.contentVisibility === "hidden" && ((style.display !== "inline" && style.display !== "contents") || el instanceof SVGSVGElement));
+  const saysHidden = (el: Element) => el.getAttribute("aria-hidden")?.trim().toLowerCase() === "true";
+  // Light DOM a shadow root does not slot is never drawn.
+  const unslotted = (node: Element | Text) => Boolean(node.parentElement?.shadowRoot) && !node.assignedSlot;
+  // Where a node is drawn: its slot, then up the shadow tree to the host.
+  const drawnParent = (node: Element | Text): Element | null =>
+    node.assignedSlot ?? node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
 
@@ -221,17 +242,26 @@ export function installPageAgent(): PageAgent {
   };
 
   // A control's words, minus what the page hides inside it: hidden text must not name a button.
-  const visibleText = (root: Element): string => {
+  // screenReader keeps 1px sr-only text, which is how icon buttons are named.
+  const visibleText = (root: Element, screenReader = false): string => {
     const words: string[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const up = (child: Element | Text) => (screenReader ? drawnParent(child) : child.parentElement);
       // Text under 2px is for the model, not the user, as in the snapshot.
-      let shown = !node.parentElement || Number.parseFloat(getComputedStyle(node.parentElement).fontSize) >= 2;
-      for (let el = node.parentElement; el && shown; el = el === root ? null : el.parentElement) {
+      const parent = up(node as Text);
+      let shown = !parent || Number.parseFloat(getComputedStyle(parent).fontSize) >= 2;
+      // In an SVG only drawn <text> shows words: <style>, <desc> and <title> draw none, and WebKit boxes unused <symbol> text.
+      const svg = node.parentElement instanceof SVGElement ? node.parentElement : null;
+      if (screenReader && svg && (!(svg instanceof SVGTextContentElement) || svg.closest("symbol, defs") || !sized(svg.getBoundingClientRect()))) {
+        shown = false;
+      }
+      if (screenReader && unslotted(node as Text)) shown = false;
+      for (let el = parent; el && shown; el = el === root ? null : up(el)) {
         const style = getComputedStyle(el);
-        if (hidden(el, style)) shown = false;
+        if (unrendered(el, style) || (screenReader && (saysHidden(el) || unslotted(el)))) shown = false;
         // display: contents draws no box of its own.
-        else if (el !== root && style.display !== "contents" && !sized(el.getBoundingClientRect())) shown = false;
+        else if (!screenReader && el !== root && style.display !== "contents" && !sized(el.getBoundingClientRect())) shown = false;
       }
       if (shown) words.push(node.nodeValue ?? "");
     }
@@ -243,7 +273,7 @@ export function installPageAgent(): PageAgent {
     if (aria?.trim()) return clean(aria, max);
     const labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy) {
-      // Read as the user sees it: a hidden or 1px element must not name the control.
+      // Read as the user sees it first: a 1px screen-reader label is only tried after the control's own words.
       const text = labelledBy
         .split(/\s+/)
         .map((id) => {
@@ -272,14 +302,29 @@ export function installPageAgent(): PageAgent {
     if (tag === "select") return clean(el.getAttribute("title") || el.getAttribute("name"), max);
     const text = visibleText(el);
     if (text.trim()) return clean(text, max);
-    // An icon link: its picture's alt, or a title on it or inside it (an upvote arrow).
+    // An icon control: its picture's alt, a title on it or inside it (an upvote arrow), then screen-reader text or an SVG <title>.
     const img = el.querySelector("img[alt]");
     const titled = el.querySelector("[title], [aria-label]");
+    const spoken = (node: Element) => visibleText(node, true).trim();
+    const shownAbove = (node: Element): boolean => {
+      for (let at = node, up = drawnParent(node); up; at = up, up = drawnParent(up)) {
+        if (unslotted(at) || saysHidden(up) || unrendered(up, getComputedStyle(up))) return false;
+      }
+      return true;
+    };
+    const spokenLabel = (label: Element | null): string => (label && shownAbove(label) ? spoken(label) : "");
+    // WebKit computes display: none for an SVG <title>, so its attributes and ancestors decide, not its box.
+    const svgTitle = Array.from(el.querySelectorAll("svg > title")).find(
+      (title) => title.textContent?.trim() && !title.closest("symbol, defs") && !saysHidden(title) && getComputedStyle(title).visibility === "visible" && shownAbove(title),
+    );
     return clean(
       img?.getAttribute("alt") ||
         el.getAttribute("title") ||
         titled?.getAttribute("aria-label") ||
-        titled?.getAttribute("title"),
+        titled?.getAttribute("title") ||
+        (labelledBy ?? "").split(/\s+/).map((id) => spokenLabel(document.getElementById(id))).join(" ").trim() ||
+        spoken(el) ||
+        svgTitle?.textContent,
       max,
     );
   };
@@ -339,7 +384,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true, ...view() };
   };
 
-  const stateOf = (el: Element, role: string): string[] => {
+  const stateOf = (el: Element, role: string, max = Infinity, near: string[] = []): string[] => {
     const parts: string[] = [];
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
@@ -349,7 +394,7 @@ export function installPageAgent(): PageAgent {
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
       }
-      else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(clean(field.value, 60))}`);
+      else if (role !== "button" && role !== "file-input" && field.value) parts.push(`value=${quoted(excerpt(field.value.trim(), max, near))}`);
     } else if (tag === "select") {
       const select = el as HTMLSelectElement;
       const chosen = select.selectedOptions[0];
@@ -359,7 +404,7 @@ export function installPageAgent(): PageAgent {
         parts.push(`options: ${options.slice(0, 8).join(" | ")}${options.length > 8 ? ` (+${options.length - 8} more)` : ""}`);
       }
     } else if (role === "textbox" && (el as HTMLElement).isContentEditable) {
-      const value = clean((el as HTMLElement).innerText, 60);
+      const value = excerpt((el as HTMLElement).innerText.trim(), max, near);
       const secret = SECRET.test(el.getAttribute("autocomplete") ?? "") || SECRET_NAME.test(nameOf(el));
       if (secret) parts.push(value ? "filled" : "empty");
       else if (value) parts.push(`value=${quoted(value)}`);
@@ -378,12 +423,13 @@ export function installPageAgent(): PageAgent {
     return parts;
   };
 
-  const elementLine = (el: Element, role: string): string => {
+  const elementLine = (el: Element, role: string, max?: number, near?: string[]): string => {
     const name = nameOf(el);
-    return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role)].filter(Boolean).join(" ");
+    return [`[${refOf(el)}] ${role}`, name ? quoted(name) : "", ...stateOf(el, role, max, near)].filter(Boolean).join(" ");
   };
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
+  const CELL_ROLES = new Set(["cell", "gridcell", "columnheader", "rowheader"]);
 
   // A view snapshot of a block taller than the screen starts at its first line on screen, so scrolling moves on.
   const onScreenPart = (node: Text, keepsLines: boolean): string => {
@@ -407,6 +453,14 @@ export function installPageAgent(): PageAgent {
     return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
   };
 
+  // Not visibility: a child can restore it, so the control's own style decides.
+  const hiddenWithin = (el: Element, top: Element): boolean => {
+    for (let up = el.parentElement; up && up !== top; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (ariaHidden(up) || (up as HTMLElement).hidden === true || style.display === "none" || style.opacity === "0") return true;
+    }
+    return false;
+  };
   const read = (root: Element, wholePage: boolean, budget: number): { text: string; links: string[]; cut: boolean } => {
     const lines: string[] = [];
     const links: string[] = [];
@@ -430,8 +484,44 @@ export function installPageAgent(): PageAgent {
       spaceEnd = /\s$/.test(text);
     };
     let inPre = 0;
+    let inHeading = false;
+    let row: string[] | null = null;
+    let cell: string[] | null = null;
+    type Carry = { col: number; rows: number; text: string };
+    const carries = new Map<Element, Carry[]>();
+    let carried: Carry[] = [];
+    let fresh: Carry[] = [];
+    let span = { cols: 1, rows: 1 };
+    // Carried text alone does not make an off-screen row worth reading.
+    let rowShown = false;
+    const age = (pending: Carry[]) => pending.map((c) => ({ ...c, rows: c.rows - 1 })).filter((c) => c.rows > 0);
+    // Rows read line by line or hidden (but laid out) still use up a row of each rowspan over them.
+    const skipRow = (el: Element) => {
+      const group = el.parentElement;
+      const pending = group && carries.get(group);
+      if (pending) carries.set(group, age(pending));
+    };
+    const fillCarried = () => {
+      for (let hit = carried.find((c) => c.col === row?.length); row && hit; hit = carried.find((c) => c.col === row?.length))
+        row.push(hit.text);
+    };
+    const addCell = (text: string) => {
+      if (!row) return;
+      fillCarried();
+      const col = row.length;
+      if (text) rowShown = true;
+      for (let i = 0; i < span.cols; i++) {
+        row.push(text);
+        if (span.rows > 1) fresh.push({ col: col + i, rows: span.rows - 1, text });
+      }
+    };
     const push = (line: string) => {
       if (cut) return;
+      if (cell || row) {
+        if (!cell) rowShown = true;
+        (cell ?? row)?.push(line);
+        return;
+      }
       if (used + line.length + 1 > budget) {
         cut = true;
         return;
@@ -441,15 +531,21 @@ export function installPageAgent(): PageAgent {
     };
     const flush = () => {
       const code = bufferCode;
-      const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
+      const text = bufferKeepsLines
+        ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "")
+        : buffer
+            .split("\n")
+            .map((line) => clean(line, Infinity))
+            .filter(Boolean)
+            .join("\n");
       // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
-      if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
+      if (text && bufferShown && (row || text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
         // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
         let longest = 2;
         if (code) for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
         const fence = code ? "`".repeat(longest + 1) : "";
         const room = budget - used - 1 - (code ? 2 * fence.length + 2 : 0);
-        const fits = text.length <= room || room <= 1;
+        const fits = Boolean(row) || text.length <= room || room <= 1;
         const body = fits ? text : `${text.slice(0, room - 1)}…`;
         push(code ? `${fence}\n${body}\n${fence}` : body);
         if (!fits) cut = true;
@@ -462,12 +558,38 @@ export function installPageAgent(): PageAgent {
       bufferChars = 0;
       spaceEnd = true;
     };
+    const endRow = (group?: Element | null) => {
+      flush();
+      if (cell) addCell(cell.join(" "));
+      fillCarried();
+      while (row && carried.some((c) => c.col > (row?.length ?? 0))) {
+        row.push("");
+        fillCarried();
+      }
+      if (group) carries.set(group, [...age(carried), ...fresh]);
+      const cells = row;
+      const shown = rowShown;
+      row = cell = null;
+      carried = fresh = [];
+      rowShown = false;
+      if (!cells || !shown) return;
+      const line = cells.map((text) => (text ? ` ${text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")} ` : " ")).join("|").trim();
+      const room = budget - used - 1;
+      if (line.length <= room) push(line);
+      else {
+        if (room > 1) push(`${line.slice(0, room - 1)}…`);
+        cut = true;
+      }
+    };
     const walk = (el: Element) => {
       if (cut) return;
       const tag = el.tagName.toLowerCase();
       if (SKIP.has(tag)) return;
       const style = getComputedStyle(el);
-      if (hidden(el, style)) return;
+      if (hidden(el, style)) {
+        if (!row && style.display !== "none" && (el.tagName === "TR" || el.getAttribute("role")?.trim().split(/\s+/)[0] === "row")) skipRow(el);
+        return;
+      }
       const rect = el.getBoundingClientRect();
       const shown = wholePage || onScreen(rect);
       const role = roleOf(el);
@@ -475,15 +597,47 @@ export function installPageAgent(): PageAgent {
         if (sized(rect) || role === "checkbox" || role === "radio") {
           flush();
           if (shown) {
-            push(elementLine(el, role));
+            const left = budget - used - 1;
+            // A field scrolls inside its box: its whole value would crowd out the controls drawn after it.
+            const room = el === root ? left : Math.min(left, FIELD_CHARS);
+            let line = elementLine(el, role, room);
+            const fits = line.length <= room;
+            const rest = !fits && room < left ? " (snapshot its ref for the rest)" : "";
+            if (!fits) {
+              const target = room - rest.length;
+              let lo = 0;
+              let hi = target;
+              while (lo < hi) {
+                const mid = (lo + hi + 1) >> 1;
+                if (elementLine(el, role, mid).length <= target) lo = mid;
+                else hi = mid - 1;
+              }
+              line = elementLine(el, role, lo) + rest;
+            }
+            push(line);
+            if (!fits && !rest) cut = true;
             if (role === "link" && links.length < MAX_LINKS) {
               const href = (el as HTMLAnchorElement).href;
               if (href) links.push(href);
             }
           }
         }
-        // Its words are its name, already out; a custom combobox wraps the field that matters.
-        if (role !== "combobox" || tag === "select") return;
+        // A custom combobox wraps its field, so the walk must go on into it.
+        const field = tag === "select" || tag === "textarea";
+        const more =
+          !inHeading &&
+          !field &&
+          el.getAttribute("aria-expanded") !== "false" &&
+          role !== "textbox" &&
+          role !== "searchbox" &&
+          (((el.textContent ?? "").length > 80 && clean(visibleText(el), Infinity).length > 80) ||
+            Array.from(el.querySelectorAll(CONTROL)).some((child) => {
+              const box = child.getBoundingClientRect();
+              return (
+                roleOf(child) && sized(box) && !clipped(child, box) && !hidden(child, getComputedStyle(child)) && !hiddenWithin(child, el)
+              );
+            }));
+        if (!more && (role !== "combobox" || field)) return;
       }
       if (tag === "iframe" || tag === "canvas" || tag === "video" || tag === "img") {
         if (shown && sized(rect)) {
@@ -501,7 +655,9 @@ export function installPageAgent(): PageAgent {
         const text = clean(visibleText(el), 200);
         if (shown && text) push(`${"#".repeat(Number(heading[1]))} ${text}`);
         // Its links and buttons still get refs; its words are already out.
-        for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) walk(child);
+        inHeading = true;
+        for (const child of Array.from(el.querySelectorAll("a[href], button, input, [role]"))) if (!hiddenWithin(child, el)) walk(child);
+        inHeading = false;
         return;
       }
       const block = BLOCK.test(style.display);
@@ -509,6 +665,30 @@ export function installPageAgent(): PageAgent {
       const codeLine = block && inPre > 0;
       // Code lines share one buffer, so each keeps the per-block rule: a line off screen or with no size stays out.
       if (codeLine && !(shown && sized(rect))) return;
+      const ariaRole = el.getAttribute("role")?.trim().split(/\s+/)[0] ?? "";
+      // A row holding a table, code, headings, lists or paragraphs is layout (an email or old site), read line by line.
+      const opensRow =
+        !row &&
+        (tag === "tr" || ariaRole === "row") &&
+        !el.querySelector(
+          "table, pre, h1, h2, h3, h4, h5, h6, ul, ol, dl, blockquote, p ~ p, [role=table], [role=grid], [role=treegrid], [role=row], [role=heading], [role=list]",
+        );
+      const opensCell = Boolean(row) && !cell && (tag === "td" || tag === "th" || CELL_ROLES.has(ariaRole));
+      if (opensRow) {
+        flush();
+        row = [];
+        carried = (el.parentElement && carries.get(el.parentElement)) ?? [];
+        fresh = [];
+      } else if (!row && (tag === "tr" || ariaRole === "row")) skipRow(el);
+      else if (opensCell) {
+        flush();
+        cell = [];
+        const native = tag === "td" || tag === "th";
+        const cols = native ? (el as HTMLTableCellElement).colSpan : Number(el.getAttribute("aria-colspan"));
+        const rows = native ? (el as HTMLTableCellElement).rowSpan : Number(el.getAttribute("aria-rowspan") ?? 1);
+        // A span of 0 runs to the end of the row group (HTML and ARIA 1.2).
+        span = { cols: Math.min(Math.max(cols, 1) || 1, 1000), rows: rows === 0 ? 65534 : Math.max(rows, 1) || 1 };
+      }
       if (block && !codeLine) flush();
       if (codeLine && lineOpen) add("\n");
       if (tag === "pre") {
@@ -521,6 +701,11 @@ export function installPageAgent(): PageAgent {
       // a font-size:0 parent whose children reset it is a common inline-block layout trick.
       const unreadable = Number.parseFloat(style.fontSize) < 2;
       const keepsLines = /^(pre|break-spaces)/.test(style.whiteSpace);
+      if (tag === "br") {
+        add("\n");
+        if (keepsLines) bufferKeepsLines = true;
+        return;
+      }
       const children = el.shadowRoot ? [...Array.from(el.shadowRoot.childNodes), ...Array.from(el.childNodes)] : Array.from(el.childNodes);
       for (const node of children) {
         if (cut || overflow) return;
@@ -546,9 +731,15 @@ export function installPageAgent(): PageAgent {
         if (lineOpen) add("\n");
         bufferKeepsLines = true;
       } else if (block) flush();
+      if (opensCell && cell) {
+        flush();
+        const text = cell.join(" ");
+        cell = null;
+        addCell(text);
+      } else if (opensRow) endRow(el.parentElement);
     };
     walk(root);
-    flush();
+    endRow();
     if (overflow) cut = true;
     return { text: lines.join("\n"), links, cut };
   };
@@ -597,7 +788,7 @@ export function installPageAgent(): PageAgent {
       if (SKIP.has(tag)) continue;
       const role = roleOf(el);
       let haystack = "";
-      if (role) haystack = `${role} ${nameOf(el)} ${stateOf(el, role).join(" ")}`;
+      if (role) haystack = `${role} ${nameOf(el, Infinity)} ${stateOf(el, role).join(" ")}`;
       else {
         const own = Array.from(el.childNodes)
           .filter((node) => node.nodeType === Node.TEXT_NODE)
@@ -612,7 +803,7 @@ export function installPageAgent(): PageAgent {
       const rect = el.getBoundingClientRect();
       const where = rect.bottom < 0 ? " (above)" : rect.top > window.innerHeight ? " (below)" : "";
       if (role) {
-        hits.push(`${elementLine(el, role)}${where}`);
+        hits.push(`${elementLine(el, role, FIND_VALUE_CHARS, terms)}${where}`);
         const href = (el as HTMLAnchorElement).href;
         if (role === "link" && href) links.push(href);
       } else {

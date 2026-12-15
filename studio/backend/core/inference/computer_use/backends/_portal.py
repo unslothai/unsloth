@@ -19,6 +19,7 @@ _REMOTE = "org.freedesktop.portal.RemoteDesktop"
 _CAST = "org.freedesktop.portal.ScreenCast"
 _REQUEST = "org.freedesktop.portal.Request"
 _SESSION = "org.freedesktop.portal.Session"
+_MUTTER = "org.gnome.Mutter.RemoteDesktop"
 
 KEYBOARD, POINTER = 1, 2
 MONITOR = 1
@@ -131,6 +132,7 @@ class PortalSession:
         self._closed_filter: Any = None
         self.handle = ""
         self.streams: list[Stream] = []
+        self.mutter = False
 
     @property
     def closed(self) -> bool:
@@ -288,6 +290,8 @@ class PortalSession:
             self.streams = self._streams(started.get("streams") or [])
             if not self.streams:
                 raise BackendError("no screen was shared in the screen sharing prompt.")
+            owned = jeepney.new_method_call(jeepney.message_bus, "NameHasOwner", "s", (_MUTTER,))
+            (self.mutter,) = _check(self._conn.send_and_get_reply(owned, timeout = _CALL_TIMEOUT_S))
             return self.streams
         except BaseException:
             self.close()
@@ -324,6 +328,11 @@ class PortalSession:
             "NotifyPointerMotionAbsolute",
             "oa{sv}udd",
             (self.handle, {}, stream.node, float(x - stream.x), float(y - stream.y)),
+        )
+
+    def motion(self, dx: float, dy: float) -> None:
+        self._call(
+            _REMOTE, "NotifyPointerMotion", "oa{sv}dd", (self.handle, {}, float(dx), float(dy))
         )
 
     def button(self, code: int, down: bool) -> None:
