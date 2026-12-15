@@ -660,26 +660,56 @@ def _discover_gguf_companions(
     return extra_move_sources, companion_copies, companion_unlinks
 
 
+def _shared_companion_copies(
+    selected: Path, weight: str, dst_parent: Path, *, directory: bool
+) -> list[tuple[Path, Path]]:
+    from utils.models.model_config import detect_dflash_file, detect_dspark_file, detect_mtp_file
+
+    # A sibling quant can use the same drafter. Keep the original and publish a copy.
+    root = _local_gguf_companion_search_root(str(selected), weight)
+    companions: list[Path] = []
+    if directory:
+        projector = _projector_entry(selected, weight)
+        if projector and Path(projector).parent == selected.parent.resolve():
+            companions.append(Path(projector))
+    for detect in (detect_mtp_file, detect_dspark_file, detect_dflash_file):
+        found = detect(weight, search_root = root)
+        if not found:
+            continue
+        drafter = Path(found)
+        if directory and drafter.is_relative_to(selected.resolve()):
+            continue
+        shards, complete = colocated_split_shards(drafter)
+        if (
+            not complete
+            or drafter.suffix.lower() != ".gguf"
+            or (drafter.parent.name.lower() == "mtp" and drafter.stem.lower().endswith("-mtp"))
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "Move the model folder together with its speculative drafter.",
+            )
+        companions.extend(shards)
+
+    copies = []
+    for companion in dict.fromkeys(companions):
+        dst = dst_parent / companion.name
+        if dst.exists() or dst.is_symlink():
+            if _files_identical(companion, dst):
+                continue
+            raise HTTPException(
+                status_code = 409,
+                detail = f"A file named '{dst.name}' already exists in the destination",
+            )
+        copies.append((companion, dst))
+    return copies
+
+
 def _directory_companion_copies(src: Path, dst_parent: Path) -> tuple[tuple[Path, Path], ...]:
     weight = detect_gguf_model(str(src))
     if not weight:
         return ()
-    found = _projector_entry(src, weight)
-    if not found:
-        return ()
-    # A projector beside a quant directory may serve other quants at the source.
-    companion = Path(found)
-    if companion.parent != src.parent.resolve():
-        return ()
-    dst = dst_parent / companion.name
-    if dst.exists() or dst.is_symlink():
-        if _files_identical(companion, dst):
-            return ()
-        raise HTTPException(
-            status_code = 409,
-            detail = f"A file named '{dst.name}' already exists in the destination",
-        )
-    return ((companion, dst),)
+    return tuple(_shared_companion_copies(src, weight, dst_parent, directory = True))
 
 
 def _rebased_symlink_target(
@@ -900,15 +930,20 @@ def _create_compatibility_symlinks(links: Iterable[tuple[Path, Path, bool]]) -> 
         return False
 
 
-def _check_cache_destination(repo_id: str, dst_parent: Path) -> None:
+def _check_cache_destination(row: LocalModelInfo, dst_parent: Path) -> None:
     from utils.hidden_models import is_decision_api_model, is_selected_embedder
     from utils.hf_cache_settings import active_hf_hub_cache
     from utils.utils import _hf_cache_roots
 
+    from hub.utils.hf_cache_state import hf_cache_roots
+
+    repo_id = row.model_id
     if is_decision_api_model(repo_id):
         roots = [active_hf_hub_cache()]
     elif is_selected_embedder(repo_id):
         roots = _hf_cache_roots()
+    elif not local_inventory._filter_hidden_models([row]):
+        roots = hf_cache_roots()
     else:
         return
     if not any(_identity(dst_parent) == _identity(root) for root in roots):
@@ -1030,6 +1065,12 @@ def _prepare_move_plan(
         extra_move_sources, companion_copies, companion_unlinks = _discover_gguf_companions(
             source_target, moving_shards, dst_parent
         )
+        if source_target.suffix.lower() == ".gguf":
+            companion_copies.extend(
+                _shared_companion_copies(
+                    source_target, str(moving_shards[0]), dst_parent, directory = False
+                )
+            )
         sources = (*moving_shards, *extra_move_sources)
         destinations = tuple(dst_parent / shard.name for shard in sources)
         for dst_file in destinations:
@@ -1467,7 +1508,7 @@ async def move_local_model_response(
     plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 
     if plan.kind == "hf_cache" and row.model_id and not leave_symlink:
-        await asyncio.to_thread(_check_cache_destination, row.model_id, dst_parent)
+        await asyncio.to_thread(_check_cache_destination, row, dst_parent)
     if plan.kind == "files" and source_target.suffix.lower() == ".gguf" and not leave_symlink:
         await asyncio.to_thread(_check_dependent_adapters, plan.sources)
 
