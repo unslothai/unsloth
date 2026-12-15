@@ -120,6 +120,16 @@ const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// Follow-up questions on, as by default, and no Skip in these chats: askUserTool() then offers
+// ask_user to the count exactly as to the request.
+const useChatPreferencesStore: any = { getState: () => ({ followUpQuestions: true }) };
+const ASK_USER_TOOL_NAME = "ask_user";
+function askUserSkipped(_lastUserText: any, _skipMessage: any): boolean {
+  return false;
+}
+function translate(key: string): string {
+  return key;
+}
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),
