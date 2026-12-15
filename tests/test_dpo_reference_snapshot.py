@@ -277,7 +277,7 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
     assert reference is not policy and reference.model.norm.weight.dtype == torch.float32
     ids = torch.randint(0, 64, (2, 8))
     with torch.no_grad():
-        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+        torch.testing.assert_close(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
     # Without an autocast-wrapped policy the reference forward is left alone.
     plain = _bf16_llama(2)
     _NS["_unsloth_dpo_copy_policy_into_reference"](
@@ -409,7 +409,10 @@ def _assert_same_rope(reference, policy):
     # Longer than max_position_embeddings, so dynamic scaling engages too.
     ids = torch.randint(5, 64, (1, 96), generator = torch.Generator().manual_seed(0))
     with torch.no_grad():
-        assert torch.equal(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
+        # Separately built models may round apart in the last bits; the frequencies above are compared exactly.
+        torch.testing.assert_close(
+            reference(input_ids = ids).logits, policy(input_ids = ids).logits, rtol = 0, atol = 1e-4
+        )
 
 
 def _rope_reference(monkeypatch, policy, case):

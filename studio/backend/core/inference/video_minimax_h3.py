@@ -818,6 +818,7 @@ def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, in
         pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
         channels = torch.cat([channels, pad])
     stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
+    # "0": hand non-finite reference audio samples to the engine instead of refusing them.
     if (
         os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
         and not np.isfinite(stereo).all()
@@ -871,6 +872,7 @@ def decode_h3_reference_video(
     import numpy as np
 
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
+    # "0": fit every frame of the selection, not only the prefix of frame_limit pictures the model consumes.
     if os.environ.get("UNSLOTH_H3_REF_FIT_PREFIX", "1") == "0":
         frame_limit = None
     try:
@@ -970,6 +972,7 @@ def _fit_h3_video_frame(
 
 def _h3_video_track(container: Any) -> int:
     videos = container.streams.video
+    # "0": always decode the first video stream, not the one the container marks as default.
     if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
         for index, stream in enumerate(videos):
             flags = getattr(stream, "disposition", 0) or 0
@@ -1083,11 +1086,13 @@ def _read_h3_video_timestamps(
         if seek_lead is not None and timeline_start is not None and start > 0:
             target = timeline_start + max(0.0, start - seek_lead)
             did_seek = _seek_media(container, stream, target, label = "video")
+            # "0": keep a seek landing past the trim start, not retry with a longer lead, then from the top.
             check_seek = did_seek and os.environ.get("UNSLOTH_H3_RETRY_LATE_SEEK", "1") != "0"
 
         frames = []
         fitted_size = None
         candidate = None
+        # "0": build a fresh 32 px pad / RGB filter graph for every frame instead of reusing one per format.
         alignment = {} if os.environ.get("UNSLOTH_H3_REUSE_PAD_GRAPH", "1") != "0" else None
         last_relative = None
         last_duration = None
@@ -1189,6 +1194,7 @@ def _decode_h3_video_trim_by_ordinal(
         start_source_frame = math.floor(trim[0] * source_fps + 1e-6)
         end_source_frame = math.ceil(trim[1] * source_fps - 1e-6)
         target_count = int(round((trim[1] - trim[0]) * H3_FPS))
+        # "0": step 24 fps slots from the floored start frame, dropping the trim start's fractional source phase.
         keep_phase = os.environ.get("UNSLOTH_H3_ORDINAL_TRIM_PHASE", "1") != "0"
 
         def _source_frame(slot: int) -> int:

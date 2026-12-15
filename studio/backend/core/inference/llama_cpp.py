@@ -10515,6 +10515,7 @@ _KV_RESIDENT_MAX_SHARE = 0.3
 _KV_RESIDENT_USER_ENVS = ("LLAMA_ARG_KV_RESIDENT", "LLAMA_KV_RESIDENT")
 
 
+# "0": no 48K Auto context with a resident KV window for Qwen4 on 12 GB CUDA cards; Auto keeps the stock fit.
 _QWEN4_WINDOW_CTX_ENV = "UNSLOTH_QWEN4_WINDOW_CTX"
 _QWEN4_WINDOW_CTX = 49152
 _QWEN4_WINDOW_HOST_BYTES = _QWEN4_WINDOW_CTX * 10 * 2 * 2 * 256 * 2
@@ -10972,6 +10973,7 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
+# ngram draft depth when the routed experts spill: an integer up to 64 overrides the default 8; off values disable it.
 _SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
 
 

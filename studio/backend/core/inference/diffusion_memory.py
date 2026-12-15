@@ -7332,6 +7332,7 @@ def release_for_decode(
     return restore
 
 
+# "0": re-pin the lent encoder groups after every VAE decode, even when each planned-size decode calls them back.
 DECODE_LEND_KEEP_STREAMED_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
 _DECODE_RECALLS_ATTR = "_unsloth_decode_lend_recalls"
 # Planned-size decodes in a row that called the encoder lend back before its groups stay streamed.
