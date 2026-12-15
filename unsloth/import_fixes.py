@@ -6639,9 +6639,18 @@ def patch_trainer_resume_converted_weights():
     def _run(trainer, original, checkpoint_dir, model, call):
         # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
         peft = trainer.model if model is None else model
-        if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and hasattr(
-            peft, "_unsloth_full_finetuning"
-        ):
+        is_peft = isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ()))
+        # PEFT saves default at the root and TRL's frozen reference under ref/.
+        # Some Trainer versions load only subdirectories when they find one.
+        root_policy = (
+            is_peft
+            and original is load_from_checkpoint
+            and isinstance(checkpoint_dir, (str, os.PathLike))
+            and "ref" in peft.peft_config
+            and peft.active_adapters == ["default"]
+            and os.path.isfile(os.path.join(checkpoint_dir, "adapter_model.safetensors"))
+        )
+        if is_peft and (root_policy or hasattr(peft, "_unsloth_full_finetuning")):
             import torch
             bf16 = {
                 key.split(".lora_", 1)[1].split(".")[1]
@@ -6651,18 +6660,24 @@ def patch_trainer_resume_converted_weights():
                 and ".lora_" in key
                 and "." in key.split(".lora_", 1)[1]
             }
-            if bf16:
+            if bf16 or root_policy:
+                loaded = set()
                 original_load = peft.load_adapter
                 previous = vars(peft).get("load_adapter")
 
                 def load_adapter(model_id, adapter_name, *args, **kwargs):
                     if adapter_name in bf16:
                         kwargs.setdefault("autocast_adapter_dtype", False)
-                    return original_load(model_id, adapter_name, *args, **kwargs)
+                    result = original_load(model_id, adapter_name, *args, **kwargs)
+                    loaded.add(adapter_name)
+                    return result
 
                 peft.load_adapter = load_adapter
                 try:
-                    return call()
+                    result = call()
+                    if root_policy and "ref" in loaded and "default" not in loaded:
+                        load_adapter(checkpoint_dir, "default", is_trainable = True)
+                    return result
                 finally:
                     if previous is None:
                         del peft.load_adapter
