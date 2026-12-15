@@ -75,8 +75,7 @@ class Transcript:
     earlier: dict[str, list[int]] = field(default_factory = dict)
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
-    # {message id: content an older reader imported}; a stored row still holding it is replaced,
-    # any other stored row is final (its attachment files may since be gone or overwritten).
+    # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
 
 
