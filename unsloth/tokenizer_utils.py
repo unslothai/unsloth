@@ -201,29 +201,35 @@ def zero_pad_embedding_rows(model, tokenizer):
                 module.weight[pad_token_id] = 0
 
 
-def _strip_bos_from_chat_template_text(chat_template):
+def _strip_bos_from_chat_template_text(chat_template, gap = ""):
     if not isinstance(chat_template, str) or not chat_template:
         return chat_template
-    stripped = re.sub(r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}", "", chat_template, count = 1)
+    # `gap` (from _auto_bos_gap) goes too: llama.cpp re-adds that space after its own BOS.
+    pattern = r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}" + (" ?" if gap else "")
+    stripped = re.sub(pattern, "", chat_template, count = 1)
     # Drop only the `bos_token +` term: Llama 2's `{{ }}` and Llama 3's `{% set %}` must survive.
     return re.sub(r"\bbos\_token\s*\+\s*", "", stripped, count = 1)
 
 
 def _dedupe_bos_chat_template(tokenizer):
     """Drop template-emitted BOS when the tokenizer already prepends one. A processor keeps its own copy and save_pretrained writes that one, so both must lose it. Only the inner tokenizer can be asked: calling a processor needs an image."""
-    if not _tokenizer_auto_adds_bos(getattr(tokenizer, "tokenizer", tokenizer)):
+    inner = getattr(tokenizer, "tokenizer", tokenizer)
+    if not _tokenizer_auto_adds_bos(inner):
         return
+    from .chat_templates import _auto_bos_gap
+
+    gap = _auto_bos_gap(inner, "A") or ""
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if template is None:
             continue
         if isinstance(template, dict):
             obj.chat_template = {
-                k: _strip_bos_from_chat_template_text(v) if isinstance(v, str) else v
+                k: _strip_bos_from_chat_template_text(v, gap) if isinstance(v, str) else v
                 for k, v in template.items()
             }
         elif isinstance(template, str):
-            obj.chat_template = _strip_bos_from_chat_template_text(template)
+            obj.chat_template = _strip_bos_from_chat_template_text(template, gap)
 
 
 def _is_gemma4_instruct_tokenizer(tokenizer):
