@@ -6,6 +6,7 @@ import os
 import sys
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -382,7 +383,7 @@ def test_a_start_switches_back_what_a_dead_session_left(client, library, record,
 @pytest.mark.parametrize("holder", ["studio", "owner"])
 def test_a_start_leaves_a_switch_whose_session_is_alive(client, holder):
     _, calls = client
-    alive = {"pid": os.getpid(), "started": route.psutil.Process().create_time()}
+    alive = {"pid": os.getpid(), "started": psutil.Process().create_time()}
     desktop.connect(BASE, "key", "model", key_id = 7, **{holder: alive})
 
     route.recover()

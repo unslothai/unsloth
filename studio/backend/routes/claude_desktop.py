@@ -7,7 +7,6 @@ import os
 import threading
 from typing import Optional
 
-import psutil
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -113,11 +112,14 @@ def _revoke(record: dict, username: Optional[str] = None) -> None:
 
 
 def _this_studio() -> dict:
+    import psutil
     return {"pid": os.getpid(), "started": psutil.Process().create_time()}
 
 
 def _alive(holder: object) -> bool:
     try:
+        import psutil
+
         process = psutil.Process(int(holder["pid"]))
         started = holder.get("started")
         return started is None or abs(process.create_time() - float(started)) < 1.0
