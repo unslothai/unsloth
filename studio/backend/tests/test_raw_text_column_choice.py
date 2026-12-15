@@ -54,9 +54,7 @@ def test_raw_text_eval_rejects_missing_or_non_string_train_column(eval_columns, 
         evaluation = evaluation.to_iterable_dataset()
 
     with pytest.raises(ValueError, match = r"string 'body' column in the eval split"):
-        prepare_raw_text_dataset(
-            evaluation, split_name = "eval", text_column = train.source_column
-        )
+        prepare_raw_text_dataset(evaluation, split_name = "eval", text_column = train.source_column)
 
 
 def test_raw_text_eval_accepts_a_canonical_text_column():
