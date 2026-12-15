@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: backfill and read pin session marks through the active profile.
 
 import { toast } from "sonner";
-import { AUTH_SESSION_MARK_KEY, hasAuthToken } from "@/features/auth";
+import { ensureAuthSessionMark, hasAuthToken } from "@/features/auth";
 import { getApiBase, isTauri } from "@/lib/api-base";
-import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { createChatPinsApi } from "./api/chat-pins-api";
 import {
   discardUnboundPinEdits,
@@ -27,12 +27,8 @@ function scope(): string {
   const server = isTauri
     ? window.location.origin
     : getApiBase() || window.location.origin;
-  let mark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
-  if (!mark) {
-    // Pre-mark sessions get one on token refresh, stranding the journal: set it now.
-    mark = createNavigationNonce();
-    localStorage.setItem(AUTH_SESSION_MARK_KEY, mark);
-  }
+  // Pre-mark sessions get one on token refresh, stranding the journal: backfill the active profile now.
+  const mark = ensureAuthSessionMark();
   return `${server}|${mark}`;
 }
 

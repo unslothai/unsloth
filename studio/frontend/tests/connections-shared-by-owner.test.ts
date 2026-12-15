@@ -14,7 +14,7 @@ const autoReload = readSrc("features/chat/llama-cpp-auto-reload.ts");
 test("only the owner sees the share toggle, and only with another account or a shared row", () => {
   assert.match(
     dialog,
-    /const showShareToggle =\s*isAccountOwner &&\s*!usesOAuth &&\s*\(loginMode === "multi" \|\| editingProvider\?\.shared === true\);/,
+    /const showShareToggle =\s*isAccountOwner &&\s*!usesOAuth &&\s*providerType !== "unsloth" &&\s*\(loginMode === "multi" \|\| editingProvider\?\.shared === true\);/,
   );
   assert.match(dialog, /\{showShareToggle \? \(/);
 });

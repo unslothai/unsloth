@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: stub the remote payload guard and target reader used by the count path.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -30,7 +31,10 @@ test("a prompt setting change clears local usage even during a run", async () =>
       import.meta.url,
     ),
     {
-      "../api/chat-adapter": {},
+      "@/lib/api-base": { getApiTarget: () => ({ kind: "local", port: 0 }) },
+      "../api/chat-adapter": {
+        applyRemoteChatToolPolicy: (payload: Record<string, unknown>) => payload,
+      },
       "../api/chat-api": {},
       "../api/mcp-server-mutation-tracker": {},
       "../external-providers": {
@@ -69,7 +73,10 @@ test("a prompt setting change leaves external usage intact", async () => {
       import.meta.url,
     ),
     {
-      "../api/chat-adapter": {},
+      "@/lib/api-base": { getApiTarget: () => ({ kind: "local", port: 0 }) },
+      "../api/chat-adapter": {
+        applyRemoteChatToolPolicy: (payload: Record<string, unknown>) => payload,
+      },
       "../api/chat-api": {},
       "../api/mcp-server-mutation-tracker": {},
       "../external-providers": {

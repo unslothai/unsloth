@@ -3680,7 +3680,13 @@ html[data-chat-font] .aui-root {
 
 		/* Only once the fit hook collapsed labels, or labelled pills measure as fitting and overflow. */
 		.unsloth-composer-left[data-pill-compact="true"] > button.composer-pill-btn,
+		.unsloth-composer-left[data-pill-compact="true"]
+			> fieldset
+			> button.composer-pill-btn,
 		.unsloth-composer-left[data-pill-compact="first"]
+			> button.composer-pill-btn.composer-pill-permissions,
+		.unsloth-composer-left[data-pill-compact="first"]
+			> fieldset
 			> button.composer-pill-btn.composer-pill-permissions {
 			width: calc(1.75rem * var(--ui-space-scale, 1));
 			height: calc(1.75rem * var(--ui-space-scale, 1));

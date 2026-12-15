@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified 2026-11-26: register the independent mesh inventory and health API.
 
 import os
 import sys
@@ -547,6 +548,7 @@ from hub.routes import (
     token_router as hub_token_router,
 )
 from picker.routes import templates_router as picker_templates_router
+from routes.mesh import router as mesh_router
 from hub.schemas.downloads import TransportCapabilities
 from hub.utils.download_registry import (
     get_download_transport_capabilities,
@@ -2404,6 +2406,7 @@ app.include_router(llama_compat_router, tags = ["openai-compat"])
 app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
 app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
+app.include_router(mesh_router, prefix = "/api/mesh", tags = ["mesh"])
 
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
