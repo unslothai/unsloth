@@ -11,6 +11,7 @@ import {
   getBuiltinVariantName,
   getPresetOwnedParams,
   getUniquePresetName,
+  MAX_TOKENS_MIN,
   type Preset,
   type PresetOwnedParams,
 } from "./preset-policy";
@@ -57,6 +58,62 @@ export function serializePresetsForExport(presets: readonly Preset[]): string {
   return JSON.stringify(bundle, null, 2);
 }
 
+const MAX_IMPORTED_TOKENS = 1_048_576;
+
+type SanitizedInferenceParams = NonNullable<ReturnType<typeof sanitizeInferenceParams>>;
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function clampInteger(value: number, min: number, max: number): number {
+  return clampNumber(Math.round(value), min, max);
+}
+
+function sanitizeImportedPresetParams(rawParams: unknown): SanitizedInferenceParams | undefined {
+  const sanitized = sanitizeInferenceParams(rawParams);
+  if (!sanitized) {
+    return undefined;
+  }
+
+  const clamped: SanitizedInferenceParams = {};
+  if (sanitized.temperature !== undefined) {
+    clamped.temperature = clampNumber(sanitized.temperature, 0, 2);
+  }
+  if (sanitized.topP !== undefined) {
+    clamped.topP = clampNumber(sanitized.topP, 0, 1);
+  }
+  if (sanitized.topK !== undefined) {
+    clamped.topK = clampInteger(sanitized.topK, 0, 100);
+  }
+  if (sanitized.minP !== undefined) {
+    clamped.minP = clampNumber(sanitized.minP, 0, 1);
+  }
+  if (sanitized.minPMode !== undefined) {
+    clamped.minPMode = sanitized.minPMode;
+  }
+  if (sanitized.repetitionPenalty !== undefined) {
+    clamped.repetitionPenalty = clampNumber(sanitized.repetitionPenalty, 1, 2);
+  }
+  if (sanitized.presencePenalty !== undefined) {
+    clamped.presencePenalty = clampNumber(sanitized.presencePenalty, 0, 2);
+  }
+  if (sanitized.maxTokens !== undefined) {
+    clamped.maxTokens = clampInteger(sanitized.maxTokens, MAX_TOKENS_MIN, MAX_IMPORTED_TOKENS);
+  }
+  if (sanitized.systemPrompt !== undefined) {
+    clamped.systemPrompt = sanitized.systemPrompt;
+  }
+  if (sanitized.systemVariables !== undefined) {
+    clamped.systemVariables = sanitized.systemVariables;
+  }
+  if (sanitized.seed !== undefined) {
+    clamped.seed = sanitized.seed;
+  }
+
+  return Object.keys(clamped).length > 0 ? clamped : undefined;
+}
+
 function parseSingleImportedPreset(raw: unknown): Preset | null {
   if (!isRecord(raw) || typeof raw.name !== "string") {
     return null;
@@ -68,7 +125,7 @@ function parseSingleImportedPreset(raw: unknown): Preset | null {
   if (raw.params !== undefined && !isRecord(raw.params)) {
     return null;
   }
-  const params = sanitizeInferenceParams(raw.params);
+  const params = sanitizeImportedPresetParams(raw.params);
   const loadConfig = normalizePresetLoadConfig(raw.loadConfig);
   if (params === undefined && loadConfig === undefined) {
     return null;
