@@ -110,7 +110,8 @@ test("a ROCm Strix Halo pool keeps max(2 GiB, 20%) for the OS", () => {
   assert.equal(gpu.memoryTotalGb, 120);
   // min(120 pool, 118 free) - 24 = 94.
   assert.equal(gpu.unifiedLoadBudgetGb, 94);
-  assert.equal(gpu.unifiedLoadCeilingGb, 96);
+  // No used reading, so an unload is not credited.
+  assert.equal(gpu.unifiedLoadCeilingGb, 94);
   assert.equal(fitOn(gpu, 80), "fits");
   // Inside the 97% VRAM Budget (116.4 GiB) but into the OS reserve: a warning, not "fits".
   assert.equal(fitOn(gpu, 110), "marginal");
@@ -127,13 +128,77 @@ test("the Vulkan iGPU row the reporter loads through gets the same reserve", () 
   assert.equal(fitOn(gpu, 110), "marginal");
 });
 
-test("free memory held by another server narrows the budget; the ceiling ignores it", () => {
+test("free memory held elsewhere narrows the budget, and an unload credits only Studio's share", () => {
   const gpu = strixHaloRocm({ availableGb: 18 });
   // 18 free - 24 reserve: nothing left, never negative.
   assert.equal(gpu.unifiedLoadBudgetGb, 0);
-  assert.equal(gpu.unifiedLoadCeilingGb, 96);
-  assert.equal(fitOn(gpu, 50), "marginal");
-  assert.equal(fitOn(gpu, 50, true), "fits");
+  // No used reading: an unload may free nothing the other process holds, so the ceiling stays live.
+  assert.equal(gpu.unifiedLoadCeilingGb, 0);
+  assert.equal(fitOn(gpu, 50, true), "marginal");
+
+  const withResident = inferenceOn(
+    {
+      available: true,
+      backend: "rocm",
+      devices: [
+        {
+          index: 0,
+          visible_ordinal: 0,
+          name: "AMD Radeon 8060S",
+          memory_total_gb: 120,
+          unified_memory: true,
+          shared_memory: true,
+          shared_memory_host_backed_gb: 120,
+          vram_used_gb: 60,
+        },
+      ],
+    },
+    { availableGb: 18 },
+  );
+  // min(120, 18 free + 60 freed) - 24 = 54.
+  assert.equal(withResident.unifiedLoadCeilingGb, 54);
+  assert.equal(fitOn(withResident, 50, true), "fits");
+});
+
+test("a Linux APU with a BIOS carve-out still keeps the OS reserve", () => {
+  // The backend reports the carve-out as the part of the row not backed by host RAM.
+  const small = inferenceOn({
+    available: true,
+    backend: "rocm",
+    devices: [
+      {
+        index: 0,
+        name: "AMD Radeon 8060S",
+        memory_total_gb: 120,
+        unified_memory: true,
+        shared_memory: true,
+        shared_memory_host_backed_gb: 119.5,
+      },
+    ],
+  });
+  // min(120, 0.5 carve-out + 118 free) - 24 = 94.5.
+  assert.equal(small.unifiedLoadBudgetGb, 94.5);
+  assert.equal(fitOn(small, 110), "marginal");
+
+  const large = inferenceOn(
+    {
+      available: true,
+      backend: "rocm",
+      devices: [
+        {
+          index: 0,
+          name: "AMD Radeon 8060S",
+          memory_total_gb: 120,
+          unified_memory: true,
+          shared_memory: true,
+          shared_memory_host_backed_gb: 56,
+        },
+      ],
+    },
+    { totalGb: 61, availableGb: 50 },
+  );
+  // min(120, 64 carve-out + 50 free) - 24 = 90.
+  assert.equal(large.unifiedLoadBudgetGb, 90);
 });
 
 test("small pools keep at least 2 GiB", () => {

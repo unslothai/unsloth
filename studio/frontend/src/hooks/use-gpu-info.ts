@@ -21,6 +21,7 @@ import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
   sharesHostMemory,
+  sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
 } from "./gpu-vram";
 import {
@@ -146,24 +147,26 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** Non-Apple pool the OS also lives in: `min(pool, free) - max(2 GiB, 20% of pool)`, floored like the
- *  Apple budget. After an unload free memory is unknown, so the ceiling is the pool alone. */
+/** Non-Apple pool the OS also lives in: `min(pool, carve-out + free host RAM) - max(2 GiB, 20% of pool)`,
+ *  floored like the Apple budget. An unload frees only Studio's share, so without a used reading the
+ *  ceiling stays the live budget. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
-  poolGb: number,
+  totals: { dedicated: number; shared: number; total: number },
+  usedGb: number | null,
   afterUnload = false,
 ): number {
-  const freeGb = afterUnload
-    ? null
-    : finiteNonNegative(data?.memory?.available_gb);
+  let freeGb = finiteNonNegative(data?.memory?.available_gb);
+  if (afterUnload && freeGb !== null && usedGb !== null) freeGb += usedGb;
   const reserveGb = Math.max(
     SHARED_POOL_OS_RESERVE_MIN_GB,
-    poolGb * SHARED_POOL_OS_RESERVE_FRACTION,
+    totals.total * SHARED_POOL_OS_RESERVE_FRACTION,
   );
-  return Math.max(
-    0,
-    Math.floor((Math.min(poolGb, freeGb ?? poolGb) - reserveGb) * 4) / 4,
+  const usableGb = Math.min(
+    totals.total,
+    totals.dedicated + (freeGb ?? totals.shared),
   );
+  return Math.max(0, Math.floor((usableGb - reserveGb) * 4) / 4);
 }
 
 const DEFAULT_GPU: GpuInfo = {
@@ -241,14 +244,21 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   const appleHost =
     data?.device_backend === "mlx" || gpuData.backend === "metal";
-  // A carve-out counts as dedicated, so only a pool that is all host RAM gets the OS reserve.
+  // Every row shares host RAM (a Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool).
   const sharedPool =
-    !appleHost && memoryTotals.shared > 0 && memoryTotals.dedicated === 0;
+    !appleHost &&
+    memoryTotals.shared > 0 &&
+    runnable.every(sharesHostMemoryDevice);
   const loadBudgetGb = (afterUnload: boolean) =>
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals.total, afterUnload)
+        ? sharedPoolLoadBudgetGb(
+            data,
+            memoryTotals,
+            finiteNonNegative(loadDevice?.vram_used_gb),
+            afterUnload,
+          )
         : null;
   return {
     ...base,
