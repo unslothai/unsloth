@@ -316,6 +316,76 @@ def test_input_reaches_the_portal_relative_to_its_monitor(bus, tmp_path):
     ]
 
 
+_ABSOLUTE = [
+    ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+    ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+    ("NotifyPointerMotionAbsolute", (41, 480.0, 270.0)),
+    ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+    ("NotifyPointerMotionAbsolute", (42, 80.0, 100.0)),
+]
+
+
+@pytest.mark.parametrize(
+    "mutter, scale, sent",
+    [
+        (
+            True,
+            2.0,
+            [
+                ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+                ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+                ("NotifyPointerMotion", (720.0, 405.0)),
+                ("NotifyPointerMotionAbsolute", (41, 480.0, 270.0)),
+                ("NotifyPointerMotion", (240.0, 135.0)),
+                ("NotifyPointerMotion", (960.0, 540.0)),
+                ("NotifyPointerMotionAbsolute", (42, 80.0, 100.0)),
+            ],
+        ),
+        (
+            True,
+            1.5,
+            [
+                ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+                ("NotifyPointerMotionAbsolute", (41, 1440.0, 810.0)),
+                ("NotifyPointerMotion", (480.0, 270.0)),
+                ("NotifyPointerMotionAbsolute", (41, 480.0, 270.0)),
+                ("NotifyPointerMotion", (160.0, 90.0)),
+                ("NotifyPointerMotion", (960.0, 540.0)),
+                ("NotifyPointerMotionAbsolute", (42, 80.0, 100.0)),
+            ],
+        ),
+        (True, 1.0, _ABSOLUTE),
+        (False, 2.0, _ABSOLUTE),
+    ],
+)
+def test_pointer_lands_on_the_point_on_a_scaled_monitor(bus, tmp_path, mutter, scale, sent):
+    class Scaled(FakeGrabber):
+        def grab(
+            self,
+            node,
+            timeout = 3.0,
+        ):
+            super().grab(node)
+            width, height = self.sizes[node]
+            factor = scale if node == 41 else 1.0
+            return Image.new("RGB", (int(width * factor), int(height * factor)))
+
+    owner = open_dbus_connection(bus = os.environ["DBUS_SESSION_BUS_ADDRESS"])
+    if mutter:
+        owner.send_and_get_reply(message_bus.RequestName("org.gnome.Mutter.RemoteDesktop"))
+    backend = WaylandBackend(grabber = Scaled, token_path = tmp_path / "token", idle_close = 0)
+    try:
+        backend.displays()
+        backend.click(1440, 810, "left", 1, ())
+        backend.drag([(480, 270), (1440, 810)])
+        backend.move(2000, 100)
+        assert [call for call in bus.notify() if call[0].startswith("NotifyPointerMotion")] == sent
+        assert backend.cursor() == (2000, 100)
+    finally:
+        backend.close()
+        owner.close()
+
+
 def test_capture_reads_the_display_stream(bus, tmp_path):
     FakeGrabber.made.clear()
     backend = _backend(tmp_path)

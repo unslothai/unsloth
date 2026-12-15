@@ -511,6 +511,35 @@ def test_tool_is_unavailable_while_another_chat_model_is_kept_loaded(monkeypatch
     assert media_chat_tools.offered_media_chat_tools({"generate_image"}) == []
 
 
+def test_explicit_image_status_respects_extra_chat_slots_and_admin_override(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import diffusion_engine_router, model_slots
+    from routes import inference
+    from utils import openai_auto_switch_settings
+
+    monkeypatch.delenv(swap.SWAP_ENV, raising = False)
+    monkeypatch.setattr(openai_auto_switch_settings, "_cached_setting", lambda *_: False)
+    monkeypatch.setattr(inference, "_loads_anything", lambda: True)
+    monkeypatch.setattr(inference.account_access, "resident_hidden", lambda *a: False)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = True))
+    engine = SimpleNamespace(status = lambda: {"loaded": False})
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
+    monkeypatch.setattr(model_slots, "slots", [])
+
+    def available(**kwargs):
+        return asyncio.run(inference.diffusion_status("u", False, **kwargs)).chat_swap_available
+
+    assert not available()
+    assert available(explicit_image = True)
+    model_slots.slots.append(model_slots.ExtraSlot(None, None, "unsloth"))
+    assert not available(explicit_image = True)
+    with pytest.raises(swap.SwapUnavailable, match = "other chat models"):
+        asyncio.run(swap.StudioChat("u").snapshot())
+    model_slots.slots.clear()
+    monkeypatch.setenv(swap.SWAP_ENV, "0")
+    assert not available(explicit_image = True)
+
+
 def test_tool_offered_when_swap_can_load_default(monkeypatch):
     monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
     monkeypatch.setattr(swap, "chat_can_swap", lambda: False)

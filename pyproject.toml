@@ -168,7 +168,7 @@ studio = [
     "hf-xet>=1.5.2,<2.0 ; python_version >= '3.10' and (platform_machine == 'x86_64' or platform_machine == 'amd64' or platform_machine == 'AMD64' or platform_machine == 'arm64' or platform_machine == 'aarch64' or platform_machine == 'ARM64')",
     "urllib3>=2.8.0 ; python_version >= '3.10'",
     "urllib3>=2.3.0 ; python_version < '3.10'",
-    "jinja2>=3.1.0",
+    "jinja2>=3.1.6",
     "structlog>=24.1.0",
     "diceware==1.0.1",
     "json5>=0.9.25",
