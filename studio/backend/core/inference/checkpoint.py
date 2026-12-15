@@ -812,7 +812,9 @@ def fit_checkpoint_context(
         with_block: bool | str = True,
         shed: bool = True,
     ) -> tuple[list[dict], str, int, int]:
-        settled, nearest_miss = _settle_once(kept, line, restate = restate, with_block = with_block)
+        settled, nearest_miss, kept_recap = _settle_once(
+            kept, line, restate = restate, with_block = with_block
+        )
         # Not on a no-drop refit: its "fits" would return the unshed original as is.
         if not shed or with_block is not True or _REF_OPEN not in settled[1]:
             return settled
@@ -827,14 +829,14 @@ def fit_checkpoint_context(
             and not 0 < settled[2] - line <= cost
         ):
             return settled
-        lean, _ = _settle_once(kept, line, restate = restate, with_block = _CARRIED_ONLY)
-        if lean[3] > settled[3] or settled[2] > prompt_target or lean[2] <= line < settled[2]:
+        lean, _, lean_recap = _settle_once(kept, line, restate = restate, with_block = _CARRIED_ONLY)
+        if lean_recap > kept_recap or settled[2] > prompt_target or lean[2] <= line < settled[2]:
             return lean
         return settled
 
     def _settle_once(
         kept: list[dict], line: int, *, restate: bool, with_block: bool | str
-    ) -> tuple[tuple[list[dict], str, int, int], float]:
+    ) -> tuple[tuple[list[dict], str, int, int], float, tuple[int, int]]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
@@ -843,7 +845,6 @@ def fit_checkpoint_context(
         nearest_miss = float("inf")
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
         for span in spans:
-            misses = []
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
                 try:
@@ -855,10 +856,9 @@ def fit_checkpoint_context(
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
-                misses.append(candidate_tokens - line)
-            else:
-                nearest_miss = min([nearest_miss, *misses])
-        return settled, nearest_miss
+                # A fuller form missed too: dropping the references could still bring it in.
+                nearest_miss = min(nearest_miss, candidate_tokens - line)
+        return settled, nearest_miss, (len(chosen), sum(map(len, chosen)))
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began

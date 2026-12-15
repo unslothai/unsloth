@@ -119,3 +119,38 @@ def test_references_never_cost_a_carried_instruction():
         can_reset = True,
     )
     assert truncation["fits"] and "Never restart the service." in fitted[0]["content"]
+
+
+def test_references_never_shorten_a_recap_turn():
+    from core.inference.context_window import messages_with_priced_images
+
+    def count(messages):
+        priced = messages_with_priced_images(messages, lambda _part: 35)
+        return sum(max(1, len(str(m.get("content", ""))) // 4) for m in priced)
+
+    files = "\n".join(
+        f"<attachment name=report_{i}_with_a_long_descriptive_name.txt>\nbody\n</attachment>"
+        for i in range(8)
+    )
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    answer = {"role": "assistant", "content": "The sign says 42."}
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "See these.\n" + files},
+        {"role": "assistant", "content": "b " * 6000},
+        {"role": "user", "content": [{"type": "text", "text": "The depot sign."}, picture]},
+        {"role": "assistant", "content": "tool", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "x" * 300},
+        answer,
+        {"role": "user", "content": "And the number on that sign? " + "q" * 8550},
+    ]
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 4000,
+        max_tokens = 500,
+        count_tokens = count,
+        can_reset = True,
+    )
+    assert truncation["fits"] and answer in fitted
+    assert any(message["role"] == "tool" for message in fitted)
