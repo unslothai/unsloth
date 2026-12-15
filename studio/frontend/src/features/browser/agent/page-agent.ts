@@ -194,6 +194,16 @@ export function installPageAgent(): PageAgent {
     style.visibility === "collapse" ||
     (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
+  // content-visibility skips no inline or display: contents box; their text is still drawn.
+  const unrendered = (el: Element, style: CSSStyleDeclaration): boolean =>
+    hidden(el, style) ||
+    (style.contentVisibility === "hidden" && ((style.display !== "inline" && style.display !== "contents") || el instanceof SVGSVGElement));
+  const saysHidden = (el: Element) => el.getAttribute("aria-hidden")?.trim().toLowerCase() === "true";
+  // Light DOM a shadow root does not slot is never drawn.
+  const unslotted = (node: Element | Text) => Boolean(node.parentElement?.shadowRoot) && !node.assignedSlot;
+  // Where a node is drawn: its slot, then up the shadow tree to the host.
+  const drawnParent = (node: Element | Text): Element | null =>
+    node.assignedSlot ?? node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
 
@@ -221,17 +231,26 @@ export function installPageAgent(): PageAgent {
   };
 
   // A control's words, minus what the page hides inside it: hidden text must not name a button.
-  const visibleText = (root: Element): string => {
+  // screenReader keeps 1px sr-only text, which is how icon buttons are named.
+  const visibleText = (root: Element, screenReader = false): string => {
     const words: string[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const up = (child: Element | Text) => (screenReader ? drawnParent(child) : child.parentElement);
       // Text under 2px is for the model, not the user, as in the snapshot.
-      let shown = !node.parentElement || Number.parseFloat(getComputedStyle(node.parentElement).fontSize) >= 2;
-      for (let el = node.parentElement; el && shown; el = el === root ? null : el.parentElement) {
+      const parent = up(node as Text);
+      let shown = !parent || Number.parseFloat(getComputedStyle(parent).fontSize) >= 2;
+      // In an SVG only drawn <text> shows words: <style>, <desc> and <title> draw none, and WebKit boxes unused <symbol> text.
+      const svg = node.parentElement instanceof SVGElement ? node.parentElement : null;
+      if (screenReader && svg && (!(svg instanceof SVGTextContentElement) || svg.closest("symbol, defs") || !sized(svg.getBoundingClientRect()))) {
+        shown = false;
+      }
+      if (screenReader && unslotted(node as Text)) shown = false;
+      for (let el = parent; el && shown; el = el === root ? null : up(el)) {
         const style = getComputedStyle(el);
-        if (hidden(el, style)) shown = false;
+        if (unrendered(el, style) || (screenReader && (saysHidden(el) || unslotted(el)))) shown = false;
         // display: contents draws no box of its own.
-        else if (el !== root && style.display !== "contents" && !sized(el.getBoundingClientRect())) shown = false;
+        else if (!screenReader && el !== root && style.display !== "contents" && !sized(el.getBoundingClientRect())) shown = false;
       }
       if (shown) words.push(node.nodeValue ?? "");
     }
@@ -243,7 +262,7 @@ export function installPageAgent(): PageAgent {
     if (aria?.trim()) return clean(aria, max);
     const labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy) {
-      // Read as the user sees it: a hidden or 1px element must not name the control.
+      // Read as the user sees it first: a 1px screen-reader label is only tried after the control's own words.
       const text = labelledBy
         .split(/\s+/)
         .map((id) => {
@@ -272,14 +291,29 @@ export function installPageAgent(): PageAgent {
     if (tag === "select") return clean(el.getAttribute("title") || el.getAttribute("name"), max);
     const text = visibleText(el);
     if (text.trim()) return clean(text, max);
-    // An icon link: its picture's alt, or a title on it or inside it (an upvote arrow).
+    // An icon control: its picture's alt, a title on it or inside it (an upvote arrow), then screen-reader text or an SVG <title>.
     const img = el.querySelector("img[alt]");
     const titled = el.querySelector("[title], [aria-label]");
+    const spoken = (node: Element) => visibleText(node, true).trim();
+    const shownAbove = (node: Element): boolean => {
+      for (let at = node, up = drawnParent(node); up; at = up, up = drawnParent(up)) {
+        if (unslotted(at) || saysHidden(up) || unrendered(up, getComputedStyle(up))) return false;
+      }
+      return true;
+    };
+    const spokenLabel = (label: Element | null): string => (label && shownAbove(label) ? spoken(label) : "");
+    // WebKit computes display: none for an SVG <title>, so its attributes and ancestors decide, not its box.
+    const svgTitle = Array.from(el.querySelectorAll("svg > title")).find(
+      (title) => title.textContent?.trim() && !title.closest("symbol, defs") && !saysHidden(title) && getComputedStyle(title).visibility === "visible" && shownAbove(title),
+    );
     return clean(
       img?.getAttribute("alt") ||
         el.getAttribute("title") ||
         titled?.getAttribute("aria-label") ||
-        titled?.getAttribute("title"),
+        titled?.getAttribute("title") ||
+        (labelledBy ?? "").split(/\s+/).map((id) => spokenLabel(document.getElementById(id))).join(" ").trim() ||
+        spoken(el) ||
+        svgTitle?.textContent,
       max,
     );
   };
@@ -441,7 +475,13 @@ export function installPageAgent(): PageAgent {
     };
     const flush = () => {
       const code = bufferCode;
-      const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
+      const text = bufferKeepsLines
+        ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "")
+        : buffer
+            .split("\n")
+            .map((line) => clean(line, Infinity))
+            .filter(Boolean)
+            .join("\n");
       // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
       if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
         // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
@@ -521,6 +561,11 @@ export function installPageAgent(): PageAgent {
       // a font-size:0 parent whose children reset it is a common inline-block layout trick.
       const unreadable = Number.parseFloat(style.fontSize) < 2;
       const keepsLines = /^(pre|break-spaces)/.test(style.whiteSpace);
+      if (tag === "br") {
+        add("\n");
+        if (keepsLines) bufferKeepsLines = true;
+        return;
+      }
       const children = el.shadowRoot ? [...Array.from(el.shadowRoot.childNodes), ...Array.from(el.childNodes)] : Array.from(el.childNodes);
       for (const node of children) {
         if (cut || overflow) return;

@@ -77,9 +77,14 @@ import {
 } from "../api/multi-model";
 import {
   type AudioApiModel,
+  applyStudioVoicePick,
+  builtinVoiceFor,
+  builtinVoiceTarget,
   loadedSpeechModelId,
+  studioVoiceValue,
   watchAudioModels,
 } from "../api/openai-model-catalog";
+import { audioVoiceLabel } from "../../audio/audio-options";
 import { listOpenAIAudioModels } from "../api/openai-models";
 import { DictationDictionaryView } from "../components/dictation-dictionary-view";
 import { RecentDictationsView } from "../components/recent-dictations-view";
@@ -534,6 +539,16 @@ export function VoiceTab() {
   const setTtsStudioVoiceId = useVoiceSettingsStore(
     (s) => s.setTtsStudioVoiceId,
   );
+  const ttsStudioBuiltinVoices = useVoiceSettingsStore(
+    (s) => s.ttsStudioBuiltinVoices,
+  );
+  const setTtsStudioBuiltinVoice = useVoiceSettingsStore(
+    (s) => s.setTtsStudioBuiltinVoice,
+  );
+  const ttsStudioBuiltinFamilies = useVoiceSettingsStore(
+    (s) => s.ttsStudioBuiltinFamilies,
+  );
+  const ttsStudioLastModel = useVoiceSettingsStore((s) => s.ttsStudioLastModel);
   const savedVoices = useAudioVoicesStore((s) => s.voices);
   const savedVoicesListed = useAudioVoicesStore((s) => s.loaded && !s.error);
   const ttsProviderId = useVoiceSettingsStore((s) => s.ttsProviderId);
@@ -650,6 +665,20 @@ export function VoiceTab() {
     audioModels,
     Boolean(ttsStudioVoiceId),
   );
+  const builtinTarget = builtinVoiceTarget(audioModels, ttsStudioLastModel);
+  const builtinVoices = builtinTarget.voices;
+  const builtinVoiceFamily =
+    builtinTarget.family ??
+    (builtinVoiceFor(ttsStudioBuiltinFamilies, builtinTarget.model) || null);
+  const ttsStudioBuiltinVoice = builtinVoiceFor(
+    ttsStudioBuiltinVoices,
+    builtinTarget.model,
+  );
+  const selectStudioVoice = (value: string) =>
+    applyStudioVoicePick(value, builtinTarget, {
+      setTtsStudioVoiceId,
+      setTtsStudioBuiltinVoice,
+    });
   const keepBothLoaded = async () => {
     setSavingMultiModel(true);
     try {
@@ -1906,10 +1935,11 @@ export function VoiceTab() {
                   )}
                 >
                   <Select
-                    value={ttsStudioVoiceId || "model"}
-                    onValueChange={(value) =>
-                      setTtsStudioVoiceId(value === "model" ? "" : value)
-                    }
+                    value={studioVoiceValue(
+                      ttsStudioVoiceId,
+                      ttsStudioBuiltinVoice,
+                    )}
+                    onValueChange={selectStudioVoice}
                   >
                     <SelectTrigger
                       aria-label={t("settings.voice.readAloud.voiceLabel")}
@@ -1922,15 +1952,26 @@ export function VoiceTab() {
                       <SelectItem value="model">
                         {t("settings.voice.readAloud.studioVoiceDefault")}
                       </SelectItem>
+                      {builtinVoices.map((voice) => (
+                        <SelectItem key={voice} value={`builtin:${voice}`}>
+                          {audioVoiceLabel(voice, builtinVoiceFamily)}
+                        </SelectItem>
+                      ))}
+                      {ttsStudioBuiltinVoice &&
+                      !builtinVoices.includes(ttsStudioBuiltinVoice) ? (
+                        <SelectItem value={`builtin:${ttsStudioBuiltinVoice}`}>
+                          {audioVoiceLabel(ttsStudioBuiltinVoice, builtinVoiceFamily)}
+                        </SelectItem>
+                      ) : null}
                       {savedVoices.length > 0 ? <SelectSeparator /> : null}
                       {savedVoices.map((voice) => (
-                        <SelectItem key={voice.id} value={voice.id}>
+                        <SelectItem key={voice.id} value={`saved:${voice.id}`}>
                           {voice.name}
                         </SelectItem>
                       ))}
                       {/* Until the list loads, or if it fails, keep the stored choice visible. */}
                       {ttsStudioVoiceId && !hasSelectedStudioVoice ? (
-                        <SelectItem value={ttsStudioVoiceId}>
+                        <SelectItem value={`saved:${ttsStudioVoiceId}`}>
                           {t("settings.voice.readAloud.studioVoiceSaved")}
                         </SelectItem>
                       ) : null}

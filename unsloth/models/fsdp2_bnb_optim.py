@@ -696,7 +696,11 @@ class _LocalShardMixin:
         self.init_state(group, p, gindex, pindex)
         raw = self.state[p]
         step = saved.get("step", 0)
-        raw["step"] = int(step.item() if torch.is_tensor(step) else step)
+        step = int(step.item() if torch.is_tensor(step) else step)
+        if torch.is_tensor(raw.get("step")):
+            raw["step"].fill_(step)  # a capturable optimizer's device counter
+        else:
+            raw["step"] = step
         adam = getattr(self, "optimizer_name", None) == "adam"
         for key in _state_keys(self):
             value = saved.get(key, saved.get(_TORCH_ADAM_KEYS[key]) if adam else None)
@@ -739,6 +743,9 @@ class _LocalShardMixin:
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
+        # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.
+        if not self.initialized:
+            self.check_overrides()
         slots = [
             (group, p, gindex, pindex)
             for gindex, group in enumerate(self.param_groups)
@@ -1021,7 +1028,17 @@ def rename_optimizer_state_for(optimizer, full_state):
         is_local_shard_bnb_optimizer(optimizer)
         and getattr(optimizer, "optimizer_name", None) == "adam"
     )
-    to_torch = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _torchao_low_bit
+
+    to_torch = (
+        isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+        or _torchao_low_bit(optimizer)
+        # AdamWBF16 (float32 moments) keeps torch's exp_avg / exp_avg_sq names
+        or (
+            type(optimizer).__name__ == "AdamWBF16"
+            and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+        )
+    )
     if not (to_bnb or to_torch):
         return full_state
     renamed = False

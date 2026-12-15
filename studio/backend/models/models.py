@@ -61,6 +61,11 @@ class ModelCheckpoints(BaseModel):
         description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
         "and quant; None otherwise.",
     )
+    qat_scheme: Optional[str] = Field(
+        None,
+        description = "QAT scheme a Studio LoRA run trained with (e.g. 'int4'); its checkpoints can be "
+        "exported quantized in it. None otherwise.",
+    )
 
 
 class CheckpointListResponse(BaseModel):

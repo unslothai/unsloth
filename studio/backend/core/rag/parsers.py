@@ -15,6 +15,7 @@ import secrets
 import struct
 import sys
 import threading
+from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
@@ -72,7 +73,7 @@ _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 # atomic inline boxes separate neighbouring text without breaking the line
 _HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
-_HTML_RAW_TEXT = frozenset("iframe noembed noframes textarea title xmp".split())
+_HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
 _HTML_LIST_FORMATS = {
     "1": "decimal",
@@ -128,6 +129,13 @@ _HTML_IMPLIED_BY = {
 }
 # other optional-end elements have no tracked end, so a hidden one would swallow the rest
 _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
+# a browser never displays these; not <canvas>, whose fallback shows when scripting is off
+_HTML_UNRENDERED = frozenset(("audio", "video"))
+# MathML <semantics> draws its first child; annotations after it are alternate encodings
+_MATH_ANNOTATIONS = frozenset(("annotation", "annotation-xml"))
+# inside these, a MathML or SVG parent's children parse as HTML again
+_MATH_HTML_POINTS = frozenset("foreignobject mi mn mo ms mtext".split())
+_MATH_HTML_ENCODINGS = frozenset(("text/html", "application/xhtml+xml"))
 
 
 class _HtmlPre(str):
@@ -181,6 +189,9 @@ class _Stripper(HTMLParser):
         self._hidden_at: int | None = None
         self._open_tags: list[str] = []
         self._tag_positions: dict[str, list[int]] = {}
+        # stack index of each open MathML <semantics> -> whether its first child has started
+        self._semantics_started: dict[int, bool] = {}
+        self._html_annotation_positions: list[int] = []
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
@@ -308,9 +319,40 @@ class _Stripper(HTMLParser):
         if text.strip():
             self.out.append(_HtmlPre(text) if self._pre else text)
 
+    def _mathml_start(self) -> int | None:
+        math = self._tag_positions.get("math")
+        if not math:
+            return None
+        boundary = max(
+            (
+                positions[-1]
+                for point in _MATH_HTML_POINTS
+                if (positions := self._tag_positions.get(point))
+            ),
+            default = -1,
+        )
+        if self._html_annotation_positions:
+            boundary = max(boundary, self._html_annotation_positions[-1])
+        return math[bisect_right(math, boundary)] if math[-1] > boundary else None
+
+    def _track_mathml(self, tag: str, attrs, index: int) -> None:
+        if tag == "semantics" and self._mathml_start() is not None:
+            self._semantics_started[index] = False
+        elif (
+            tag == "annotation-xml"
+            and (dict(attrs).get("encoding") or "").lower() in _MATH_HTML_ENCODINGS
+            and self._mathml_start() is not None
+        ):
+            self._html_annotation_positions.append(index)
+
     def _pop_tags(self, index: int) -> None:
         while len(self._open_tags) > index:
-            self._tag_positions[self._open_tags.pop()].pop()
+            tag = self._open_tags.pop()
+            self._tag_positions[tag].pop()
+            if self._semantics_started and tag == "semantics":
+                self._semantics_started.pop(len(self._open_tags), None)
+        while self._html_annotation_positions and self._html_annotation_positions[-1] >= index:
+            self._html_annotation_positions.pop()
         if self._hidden_at is not None and self._hidden_at >= index:
             self._hidden_at = None
 
@@ -336,20 +378,41 @@ class _Stripper(HTMLParser):
             self._pop_tags(index)
 
     def handle_starttag(self, tag, attrs):
+        if self._tag_positions.get("math") and not self._skip:
+            from ..inference._html_to_md import _FOREIGN_HTML_BREAKOUT_START_TAGS
+            if (
+                tag in _FOREIGN_HTML_BREAKOUT_START_TAGS
+                or (tag == "font" and any(n in ("color", "face", "size") for n, _ in attrs))
+            ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT):
+                start = self._mathml_start()
+                if start is not None:
+                    # leaving foreign content closes all MathML up to the HTML integration point
+                    self._pop_tags(start)
         in_ruby = tag in ("rb", "rp", "rt", "rtc") and bool(self._tag_positions.get("ruby"))
         if in_ruby:
             closes = ("rb", "rp", "rt", "rtc") if tag in ("rb", "rtc") else ("rb", "rp", "rt")
             while self._open_tags[-1] in closes:
                 self._pop_tags(len(self._open_tags) - 1)
+        alternate = False
+        if self._semantics_started:
+            parent = len(self._open_tags) - 1
+            if parent in self._semantics_started:
+                alternate = tag in _MATH_ANNOTATIONS and self._semantics_started[parent]
+                self._semantics_started[parent] = True
         # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = (_html_hidden(tag, attrs) or (in_ruby and tag != "rb")) and not any(
-            self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
-        )
+        hidden = (
+            _html_hidden(tag, attrs)
+            or (in_ruby and tag != "rb")
+            or tag in _HTML_UNRENDERED
+            or alternate
+        ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
         self._close_implied(tag, self._hidden_at is not None or hidden)
         if tag not in _HTML_VOID_TAGS:
             index = len(self._open_tags)
             self._tag_positions.setdefault(tag, []).append(index)
             self._open_tags.append(tag)
+            if tag in _MATH_ANNOTATIONS or tag == "semantics":
+                self._track_mathml(tag, attrs, index)
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
         if self._hidden_at is not None or hidden:

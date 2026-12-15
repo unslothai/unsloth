@@ -3,6 +3,7 @@
 
 import { resetChatBackground, useBackgroundStore } from "@/features/chat-background";
 import { Button } from "@/components/ui/button";
+import { SettingsResetButton } from "./settings-reset-button";
 import {
   Command,
   CommandEmpty,
@@ -1168,19 +1169,15 @@ export function ResetCustomizationButton() {
     isDefaultCustomization(customization) &&
     interfaceScale === INTERFACE_SCALE_RANGE.default;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={pristine}
-      onClick={() => {
+    <SettingsResetButton
+      pristine={pristine}
+      label={t("settings.appearance.custom.resetAll")}
+      onReset={() => {
         void resetChatBackground();
         resetAll();
         resetInterfaceScale();
       }}
-    >
-      {t("settings.appearance.custom.resetAll")}
-    </Button>
+    />
   );
 }
 

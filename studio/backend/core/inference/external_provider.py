@@ -1297,13 +1297,31 @@ def _slim_openrouter_models(payload: Any) -> list[dict[str, Any]]:
     return models
 
 
+# Per loop: a pool's connections are bound to the loop that opened them.
+_owner_public_clients: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _owner_public_client() -> httpx.AsyncClient:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+    with _managed_clients_lock:
+        client = _owner_public_clients.get(loop)
+        if client is None:
+            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            _owner_public_clients[loop] = client
+        return client
+
+
 def _client() -> httpx.AsyncClient:
     """The shared client for the owner; a screening client of its own for each managed account."""
     from utils.account_context import current_account_id, is_owner_context
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
     if is_owner_context():
-        return _http_client
+        from core.inference.providers import public_only_egress
+        return _owner_public_client() if public_only_egress() else _http_client
     # Read per call, so a flip takes effect without a restart.
     allowed = get_managed_private_provider_urls_allowed()
     account_id = current_account_id()
