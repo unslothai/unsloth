@@ -1795,11 +1795,15 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     call_spans = _tool_call_markup_spans(text)
     # Merged and bisected: a pairwise scan is quadratic on long output.
     merged: list[list[int]] = []
+    # Adjacent calls merge, so keep each call's own span: any of them may stop at a quoted closer.
+    calls: list[list[tuple[int, int]]] = []
     for cs, ce in sorted(call_spans):
         if merged and cs <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], ce)
+            calls[-1].append((cs, ce))
         else:
             merged.append([cs, ce])
+            calls.append([(cs, ce)])
     starts = [cs for cs, _ in merged]
 
     quoted_ends: dict[int, int] = {}
@@ -1809,26 +1813,32 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         # The closed-pair regexes stop at a closer quoted in an argument; the balanced body ends the call.
         if i in quoted_ends:
             return quoted_ends[i]
-        cs, end = merged[i]
-        for start_re, closer, gemma in (
-            (_TC_JSON_START_RE, "</tool_call>", False),
-            (_TC_GEMMA_START_RE, "<tool_call|>", True),
-        ):
-            m = start_re.match(text, cs) if rescan[0] else None
-            if m is None:
+        end = merged[i][1]
+        scanned_end = -1
+        for cs, ce in calls[i]:
+            if cs < scanned_end or not rescan[0]:
                 continue
-            brace_end = _balanced_brace_end(text, m.end() - 1, gemma_quotes = gemma)
-            if brace_end is not None and brace_end < end:
+            for start_re, closer, gemma in (
+                (_TC_JSON_START_RE, "</tool_call>", False),
+                (_TC_GEMMA_START_RE, "<tool_call|>", True),
+            ):
+                m = start_re.match(text, cs)
+                if m is None:
+                    continue
+                brace_end = _balanced_brace_end(text, m.end() - 1, gemma_quotes = gemma)
+                if brace_end is not None and brace_end < ce:
+                    scanned_end = brace_end + 1
+                    break
+                close_at = -1 if brace_end is None else brace_end + 1
+                while 0 <= close_at < len(text) and text[close_at].isspace():
+                    close_at += 1
+                if close_at != -1 and text.startswith(closer, close_at):
+                    scanned_end = close_at + len(closer)
+                    end = max(end, scanned_end)
+                else:
+                    # One failed scan past the span is the budget; retrying per call would be quadratic.
+                    rescan[0] = False
                 break
-            close_at = -1 if brace_end is None else brace_end + 1
-            while 0 <= close_at < len(text) and text[close_at].isspace():
-                close_at += 1
-            if close_at != -1 and text.startswith(closer, close_at):
-                end = close_at + len(closer)
-            else:
-                # One failed scan past the span is the budget; retrying per call would be quadratic.
-                rescan[0] = False
-            break
         quoted_ends[i] = end
         return end
 

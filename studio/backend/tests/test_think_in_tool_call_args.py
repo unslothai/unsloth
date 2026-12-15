@@ -70,18 +70,31 @@ def test_literal_think_in_rehearsed_argument_keeps_prefilled_reasoning():
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "names"),
     [
-        '<tool_call>{"name": "edit_file", "arguments": {"text": "<think> then </tool_call> then <think>"}}</tool_call>\n'
-        '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call>',
-        '<|tool_call>call:edit_file{text:<|"|><think> then <tool_call|> then <think><|"|>}<tool_call|>\n'
-        '<|tool_call>call:terminal{cmd:<|"|>ls<|"|>}<tool_call|>',
+        (
+            '<tool_call>{"name": "edit_file", "arguments": {"text": "<think> then </tool_call> then <think>"}}</tool_call>\n'
+            '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call>',
+            ["edit_file", "terminal"],
+        ),
+        (
+            '<|tool_call>call:edit_file{text:<|"|><think> then <tool_call|> then <think><|"|>}<tool_call|>\n'
+            '<|tool_call>call:terminal{cmd:<|"|>ls<|"|>}<tool_call|>',
+            ["edit_file", "terminal"],
+        ),
+        # Adjacent calls merge into one span; the second one's quoted closer must still be found.
+        (
+            '<tool_call>{"name": "read_file", "arguments": {"path": "a"}}</tool_call>'
+            '<tool_call>{"name": "edit_file", "arguments": {"text": "<think> </tool_call> <think>"}}</tool_call>\n'
+            '<tool_call>{"name": "terminal", "arguments": {"cmd": "ls"}}</tool_call>',
+            ["read_file", "edit_file", "terminal"],
+        ),
     ],
 )
-def test_literal_think_after_quoted_closer_stays_argument_data(text):
+def test_literal_think_after_quoted_closer_stays_argument_data(text, names):
     assert _think_spans_outside_tool_markup(text) == []
     calls = parse_tool_calls_from_text_main(text)
-    assert [c["function"]["name"] for c in calls] == ["edit_file", "terminal"]
+    assert [c["function"]["name"] for c in calls] == names
 
 
 def test_literal_think_after_quoted_closer_does_not_swallow_next_think_block():
