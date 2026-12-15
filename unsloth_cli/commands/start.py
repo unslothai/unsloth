@@ -7803,7 +7803,11 @@ def _set_app_values(
     class _UniqueKeyLoader(yaml.SafeLoader):
         pass
 
-    def _construct_unique_mapping(loader, node, deep = False):
+    def _construct_unique_mapping(
+        loader,
+        node,
+        deep = False,
+    ):
         seen = set()
         for key_node, _ in node.value:
             key = loader.construct_object(key_node, deep = deep)
