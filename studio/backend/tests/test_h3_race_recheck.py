@@ -254,3 +254,20 @@ def test_qk_an_uncontended_win_and_the_kill_switch(env, monkeypatch):
     monkeypatch.setenv(_ENV, "0")
     _scripted(monkeypatch, Q, [_QK_CONTENDED])
     assert _qk_verdict()["order"] == []
+
+
+def test_qk_a_recheck_oom_keeps_the_render_and_settles_unstored(env, monkeypatch):
+    calls = _scripted(monkeypatch, Q, [_QK_CONTENDED])
+    assert _qk_verdict()["order"] == ["fused", "rope"]
+
+    def oom(*a, **k):
+        calls.append(a)
+        raise torch.OutOfMemoryError("probe")
+
+    monkeypatch.setattr(Q, "_check", oom)
+    env["clock"].now += 2.0
+    assert _qk_verdict()["order"] == _QK_CONTENDED["order"]
+    env["clock"].now += 100.0
+    _qk_verdict()
+    assert len(calls) == 2 and not _pending(Q)
+    assert _stored_files(env["dir"]) == []

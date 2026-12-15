@@ -804,7 +804,15 @@ def _recheck(key: tuple, x: Any, found: dict) -> dict:
                 return found
             index, dtype, dim, rot, rounding = key
             errors = _CHECK_ERRORS[0]
-            again = _check(x.device, dtype, dim, rot, rounding)
+            try:
+                again = _check(x.device, dtype, dim, rot, rounding)
+            except torch.OutOfMemoryError:
+                # the render must not die on an optional probe: the first race's order, never stored
+                _RECHECK.clear(key)
+                again = {k: v for k, v in found.items() if k != "recheck"}
+                again["order"] = _pick_order(again, again["ms"])
+                _VERDICTS[key] = again
+                return again
             if _CHECK_ERRORS[0] != errors:
                 _RECHECK.clear(
                     key
