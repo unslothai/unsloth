@@ -76,3 +76,11 @@ def test_hash_inside_strings_survives_comment_rewrites(tmp_path):
     assert "A whole-line comment" not in source
     assert "# trailing" not in source
     assert "\x00" not in source
+
+
+def test_mask_offsets_survive_form_feed_and_line_separator():
+    from unsloth.models.rl import _HASH_IN_STRING, _mask_hash_in_strings
+    for sep in ("\x0c", "\u2028"):
+        source = f'a = "x{sep}y"\nb = "p#q"  # c\n'
+        masked = _mask_hash_in_strings(source)
+        assert masked == source.replace("p#q", f"p{_HASH_IN_STRING}q"), repr(masked)

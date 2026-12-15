@@ -5229,8 +5229,9 @@ def _mask_hash_in_strings(source):
     for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE"):
         if hasattr(tokenize, name):
             string_types.add(getattr(tokenize, name))
+    # Same line split as tokenize's readline: str.splitlines also breaks on \x0c and \u2028.
     offsets = [0]
-    for line in source.splitlines(keepends = True):
+    for line in io.StringIO(source).readlines():
         offsets.append(offsets[-1] + len(line))
     spans = []
     try:
