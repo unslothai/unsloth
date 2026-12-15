@@ -1864,6 +1864,70 @@ def _adam_backend_switch(inner, state_dict):
     )
 
 
+def _resume_full_dcp(trainer, inner, directory):
+    """Read a trusted native FSDP2 Adam checkpoint into whole parameters, once per process."""
+    from .fsdp2_native import _SCHEDULER_NAME, _dcp_dir_gaps, _resume_torch_load
+
+    # DCP unpickles metadata and group values. Never switch a weights-only Trainer load
+    # to this reader just because a directory happens to be present.
+    if os.environ.get("UNSLOTH_FSDP2_DCP_TO_FULL") != "1":
+        raise RuntimeError(
+            f"Unsloth: {directory} is a sharded FSDP2 optimizer. Resume under native FSDP2, "
+            "or, for a trusted Adam checkpoint only, set UNSLOTH_FSDP2_DCP_TO_FULL=1. "
+            "This unpickles DCP data and needs RAM for the full optimizer on each process."
+        )
+    if type(inner) not in (torch.optim.Adam, torch.optim.AdamW):
+        raise RuntimeError("Unsloth: DCP to full resume requires torch Adam or AdamW.")
+    scheduler = os.path.join(os.path.dirname(directory), _SCHEDULER_NAME)
+    if trainer.lr_scheduler is None or not os.path.isfile(scheduler):
+        raise RuntimeError(f"Unsloth: DCP to full resume needs a scheduler and {scheduler}.")
+    gaps = _dcp_dir_gaps(directory)
+    if gaps:
+        raise RuntimeError(f"Unsloth: incomplete optimizer checkpoint {directory}: {gaps[0]}")
+    # The in-memory part of torch's dcp_to_torch_save. Avoid a second full file and
+    # avoid collectives on DDP ranks, each of which needs all the moments.
+    try:
+        from torch.distributed.checkpoint import FileSystemReader
+        from torch.distributed.checkpoint.default_planner import _EmptyStateDictLoadPlanner
+        from torch.distributed.checkpoint.state_dict_loader import _load_state_dict
+    except ImportError as exc:
+        raise RuntimeError(
+            "Unsloth: this torch lacks the full DCP reader. Resume under native FSDP2."
+        ) from exc
+    saved = {}
+    with torch.device("cpu"):
+        _load_state_dict(
+            saved,
+            storage_reader = FileSystemReader(directory),
+            planner = _EmptyStateDictLoadPlanner(),
+            no_dist = True,
+        )
+    # Packed states can need layout-specific decoding. Do not interpret their codes as moments.
+    required = {"step", "exp_avg", "exp_avg_sq"}
+    allowed = required | {"max_exp_avg_sq"}
+    dense = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+    if (
+        not _is_named(saved)
+        or not saved.get("state")
+        or any(
+            not isinstance(entry, dict)
+            or not required <= entry.keys() <= allowed
+            or any(
+                not torch.is_tensor(v) or v.dtype not in dense
+                for k, v in entry.items()
+                if k != "step"
+            )
+            for entry in saved["state"].values()
+        )
+    ):
+        raise RuntimeError(
+            "Unsloth: DCP to full resume needs named, dense Adam moments. Resume under native FSDP2."
+        )
+    state = _resume_torch_load(scheduler, map_location = "cpu")
+    _load_named(trainer.model, inner, saved)
+    trainer.lr_scheduler.load_state_dict(remap_scheduler_state(trainer.optimizer, state))
+
+
 def install_portable_resume(trainer):
     """After Trainer.__init__ (models/_utils.py), for a model this process holds whole (one GPU, DDP): a
     name-keyed optimizer.pt (a tensor / pipeline / expert parallel or native FSDP2 checkpoint) is loaded by
@@ -1894,6 +1958,11 @@ def install_portable_resume(trainer):
                 "optimizer state only resumes on the layout it was saved on."
             )
         inner = _inner(trainer.optimizer)
+        if not has_opt:
+            from .fsdp2_native import _OPTIMIZER_DCP_DIR
+            directory = os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)
+            if os.path.isdir(directory):
+                return _resume_full_dcp(trainer, inner, directory)
         own = inner.__dict__.get("load_state_dict")
 
         def load(state_dict, *a, **k):
