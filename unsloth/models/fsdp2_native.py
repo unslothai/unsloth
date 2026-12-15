@@ -24,9 +24,7 @@ import torch.nn as nn
 
 
 def _resume_torch_load(path, **kwargs):
-    """Refused on torch < 2.6 like Trainer's check_torch_load_is_safe (CVE-2025-32434)."""
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
-
     refuse_pickle_checkpoint_on_old_torch(path)
     return torch.load(path, weights_only = True, **kwargs)
 
@@ -6478,7 +6476,10 @@ def _torchao_dcp_copy_mode(optimizer):
             if func is torch.ops.aten.copy_.default:
                 dst, src = args[:2]
                 if type(dst) in state_types:
-                    if type(src) in state_types and type(src) is not type(dst):
+                    # Same-class copy_ also requires identical scale block boundaries.
+                    if type(src) in state_types and (
+                        type(src) is not type(dst) or src.block_size != dst.block_size
+                    ):
                         args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
                     elif type(src) is torch.Tensor and (
                         src.device != dst.device

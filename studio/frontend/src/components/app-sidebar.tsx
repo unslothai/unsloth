@@ -480,7 +480,7 @@ const MOVE_TO_MENU =
 // -my-0.5 cancels the doubled 2px row margin at the scroller's ends.
 const MOVE_TO_LIST =
   "no-scrollbar -my-0.5 max-h-[calc(260px*var(--ui-space-scale,1))] overflow-y-auto overscroll-contain";
-const MOVE_TO_MAX = 12;
+const MOVE_TO_PROJECT_MAX = 12;
 // Folder rows match their hover pill.
 const DROP_INTO_ROW_CUE = `${DROP_CUE_CLASS} before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:bottom-px before:rounded-full before:bg-wash-8 before:border-[1.5px] before:border-foreground before:content-['']`;
 /** Reports while it is mounted, so a folder row ProgressiveRows has not drawn reads nothing. */
@@ -4642,11 +4642,10 @@ export function AppSidebar() {
         canFork: canForkChatRow(item) && !generating && !forkInFlight,
         projects: recentProjects
           .filter((entry) => entry.id !== item.projectId)
-          .slice(0, MOVE_TO_MAX)
+          .slice(0, MOVE_TO_PROJECT_MAX)
           .map(({ id, name }) => ({ id, name })),
         sections: recentSections
           .filter((entry) => entry.id !== sectionId)
-          .slice(0, MOVE_TO_MAX)
           .map(({ id, name }) => ({ id, name })),
         project: item.projectId
           ? { id: item.projectId, name: project?.name ?? "" }
@@ -5458,9 +5457,7 @@ export function AppSidebar() {
     const leaving = config.current
       ? customSections.find((section) => section.id === config.current)
       : undefined;
-    const destinations = recentSections
-      .filter((section) => section.id !== config.current)
-      .slice(0, MOVE_TO_MAX);
+    const destinations = recentSections.filter((section) => section.id !== config.current);
     return (
       <>
         {config.heading && <P.Label>{t("shell.sections.sectionsHeading")}</P.Label>}
@@ -5650,7 +5647,7 @@ export function AppSidebar() {
     const isPinned = pinnedIdSet.has(item.id);
     const moveProjects = recentProjects
       .filter((project) => project.id !== item.projectId)
-      .slice(0, MOVE_TO_MAX);
+      .slice(0, MOVE_TO_PROJECT_MAX);
     // A compare row outside a project spans two sandboxes: no single folder to offer.
     const sandboxSessionId =
       item.type === "single" || item.projectId

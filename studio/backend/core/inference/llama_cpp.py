@@ -5510,7 +5510,21 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
 _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
+# A cache miss uploads the expert over the host link, so a slow link wants a larger cache (RTX 3090 on PCIe 3 x4).
+_QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK = 0.875
+# PCIe 3 x4 and its bandwidth twin PCIe 4 x2; PCIe 3 x8 and 4 x4 are unmeasured.
+_QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
+
+
+def _weak_link_cache_cap(cap_of, share: float, want: int) -> tuple[int, Optional[float]]:
+    """Weak-link share only where it holds above the slot floor; else Auto drops to the floor and KV steps to q8_0."""
+    got, got_share = cap_of(want)
+    if got_share is not None and got_share < share - 1e-9:
+        return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
+    return got, got_share
+
+
 # Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
 # UD-Q4_K_XL: fit-target 512 beat 992 by 3-9% decode with the same text); where the cache is still under the share at
 # the context floor it drafts one token (RTX 3080, UD-IQ3_XXS at 32K: n1 1.14-1.44x no drafting, n2 behind n1 on
@@ -6708,6 +6722,21 @@ def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
 def _llama_lib_has_multi_seq_dense(lib_dir: Path) -> bool:
     """Whether libllama beside llama-server reserves Inkling 2's dense bias for several slots; fails closed."""
     return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _INKLING2_MULTI_SEQ_DENSE_RE)
+
+
+# ggml-org/llama.cpp#33007 names the K/V row lists qwen4exp attends through instead of a cell-wide KQ mask.
+_QSA_KV_ROWS_RE = re.compile(rb"indexer_sel_rows")
+# llama.cpp turns the row lists off when this is set at all, whatever its value.
+_KV_ROWS_DISABLE_ENV = "LLAMA_KV_ROWS_DISABLE"
+# ggml-cuda reads K/V through row lists only with Turing MMA (fattn.cu), else it builds the dense mask.
+_QSA_KV_ROWS_MIN_SM = 75
+
+
+def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether libllama beside llama-server has the K/V row lists and the launch env keeps them on; fails closed."""
+    if _KV_ROWS_DISABLE_ENV in (os.environ if env is None else env):
+        return False
+    return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _QSA_KV_ROWS_RE)
 
 
 def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
@@ -9782,6 +9811,12 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
+# An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
+_RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
+_RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
+# Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
+_CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
+_CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
 _QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
@@ -10730,6 +10765,20 @@ def _rocm_copies_mapped_experts() -> bool:
     return sys.platform == "win32"
 
 
+# A lazily read lookup table (Qwen4 per-layer n-gram / Engram table, llama.cpp's CPU_Mapped buffer)
+# leaves the host peak, but every token reads it: beside the copy of the routed experts it must stay
+# in RAM too, or the OS pages it from disk (#23388: 32 GB RAM, 11 GB table, 13.5 GB copy, decode
+# 26-38 tok/s vs 50-59 without the copy). "0" prices the copy without the table again.
+_ROCM_COPY_COUNT_TABLE_ENV = "UNSLOTH_ROCM_COPY_COUNT_TABLE"
+
+
+def _rocm_copy_table_bytes(fit_kwargs: Optional[Mapping[str, Any]]) -> int:
+    """Lazily read table bytes that must stay resident beside the ROCm copy of the experts."""
+    if not fit_kwargs or _moe_switch(_ROCM_COPY_COUNT_TABLE_ENV) == "off":
+        return 0
+    return max(0, int(fit_kwargs.get("lazy_read_bytes") or 0))
+
+
 def _rocm_copy_fit(fit_kwargs: Mapping[str, Any], expert_bytes: int) -> dict:
     fit = dict(fit_kwargs)
     fit["model_size"] = max(1, fit["model_size"] - expert_bytes)
@@ -10858,6 +10907,24 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
+_SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
+_SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
+
+
+def _spilled_moe_ngram_n_max() -> Optional[int]:
+    raw = str(os.environ.get(_SPILLED_MOE_NGRAM_N_MAX_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    if value < 1:
+        return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    # ngram-mod's own n-max is 64, so a larger ask means no cap rather than the default.
+    return min(value, 64)
+
+
 # Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
 _DENSE_MTP_SMALL_UBATCH_ENV = "UNSLOTH_DENSE_MTP_SMALL_UBATCH"
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -11254,6 +11321,11 @@ def _moe_cache_dropped_by_mmap(
 
 _GPU_MEMORY_SKIP_TORCH: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "_GPU_MEMORY_SKIP_TORCH", default = False
+)
+
+# Set by the torch arm when a device's memory read raised, so _get_gpu_memory asks llama.cpp instead.
+_TORCH_GPU_READ_FAILED: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "_TORCH_GPU_READ_FAILED", default = False
 )
 
 
@@ -12640,6 +12712,7 @@ class LlamaCppBackend:
         self._vocab_size: Optional[int] = None
         # Set from reserves_micro_batch_outputs() by the callers that know the binary.
         self._reserves_micro_batch_outputs: bool = False
+        self._qsa_kv_rows_ids: frozenset = frozenset()
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
         self._resumes_thoughts: bool = True
@@ -14903,6 +14976,18 @@ class LlamaCppBackend:
             if ran < floor:
                 return False
         return True
+
+    @classmethod
+    def _cuda_ids_running_at_least(cls, binary: Optional[str], floor: int) -> frozenset:
+        """Physical ids where the installed bundle runs sm_<floor>+ code; an unreadable card or SM list is left out."""
+        sms = cls._installed_llama_cuda_sms(binary)
+        if not sms:
+            return frozenset()
+        return frozenset(
+            i
+            for i, sm in cls._cuda_compute_caps().items()
+            if max((s for s in sms if s <= sm), default = 0) >= floor
+        )
 
     @classmethod
     def _cuda_quant_kv_decodes_near_f16(
@@ -17377,6 +17462,55 @@ class LlamaCppBackend:
         return best
 
     @staticmethod
+    def _nvidia_host_links() -> dict[int, float]:
+        """GB/s of each NVIDIA GPU's host link by nvidia-smi index, read as _nvidia_host_link reads it."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return {}
+        if result.returncode != 0:
+            return {}
+        links: dict[int, float] = {}
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                lanes = int(parts[2])
+                if len(parts) > 3 and parts[3].isdigit() and 0 < int(parts[3]) < lanes:
+                    lanes = int(parts[3])
+                links[int(parts[0])] = _PCIE_LANE_GBPS[int(parts[1])] * lanes
+            except (IndexError, KeyError, ValueError):
+                continue
+        return links
+
+    @classmethod
+    def _spill_cache_share_cuda(cls, gpu_ids) -> float:
+        """Expert cache share for a spilled Qwen4 on CUDA; larger behind a weak host link, default when unreadable."""
+        if cls._GPU_IDS_ARE_PCI_INDICES is not True:
+            return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+        links = cls._nvidia_host_links()
+        ids = list(gpu_ids)
+        if not ids or any(i not in links for i in ids):
+            return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+        if min(links[i] for i in ids) <= _QWEN4_SPILL_WEAK_LINK_MAX_GBPS + 1e-6:
+            return _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
+        return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+
+    @staticmethod
     def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
         """Whether llama-server runs on ROCm, without torch: a HIP lib beside it, else a ROCm
         prebuilt marker, else an AMD-only host for a build of unknown kind; a ROCm torch counts too."""
@@ -19358,6 +19492,41 @@ class LlamaCppBackend:
             return 0
 
     @staticmethod
+    def _rocm_counts_unsized_discrete_gpu(binary: Optional[str]) -> bool:
+        """ROCm torch counts a discrete card the prebuilt covers but nothing could size it: GPU
+        known, memory unknown, so --fit sizes the native window on the card (no blind host cap).
+        False for an APU, an unreadable arch, or a card the build lacks (gfx1010)."""
+        try:
+            import torch
+
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                return False
+            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+                return False
+            from core.training.worker import _rocm_classify_unified_memory
+            from utils.hardware.hardware import _rocm_props_unified_status
+
+            supported = LlamaCppBackend._installed_llama_gfx_archs(binary)
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+            found = False
+            for ordinal in range(torch.cuda.device_count()):
+                props = torch.cuda.get_device_properties(ordinal)
+                arch = _rocm_classify_unified_memory(props)[0]
+                base = (arch or "").split(":")[0].strip().lower()
+                # Also knows legacy-HIP APUs (gfx1103 with is_integrated unset); unclassifiable counts as one.
+                if _rocm_props_unified_status(props) is not False or not base:
+                    # An APU's pool is host RAM: the blind cap is right for it (#22012).
+                    return False
+                if supported is not None and base not in supported:
+                    continue
+                if physical_ids is not None and ordinal >= len(physical_ids):
+                    continue
+                found = True
+            return found
+        except Exception:
+            return False
+
+    @staticmethod
     def _gpu_device_ordinal_active() -> bool:
         """Whether GPU_DEVICE_ORDINAL filters devices; treated as a mask, as AMD and clr disagree on HIP."""
         return bool(os.environ.get("GPU_DEVICE_ORDINAL", "").strip())
@@ -20225,11 +20394,20 @@ class LlamaCppBackend:
             return rocm_gpus
 
         # ── Torch fallback (covers AMD ROCm and missing nvidia-smi) ──
+        _TORCH_GPU_READ_FAILED.set(False)
         gpus = (
             []
             if _GPU_MEMORY_SKIP_TORCH.get()
             else LlamaCppBackend._get_gpu_memory_torch(binary, for_llama_server)
         )
+        if _TORCH_GPU_READ_FAILED.get():
+            # A read that raised left cards unsized; an empty list would size Auto to host RAM.
+            listed = LlamaCppBackend._get_gpu_memory_hip_after_torch_failure(
+                binary, for_llama_server
+            )
+            # Fill only the cards torch could not read: listing drops APUs, whose torch rows must stay.
+            read_ids = {g[0] for g in gpus}
+            gpus = sorted(gpus + [g for g in listed if g[0] not in read_ids])
         if not gpus and not _GPU_MEMORY_SKIP_TORCH.get():
             # No ROCm torch to ask (chat-only install): the HIP build enumerates its own cards (#22093).
             gpus = LlamaCppBackend._get_gpu_memory_hip_list_devices(binary)
@@ -20275,7 +20453,12 @@ class LlamaCppBackend:
         """The torch arm of ``_get_gpu_memory``."""
         try:
             import torch
-
+        except Exception as e:
+            # No torch (chat-only) or a broken native lib: not a read failure, #22093's inventory covers it.
+            if not isinstance(e, ImportError):
+                logger.warning(f"torch GPU probe failed: {type(e).__name__}: {e}")
+            return []
+        try:
             if not hasattr(torch, "cuda") or not torch.cuda.is_available():
                 return []
             if not hasattr(torch.cuda, "mem_get_info"):
@@ -20296,13 +20479,20 @@ class LlamaCppBackend:
             from utils.hardware import trusted_mem_get_info
 
             for ordinal in range(torch.cuda.device_count()):
-                free_bytes, total_bytes = trusted_mem_get_info(ordinal)
                 idx = (
                     physical_ids[ordinal]
                     if physical_ids is not None and ordinal < len(physical_ids)
                     else ordinal
                 )
                 if not arch_keeps(idx):
+                    continue
+                try:
+                    free_bytes, total_bytes = trusted_mem_get_info(ordinal)
+                except Exception as e:
+                    _TORCH_GPU_READ_FAILED.set(True)
+                    logger.warning(
+                        f"torch could not read GPU {idx}'s memory: {type(e).__name__}: {e}"
+                    )
                     continue
                 shared = idx in unified_ids
                 integrated = idx in integrated_ids
@@ -20355,7 +20545,8 @@ class LlamaCppBackend:
             # Match the nvidia-smi path's docstring guarantee of sorted-by-id.
             return sorted(gpus, key = lambda g: g[0])
         except Exception as e:
-            logger.debug(f"torch GPU probe failed: {e}")
+            _TORCH_GPU_READ_FAILED.set(True)
+            logger.warning(f"torch GPU probe failed: {type(e).__name__}: {e}")
             return []
 
     @staticmethod
@@ -20372,6 +20563,132 @@ class LlamaCppBackend:
             + ", ".join(f"ROCm{r['index']}={r['free_mib']}MiB" for r in rows)
         )
         return [(r["index"], r["free_mib"], r["total_mib"]) for r in rows]
+
+    @staticmethod
+    def _hip_listed_discrete_rows(listed: Optional[list[tuple[str, str]]]) -> list[dict]:
+        """Discrete ROCm rows from ``--list-devices`` output, sorted by HIP ordinal; APUs dropped."""
+        from types import SimpleNamespace
+
+        from core.training.worker import _rocm_classify_unified_memory
+
+        rows: list[dict] = []
+        for ident, description in listed or ():
+            id_match = _LISTED_ROCM_ID_RE.match(ident)
+            mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
+            if not id_match or not mem_match:
+                continue
+            name = mem_match.group(1).strip()
+            total_mib = int(mem_match.group(2))
+            free_mib = min(int(mem_match.group(3)), total_mib)
+            if total_mib <= 0:
+                continue
+            if _rocm_classify_unified_memory(SimpleNamespace(name = name))[1]:
+                # An APU's listed total is a carve-out, not its pool: leave it to the unsized path.
+                continue
+            rows.append(
+                {
+                    "index": int(id_match.group(1)),
+                    "name": name or ident,
+                    "free_mib": free_mib,
+                    "total_mib": total_mib,
+                }
+            )
+        rows.sort(key = lambda row: row["index"])
+        return rows
+
+    @staticmethod
+    def _get_gpu_memory_hip_after_torch_failure(
+        binary: Optional[str], for_llama_server: bool
+    ) -> list[tuple[int, int, int]]:
+        """ROCm torch counted cards but could not read their memory (a HIP context gone bad in a
+        long-lived backend): size them from the HIP build's own ``--list-devices``, which runs in a
+        fresh process. Physical ids and the same arch gate as the torch arm; [] when it cannot."""
+        if os.environ.get("UNSLOTH_LLAMA_HIP_LIST_DEVICES", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return []
+        try:
+            import torch
+
+            binary = binary or LlamaCppBackend._find_llama_server_binary()
+            if not binary or "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+                return []
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                return []
+            # The child inherits the mask, so its ordinals are torch's: map them the same way.
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+            if physical_ids is None and any(
+                os.environ.get(name) is not None for name in _HIP_ORDINAL_MASK_ENV
+            ):
+                return []
+            # GPU_DEVICE_ORDINAL renumbers HIP on top of the mask: the ids would be unprovable.
+            if (
+                LlamaCppBackend._rocm_visibility_masks_are_stacked()
+                or LlamaCppBackend._gpu_device_ordinal_active()
+            ):
+                return []
+            from utils.hardware import rocm_windows_free_is_untrusted
+            from utils.hardware.hardware import (
+                _rocm_props_unified_status,
+                rocm_linux_kernel_free_mib,
+            )
+
+            cap_by_reserved = rocm_windows_free_is_untrusted()
+            # One spawn per load: placement asks _get_gpu_memory several times.
+            rows = _load_probe_memo_get("hip_list_devices_rocm_torch", binary)
+            if rows is None:
+                rows = LlamaCppBackend._hip_listed_discrete_rows(
+                    LlamaCppBackend._run_list_device_rows(binary)
+                )
+                _load_probe_memo_put("hip_list_devices_rocm_torch", binary, rows)
+            arch_keeps = LlamaCppBackend._rocm_arch_gate_keep(binary, torch, for_llama_server)
+            # Windows lists some APUs as a bare "AMD Radeon(TM) Graphics"; torch's classifier still knows them.
+            unified_ids = LlamaCppBackend._rocm_unified_memory_gpu_ids()
+            gpus: list[tuple[int, int, int]] = []
+            for row in rows:
+                ordinal = row["index"]
+                if physical_ids is not None:
+                    if ordinal >= len(physical_ids):
+                        continue
+                    idx = physical_ids[ordinal]
+                else:
+                    idx = ordinal
+                if idx in unified_ids or not arch_keeps(idx):
+                    continue
+                try:
+                    # Legacy-HIP APUs (gfx1103 with is_integrated unset) miss the arch-set classifier.
+                    if _rocm_props_unified_status(torch.cuda.get_device_properties(ordinal)):
+                        continue
+                except Exception:
+                    pass
+                free_mib = row["free_mib"]
+                # Linux: DRM free also counts the desktop and Vulkan users HIP misses (None elsewhere).
+                kernel_free_mib = rocm_linux_kernel_free_mib(
+                    ordinal, total_bytes = row["total_mib"] * 1024 * 1024
+                )
+                if kernel_free_mib is not None:
+                    free_mib = min(free_mib, kernel_free_mib)
+                if cap_by_reserved:
+                    # A fresh child's WDDM free misses what this process holds: cap as trusted_mem_get_info does.
+                    try:
+                        reserved_mib = int(torch.cuda.memory_reserved(ordinal)) // (1024 * 1024)
+                        free_mib = min(free_mib, max(0, row["total_mib"] - reserved_mib))
+                    except Exception as e:
+                        logger.debug(f"memory_reserved({ordinal}) failed: {e}")
+                gpus.append((idx, free_mib, row["total_mib"]))
+        except Exception as e:
+            logger.warning(f"llama-server --list-devices fallback failed: {type(e).__name__}: {e}")
+            return []
+        if gpus:
+            LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
+            logger.warning(
+                "ROCm GPU memory from llama-server --list-devices (torch could not read it): "
+                + ", ".join(f"GPU {idx}={free}MiB" for idx, free, _total in gpus)
+            )
+        return sorted(gpus)
 
     @staticmethod
     def hip_device_inventory(binary: Optional[str] = None, *, display: bool = False) -> list[dict]:
@@ -20423,34 +20740,8 @@ class LlamaCppBackend:
                 and entry[1] == generation
             ):
                 return [dict(row) for row in entry[2]]
-        from types import SimpleNamespace
-
-        from core.training.worker import _rocm_classify_unified_memory
-
         listed = LlamaCppBackend._run_list_device_rows(binary)
-        rows: list[dict] = []
-        for ident, description in listed or ():
-            id_match = _LISTED_ROCM_ID_RE.match(ident)
-            mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
-            if not id_match or not mem_match:
-                continue
-            name = mem_match.group(1).strip()
-            total_mib = int(mem_match.group(2))
-            free_mib = min(int(mem_match.group(3)), total_mib)
-            if total_mib <= 0:
-                continue
-            if _rocm_classify_unified_memory(SimpleNamespace(name = name))[1]:
-                # An APU's listed total is a carve-out, not its pool: leave it to the unsized path.
-                continue
-            rows.append(
-                {
-                    "index": int(id_match.group(1)),
-                    "name": name or ident,
-                    "free_mib": free_mib,
-                    "total_mib": total_mib,
-                }
-            )
-        rows.sort(key = lambda row: row["index"])
+        rows = LlamaCppBackend._hip_listed_discrete_rows(listed)
         _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
         # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
         with _hip_inventory_lock:
@@ -22591,12 +22882,13 @@ class LlamaCppBackend:
         locked: bool,
         avail_mib: int,
         commit_mib: Optional[int] = None,
+        table_bytes: int = 0,
     ) -> Optional[int]:
         def fits(mib: int) -> bool:
             growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
             peak = self._rocm_copy_peak_bytes(fit_kwargs, growth, expert_bytes, locked = locked)
             return peak is not None and self._rocm_expert_copy_fits(
-                peak, expert_bytes, avail_mib, commit_mib, growth
+                peak + table_bytes, expert_bytes, avail_mib, commit_mib, growth
             )
 
         if cache_mib <= 0 or not fits(0):
@@ -25101,6 +25393,7 @@ class LlamaCppBackend:
         kv_unified: bool = True,
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> Optional[int]:
         """MTP draft reserve: draft KV + drafter weights + verify state (MLA repeats target KV, hybrids add rollback); None if KV unsized, caller keeps flat fallback."""
         draft_kv = self._mtp_draft_kv_bytes(
@@ -25146,6 +25439,7 @@ class LlamaCppBackend:
             spec_draft_n_max = spec_draft_n_max,
             nextn_only = mtp_keeps_target_ctx,
             flash_attn = flash_attn,
+            rows_gpu_ids = rows_gpu_ids,
         )
         if draft_kv is None:
             total = weights + target_ctx_copy + target_recurrent_copies
@@ -25162,6 +25456,7 @@ class LlamaCppBackend:
         spec_draft_n_max: int = 0,
         nextn_only: bool = True,
         flash_attn: bool = True,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
         rows; uses the drafter's dimensions, or the target's for an embedded head."""
@@ -25196,9 +25491,19 @@ class LlamaCppBackend:
             )
             * n_ctx
         )
-        spec = verify_rows + max(
-            0, ub * 2 * n_ctx + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES
+        # The embedded head's context attends through the same row lists as the target, on one card.
+        mask = (
+            0
+            if db is None
+            and self._qsa_rows_replace_mask(
+                flash_attn = flash_attn,
+                n_parallel = n_parallel,
+                gpu_ids = rows_gpu_ids,
+                draft = nextn_only,
+            )
+            else ub * 2 * n_ctx
         )
+        spec = verify_rows + max(0, mask + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES)
         if getattr(db, "_architecture", None) == "dflash":
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
@@ -25352,6 +25657,29 @@ class LlamaCppBackend:
             # Not measured: llama.cpp's unfused selection path builds an f32 mask plus a scatter copy.
             extra += 2 * ub
         return extra
+
+    def _qsa_rows_replace_mask(
+        self,
+        *,
+        flash_attn: bool,
+        n_parallel: int,
+        gpu_ids: Optional[Iterable[int]] = None,
+        draft: bool = False,
+    ) -> bool:
+        """Whether a qwen4exp graph reserves no cell-wide KQ mask (ggml-org/llama.cpp#33007): measured only for one
+        slot on one proven CUDA card, so several or unknown ``gpu_ids`` keep it."""
+        ids = list(gpu_ids) if gpu_ids is not None else []
+        return bool(
+            len(ids) == 1
+            and LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+            and ids[0] in getattr(self, "_qsa_kv_rows_ids", frozenset())
+            and flash_attn
+            and int(n_parallel) <= 1
+            and self._qsa_compute_bytes_per_cell(
+                self._DEFAULT_N_UBATCH, flash_attn = flash_attn, draft = draft, n_parallel = n_parallel
+            )
+            > 0
+        )
 
     # Graph scratch llama.cpp adds once the routed experts run on the CPU, not tied to the context: up to
     # 435 MiB measured over the estimate below ub 2048 (40- and 48-layer qwen4exp shapes, 1 and 4 slots,
@@ -25804,6 +26132,7 @@ class LlamaCppBackend:
         flash_attn: bool = True,
         n_parallel: int = 1,
         swa_full: bool = False,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
         """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask."""
         n_embd = self._embedding_length or 0
@@ -25882,6 +26211,10 @@ class LlamaCppBackend:
             if not flash_attn:
                 per_tok += ub * n_head * 4
             return int(per_tok * n_ctx)
+        if not layer_split and self._qsa_rows_replace_mask(
+            flash_attn = flash_attn, n_parallel = n_parallel, gpu_ids = rows_gpu_ids
+        ):
+            mask_rate = 0
         per_tok = mask_rate + self._qsa_compute_bytes_per_cell(
             ub, flash_attn = flash_attn, n_parallel = n_parallel
         )
@@ -27189,33 +27522,31 @@ class LlamaCppBackend:
 
     # ── Diffusion runner (DiffusionGemma) ──
 
-    def _find_diffusion_assets(self) -> Optional[tuple[list, str, Optional[str]]]:
-        """Shim: UNSLOTH_DG_SHIM (.py) first, else the installed unsloth_zoo shim; binary: DG_VISUAL_BIN first, else beside llama-server; None if neither."""
+    def _diffusion_visual_bin_candidates(self) -> list[str]:
+        """DG_VISUAL_BIN alone (verbatim) when set, else the visual-server paths beside llama-server."""
+        override = os.environ.get("DG_VISUAL_BIN")
+        if override:
+            return [override]
+        name = "llama-diffusion-gemma-visual-server" + (".exe" if os.name == "nt" else "")
+        # include_denied: a transiently locked llama-server still pins the install dir.
+        base = self._find_llama_server_binary(include_denied = True)
+        if not base:
+            return []
+        base_dir = Path(base).parent
+        return [
+            str(base_dir / name),
+            str(base_dir / "build" / "bin" / name),
+            str(base_dir / "build" / "bin" / "Release" / name),
+        ]
+
+    @staticmethod
+    def _find_diffusion_shim() -> Optional[tuple[list, Optional[str]]]:
+        """UNSLOTH_DG_SHIM (.py, its dir goes on PYTHONPATH) first, else the installed unsloth_zoo shim via -m."""
         import importlib.util
 
-        # Visual-server binary: env override, else beside llama-server or in build/bin.
-        visual_bin = os.environ.get("DG_VISUAL_BIN")
-        if not visual_bin:
-            name = "llama-diffusion-gemma-visual-server" + (".exe" if os.name == "nt" else "")
-            # include_denied: a transiently locked llama-server still pins the install dir.
-            base = self._find_llama_server_binary(include_denied = True)
-            if base:
-                base_dir = Path(base).parent
-                for cand in (
-                    base_dir / name,
-                    base_dir / "build" / "bin" / name,
-                    base_dir / "build" / "bin" / "Release" / name,
-                ):
-                    if cand.is_file():
-                        visual_bin = str(cand)
-                        break
-        if not (visual_bin and Path(visual_bin).is_file()):
-            return None
-
-        # Shim: a file override (its dir goes on PYTHONPATH), else the zoo package via -m.
         shim_file = os.environ.get("UNSLOTH_DG_SHIM")
         if shim_file and Path(shim_file).is_file():
-            return ([sys.executable, shim_file], visual_bin, str(Path(shim_file).parent))
+            return ([sys.executable, shim_file], str(Path(shim_file).parent))
 
         # find_spec on the top-level package does not run its __init__.
         try:
@@ -27225,13 +27556,68 @@ class LlamaCppBackend:
         if spec is not None and spec.submodule_search_locations:
             pkg_dir = Path(list(spec.submodule_search_locations)[0])
             if (pkg_dir / "diffusion_studio" / "shim.py").is_file():
-                return (
-                    [sys.executable, "-m", "unsloth_zoo.diffusion_studio.shim"],
-                    visual_bin,
-                    None,
-                )
-
+                return ([sys.executable, "-m", "unsloth_zoo.diffusion_studio.shim"], None)
         return None
+
+    def _find_diffusion_assets(self) -> Optional[tuple[list, str, Optional[str]]]:
+        """(shim command, visual-server binary, extra PYTHONPATH), or None if either is missing."""
+        visual_bin = next(
+            (c for c in self._diffusion_visual_bin_candidates() if Path(c).is_file()), None
+        )
+        if visual_bin is None:
+            return None
+        shim = self._find_diffusion_shim()
+        if shim is None:
+            return None
+        return (shim[0], visual_bin, shim[1])
+
+    def _diffusion_assets_missing_message(self) -> str:
+        """Names which DiffusionGemma runner part is missing and every path searched for it."""
+        problems = []
+        override = os.environ.get("DG_VISUAL_BIN")
+        candidates = self._diffusion_visual_bin_candidates()
+        if not any(os.path.isfile(c) for c in candidates):
+            if override:
+                problems.append(f"DG_VISUAL_BIN is set to {override}, which is not a file")
+            elif not candidates:
+                problems.append(
+                    "the llama-diffusion-gemma-visual-server binary was not found because no "
+                    "llama.cpp install with llama-server was found to look beside; set "
+                    "DG_VISUAL_BIN to the binary"
+                )
+            else:
+                # The deepest searched dir holding llama-server: the root one is only a link or wrapper into build/bin.
+                server_name = "llama-server" + (".exe" if os.name == "nt" else "")
+                target = next(
+                    (
+                        c
+                        for c in reversed(candidates)
+                        if os.path.isfile(os.path.join(os.path.dirname(c), server_name))
+                    ),
+                    candidates[0],
+                )
+                problems.append(
+                    "the llama-diffusion-gemma-visual-server binary is missing from the "
+                    "llama.cpp install (looked for "
+                    + ", ".join(candidates)
+                    + "). A newer llama.cpp release may ship it (`unsloth studio update`); "
+                    f"otherwise build that target (examples enabled) and place it at {target}, "
+                    "or set DG_VISUAL_BIN to it"
+                )
+        try:
+            shim_missing = self._find_diffusion_shim() is None
+        except OSError:
+            shim_missing = True
+        if shim_missing:
+            shim_file = os.environ.get("UNSLOTH_DG_SHIM")
+            problems.append(
+                "the DiffusionGemma shim is missing: install unsloth_zoo (which ships "
+                "unsloth_zoo.diffusion_studio.shim) or set UNSLOTH_DG_SHIM to a shim file"
+                + (f" (UNSLOTH_DG_SHIM={shim_file} is not a file)" if shim_file else "")
+            )
+        if not problems:  # appeared since the failed lookup
+            return "DiffusionGemma runner not found; it is present now, so retry the load."
+        return "DiffusionGemma runner not found: " + "; ".join(problems) + "."
 
     def diffusion_split_supported(self) -> bool:
         """Whether a launch honours --ngl, mirroring the launch gate: a split the launcher drops must be guarded as GPU-resident; False if no shim or probe fails."""
@@ -27379,12 +27765,7 @@ class LlamaCppBackend:
         GGUF larger than VRAM over GPU and RAM, auto keeps layers on GPU unless they don't fit."""
         assets = self._find_diffusion_assets()
         if assets is None:
-            raise RuntimeError(
-                "DiffusionGemma runner not found. Install unsloth_zoo (which ships "
-                "unsloth_zoo.diffusion_studio.shim) or set UNSLOTH_DG_SHIM to a shim "
-                "file, and provide the visual-server binary via DG_VISUAL_BIN or next "
-                "to llama-server in the install tree."
-            )
+            raise RuntimeError(self._diffusion_assets_missing_message())
         shim_cmd, visual_bin, extra_pythonpath = assets
         self._diffusion_visual_bin = visual_bin
 
@@ -32832,6 +33213,16 @@ class LlamaCppBackend:
 
             server_caps = _launch_caps(binary)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
+            try:
+                self._qsa_kv_rows_ids = (
+                    self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
+                    if "cuda" in self._installed_ggml_backends(binary)
+                    and not self._llama_server_runs_on_rocm(binary)
+                    and _llama_lib_has_qsa_kv_rows(_llama_lib_dir(binary))
+                    else frozenset()
+                )
+            except Exception:
+                self._qsa_kv_rows_ids = frozenset()
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
             self._resumes_thoughts = self.resumes_thoughts(binary)
@@ -34202,6 +34593,13 @@ class LlamaCppBackend:
                     mtp_overhead_fn: Optional[Callable[[int], int]] = None
                     # True when the byte reserve is weights-only; the flat cushion then covers the draft KV.
                     _mtp_kv_unsized = False
+
+                    def _planned_card_ids() -> list[int]:
+                        # Read at call time: a plan that may still split lists several cards and keeps the KQ mask.
+                        return [
+                            int(g[0]) for g in gpus if gpu_indices is None or g[0] in gpu_indices
+                        ]
+
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (
                             effective_ctx if effective_ctx > 0 else 4096
@@ -34292,6 +34690,7 @@ class LlamaCppBackend:
                                     n_ubatch = _n_ubatch,
                                     # Read at call time: defaults go stale on a downgrade.
                                     flash_attn = planned_flash_attn,
+                                    rows_gpu_ids = _planned_card_ids(),
                                 )
                                 return (v if v is not None else 0) + _scratch
 
@@ -34340,6 +34739,7 @@ class LlamaCppBackend:
                             flash_attn = planned_flash_attn,
                             n_parallel = slots or n_parallel,
                             swa_full = swa_full,
+                            rows_gpu_ids = _planned_card_ids() if n_gpus <= 1 else None,
                         )
 
                     def _cc_split_extra(
@@ -35626,6 +36026,7 @@ class LlamaCppBackend:
                         and not _metal_capable_host()
                         and _blind_plan_ctx_cap_enabled()
                         and not self._is_sycl_only_backend(binary)
+                        and not self._rocm_counts_unsized_discrete_gpu(binary)
                     )
                     _blind_host_ctx_sized = False
                     if tensor_parallel and tp_gpus:
@@ -36045,6 +36446,13 @@ class LlamaCppBackend:
                                                 env = os.environ,
                                             )
                                         ):
+                                            _cache_share = (
+                                                _QWEN4_SPILL_MIN_CACHE_SHARE
+                                                if self._llama_server_runs_on_rocm(binary)
+                                                else self._spill_cache_share_cuda(
+                                                    [g[0] for g in ranked]
+                                                )
+                                            )
                                             _cache_cap_of = functools.partial(
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
@@ -36053,11 +36461,7 @@ class LlamaCppBackend:
                                                 * max(1, n_parallel),
                                                 n_gpus = len(ranked),
                                                 subset = ranked,
-                                                min_share = (
-                                                    _QWEN4_SPILL_MIN_CACHE_SHARE
-                                                    if self._llama_server_runs_on_rocm(binary)
-                                                    else _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
-                                                ),
+                                                min_share = _cache_share,
                                                 subset_bytes = _subset_ms,
                                                 budget_mib = lambda s: _pool_budget_mib(
                                                     s, pin_fraction
@@ -36073,6 +36477,13 @@ class LlamaCppBackend:
                                                     else 0
                                                 ),
                                             )
+
+                                            if _cache_share > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
+                                                _cache_cap_of = functools.partial(
+                                                    _weak_link_cache_cap,
+                                                    _cache_cap_of,
+                                                    _cache_share,
+                                                )
 
                                             def _cache_capped(_f = _spilled_moe_ctx_at) -> int:
                                                 _want = _f()
@@ -38555,19 +38966,19 @@ class LlamaCppBackend:
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
                         _res_n = max(1, len(_res_on))
 
-                        def _res_footprint_mib(cb_delta: int) -> float:
+                        def _res_footprint_mib(cb_delta: int, ctx: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
                             return (
                                 model_size_fit
                                 + cb_delta
                                 + (_res_n - 1) * _pipeline_overhead_bytes
                                 - _discrete_host_only(_res_on)
-                                + _kv_bytes(effective_ctx)
-                                + _mtp_bytes(effective_ctx, n_parallel, _effective_ubatch)
-                                + _cc_bytes(effective_ctx, _res_n)
+                                + _kv_bytes(ctx)
+                                + _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                                + _cc_bytes(ctx, _res_n)
                             ) / (1024 * 1024)
 
-                        _res_before_mib = _res_footprint_mib(0)
+                        _res_before_mib = _res_footprint_mib(0, effective_ctx)
                         _pre_raise = (
                             n_batch,
                             n_ubatch,
@@ -38587,71 +38998,79 @@ class LlamaCppBackend:
                             n_parallel = n_parallel,
                             per_device_tensor = True,
                         ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                        # A layer split gives every card its own compute buffer.
-                        _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
-                        _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n)
-                        # Compute buffer, its context-linear term and the SWA window.
-                        _res_cost_mib = _res_need_mib - _res_before_mib
-                        _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
-                        _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
-                        # Without placement flags llama.cpp splits layers by free memory; a
-                        # user -ts / --device / -sm / -ot placement is not priced, so keeps 512.
-                        _res_user_placed = _res_n > 1 and (
-                            _extra_args_set_any_flag(
-                                extra_args,
-                                _DEVICE_FLAGS
-                                | _TENSOR_SPLIT_FLAGS
-                                | _SPLIT_MODE_FLAGS
-                                | {"-ot", "--override-tensor"},
-                            )
-                            or any(
-                                str(os.environ.get(name) or "").strip()
-                                for name in (
-                                    "LLAMA_ARG_DEVICE",
-                                    "LLAMA_ARG_MAIN_GPU",
-                                    "LLAMA_ARG_TENSOR_SPLIT",
-                                    "LLAMA_ARG_SPLIT_MODE",
-                                    "LLAMA_ARG_OVERRIDE_TENSOR",
+
+                        def _res_fit_at(ctx: int):
+                            # A layer split gives every card its own compute buffer.
+                            _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
+                            _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n, ctx)
+                            # Compute buffer, its context-linear term and the SWA window.
+                            _res_cost_mib = _res_need_mib - _res_before_mib
+                            _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
+                            _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
+                            # Without placement flags llama.cpp splits layers by free memory; a
+                            # user -ts / --device / -sm / -ot placement is not priced, so keeps 512.
+                            _res_user_placed = _res_n > 1 and (
+                                _extra_args_set_any_flag(
+                                    extra_args,
+                                    _DEVICE_FLAGS
+                                    | _TENSOR_SPLIT_FLAGS
+                                    | _SPLIT_MODE_FLAGS
+                                    | {"-ot", "--override-tensor"},
+                                )
+                                or any(
+                                    str(os.environ.get(name) or "").strip()
+                                    for name in (
+                                        "LLAMA_ARG_DEVICE",
+                                        "LLAMA_ARG_MAIN_GPU",
+                                        "LLAMA_ARG_TENSOR_SPLIT",
+                                        "LLAMA_ARG_SPLIT_MODE",
+                                        "LLAMA_ARG_OVERRIDE_TENSOR",
+                                    )
                                 )
                             )
-                        )
-                        # Context scratch is replicated per card, not split by layer share.
-                        _res_cc_card_mib = _cc_bytes(effective_ctx, _res_n) / _res_n / (1024 * 1024)
-                        _res_cb_new_mib = (
-                            _compute_buffer_pipeline / (1024 * 1024) + _res_cc_card_mib
-                        )
-                        _res_shared_mib = (
-                            _res_need_mib
-                            - _pre_raise[3] / (1024 * 1024)
-                            - _res_n * (_res_cb_delta / (1024 * 1024))
-                            - _res_n * _res_cc_card_mib
-                        )
-                        _res_each_card_fits = _res_n == 1 or (
-                            _res_free_mib > 0
-                            and not _res_user_placed
-                            and all(
-                                _res_shared_mib * max(0.0, float(f)) / _res_free_mib
-                                + _res_cb_new_mib
-                                <= _gpu_usable((i, f), _pin_fraction)
-                                for i, f in _res_on
+                            # Context scratch is replicated per card, not split by layer share.
+                            _res_cc_card_mib = _cc_bytes(ctx, _res_n) / _res_n / (1024 * 1024)
+                            _res_cb_new_mib = (
+                                _compute_buffer_pipeline / (1024 * 1024) + _res_cc_card_mib
                             )
-                        )
-                        _res_fits = bool(
-                            _res_on
-                            and effective_ctx > 0
-                            and self._can_estimate_kv()
-                            and _res_need_mib <= _res_budget_mib
-                            and _res_free_mib - _res_need_mib >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
-                            and _res_each_card_fits
-                            and (
-                                _res_n == 1
-                                or self._every_gpu_holds_reserve(
-                                    [_gpu_usable(g, _pin_fraction) for g in _res_on],
-                                    _pipeline_overhead_bytes
-                                    + _cc_bytes(effective_ctx, _res_n) // _res_n
-                                    + _res_cb_delta,
+                            _res_shared_mib = (
+                                _res_need_mib
+                                - _pre_raise[3] / (1024 * 1024)
+                                - _res_n * (_res_cb_delta / (1024 * 1024))
+                                - _res_n * _res_cc_card_mib
+                            )
+                            _res_each_card_fits = _res_n == 1 or (
+                                _res_free_mib > 0
+                                and not _res_user_placed
+                                and all(
+                                    _res_shared_mib * max(0.0, float(f)) / _res_free_mib
+                                    + _res_cb_new_mib
+                                    <= _gpu_usable((i, f), _pin_fraction)
+                                    for i, f in _res_on
                                 )
                             )
+                            _res_fits = bool(
+                                _res_on
+                                and ctx > 0
+                                and self._can_estimate_kv()
+                                and _res_need_mib <= _res_budget_mib
+                                and _res_free_mib - _res_need_mib
+                                >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
+                                and _res_each_card_fits
+                                and (
+                                    _res_n == 1
+                                    or self._every_gpu_holds_reserve(
+                                        [_gpu_usable(g, _pin_fraction) for g in _res_on],
+                                        _pipeline_overhead_bytes
+                                        + _cc_bytes(ctx, _res_n) // _res_n
+                                        + _res_cb_delta,
+                                    )
+                                )
+                            )
+                            return _res_fits, _res_need_mib, _res_cost_mib, _res_budget_mib
+
+                        _res_fits, _res_need_mib, _res_cost_mib, _res_budget_mib = _res_fit_at(
+                            effective_ctx
                         )
                         _res_from = (
                             _pre_raise[1] if _pre_raise[1] is not None else _DEFAULT_LLAMA_N_UBATCH
@@ -38660,6 +39079,62 @@ class LlamaCppBackend:
                         _res_grows = int(_effective_ubatch or 0) > int(
                             _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                         )
+                        # Measured only where the row lists apply; a pass-through or env context is the user's.
+                        if (
+                            _res_grows
+                            and not _res_fits
+                            and _res_ub_switch == "auto"
+                            and not explicit_ctx
+                            # A load that refuses a VRAM-capped context keeps the one that fits.
+                            and not intent.refuse_partial_gpu_fit
+                            and self._qsa_rows_replace_mask(
+                                flash_attn = planned_flash_attn,
+                                n_parallel = int(n_parallel or 1),
+                                gpu_ids = [g[0] for g in _res_on],
+                            )
+                            and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
+                            and not any(
+                                str(os.environ.get(name) or "").strip()
+                                for name in _CTX_OVERRIDE_ENVS
+                            )
+                            and effective_ctx > _RESIDENT_MOE_UBATCH_CTX_FLOOR
+                        ):
+                            _res_lo = max(
+                                _RESIDENT_MOE_UBATCH_CTX_FLOOR,
+                                int(effective_ctx * _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE),
+                            )
+                            _res_step = 256
+                            _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
+                            if _res_fit_at(_lo_i * _res_step)[0]:
+                                while _hi_i - _lo_i > 1:
+                                    _mid = (_lo_i + _hi_i) // 2
+                                    if _res_fit_at(_mid * _res_step)[0]:
+                                        _lo_i = _mid
+                                    else:
+                                        _hi_i = _mid
+                                logger.info(
+                                    "%s on GPU: Auto context %d -> %d so --ubatch-size %s fits for "
+                                    "faster prompt processing. Set Context Length to keep %d; "
+                                    "%s=off keeps --ubatch-size %s.",
+                                    _res_label,
+                                    effective_ctx,
+                                    _lo_i * _res_step,
+                                    _effective_ubatch,
+                                    effective_ctx,
+                                    _res_env,
+                                    _res_from,
+                                )
+                                effective_ctx = _lo_i * _res_step
+                                # Price the cost against the shrunk context at the old micro-batch.
+                                _effective_ubatch = _pre_raise[2]
+                                _res_before_mib = _res_footprint_mib(0, effective_ctx)
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                (
+                                    _res_fits,
+                                    _res_need_mib,
+                                    _res_cost_mib,
+                                    _res_budget_mib,
+                                ) = _res_fit_at(effective_ctx)
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
@@ -41185,23 +41660,25 @@ class LlamaCppBackend:
                 ):
                     _spec_split_gpus = 1
                 _spec_args = [*cmd, *(_spec_placement_extras or [])]
+                _spec_target_spilled = bool(
+                    self._partially_offloads_layers(
+                        _spec_args,
+                        _spec_placement_env,
+                        fit_implies_partial = (
+                            gpu_memory_mode != "manual" and _placement_verdict_partial
+                        ),
+                    )
+                    or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
+                    or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
+                )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
-                    spilled = bool(
-                        self._partially_offloads_layers(
-                            _spec_args,
-                            _spec_placement_env,
-                            fit_implies_partial = (
-                                gpu_memory_mode != "manual" and _placement_verdict_partial
-                            ),
-                        )
-                        or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
-                        or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
-                        or _extra_args_draft_offloaded_to_cpu(
-                            _spec_placement_extras, env = _spec_placement_env
-                        )
+                    spilled = _spec_target_spilled
+                    or _extra_args_draft_offloaded_to_cpu(
+                        _spec_placement_extras, env = _spec_placement_env
                     ),
+                    target_spilled = _spec_target_spilled,
                     speculative_type = "off" if _gemma_mtp_dropped_for_cache else speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -42255,8 +42732,11 @@ class LlamaCppBackend:
                             draft_bytes = _rocm_copy_draft
                             + max(0, int(_sidecar_fit_reserve_mib or 0)) * 1024 * 1024,
                         )
+                        # The table every token reads stays in RAM beside the copy (file-backed, so
+                        # it needs RAM, not commit).
+                        _copy_table = _rocm_copy_table_bytes(_rocm_cache_fit)
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak,
+                            _copy_peak + _copy_table,
                             _moe_host_expert_bytes,
                             _copy_budget,
                             _copy_commit,
@@ -42281,6 +42761,7 @@ class LlamaCppBackend:
                                 locked = _locked,
                                 avail_mib = _copy_budget,
                                 commit_mib = _copy_commit,
+                                table_bytes = _copy_table,
                             )
                             if _cache_mib is not None:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
@@ -42315,6 +42796,13 @@ class LlamaCppBackend:
                                     _sized_cache[1],
                                     _cache_mib,
                                 )
+                        if not _copy_allowed and _copy_table:
+                            logger.info(
+                                "MoE cache: no copy of the routed experts; RAM cannot hold it beside "
+                                "the %.1f GB lookup table every token reads (%s=0 ignores the table).",
+                                _copy_table / (1024**3),
+                                _ROCM_COPY_COUNT_TABLE_ENV,
+                            )
                         self._moe_cache_on_rocm_mmap = not _copy_allowed
                     if _copy_allowed and _copy_peak is not None:
                         self._host_peak_estimate_bytes = _copy_peak
@@ -46263,6 +46751,7 @@ class LlamaCppBackend:
         mtp_trained: Optional[bool] = None,
         split_across_gpus: bool = False,
         spilled: bool = False,
+        target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
@@ -46624,7 +47113,26 @@ class LlamaCppBackend:
             spec_value = mtp_token
             ngram_knobs: list[str] = []
             if chain_ngram:
-                ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                # Only target weights on the host cost expert reads; a CPU drafter alone does not.
+                experts_spilled = spilled if target_spilled is None else target_spilled
+                ngram_cap = (
+                    _spilled_moe_ngram_n_max()
+                    if experts_spilled and self.n_moe_layers > 0
+                    else None
+                )
+                if ngram_cap is None:
+                    ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                else:
+                    ngram_knobs = _build_ngram_mod_flags(
+                        caps, n_min = min(48, ngram_cap), n_max = ngram_cap, chain_with_mtp = True
+                    )
+                    if "--spec-ngram-mod-n-max" in ngram_knobs:
+                        logger.info(
+                            "Spec decoding: ngram-mod drafts at most %d tokens while the routed "
+                            "experts spill to host RAM (%s=off keeps 64).",
+                            ngram_cap,
+                            _SPILLED_MOE_NGRAM_N_MAX_ENV,
+                        )
                 if ngram_knobs:
                     spec_value = f"ngram-mod,{mtp_token}"
                 else:

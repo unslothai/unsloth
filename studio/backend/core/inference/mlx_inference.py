@@ -6382,6 +6382,9 @@ class _VisionBatchSession:
         elif state is None:
             backend._release_held_vlm_snapshots()
         options = {} if state is None else {"prompt_cache_state": state}
+        # Rows never report per-token logprobs, so they opt out wherever the engine has the field.
+        if "logprobs" in getattr(GenerationRequest, "__dataclass_fields__", ()):
+            options["logprobs"] = False
         # Only a reply that asked: a reporting row waits for each of its chunks to run.
         if (
             request.get("generation_progress")

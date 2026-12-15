@@ -41,11 +41,17 @@ def test_async_delete_handlers_dispatch_sqlite_to_the_threadpool():
         for route in chat_history.router.routes
         if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
     )
-    assert coroutine_handlers == ["clear_history", "delete_project", "delete_threads"]
+    assert coroutine_handlers == [
+        "clear_history",
+        "delete_project",
+        "delete_threads",
+        "get_memory_context",
+    ]
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
         chat_history.delete_threads,
+        chat_history.get_memory_context,
     ):
         assert "run_in_threadpool" in inspect.getsource(handler)
 

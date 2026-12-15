@@ -5883,7 +5883,7 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify_in_place(module):
+def _densify_in_place(module, stash_packed = True):
     module.__dict__.pop("_unsloth_gguf_int8_codes", None)
     _restore_gguf_packed(module)
     weight = module.dequantize_weight()
@@ -5895,9 +5895,40 @@ def _densify_in_place(module):
     module.__dict__.pop("_unsloth_gguf_int8_ok", None)
     module._buffers.pop("_ggml_tag", None)
     module.__dict__.pop("_unsloth_gguf_shared", None)
-    module.__dict__[_GGUF_PACKED_STATE] = (packed, permutation, module.compute_dtype)
+    if stash_packed:
+        module.__dict__[_GGUF_PACKED_STATE] = (packed, permutation, module.compute_dtype)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
+
+
+def _densify_packed_for_training(module):
+    """Densify packed GGUF weights under `module` in place, with no packed-state stash, for PEFT wrappers."""
+    if not isinstance(module, nn.Module):
+        return 0
+    has_packed = any(
+        isinstance(sub, UnslothGGUFLinear)
+        or any(getattr(p, "packed_format", None) == "gguf" for p in sub._parameters.values())
+        for sub in module.modules()
+    )
+    if not has_packed:
+        return 0
+    _refuse_densify_offloaded(module)
+    count = 0
+    for sub in module.modules():
+        if isinstance(sub, UnslothGGUFLinear):
+            if getattr(sub, "_unsloth_packed_lm_head", False):
+                _gguf_packed_head().densify_packed_output_head(sub)
+            else:
+                _densify_in_place(sub, stash_packed = False)
+            count += 1
+            continue
+        for param_name, param in list(sub._parameters.items()):
+            if getattr(param, "packed_format", None) == "gguf":
+                sub._parameters[param_name] = nn.Parameter(
+                    param.dequantize(dtype = param.packed_dtype), requires_grad = False
+                )
+                count += 1
+    return count
 
 
 def _merge_densified_bases(model):
@@ -6015,6 +6046,48 @@ def patch_peft_for_gguf_packed_linears():
         original = getattr(LoraLayer, name, None)
         if original is not None and not getattr(original, "_unsloth_gguf_patched", False):
             setattr(LoraLayer, name, refuse(original))
+    try:
+        from peft.utils.other import ModulesToSaveWrapper
+    except Exception:
+        ModulesToSaveWrapper = None
+    if ModulesToSaveWrapper is not None:
+        original_mts_init = ModulesToSaveWrapper.__init__
+        if not getattr(original_mts_init, "_unsloth_gguf_patched", False):
+
+            def _mts_init(self, module_to_save, *args, **kwargs):
+                _densify_packed_for_training(module_to_save)
+                return original_mts_init(self, module_to_save, *args, **kwargs)
+
+            _mts_init._unsloth_gguf_patched = True
+            ModulesToSaveWrapper.__init__ = _mts_init
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except Exception:
+        TrainableTokensWrapper = None
+    if TrainableTokensWrapper is not None:
+        original_ttw_init = TrainableTokensWrapper.__init__
+        if not getattr(original_ttw_init, "_unsloth_gguf_patched", False):
+
+            def _ttw_init(self, module_to_save, *args, **kwargs):
+                _densify_packed_for_training(module_to_save)
+                return original_ttw_init(self, module_to_save, *args, **kwargs)
+
+            _ttw_init._unsloth_gguf_patched = True
+            TrainableTokensWrapper.__init__ = _ttw_init
+    try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except Exception:
+        TrainableTokensLayer = None
+    if TrainableTokensLayer is not None:
+        original_ttl_init = TrainableTokensLayer.__init__
+        if not getattr(original_ttl_init, "_unsloth_gguf_patched", False):
+
+            def _ttl_init(self, base_layer, *args, **kwargs):
+                _densify_packed_for_training(base_layer)
+                return original_ttl_init(self, base_layer, *args, **kwargs)
+
+            _ttl_init._unsloth_gguf_patched = True
+            TrainableTokensLayer.__init__ = _ttl_init
     return True
 
 
