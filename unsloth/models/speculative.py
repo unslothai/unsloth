@@ -317,8 +317,7 @@ def _wrap_save_pretrained(model):
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
             HfApi(token = kwargs.get("token")).upload_folder(
-                repo_id = kwargs.get("repo_id")
-                or str(save_directory).rstrip(os.sep).split(os.sep)[-1],
+                repo_id = _push_repo_id(save_directory, kwargs),
                 folder_path = save_directory,
                 allow_patterns = files,
                 commit_message = "Add the trained MTP head",

@@ -374,6 +374,28 @@ def test_plain_save_push_uploads_the_head(save_module, tmp_path, monkeypatch):
     )
 
 
+def test_plain_save_push_without_repo_id_uploads_the_head_under_the_user(
+    save_module, tmp_path, monkeypatch
+):
+    import huggingface_hub
+    import torch
+
+    uploads = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def upload_folder(self, **kwargs):
+            uploads.append(kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "whoami", lambda token = None: {"name": "me"})
+    model, _ = _wrapped_adapter(torch)
+    model.save_pretrained(str(tmp_path / "adapter"), push_to_hub = True)
+    assert uploads and uploads[0]["repo_id"] == "me/adapter"
+
+
 def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path, monkeypatch):
     import huggingface_hub
     import torch
