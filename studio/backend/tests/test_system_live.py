@@ -292,6 +292,7 @@ def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
     assert system_live._cached_cpu_temperature() == 42.0
     assert len(reads) == 2
 
+
 def test_windows_thermal_zones_are_not_cpu_temperature():
     from utils.windows_thermal import _summary
 
@@ -300,11 +301,7 @@ def test_windows_thermal_zones_are_not_cpu_temperature():
     sample.thermal_zones = _summary({"TZ0": 3232, "TZ1": 0}, {"TZ0": 100, "TZ1": 50}, {})
     result = build_reading(sample, None)
     assert result["cpu"]["temperature_c"] is None
-    assert result["thermal_zones"] == {
-        "peak_c": 50.1,
-        "zone_count": 1,
-        "throttled": False,
-    }
+    assert result["thermal_zones"] == {"peak_c": 50.1, "zone_count": 1, "throttled": False}
     assert _summary({"empty": 0}, {}, {}) is None
     assert _summary({"A": 3200}, {}, {})["throttled"] is None
     assert _summary({"A": 3200}, {"A": 60}, {})["throttled"] is True
