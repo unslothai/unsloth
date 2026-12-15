@@ -16548,6 +16548,12 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
+                if isinstance(value, types.MethodType):
+                    # A forward bound to layers[0]'s module runs layers[0]'s weights: rebind it to this
+                    # module, and skip it when the tail module is another class (an FP4 / compressed head).
+                    if value.__self__ is not ref or type(module) is not type(ref):
+                        continue
+                    value = types.MethodType(value.__func__, module)
                 if not isinstance(value, (torch.Tensor, torch.nn.Module)):
                     setattr(module, key, value)
         layers.append(layer)
