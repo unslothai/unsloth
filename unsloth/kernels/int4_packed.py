@@ -290,15 +290,23 @@ def _launch_key(packed, qs):
     )
 
 
+def _needs_contig_2d(t):
+    return t.shape[-1] > 1 and t.stride(-1) != 1
+
+
+def _has_strided_inputs(packed, qs):
+    zp, gi = qs.zero_point, qs.g_idx
+    return (
+        _needs_contig_2d(packed)
+        or _needs_contig_2d(qs.scale)
+        or (zp is not None and _needs_contig_2d(zp))
+        or (gi is not None and not gi.is_contiguous())
+    )
+
+
 def _launch_args(packed, qs):
     """``((P, S, Z, G), (N, K, KP), strides, constexprs)``, cached on the quant state (decode is launch bound)."""
-    zp, gi = qs.zero_point, qs.g_idx
-    if (
-        packed.stride(-1) != 1
-        or qs.scale.stride(-1) != 1
-        or (zp is not None and zp.stride(-1) != 1)
-        or (gi is not None and not gi.is_contiguous())
-    ):
+    if _has_strided_inputs(packed, qs):
         return _make_launch_args(packed, qs, store = False)
     key = _launch_key(packed, qs)
     cached = qs._launch
@@ -322,11 +330,11 @@ def _make_launch_args(packed, qs, store):
         if store:
             qs.g_idx = g_idx
     zp, scale = qs.zero_point, qs.scale
-    if packed.stride(-1) != 1:
+    if _needs_contig_2d(packed):
         packed = packed.contiguous()
-    if scale.stride(-1) != 1:
+    if _needs_contig_2d(scale):
         scale = scale.contiguous()
-    if zp is not None and zp.stride(-1) != 1:
+    if zp is not None and _needs_contig_2d(zp):
         zp = zp.contiguous()
     if g_idx is not None and not g_idx.is_contiguous():
         g_idx = g_idx.contiguous()
@@ -401,7 +409,7 @@ def int4_dequantize(
     if out is not None and (out.dim() != 2 or tuple(out.shape) != tuple(qs.shape)):
         raise ValueError("Unsloth: int4_dequantize out has the wrong shape")
     copy_back = None
-    if out is not None and (out.stride(-1) != 1 or out.device != packed.device):
+    if out is not None and (_needs_contig_2d(out) or out.device != packed.device):
         copy_back = out
         out = torch.empty(out.shape, dtype = out.dtype, device = packed.device)
     if qs.layout is not None:
@@ -411,6 +419,7 @@ def int4_dequantize(
             return copy_back
         return res
     compiling = torch.compiler.is_compiling()
+    uncached = _has_strided_inputs(packed, qs)
     # Traced: data_ptr caches and cached launchers would break the graph.
     (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = (
         _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
@@ -433,13 +442,7 @@ def int4_dequantize(
             copy_back.copy_(out)
             return copy_back
         return out
-    non_contig = (
-        P is not packed
-        or S is not qs.scale
-        or (qs.zero_point is not None and Z is not qs.zero_point)
-        or (qs.g_idx is not None and G is not qs.g_idx)
-    )
-    if non_contig:
+    if uncached:
         with _on_device(packed.device):
             _dequant_kernel[grid](
                 *args,
@@ -778,12 +781,12 @@ def _dequant_repacked(
     if out is None:
         shape = (N, K // 8) if words_out else (N, K)
         out = torch.empty(shape, dtype = torch.int32 if words_out else dtype, device = words.device)
-    elif out.stride(-1) != 1 or out.device != words.device:
+    elif _needs_contig_2d(out) or out.device != words.device:
         copy_back = out
         out = torch.empty(out.shape, dtype = out.dtype, device = words.device)
-    scale = qs.scale if qs.scale.stride(-1) == 1 else qs.scale.contiguous()
+    scale = qs.scale.contiguous() if _needs_contig_2d(qs.scale) else qs.scale
     zp = qs.zero_point
-    if zp is not None and zp.stride(-1) != 1:
+    if zp is not None and _needs_contig_2d(zp):
         zp = zp.contiguous()
     Z = scale if zp is None else zp
     with _on_device(words.device):
@@ -1033,6 +1036,7 @@ def int4_matmul(
         return y.view(*shape[:-1], N)
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
+    uncached = _has_strided_inputs(packed, qs)
     (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = _launch_args(packed, qs)
     BLOCK_N, BLOCK_KP = 8, max(1, 512 // meta["PF"])
     n_blocks = triton.cdiv(N, BLOCK_N)
@@ -1049,13 +1053,7 @@ def int4_matmul(
         y = torch.empty((M, N), dtype = x.dtype, device = x.device)
     grid = (n_blocks, split, M)
     args = (x2, P, S, Z, G, y, M, N, K, KP, x2.stride(0), sp, ss, sz, y.stride(0))
-    non_contig = (
-        P is not packed
-        or S is not qs.scale
-        or (qs.zero_point is not None and Z is not qs.zero_point)
-        or (qs.g_idx is not None and G is not qs.g_idx)
-    )
-    if non_contig:
+    if uncached:
         with _on_device(x.device):
             _gemv_kernel[grid](
                 *args,

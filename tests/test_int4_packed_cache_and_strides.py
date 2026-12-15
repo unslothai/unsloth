@@ -156,6 +156,47 @@ def test_int4_dequantize_and_matmul_non_contiguous_inputs_and_out():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
+def test_int4_transposed_channelwise_and_strided_scale_dtype_change_invalidates_launchers():
+    pytest.importorskip("triton")
+    from unsloth.kernels.int4_packed import Int4QuantState, int4_dequantize, int4_matmul
+
+    n, k = 64, 256
+    packed, scale_bf16, _ = _make_inputs(n, k, k, torch.bfloat16, with_zp = False, seed = 6)
+    gen = torch.Generator(device = "cuda").manual_seed(7)
+    x = torch.randn(1, 1, k, dtype = torch.bfloat16, device = "cuda", generator = gen)
+
+    qs = Int4QuantState(scale_bf16, None, None, (n, k), 4, k, torch.bfloat16)
+    _ = int4_dequantize(packed, qs)
+    _ = int4_matmul(x, packed, qs)
+
+    scale_fp32_t = torch.empty((1, n), dtype = torch.float32, device = "cuda")
+    scale_fp32_t.copy_(scale_bf16.float().t() * 3.0)
+    scale_fp32_t = scale_fp32_t.t()
+    assert (
+        scale_fp32_t.shape == (n, 1)
+        and scale_fp32_t.stride(-1) == n
+        and scale_fp32_t.is_contiguous()
+    )
+    qs.scale = scale_fp32_t
+    qs_ref = Int4QuantState(scale_fp32_t, None, None, (n, k), 4, k, torch.bfloat16)
+    assert torch.equal(int4_dequantize(packed, qs), int4_dequantize(packed, qs_ref))
+    assert torch.equal(int4_matmul(x, packed, qs), int4_matmul(x, packed, qs_ref))
+
+    _, scale_g_bf16, _ = _make_inputs(n, k, 128, torch.bfloat16, with_zp = False, seed = 8)
+    qs_g = Int4QuantState(scale_g_bf16, None, None, (n, k), 4, 128, torch.bfloat16)
+    _ = int4_dequantize(packed, qs_g)
+    _ = int4_matmul(x, packed, qs_g)
+
+    scale_g_fp32_nc = (scale_g_bf16.float().t().contiguous() * 2.0).t()
+    assert scale_g_fp32_nc.shape == (n, 2) and scale_g_fp32_nc.stride(-1) == n
+    qs_g.scale = scale_g_fp32_nc
+    qs_g_ref = Int4QuantState(scale_g_fp32_nc, None, None, (n, k), 4, 128, torch.bfloat16)
+    assert torch.equal(int4_dequantize(packed, qs_g), int4_dequantize(packed, qs_g_ref))
+    assert torch.equal(int4_matmul(x, packed, qs_g), int4_matmul(x, packed, qs_g_ref))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 def test_int4_repacked_fast_args_invalidates_on_scale_update_and_non_contig_out(monkeypatch):
     pytest.importorskip("triton")
     import unsloth.kernels.int4_packed as ip
