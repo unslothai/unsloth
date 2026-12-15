@@ -1,14 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume AdamW4bit with a separate embedding_learning_rate across embedding_bits, and into AdamWBF16.
-
-Real UnslothTrainer save at step 2, then trainer.train(resume_from_checkpoint = ...) with another precision:
-- full finetuning, 32 -> 4 / 8 bits: the embedding state takes the requested precision (it stayed float32);
-- trainable token rows + a saved lm_head, 32 <-> 8 bits: one embedding group vs a trailing float32 one
-  (it raised a parameter group count ValueError);
-- AdamW4bit(embedding_bits = 32) -> AdamWBF16 (it raised the same ValueError).
-Restored moments are checked per parameter name against the decoded checkpoint.
-"""
 
 from __future__ import annotations
 
@@ -194,7 +185,6 @@ def test_resume_embedding_precision_with_embedding_lr(tmp_path):
             and seen["errs"]["emb"] <= tolerance[emb]
         )
         if ok and resume == "bf16":
-            # 4-bit codes decode to the same float32 moments AdamWBF16 resumes from.
             ok = seen["kinds"]["other"] == ["32"] and seen["errs"]["other"] <= 1e-6
         elif ok:
             ok = seen["lrs"] == [2e-4, 2e-3]
@@ -300,7 +290,6 @@ for save, resume in json.loads(sys.argv[3]):
 print("PROBE " + json.dumps(result))
 """
 
-# (save, resume, worst relative moment error): float32 targets restore the decoded moments exactly.
 _SWITCH_CASES = [["bnb8", "bf16", 1e-6], ["bf16", "bnb8", 0.05], ["tao8", "bf16", 1e-6]]
 
 

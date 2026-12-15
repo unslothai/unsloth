@@ -1161,7 +1161,6 @@ def _saved_hyper(live, saved):
 
 
 def _is_adamw_bf16(inner):
-    # optimizers/bf16_adamw.py: float32 exp_avg / exp_avg_sq like torch AdamW, plus a per-parameter sr_seed.
     return type(inner).__name__ == "AdamWBF16"
 
 
@@ -1353,9 +1352,7 @@ def _load_named(
                         f"Unsloth: the optimizer state of {n} is not two Adam moments."
                     )
                 if not _is_adamw_bf16(inner):
-                    entry.pop(
-                        "sr_seed", None
-                    )  # AdamWBF16's rounding seed: no other optimizer reads it
+                    entry.pop("sr_seed", None)
                 local = _local(p)
                 smap = None if maps is None else maps.get(n)
                 full_shape = tuple(local.shape) if smap is None else tuple(smap[0])
@@ -1539,8 +1536,7 @@ def _remap_embedding_bits(
 
     if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
-    # A separate embedding LR already isolates these weights at the end. No slots
-    # move, but the old group's optim_bits=32 would override the requested 4/8 bits.
+    # A separate embedding LR isolates these weights; the old optim_bits=32 group would override 4/8 bits.
     if (
         not portable
         and getattr(inner, "embedding_bits", None) in (4, 8)
@@ -1561,9 +1557,7 @@ def _remap_embedding_bits(
     if any("param_names" in g for g in groups):
         return state_dict
     if any("unsloth_embedding_split" in g for g in groups):
-        # UnslothTrainer puts token rows and a saved lm_head in one embedding-LR
-        # group, in model order. Only the full table moves to a trailing FP32
-        # group. Reconstruct the unsplit layout before matching both signatures.
+        # Token rows and a saved lm_head share one embedding-LR group; only the full table moves to a trailing FP32 one.
         from .._optimizer_groups import _TOKEN_ROWS_SPLIT, _trainable_token_row_ids
 
         if (
@@ -1742,7 +1736,6 @@ def _adam_backend_switch(inner, state_dict):
     if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
         return False
     if _is_bnb(inner):
-        # AdamWBF16 adds a stochastic rounding seed per parameter (dropped on the named load).
         return _is_bnb_adam(inner) and all(
             isinstance(v, dict) and v.keys() - {"sr_seed"} == {"step", "exp_avg", "exp_avg_sq"}
             for v in state.values()
