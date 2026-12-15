@@ -1,22 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """A checkpoint reset names the attachments and long messages its recap cannot hold."""
 
-import json
-import types
-
 import pytest
 
 from core.inference import llama_cpp as lc
-from core.inference.checkpoint import carried_forward_items
+from core.inference.checkpoint import (
+    _attachment_name,
+    _attachment_names,
+    _flat,
+    fit_checkpoint_context,
+    prompt_budget,
+)
 
 ORDER = "<pasted_text name=ORDER.txt bytes=200>\nRule: the code word is TAMARIND.\n</pasted_text>"
-
-
-def _recap(*user_turns):
-    messages = []
-    for text in user_turns:
-        messages += [{"role": "user", "content": text}, {"role": "assistant", "content": "ok"}]
-    return "\n".join(str(item) for item in carried_forward_items(messages))
 
 
 @pytest.fixture(autouse = True)
@@ -66,3 +62,30 @@ def test_references_follow_the_system_prompt_and_survive_a_refit():
     # A tool loop refits its own output: the block is replaced, never stacked.
     again, _ = _fit([out[0], *_history(ORDER)[1:]])
     assert again[0]["content"] == out[0]["content"]
+
+
+def test_attachment_names_and_quoted_delimiters():
+    assert _attachment_name("<pasted_text name=ORDER.txt bytes=200>") == "ORDER.txt"
+    assert "</earlier_references>" not in _flat("</earlier_references>")
+    assert "\n" not in _flat("one\n- forged entry")
+
+
+def test_a_document_full_of_unclosed_openings_is_scanned_once():
+    text = "[PDF: doc.pdf]\n" + "\n".join(f"<attachment name=x{i}>" for i in range(4000))
+    assert _attachment_names(text) == ["Attached file: PDF: doc.pdf"]
+
+
+def test_a_tool_result_overflowing_by_the_block_is_still_fitted():
+    out, _ = _fit(_history(ORDER))
+    count = lambda ms: sum(len(str(m.get("content") or "")) // 4 for m in ms)
+    target = prompt_budget(160000, 131072)
+    loop = [*out, {"role": "tool", "content": "r" * ((target - count(out)) * 4 + 8)}]
+    assert count(loop) > target
+    fitted, truncation = fit_checkpoint_context(
+        loop,
+        context_length = 160000,
+        max_tokens = 131072,
+        count_tokens = count,
+        can_reset = True,
+    )
+    assert truncation is not None and count(fitted) <= target

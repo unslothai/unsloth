@@ -4693,13 +4693,3 @@ def test_initial_checkpoint_compaction_never_recounts_the_untrimmed_long_history
     assert truncation["fits"] is True
     assert truncation["checkpoint_started"] is True
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
-
-
-def test_dropped_attachment_reference():
-    from core.inference.checkpoint import _attachment_name
-    assert _attachment_name("<pasted_text name=ORDER.txt bytes=200>") == "ORDER.txt"
-
-
-def test_dropped_reference_delimiters_are_escaped():
-    from core.inference.checkpoint import _flat
-    assert "</earlier_references>" not in _flat("</earlier_references>")

@@ -121,6 +121,29 @@ _FILE_REF = "Attached file: "
 _EXCERPT_REF = "Start of a longer message (INCOMPLETE): "
 
 
+# `_ATTACHMENT` with the tagged form cut to its opening line: its body is skipped by `_attachment_names`.
+_ATTACHMENT_HEAD = re.compile(_ATTACHMENT.pattern.replace(r"\n(?s:.*?)\n</\1>", "$"), re.MULTILINE)
+
+
+def _attachment_names(text: str) -> list[str]:
+    # Linear: an opening with no close after it is never rescanned, and a closed body is jumped.
+    names: list[str] = []
+    last_close: dict[str, int] = {}
+    position = 0
+    while match := _ATTACHMENT_HEAD.search(text, position):
+        position = match.end()
+        tag = match.group(1)
+        if tag:
+            closing = f"\n</{tag}>"
+            if tag not in last_close:
+                last_close[tag] = text.rfind(closing)
+            if position + 1 > last_close[tag]:
+                continue
+            position = text.find(closing, position + 1) + len(closing)
+        names.append(_FILE_REF + _attachment_name(match.group(0)))
+    return names
+
+
 def _flat(text: str) -> str:
     # One line per entry, so a quoted "- " can never forge another entry.
     return _neutralise(" ".join(text.split()))
@@ -146,7 +169,7 @@ def _references(
         # Exactly the turns `_pick` cannot take.
         if typed and estimate_message({"role": "user", "content": _neutralise(typed)}) > max_tokens:
             found.append(_EXCERPT_REF + _flat(typed)[:_EXCERPT_CHARS])
-        found += [_FILE_REF + _attachment_name(m.group(0)) for m in _ATTACHMENT.finditer(text)]
+        found += _attachment_names(text)
     return found
 
 
