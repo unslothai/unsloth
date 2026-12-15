@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -224,6 +225,122 @@ def test_hermes_reimport_adds_images_to_chats_imported_without_them(home, tmp_pa
     assert _chat(hermes.SOURCE, "v")[1][0]["content"][0] == image
 
 
+def test_hermes_reads_a_path_only_for_its_screenshot_marker(home, tmp_path):
+    shot, other, late = tmp_path / "shot.png", tmp_path / "other.png", tmp_path / "late.png"
+    shot.write_bytes(base64.b64decode(PNG))
+    bmp = tmp_path / "a.bmp"
+    bmp.write_bytes(b"BM" + bytes(64))
+    gif = tmp_path / "a b.gif"
+    gif.write_bytes(base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"))
+    other.write_bytes(base64.b64decode(PNG) + b"2")
+    note, bare = f"[Image attached at: {shot}]", f"[Image attached: {shot}]"
+    inline = [
+        {"type": "text", "text": f"Inline\n\n{note}"},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}},
+    ]
+    turns = [
+        f"[screenshot detail=low]\nFirst\n\n[Image attached at: {late}]",
+        f"Typed\n\n{note}",
+        hermes._CONTENT_JSON_PREFIX + json.dumps(inline),
+        f"Extra\n\n{note}\n{note}\n[screenshot]",
+        f"Surplus\n\n{note}\n[screenshot]\n[screenshot]",
+        f"Bitmap\n\n[Image attached at: {bmp}]\n[screenshot]",
+        f"Two\n\n{bare}\n[Image attached at: {other}]\n{note}\n[screenshot]\n[screenshot]\n[screenshot]",
+        f"Desktop\n@image:{other}\n@image:`{gif}`\n[screenshot]\n[screenshot]",
+    ]
+    conn = _db(home / "state.db")
+    _session(conn, "m", 1000.0, cwd = _APP)
+    for n, turn in enumerate(turns):
+        _message(conn, "m", "user", turn, 1001.0 + n)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    assert _chat(hermes.SOURCE, "m")[0]["title"] == "[screenshot detail=low]"
+    assert run_import(hermes.SOURCE).messages == 0
+
+    late.write_bytes(base64.b64decode(PNG))
+    run_import(hermes.SOURCE)
+    thread, rows = _chat(hermes.SOURCE, "m")
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    second = {
+        "type": "image",
+        "image": "data:image/png;base64," + base64.b64encode(other.read_bytes()).decode(),
+    }
+    assert thread["title"] == "First"
+    assert [m["content"] for m in rows] == [
+        [image, {"type": "text", "text": "First"}],
+        [{"type": "text", "text": f"Typed\n\n{note}"}],
+        [image, {"type": "text", "text": f"Inline\n\n{note}"}],
+        [{"type": "text", "text": f"Extra\n\n{note}\n{note}\n[screenshot]"}],
+        [{"type": "text", "text": f"Surplus\n\n{note}\n[screenshot]\n[screenshot]"}],
+        [{"type": "text", "text": f"Bitmap\n\n[Image attached at: {bmp}]\n[screenshot]"}],
+        [second, image, {"type": "text", "text": f"Two\n\n{bare}\n[screenshot]"}],
+        [
+            second,
+            {
+                "type": "image",
+                "image": "data:image/gif;base64," + base64.b64encode(gif.read_bytes()).decode(),
+            },
+            {"type": "text", "text": "Desktop"},
+        ],
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "POSIX symlink traversal")
+@pytest.mark.parametrize(
+    "session", ["telegram", "desktop", "desktop_branch", "nested_branch", "orphaned_branch"]
+)
+def test_hermes_reads_only_its_own_files_for_a_messaging_session(
+    home, tmp_path, monkeypatch, session
+):
+    outside, kept = tmp_path / "outside.png", home / "native-inputs" / "abc" / "kept.png"
+    kept.parent.mkdir(parents = True)
+    for shot in (outside, kept):
+        shot.write_bytes(base64.b64decode(PNG))
+    link = home / "native-inputs" / "link.png"
+    link.symlink_to(outside)
+    (home / "native-inputs" / "deep").symlink_to(tmp_path / "a" / "b", target_is_directory = True)
+    (tmp_path / "a" / "b").mkdir(parents = True)
+    (tmp_path / "a" / "up.png").write_bytes(base64.b64decode(PNG))
+    up = f"{home}/native-inputs/deep/../up.png"
+    conn = _db(home / "state.db")
+
+    def branch(of):
+        return {"parent_session_id": of, "model_config": json.dumps({"_branched_from": of})}
+
+    if session in ("desktop_branch", "nested_branch"):
+        _session(conn, "t", 900.0, source = "telegram")
+    if session == "nested_branch":
+        _session(conn, "m", 950.0, source = "desktop", **branch("t"))
+    source = "telegram" if session == "telegram" else "desktop"
+    # Deleting the parent clears parent_session_id; the _branched_from marker stays.
+    parent = {
+        "desktop_branch": branch("t"),
+        "nested_branch": branch("m"),
+        "orphaned_branch": {**branch("t"), "parent_session_id": None},
+    }.get(session, {})
+    _session(conn, "g", 1000.0, source = source, **parent)
+    for n, shot in enumerate((outside, link, up, kept)):
+        _message(conn, "g", "user", _attached(shot), 1001.0 + n)
+    conn.commit()
+    resolved = []
+    realpath = os.path.realpath
+    monkeypatch.setattr(
+        os.path, "realpath", lambda p, *a, **k: resolved.append(str(p)) or realpath(p, *a, **k)
+    )
+    run_import(hermes.SOURCE)
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    read = [image, {"type": "text", "text": "What is wrong here?"}]
+    local = session == "desktop"
+    assert [m["content"] for m in _chat(hermes.SOURCE, "g")[1]] == [
+        read if local else [{"type": "text", "text": _attached(outside)}],
+        read if local else [{"type": "text", "text": _attached(link)}],
+        read if local else [{"type": "text", "text": _attached(up)}],
+        read,
+    ]
+    # An outside path is refused by name, before anything touches it.
+    assert local or str(outside) not in resolved
+
+
 def test_hermes_skips_attachment_paths_that_are_not_bounded_files(home, tmp_path, monkeypatch):
     paths = [tmp_path / "big.png", tmp_path]
     if hasattr(os, "mkfifo"):
@@ -272,6 +389,26 @@ def test_hermes_undo_replay_keeps_imported_images(home, tmp_path, change):
     rows = _chat(hermes.SOURCE, "u")[1]
     assert rows[1]["content"] == expected
     assert "A red square." in _texts(rows)
+
+
+def test_hermes_undo_replay_adds_an_image_that_appeared(home, tmp_path):
+    shot = tmp_path / "a.png"
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP)
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Old answer", 2.0, active = 0)
+    _message(conn, "u", "user", _attached(shot), 3.0)
+    _message(conn, "u", "assistant", "Temp", 4.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    shot.write_bytes(base64.b64decode(PNG))
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'Temp'")
+    _message(conn, "u", "assistant", "A red square.", 5.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 2
+    image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
+    rows = _chat(hermes.SOURCE, "u")[1]
+    assert rows[1]["content"] == [image, {"type": "text", "text": "What is wrong here?"}]
 
 
 def test_hermes_reads_profiles(home):

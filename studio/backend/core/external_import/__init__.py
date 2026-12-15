@@ -507,6 +507,8 @@ def _late_tool_results(transcript: Transcript, stored_rows: list[dict]) -> list[
 
 
 def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[dict]:
+    if not transcript.superseded:
+        return []
     stored = {m["id"]: m for m in stored_rows}
     return [
         {**stored[message["id"]], "content": message["content"]}
@@ -520,6 +522,8 @@ def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[di
 def _keep_final_rows(
     transcript: Transcript, pending: list[dict], stored_rows: list[dict]
 ) -> list[dict]:
+    if not transcript.superseded:
+        return pending
     stored = {m["id"]: m for m in stored_rows}
     return [
         {**message, "content": stored[message["id"]]["content"]}
@@ -582,11 +586,10 @@ def _import_session(
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
-        pending = (
-            _superseded_rows(transcript, stored)
-            + _late_tool_results(transcript, stored)
-            + _keep_final_rows(transcript, pending, stored)
-        )
+        pending = _keep_final_rows(transcript, pending, stored)
+        replayed = {message["id"] for message in pending}
+        upgraded = [m for m in _superseded_rows(transcript, stored) if m["id"] not in replayed]
+        pending = upgraded + _late_tool_results(transcript, stored) + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,
