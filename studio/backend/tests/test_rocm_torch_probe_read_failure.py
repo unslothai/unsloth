@@ -11,7 +11,7 @@ import types
 import pytest
 
 import core.inference.llama_cpp as llama_cpp
-import core.training.worker  # noqa: F401 - imported before torch is faked
+import core.training.worker as worker  # imported before torch is faked
 from core.inference.llama_cpp import LlamaCppBackend
 
 BINARY = r"C:\llama\llama-server.exe"
@@ -205,3 +205,71 @@ def test_listed_free_is_capped_by_the_linux_drm_reading(gr33n):
         (0, 28000, 32624),
         (1, 32472, 32624),
     ]
+
+
+# Follow-ups: gfx1010 gate, one spawn per load, blind cap off for counted discrete cards.
+RX5700 = "AMD Radeon RX 5700 XT (8176 MiB, 8000 MiB free)"
+
+
+def test_a_listed_gfx1010_card_is_gated_out(gr33n, monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_rocm_arch_by_physical_id",
+        staticmethod(lambda: {0: "gfx1201", 1: "gfx1201", 2: "gfx1010"}),
+    )
+    gr33n["read"] = _hip_error
+    gr33n["listed"] = [("ROCm0", R9700), ("ROCm1", R9700), ("ROCm2", RX5700)]
+    rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+    assert [r[0] for r in rows] == [0, 1]
+
+
+def test_the_listing_spawns_once_per_load(gr33n):
+    gr33n["read"] = _hip_error
+    with llama_cpp._load_probe_memo_scope():
+        llama_cpp._arm_load_probe_memo()
+        first = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+        second = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+    assert first == second == [(0, 32472, 32624), (1, 32472, 32624)]
+    assert gr33n["list_calls"] == 1
+    # Outside a load (settle / poll), each read is live.
+    LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+    assert gr33n["list_calls"] == 2
+
+
+@pytest.fixture
+def counted(monkeypatch, gr33n):
+    archs = {"by_ordinal": {0: ("gfx1201", False), 1: ("gfx1201", False), 2: ("gfx1010", False)}}
+    gr33n["count"] = 3
+    sys.modules["torch"].cuda.get_device_properties = lambda o: types.SimpleNamespace(ordinal = o)
+    monkeypatch.setattr(
+        worker, "_rocm_classify_unified_memory", lambda p: archs["by_ordinal"][p.ordinal]
+    )
+    return archs
+
+
+def test_counted_discrete_cards_are_not_a_blind_plan(counted):
+    assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is True
+
+
+def test_only_an_unsupported_card_is_still_a_blind_plan(counted, gr33n):
+    gr33n["count"] = 1
+    counted["by_ordinal"] = {0: ("gfx1010", False)}
+    assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is False
+
+
+def test_an_apu_keeps_the_blind_cap(counted):
+    counted["by_ordinal"][0] = ("gfx1151", True)
+    assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is False
+
+
+def test_an_unreadable_arch_keeps_the_blind_cap(counted, gr33n):
+    def _boom(o):
+        raise RuntimeError("HIP error")
+
+    sys.modules["torch"].cuda.get_device_properties = _boom
+    assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is False
+
+
+def test_cuda_torch_keeps_the_blind_cap(counted, monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda t: False))
+    assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is False

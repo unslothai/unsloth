@@ -19172,6 +19172,40 @@ class LlamaCppBackend:
             return 0
 
     @staticmethod
+    def _rocm_counts_unsized_discrete_gpu(binary: Optional[str]) -> bool:
+        """ROCm torch counts a discrete card the prebuilt covers but nothing could size it: GPU
+        known, memory unknown, so --fit sizes the native window on the card (no blind host cap).
+        False for an APU, an unreadable arch, or a card the build lacks (gfx1010)."""
+        try:
+            import torch
+
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                return False
+            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+                return False
+            from core.training.worker import _rocm_classify_unified_memory
+
+            supported = LlamaCppBackend._installed_llama_gfx_archs(binary)
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+            found = False
+            for ordinal in range(torch.cuda.device_count()):
+                arch, is_unified = _rocm_classify_unified_memory(
+                    torch.cuda.get_device_properties(ordinal)
+                )
+                base = (arch or "").split(":")[0].strip().lower()
+                if is_unified or not base:
+                    # An APU's pool is host RAM: the blind cap is right for it (#22012).
+                    return False
+                if supported is not None and base not in supported:
+                    continue
+                if physical_ids is not None and ordinal >= len(physical_ids):
+                    continue
+                found = True
+            return found
+        except Exception:
+            return False
+
+    @staticmethod
     def _gpu_device_ordinal_active() -> bool:
         """Whether GPU_DEVICE_ORDINAL filters devices; treated as a mask, as AMD and clr disagree on HIP."""
         return bool(os.environ.get("GPU_DEVICE_ORDINAL", "").strip())
@@ -20277,9 +20311,13 @@ class LlamaCppBackend:
             from utils.hardware.hardware import rocm_linux_kernel_free_mib
 
             cap_by_reserved = rocm_windows_free_is_untrusted()
-            rows = LlamaCppBackend._hip_listed_discrete_rows(
-                LlamaCppBackend._run_list_device_rows(binary)
-            )
+            # One spawn per load: placement asks _get_gpu_memory several times.
+            rows = _load_probe_memo_get("hip_list_devices_rocm_torch", binary)
+            if rows is None:
+                rows = LlamaCppBackend._hip_listed_discrete_rows(
+                    LlamaCppBackend._run_list_device_rows(binary)
+                )
+                _load_probe_memo_put("hip_list_devices_rocm_torch", binary, rows)
             arch_keeps = LlamaCppBackend._rocm_arch_gate_keep(binary, torch, for_llama_server)
             gpus: list[tuple[int, int, int]] = []
             for row in rows:
@@ -35469,6 +35507,7 @@ class LlamaCppBackend:
                         and not _metal_capable_host()
                         and _blind_plan_ctx_cap_enabled()
                         and not self._is_sycl_only_backend(binary)
+                        and not self._rocm_counts_unsized_discrete_gpu(binary)
                     )
                     _blind_host_ctx_sized = False
                     if tensor_parallel and tp_gpus:
