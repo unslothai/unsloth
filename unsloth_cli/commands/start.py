@@ -5774,9 +5774,13 @@ def _connect(
 ) -> tuple:
     _refuse_npu_model(model)
     # A floor only loads or enlarges: a resident already this large is attached as it is.
-    context_floor = context_floor if model and not load.max_seq_length else 0
-    if context_floor:
-        load = load._replace(max_seq_length = context_floor)
+    context_floor = 0 if load.max_seq_length else context_floor
+
+    def floored(load: LoadOptions) -> LoadOptions:
+        return load._replace(max_seq_length = context_floor) if context_floor else load
+
+    if model:
+        load = floored(load)
     if model and is_loopback_url(os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")):
         from unsloth_cli._model_catalog import ollama_load_target
         model = ollama_load_target(model)
@@ -5784,7 +5788,7 @@ def _connect(
     if model is None:
         picked = _pick_model_to_auto_start(serve, launch, gguf_only, load)
         if picked is not None:
-            model, load = picked
+            model, load = picked[0], floored(picked[1])
             local_model_picked = True
     requested = model
     explicit_connection = bool(model) and model.startswith(_CONNECTION_MODEL_PREFIX)
@@ -5841,7 +5845,7 @@ def _connect(
         if model is None and server is None:
             picked = _pick_model_for_idle_server(base, key, gguf_only, load)
             if picked is not None:
-                model, load = picked
+                model, load = picked[0], floored(picked[1])
                 requested = model
                 local_model_picked = True
         connection = (
@@ -8811,6 +8815,11 @@ def claude(
         error = _claude_desktop.policy_error()
         if error:
             _fail(error)
+        if 0 < max_seq_length < _claude_desktop.MIN_CONTEXT:
+            _fail(
+                f"Claude Desktop needs at least {_claude_desktop.MIN_CONTEXT:,} tokens of context; "
+                f"pass --max-seq-length {_claude_desktop.MIN_CONTEXT} or more."
+            )
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")

@@ -1411,11 +1411,7 @@ def test_claude_app_saves_the_key_the_auto_started_server_accepted(
     assert seen["inferenceGatewayApiKey"] == APP_KEY
 
 
-@pytest.mark.parametrize("resident, reload", [(131072, False), (32768, True)])
-def test_claude_app_model_keeps_a_resident_context_that_is_large_enough(
-    studio, claude_desktop, monkeypatch, resident, reload
-):
-    monkeypatch.setitem(MODEL, "context_length", resident)
+def _record_loads(monkeypatch) -> list:
     serve, loads = start._http_json, []
 
     def http_json(
@@ -1432,7 +1428,47 @@ def test_claude_app_model_keeps_a_resident_context_that_is_large_enough(
         return serve(method, url, token, payload, *args, **kwargs)
 
     monkeypatch.setattr(start, "_http_json", http_json)
+    return loads
+
+
+@pytest.mark.parametrize("resident, reload", [(131072, False), (32768, True)])
+def test_claude_app_model_keeps_a_resident_context_that_is_large_enough(
+    studio, claude_desktop, monkeypatch, resident, reload
+):
+    monkeypatch.setitem(MODEL, "context_length", resident)
+    loads = _record_loads(monkeypatch)
 
     CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
 
     assert [load.get("max_seq_length") for load in loads] == ([65536] if reload else [])
+
+
+def test_claude_app_refuses_a_small_context_before_loading(studio, claude_desktop, monkeypatch):
+    loads = _record_loads(monkeypatch)
+
+    result = CliRunner().invoke(
+        start.start_app, ["claude", "--app", "--model", MODEL["id"], "--max-seq-length", "32768"]
+    )
+
+    assert result.exit_code != 0
+    assert "65,536" in result.output
+    assert loads == []
+
+
+def test_claude_app_loads_a_picked_model_with_desktops_context(studio, claude_desktop, monkeypatch):
+    loads = []
+    monkeypatch.setattr(
+        start,
+        "_pick_model_for_idle_server",
+        lambda base, key, gguf_only, load: ("org/picked", load),
+    )
+
+    def resolve(base, key, requested, load, *args, **kwargs):
+        loads.append((requested, load.max_seq_length))
+        raise start.typer.Exit(1)
+
+    monkeypatch.setattr(start, "_resolve_model", resolve)
+
+    CliRunner().invoke(start.start_app, ["claude", "--app"])
+
+    assert loads == [("org/picked", 65536)]
