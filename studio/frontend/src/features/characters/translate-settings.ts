@@ -15,6 +15,7 @@
 // translator into the characters chunk. Only the language table is needed here.
 // eslint-disable-next-line no-restricted-imports -- leaf import; the page barrel is the lazy route.
 import { findTranslateLanguage } from "@/features/translate/languages";
+import { runtimeMacros } from "./prompt/macros";
 import type { Character, Lorebook, LorebookEntry, TranslateOriginal } from "./types";
 import type { CharacterPatch } from "./api";
 
@@ -34,14 +35,6 @@ type TextField = (typeof TEXT_FIELDS)[number];
 
 /** A lorebook keyword that is a pattern, not a word: translating it would change what it matches. */
 const REGEX_KEY = /^\/(.+)\/([gimsuy]*)$/;
-
-/** The placeholders the prompt builder reads. A translation that drops or invents one changes
- *  what the model is sent, so that field keeps its original text. */
-const MACRO = /\{\{\s*(?:char|user|original|persona)\s*\}\}|<START>/gi;
-
-function macros(text: string): string[] {
-  return (text.match(MACRO) ?? []).map((macro) => macro.replace(/\s+/g, "").toLowerCase()).sort();
-}
 
 /** A key the translator must not touch: a pattern, or nothing to translate. */
 function skipsKey(key: string, entry: LorebookEntry): boolean {
@@ -179,10 +172,12 @@ function withTranslatedKeys(originals: readonly string[], translated: readonly s
   return out;
 }
 
-/** The original text when a translation lost or invented a macro, else the translation. */
+/** The original text when a translation lost, invented or rewrote a runtime macro, else the
+ *  translation. The macro registry is the prompt builder's own, so nothing it expands goes
+ *  unchecked. */
 function keepMacros(original: string, translated: string): string {
-  const before = macros(original);
-  const after = macros(translated);
+  const before = runtimeMacros(original);
+  const after = runtimeMacros(translated);
   const same =
     before.length === after.length && before.every((macro, index) => macro === after[index]);
   return same ? translated : original;
@@ -294,8 +289,15 @@ export function restorePatch(character: Character): CharacterPatch {
   }
   if (original.alternateGreetings) patch.alternateGreetings = [...original.alternateGreetings];
   if (original.tags) patch.tags = [...original.tags];
-  if (original.depthPrompt !== undefined) patch.depthPrompt = original.depthPrompt;
-  if (original.characterBook !== undefined) patch.characterBook = original.characterBook;
+  // Absent fields are sent as null, which the character PATCH ignores; only clear removes
+  // something added after the original was captured. A missing key (an older snapshot) is left
+  // alone on purpose.
+  const clear: NonNullable<CharacterPatch["clear"]> = [];
+  if (original.depthPrompt === null) clear.push("depthPrompt");
+  else if (original.depthPrompt !== undefined) patch.depthPrompt = original.depthPrompt;
+  if (original.characterBook === null) clear.push("characterBook");
+  else if (original.characterBook !== undefined) patch.characterBook = original.characterBook;
+  if (clear.length > 0) patch.clear = clear;
   return patch as CharacterPatch;
 }
 

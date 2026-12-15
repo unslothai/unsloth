@@ -368,8 +368,29 @@ test("a field that gained a macro the original never had falls back too", () => 
   assert.equal(patch.description, source.description);
 });
 
-test("the macro check looks at every placeholder, not just {{char}}", () => {
-  for (const macro of ["{{user}}", "{{original}}", "<START>"]) {
+test("the macro check covers every macro the prompt builder expands", () => {
+  for (const macro of [
+    "{{user}}",
+    "{{original}}",
+    "<START>",
+    "{{group}}",
+    "<GROUP>",
+    "{{charifnotgroup}}",
+    "<CHARIFNOTGROUP>",
+    "<BOT>",
+    "{{time}}",
+    "{{date}}",
+    "{{weekday}}",
+    "{{isotime}}",
+    "{{isodate}}",
+    "{{newline}}",
+    "{{noop}}",
+    "{{trim}}",
+    "{{random::red::blue}}",
+    "{{pick:a,b}}",
+    "{{roll:2d6}}",
+    "{{reverse:abc}}",
+  ]) {
     const source = character({ description: `A ${macro} tutor.` });
     const texts = collectTexts(source);
     const translated = texts.map((text) => (text === source.description ? "ただのチューター。" : text));
@@ -434,5 +455,39 @@ test("a snapshot with a missing field leaves that field alone", () => {
     translateOriginal: snapshot,
   });
   const patch = restorePatch(translated) as Record<string, unknown>;
+  assert.equal(patch.characterBook, undefined);
+  assert.equal(patch.clear, undefined);
+});
+
+test("a translation that rewrites a macro argument falls back to the original", () => {
+  const source = character({ description: "Roll {{random::red::blue}} for luck." });
+  const texts = collectTexts(source);
+  const translated = texts.map((text) =>
+    text === source.description ? "幸運のために {{random::赤::青}} を振る。" : text,
+  );
+  const patch = applyTranslations(source, texts, translated);
+  assert.equal(patch.description, source.description);
+});
+
+test("a comment in a field does not block its translation", () => {
+  const source = character({ description: "{{// note}} A patient tutor." });
+  const texts = collectTexts(source);
+  const translated = texts.map((text) =>
+    text === source.description ? "{{// 注記}} 忍耐強いチューター。" : text,
+  );
+  const patch = applyTranslations(source, texts, translated);
+  assert.equal(patch.description, "{{// 注記}} 忍耐強いチューター。");
+});
+
+test("restoring clears fields the original did not have", () => {
+  const original = character({ depthPrompt: null, characterBook: null });
+  const translated = character({
+    depthPrompt: { prompt: "Added later.", depth: 2, role: "system" },
+    characterBook: book([entry({ id: 9, keys: ["added later"] })]),
+    translateOriginal: originalSnapshot(original),
+  });
+  const patch = restorePatch(translated) as Record<string, unknown>;
+  assert.deepEqual(patch.clear, ["depthPrompt", "characterBook"]);
+  assert.equal(patch.depthPrompt, undefined);
   assert.equal(patch.characterBook, undefined);
 });
