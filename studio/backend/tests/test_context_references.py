@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Context reset recap, live repetition guard, and fit refusal."""
+"""A checkpoint reset names the attachments and long messages its recap cannot hold."""
 
 import json
 import types
@@ -58,3 +58,11 @@ def test_reset_keeps_a_marked_excerpt_of_a_long_instruction():
     out, _ = _fit(_history("Never restart the service. " + "detail " * 4000))
     assert "Never restart the service." in out[0]["content"]
     assert "INCOMPLETE" in out[0]["content"].upper()
+
+
+def test_references_follow_the_system_prompt_and_survive_a_refit():
+    out, _ = _fit(_history(ORDER))
+    assert out[0]["content"].startswith("s\n\n<earlier_references>\n")
+    # A tool loop refits its own output: the block is replaced, never stacked.
+    again, _ = _fit([out[0], *_history(ORDER)[1:]])
+    assert again[0]["content"] == out[0]["content"]
