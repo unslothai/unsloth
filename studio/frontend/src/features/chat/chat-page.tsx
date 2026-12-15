@@ -219,8 +219,10 @@ import {
 import { LiveContextUsageBar } from "./components/live-context-usage-bar";
 import { resolveModelCatalogEntry } from "./model-catalog";
 import {
+  AUTO_COMPACT_PERCENT_DEFAULT,
   autoCompactPercentForModel,
   cloudCompactionTrigger,
+  normalizeAutoCompactPercent,
 } from "./utils/auto-compaction";
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
@@ -3445,13 +3447,28 @@ export function ChatPage({
         })
       : null;
   const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
+  const memoryCompactionPercent =
+    isExternalModel && autoCompactEnabled
+      ? (normalizeAutoCompactPercent(
+          autoCompactPercentForModel(
+            activeExternalProvider,
+            parseExternalModelId(inferenceCheckpoint)?.modelId,
+          ),
+        ) ?? AUTO_COMPACT_PERCENT_DEFAULT)
+      : null;
   const memoryConnection = useMemo(
     () => ({
       providerType: toExternalBackendProviderType(activeExternalProviderType),
       providerId: activeExternalProvider?.id ?? null,
       model: parseExternalModelId(inferenceCheckpoint)?.modelId ?? null,
+      compactionPercent: memoryCompactionPercent,
     }),
-    [activeExternalProviderType, activeExternalProvider?.id, inferenceCheckpoint],
+    [
+      activeExternalProviderType,
+      activeExternalProvider?.id,
+      inferenceCheckpoint,
+      memoryCompactionPercent,
+    ],
   );
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);

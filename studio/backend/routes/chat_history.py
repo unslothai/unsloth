@@ -2824,19 +2824,26 @@ async def get_memory_context(
     provider_id: Optional[str] = Query(None, max_length = 256),
     model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
+    compaction_percent: Optional[int] = Query(None, ge = 10, le = 100),
 ):
-    from core.chat_memory import context
+    from core.chat_memory import context, thread_context
 
     # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
     window = None
-    if provider_type or provider_id:
+    if (provider_type or provider_id) and await run_in_threadpool(thread_context, thread_id):
         from routes.inference import connection_memory_window
         window = await run_in_threadpool(
             connection_memory_window, provider_type, provider_id, model
         )
         if window is None and provider_id and model:
+            from routes.inference import _EXTERNAL_COMPACTION_THRESHOLD_MAX
             from routes.providers import chat_served_window
+
             window = await chat_served_window(provider_id, model, thread_id, request)
+            if window and compaction_percent and (provider_type == "ollama" or not context_length):
+                window = min(
+                    _EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * (compaction_percent / 100))
+                )
     requested = context_length or window or 4096
     return await run_in_threadpool(
         context, thread_id, min(requested, window) if window else requested

@@ -462,6 +462,7 @@ _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
     [
         ("llama_cpp", _LLAMA_CPP, False, 32768, None),
         ("llama_cpp", _LLAMA_CPP, True, 24576, None),
+        ("llama_cpp", _LLAMA_CPP_8K, True, 6144, None),
         ("llama_cpp", _LLAMA_CPP_8K, True, 8192, 8192),
         ("vllm", _VLLM, False, 32768, None),
         ("custom", _LM_STUDIO, False, 32768, None),
@@ -575,19 +576,18 @@ def test_self_hosted_connection_memory_follows_the_served_window(
         asyncio.run(chat())
         system = sent[-1]["messages"][0]
         assert system["role"] == "system" and expected["text"] in system["content"]
-        if expected_window == 4096:
-            assert expected["omitted"] > 0
-        else:
-            assert expected["omitted"] == 0 and system["content"].count("personal.fact_") == 6
+        assert (expected["omitted"] > 0) == (expected_window < 8192)
+        assert system["content"].count("personal.fact_") == 6 - expected["omitted"]
         preview = asyncio.run(
             get_memory_context(
                 request,
                 "chat",
-                expected_window if auto_compact else None,
+                threshold,
                 provider_type,
                 "conn",
                 "m",
                 "t",
+                75 if auto_compact else None,
             )
         )
         assert preview["text"] == expected["text"]
@@ -628,6 +628,19 @@ def test_memory_preview_reads_the_connection_and_key_under_one_guard(monkeypatch
 
     assert asyncio.run(run()) == 8192
     assert (seen["base_url"], seen["api_key"]) == ("http://new/v1", "new-key")
+
+
+def test_memory_preview_skips_the_window_read_when_memory_is_off(db, monkeypatch):
+    from routes import providers
+    from routes.chat_history import get_memory_context
+
+    async def served_window(*args):
+        raise AssertionError("window read with memory off")
+
+    monkeypatch.setattr(providers, "chat_served_window", served_window)
+    db[0]["memory_disabled:chat"] = True
+    preview = asyncio.run(get_memory_context(None, "chat", None, "llama_cpp", "conn", "m", "t", 75))
+    assert preview["status"] == "thread_disabled"
 
 
 def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db):
