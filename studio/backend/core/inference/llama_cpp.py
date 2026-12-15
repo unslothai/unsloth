@@ -43606,7 +43606,9 @@ class LlamaCppBackend:
                     self._available_system_memory_mib() if _cpu_fallback_eligible else None
                 )
                 self._launch_host_reading = (
-                    _preflight_avail_mib,
+                    _preflight_avail_mib
+                    if _preflight_avail_mib is not None
+                    else self._available_system_memory_mib(),
                     {int(row[0]): int(row[1]) for row in _detected_gpus},
                 )
                 _reachable_gpus = self._rows_the_child_can_reach(_detected_gpus, _launch_pinned_ids)

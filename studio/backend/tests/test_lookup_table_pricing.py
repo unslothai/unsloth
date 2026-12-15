@@ -1522,3 +1522,21 @@ class TestListingFollowups:
         backend = _stream_backend(monkeypatch, vulkan = True, gpus = [(0, 8000, 0)])
         _no_gpu_backend(monkeypatch, False)
         assert backend.lookup_tables_stream_by_default(None, env) is False
+
+
+def test_a_load_records_the_ram_it_read_for_the_paging_preview(monkeypatch, tmp_path):
+    from test_gpu_init_crash_message import _run_cpu_fallback_load
+
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_auto_vulkan_cpu_fallback_eligible",
+        classmethod(lambda cls, *a, **k: False),
+    )
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 12345)
+    )
+    backend, loaded, _launches, _sources = _run_cpu_fallback_load(
+        monkeypatch, tmp_path, returncodes = [None]
+    )
+    assert loaded is True
+    assert backend._launch_host_reading[0] == 12345
