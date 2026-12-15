@@ -113,6 +113,7 @@ _REF_BLOCK = re.compile(
     + r"\s*",
     re.DOTALL,
 )
+_CARRIED_ONLY = "carried"
 _MAX_FILE_REFS = 8
 _MAX_EXCERPTS = 2
 _EXCERPT_CHARS = 800
@@ -146,10 +147,20 @@ def _flat(text: str) -> str:
     return _neutralise(" ".join(text.split()))
 
 
+# The file name out of each marker the composer writes, so a file's sandbox note and its body dedupe.
+_MARKER_NAME = re.compile(
+    r"<(?:attachment|pasted_text) name=(.*?)(?: bytes=\d+)?>$"
+    r"|\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): (.*)\]$"
+    r"|\[(.*?)(?: is saved at \.unsloth_attachments/|: its text is below, so answer from it\."
+    r"|: only the python tool can read this file\]$| could not be uploaded, so it cannot be read\]$)"
+)
+
+
 def _attachment_name(block: str) -> str:
     first = block.split("\n", 1)[0]
-    named = re.match(r"<(?:attachment|pasted_text) name=(.*?)(?: bytes=\d+)?>$", first)
-    return _flat(named[1] if named else first.strip("[]"))[:160]
+    named = _MARKER_NAME.match(first)
+    name = next((group for group in named.groups() if group), None) if named else None
+    return _flat(name or first.strip("[]"))[:160]
 
 
 def _references(
@@ -742,7 +753,7 @@ def fit_checkpoint_context(
     def _project(
         kept: list[dict],
         spans: list[tuple[int, ...]] = (),
-        with_block: bool = True,
+        with_block: bool | str = True,
     ) -> tuple[list[dict], str]:
         if spans:
             kept = _with_turns(messages, kept, spans)
@@ -770,10 +781,14 @@ def fit_checkpoint_context(
                 carried = len(prior),
                 estimate_message = estimate_message,
             )
-        references = _cap_references(
-            _prior_references(system_text) + _references(evicted, budget, estimate_message),
-            budget,
-            estimate_message,
+        references = (
+            _cap_references(
+                _prior_references(system_text) + _references(evicted, budget, estimate_message),
+                budget,
+                estimate_message,
+            )
+            if with_block is True
+            else []
         )
         if not items and not references:
             # The old block must still go: `_append_to_system` returns early on an empty block.
@@ -794,8 +809,24 @@ def fit_checkpoint_context(
         line: int,
         *,
         restate: bool,
-        with_block: bool = True,
+        with_block: bool | str = True,
+        shed: bool = True,
     ) -> tuple[list[dict], str, int, int]:
+        settled, offered = _settle_once(kept, line, restate = restate, with_block = with_block)
+        # Not on a no-drop refit: its "fits" would return the unshed original as is.
+        if not shed or with_block is not True or _REF_OPEN not in settled[1]:
+            return settled
+        if settled[2] <= line and settled[3] == offered:
+            return settled
+        # References rank last: never at the cost of a fit, a recap turn or a carried instruction.
+        lean, _ = _settle_once(kept, line, restate = restate, with_block = _CARRIED_ONLY)
+        if lean[3] > settled[3] or settled[2] > prompt_target or lean[2] <= line < settled[2]:
+            return lean
+        return settled
+
+    def _settle_once(
+        kept: list[dict], line: int, *, restate: bool, with_block: bool | str
+    ) -> tuple[tuple[list[dict], str, int, int], int]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
@@ -814,7 +845,7 @@ def fit_checkpoint_context(
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
-        return settled
+        return settled, len(spans)
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
@@ -858,7 +889,9 @@ def fit_checkpoint_context(
     if skip_settle:
         projected, block, current_tokens, turns = messages, "", initial_tokens, 0
     else:
-        projected, block, current_tokens, turns = _settle(fitted, prompt_target, restate = restate)
+        projected, block, current_tokens, turns = _settle(
+            fitted, prompt_target, restate = restate, shed = bool(dropped)
+        )
         if (
             dropped
             and block

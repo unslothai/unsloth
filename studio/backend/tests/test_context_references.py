@@ -69,7 +69,7 @@ def test_attachment_names_and_quoted_delimiters():
 
 def test_a_document_full_of_unclosed_openings_is_scanned_once():
     text = "[PDF: doc.pdf]\n" + "\n".join(f"<attachment name=x{i}>" for i in range(4000))
-    assert _attachment_names(text) == ["Attached file: PDF: doc.pdf"]
+    assert _attachment_names(text) == ["Attached file: doc.pdf"]
 
 
 def test_a_tool_result_overflowing_by_the_block_is_still_fitted():
@@ -86,3 +86,36 @@ def test_a_tool_result_overflowing_by_the_block_is_still_fitted():
         can_reset = True,
     )
     assert truncation is not None and count(fitted) <= target
+
+
+def test_a_sandbox_note_and_its_attachment_name_one_file():
+    note = (
+        "[a.txt: its text is below, so answer from it. For calculations, the python tool has the"
+        ' file at path = ".unsloth_attachments/0123456789ab/a.txt"]'
+    )
+    text = f"{note}\n<attachment name=a.txt>\nbody\n</attachment>"
+    assert set(_attachment_names(text)) == {"Attached file: a.txt"}
+
+
+def test_references_never_cost_a_carried_instruction():
+    count = lambda ms: sum(len(str(m.get("content") or "")) // 4 for m in ms)
+    files = "\n".join(
+        f"<attachment name=report_{i}_with_a_long_descriptive_name.txt>\nbody\n</attachment>"
+        for i in range(8)
+    )
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "Never restart the service."},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "See these.\n" + files},
+        {"role": "assistant", "content": "b " * 20000},
+        {"role": "user", "content": "q " * 11300},
+    ]
+    fitted, truncation = fit_checkpoint_context(
+        messages,
+        context_length = 8000,
+        max_tokens = 2000,
+        count_tokens = count,
+        can_reset = True,
+    )
+    assert truncation["fits"] and "Never restart the service." in fitted[0]["content"]
