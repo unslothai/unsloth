@@ -1399,7 +1399,6 @@ export const zhTW = {
       customHint: "使用 HTTP 或 HTTPS 位址連接遠端 MCP 伺服器。",
       searchTools: "搜尋工具",
       searchConnectors: "搜尋連接器",
-      add: "新增連接器",
       custom: "自訂連接器",
       connect: "連線",
       signIn: "登入",

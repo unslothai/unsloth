@@ -1471,7 +1471,6 @@ export const nl = {
       customHint: "Verbind een externe MCP-server via het HTTP- of HTTPS-adres.",
       searchTools: "Tools zoeken",
       searchConnectors: "Connectoren zoeken",
-      add: "Connector toevoegen",
       custom: "Eigen connector",
       connect: "Verbinden",
       signIn: "Aanmelden",

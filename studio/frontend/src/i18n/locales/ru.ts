@@ -1357,7 +1357,6 @@ export const ru = {
       customHint: "Подключите удалённый сервер MCP по его HTTP- или HTTPS-адресу.",
       searchTools: "Поиск инструментов",
       searchConnectors: "Поиск коннекторов",
-      add: "Добавить коннектор",
       custom: "Свой коннектор",
       connect: "Подключить",
       signIn: "Войти",

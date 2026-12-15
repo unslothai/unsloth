@@ -46,9 +46,10 @@ test("the composer deep link lands on Sign in instead of opening a popup outside
 test("a 409 tool list refreshes the server once and never shows the raw backend text", () => {
   const loadTools = between(PAGE, "const loadTools = useCallback", "const check = useCallback");
   assert.match(loadTools, /if \(mcpErrorStatus\(error\) !== 409\) throw error;\s*const result = await refreshMcpServerTools\(serverId\);\s*if \(!result\.ok\) throw error;\s*list = await listMcpServerTools\(serverId, \{ permissions: true \}\);/);
-  assert.match(loadTools, /setFlag\(setToolsFailed, serverId, true\)/);
+  assert.match(loadTools, /catch \{\s*if \(!mounted\.current \|\| !currentRequest\(\)\) return;\s*setTools\(\(current\) => \(\{ \.\.\.current, \[serverId\]: null \}\)\);/);
   assert.doesNotMatch(loadTools, /errorText/);
-  assert.match(DETAIL, /toolsFailed \? t\("settings\.connectors\.toolsFailed"\) : t\("settings\.connectors\.check"\)/);
+  assert.match(PAGE, /tools=\{tools\[server\.id\]\}/);
+  assert.match(DETAIL, /tools === null \? t\("settings\.connectors\.toolsFailed"\) : t\("settings\.connectors\.check"\)/);
   assert.doesNotMatch(DETAIL, /toolsError/);
 });
 
@@ -62,13 +63,13 @@ test("the composer reloads sign-in state when Settings closes", () => {
 });
 
 test("client secret fields say they reveal the client secret, not a token", () => {
-  assert.match(CONNECT, /aria-label=\{shown \? hideLabel : showLabel\}/);
+  assert.match(CONNECT, /const label = token\s*\? shown \? t\("settings\.general\.hideToken"\) : t\("settings\.general\.showToken"\)\s*: shown \? t\("settings\.connectors\.hideSecret"\) : t\("settings\.connectors\.showSecret"\);/);
+  assert.match(CONNECT, /aria-label=\{label\}/);
   const secretFields = [CONNECT, readSrc("features/connectors/google-workspace.tsx")]
     .flatMap((source) => source.match(/<SecretInput[\s\S]*?\/>/g) ?? []);
   assert.equal(secretFields.length, 3);
   for (const field of secretFields) {
-    const label = /id="connector-token"/.test(field) ? "settings\\.general\\.showToken" : "settings\\.connectors\\.showSecret";
-    assert.match(field, new RegExp(`showLabel=\\{t\\("${label}"\\)\\}`));
+    assert.equal(/^\s*token$/m.test(field), /id="connector-token"/.test(field), field);
   }
 });
 

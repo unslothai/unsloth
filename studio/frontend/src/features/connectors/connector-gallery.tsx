@@ -5,16 +5,11 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightIcon, PlusIcon, SearchXIcon } from "lucide-react";
 import type { ConnectorEntry } from "./api";
-import { ConnectorLogo } from "./connector-logo";
+import { ConnectorLogo } from "./connector-layout";
 import { buildConnectorGallery, googleWorkspaceMatches } from "./connector-model";
 import { GOOGLE_WORKSPACE_ID } from "./google-workspace";
 
-function Tile({
-  id,
-  label,
-  description,
-  onClick,
-}: {
+function Tile({ id, label, description, onClick }: {
   id: string;
   label: string;
   description: string;
@@ -45,14 +40,7 @@ function Tile({
   );
 }
 
-export function ConnectorGallery({
-  catalog,
-  addedIds,
-  query,
-  hasSavedResults,
-  onPick,
-  onGoogle,
-}: {
+export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, onPick, onGoogle }: {
   catalog: readonly ConnectorEntry[];
   addedIds: ReadonlySet<string>;
   query: string;

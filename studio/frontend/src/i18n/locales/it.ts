@@ -1199,7 +1199,6 @@ export const it = {
       customHint: "Collega un server MCP remoto tramite il suo indirizzo HTTP o HTTPS.",
       searchTools: "Cerca strumenti",
       searchConnectors: "Cerca connettori",
-      add: "Aggiungi connettore",
       custom: "Connettore personalizzato",
       connect: "Connetti",
       signIn: "Accedi",

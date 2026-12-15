@@ -12,40 +12,33 @@ import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
-import type { ConnectorEntry } from "./api";
-import { ConnectorAddress, ConnectorError, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
-import { ConnectorLogo } from "./connector-logo";
+import type { ConnectorAuth, ConnectorEntry } from "./api";
+import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
 import { canParseUrl } from "./connector-model";
-import type { SignInState } from "./use-connector-sign-in";
-
-export type CustomAuth = "oauth" | "token" | "none";
+import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
 export interface ConnectValues {
   name: string;
   url: string;
-  auth: CustomAuth;
+  auth: ConnectorAuth;
   tokenHeader: string;
   token: string;
   clientId: string;
   clientSecret: string;
 }
 
-export function SecretInput({
-  id,
-  value,
-  placeholder,
-  showLabel,
-  hideLabel,
-  onChange,
-}: {
+export function SecretInput({ id, value, placeholder, token, onChange }: {
   id: string;
   value: string;
   placeholder?: string;
-  showLabel: string;
-  hideLabel: string;
+  token?: boolean;
   onChange: (value: string) => void;
 }) {
+  const t = useT();
   const [shown, setShown] = useState(false);
+  const label = token
+    ? shown ? t("settings.general.hideToken") : t("settings.general.showToken")
+    : shown ? t("settings.connectors.hideSecret") : t("settings.connectors.showSecret");
   return (
     <div className="relative">
       <Input
@@ -62,7 +55,7 @@ export function SecretInput({
         type="button"
         onClick={() => setShown((open) => !open)}
         className="absolute top-1/2 end-1.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        aria-label={shown ? hideLabel : showLabel}
+        aria-label={label}
       >
         <HugeiconsIcon icon={shown ? ViewOffSlashIcon : ViewIcon} className="size-3.5" />
       </button>
@@ -70,12 +63,7 @@ export function SecretInput({
   );
 }
 
-export function SignInWaiting({
-  name,
-  state,
-  onReopen,
-  onCancel,
-}: {
+export function SignInWaiting({ name, state, onReopen, onCancel }: {
   name: string;
   state: SignInState;
   onReopen: () => void;
@@ -95,18 +83,18 @@ export function SignInWaiting({
           <span className="text-sm font-medium">
             {name} · {state.popupBlocked ? t("settings.connectors.blocked") : t("settings.connectors.signingIn")}
           </span>
-          {state.status === "waiting" ? (
+          {state.status === "waiting" && (
             <span className="text-xs leading-snug text-muted-foreground">{t("settings.connectors.finish")}</span>
-          ) : null}
+          )}
         </div>
       </div>
       <div className="flex flex-wrap justify-end gap-2">
-        {state.status === "waiting" ? (
+        {state.status === "waiting" && (
           <Button type="button" size="sm" variant={state.popupBlocked ? "primary" : "ghost"} onClick={onReopen}>
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-start" />
             {t("shell.search.footer.open")} · {t("settings.connectors.signIn")}
           </Button>
-        ) : null}
+        )}
         <Button type="button" size="sm" variant="outline" onClick={onCancel} disabled={finishing}>
           {t("common.cancel")}
         </Button>
@@ -115,21 +103,9 @@ export function SignInWaiting({
   );
 }
 
-export function ConnectorConnect({
-  entry,
-  editing,
-  callbackUrl,
-  signIn,
-  busy,
-  error,
-  onBack,
-  onConnect,
-  onReopen,
-  onCancelSignIn,
-}: {
+export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
   entry: ConnectorEntry | null;
   editing: McpServerConfig | null;
-  callbackUrl: string;
   signIn: SignInState | undefined;
   busy: boolean;
   error: string | null;
@@ -162,12 +138,8 @@ export function ConnectorConnect({
   const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
   const invalidUrl = urlTouched && Boolean(values.url.trim()) && !urlOk;
   const keepsSavedToken = Boolean(
-    custom &&
-      editing &&
-      editingHeader &&
-      values.auth === "token" &&
-      values.tokenHeader === editingHeader[0] &&
-      values.url.trim() === editing.url,
+    custom && editing && editingHeader && values.auth === "token" &&
+      values.tokenHeader === editingHeader[0] && values.url.trim() === editing.url,
   );
   const canSubmit =
     !busy &&
@@ -184,15 +156,10 @@ export function ConnectorConnect({
   const hasFields = custom || needsClient || values.auth === "token";
   const title = editing
     ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}`
-    : custom
-      ? t("settings.connectors.custom")
-      : entry.name;
+    : custom ? t("settings.connectors.custom") : entry.name;
 
   return (
-    <div
-      className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6"
-      data-connector-connect={entry?.id ?? "custom"}
-    >
+    <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-connector-connect={entry?.id ?? "custom"}>
       <SubpageHeader onBack={onBack} />
       <form
         className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
@@ -223,7 +190,7 @@ export function ConnectorConnect({
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
-            {custom ? (
+            {custom && (
               <>
                 <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
                   <Input
@@ -250,11 +217,11 @@ export function ConnectorConnect({
                     onChange={(event) => set({ url: event.target.value })}
                     className="h-10 font-mono text-sm"
                   />
-                  {invalidUrl ? (
+                  {invalidUrl && (
                     <p id="connector-url-error" role="alert" className="mt-1.5 text-xs text-destructive">
                       {t("browser.capture.siteInvalid")}
                     </p>
-                  ) : null}
+                  )}
                 </FieldRow>
                 <FieldRow
                   stacked
@@ -271,7 +238,7 @@ export function ConnectorConnect({
                   <Select
                     disabled={advancedHeaders}
                     value={values.auth}
-                    onValueChange={(value) => set({ auth: value as CustomAuth })}
+                    onValueChange={(value) => set({ auth: value as ConnectorAuth })}
                   >
                     <SelectTrigger id="connector-auth" className="h-10 w-full text-sm">
                       <SelectValue />
@@ -283,7 +250,7 @@ export function ConnectorConnect({
                     </SelectContent>
                   </Select>
                 </FieldRow>
-                {values.auth === "token" && !advancedHeaders ? (
+                {values.auth === "token" && !advancedHeaders && (
                   <FieldRow stacked id="connector-header" label={t("settings.connectors.header")}>
                     <Input
                       id="connector-header"
@@ -293,11 +260,11 @@ export function ConnectorConnect({
                       className="h-10 font-mono text-sm"
                     />
                   </FieldRow>
-                ) : null}
+                )}
               </>
-            ) : null}
+            )}
 
-            {values.auth === "token" && !advancedHeaders ? (
+            {values.auth === "token" && !advancedHeaders && (
               <FieldRow
                 stacked
                 id="connector-token"
@@ -305,7 +272,7 @@ export function ConnectorConnect({
                 description={
                   <>
                     {custom ? "Bearer sk-…" : (entry?.token_hint ?? "")}
-                    {entry?.token_url ? (
+                    {entry?.token_url && (
                       <>
                         {" "}
                         <button
@@ -317,7 +284,7 @@ export function ConnectorConnect({
                           <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
                         </button>
                       </>
-                    ) : null}
+                    )}
                   </>
                 }
               >
@@ -325,16 +292,15 @@ export function ConnectorConnect({
                   id="connector-token"
                   value={values.token}
                   placeholder={keepsSavedToken ? t("settings.connectors.saved") : t("settings.connectors.token")}
-                  showLabel={t("settings.general.showToken")}
-                  hideLabel={t("settings.general.hideToken")}
+                  token
                   onChange={(token) => set({ token })}
                 />
               </FieldRow>
-            ) : null}
+            )}
 
-            {values.auth === "oauth" && (needsClient || custom) ? (
+            {values.auth === "oauth" && (needsClient || custom) && (
               <>
-                {custom && !needsClient ? (
+                {custom && (
                   <button
                     type="button"
                     aria-expanded={showAdvanced}
@@ -344,14 +310,14 @@ export function ConnectorConnect({
                     <ChevronDownIcon className={showAdvanced ? "size-4" : "size-4 -rotate-90 rtl:rotate-90"} />
                     {t("settings.chat.groups.advanced.title")}
                   </button>
-                ) : null}
-                {needsClient || showAdvanced ? (
+                )}
+                {(needsClient || showAdvanced) && (
                   <>
-                    {entry?.client_hint ? (
+                    {entry?.client_hint && (
                       <p className="py-2 text-xs leading-snug text-muted-foreground">{entry.client_hint}</p>
-                    ) : null}
+                    )}
                     <FieldRow stacked id="connector-redirect" label={t("settings.connectors.redirect")}>
-                      <CopyField id="connector-redirect" value={callbackUrl} />
+                      <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
                     </FieldRow>
                     <FieldRow stacked id="connector-client-id" label="Client ID">
                       <Input
@@ -371,15 +337,13 @@ export function ConnectorConnect({
                       <SecretInput
                         id="connector-client-secret"
                         value={values.clientSecret}
-                        showLabel={t("settings.connectors.showSecret")}
-                        hideLabel={t("settings.connectors.hideSecret")}
                         onChange={(clientSecret) => set({ clientSecret })}
                       />
                     </FieldRow>
                   </>
-                ) : null}
+                )}
               </>
-            ) : null}
+            )}
           </fieldset>
         )}
 

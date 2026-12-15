@@ -1453,7 +1453,6 @@ export const tr = {
       customHint: "Uzak bir MCP sunucusunu HTTP veya HTTPS adresiyle bağlayın.",
       searchTools: "Araç ara",
       searchConnectors: "Bağlayıcı ara",
-      add: "Bağlayıcı ekle",
       custom: "Özel bağlayıcı",
       connect: "Bağlan",
       signIn: "Oturum aç",

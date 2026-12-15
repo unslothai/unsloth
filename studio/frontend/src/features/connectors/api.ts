@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  mcpRequest,
-  trackMcpServerMutation,
-  type McpServerConfig,
-} from "@/features/chat";
+import { mcpRequest, trackMcpServerMutation, type McpServerConfig } from "@/features/chat";
 
 export type ConnectorAuth = "oauth" | "token" | "none";
 export type ConnectorCategory = "popular" | "google" | "developer" | "work";
@@ -26,24 +22,12 @@ export interface ConnectorEntry {
   client_hint: string | null;
 }
 
-export type ConnectorAuthState =
-  | "signed_in"
-  | "signed_out"
-  | "expired"
-  | "not_applicable";
-
-export type SignInStatus =
-  | "starting"
-  | "waiting"
-  | "finishing"
-  | "connected"
-  | "failed"
-  | "cancelled";
+export type ConnectorAuthState = "signed_in" | "signed_out" | "expired" | "not_applicable";
 
 export interface SignInFlow {
   flow_id: string;
   server_id: string;
-  status: SignInStatus;
+  status: "starting" | "waiting" | "finishing" | "connected" | "failed" | "cancelled";
   authorization_url: string | null;
   error: string | null;
   tool_count: number | null;
@@ -53,12 +37,8 @@ export function listConnectorCatalog(): Promise<ConnectorEntry[]> {
   return mcpRequest("/connectors");
 }
 
-export async function listConnectorAuthState(): Promise<
-  Record<string, ConnectorAuthState>
-> {
-  const rows = await mcpRequest<{ server_id: string; state: ConnectorAuthState }[]>(
-    "/auth-state",
-  );
+export async function listConnectorAuthState(): Promise<Record<string, ConnectorAuthState>> {
+  const rows = await mcpRequest<{ server_id: string; state: ConnectorAuthState }[]>("/auth-state");
   return Object.fromEntries(rows.map((row) => [row.server_id, row.state]));
 }
 
@@ -78,15 +58,11 @@ export function getConnectorSignIn(flowId: string): Promise<SignInFlow> {
 }
 
 export function cancelConnectorSignIn(flowId: string): Promise<void> {
-  return mcpRequest(`/oauth/flows/${encodeURIComponent(flowId)}`, {
-    method: "DELETE",
-  });
+  return mcpRequest(`/oauth/flows/${encodeURIComponent(flowId)}`, { method: "DELETE" });
 }
 
 export function signOutConnector(serverId: string): Promise<McpServerConfig> {
-  return trackMcpServerMutation(
-    mcpRequest(`/${serverId}/oauth/sign-out`, { method: "POST" }),
-  );
+  return trackMcpServerMutation(mcpRequest(`/${serverId}/oauth/sign-out`, { method: "POST" }));
 }
 
 export function replaceGoogleClient(previous: string, clientId: string, secret: string): Promise<void> {

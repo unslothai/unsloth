@@ -6,20 +6,12 @@ import { useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { openExternalLink } from "@/lib/open-link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  cancelConnectorSignIn,
-  getConnectorSignIn,
-  type SignInFlow,
-  startConnectorSignIn,
-} from "./api";
-import {
-  CONNECTOR_CALLBACK_PATH,
-  isSafeAuthorizationUrl,
-} from "./connector-model";
+import { cancelConnectorSignIn, getConnectorSignIn, type SignInFlow, startConnectorSignIn } from "./api";
+import { CONNECTOR_CALLBACK_PATH, isSafeAuthorizationUrl } from "./connector-model";
 
 export interface SignInState {
   flowId: string | null;
-  status: "starting" | "waiting" | "finishing" | "connected" | "failed" | "cancelled";
+  status: SignInFlow["status"];
   authorizationUrl: string | null;
   error: string | null;
   popupBlocked: boolean;
@@ -75,6 +67,15 @@ function isTerminal(status: SignInFlow["status"]): boolean {
   return status === "connected" || status === "failed" || status === "cancelled";
 }
 
+function failedFlow(flowId: string, serverId: string | undefined, error: unknown): SignInFlow {
+  const message = error instanceof Error ? error.message : String(error);
+  return { flow_id: flowId, server_id: serverId ?? "", status: "failed", authorization_url: null, tool_count: null, error: message };
+}
+
+function cancelledResult(key: string, serverId: string): SignInResult {
+  return { key, serverId, ok: false, cancelled: true, toolCount: null, error: null };
+}
+
 export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   const t = useT();
   const tRef = useRef(t);
@@ -87,14 +88,6 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     () => undefined,
   );
   const mounted = useRef(true);
-
-  useEffect(() => {
-    finished.current = onFinished;
-  }, [onFinished]);
-
-  useEffect(() => {
-    tRef.current = t;
-  }, [t]);
 
   const update = useCallback((serverId: string, next: SignInState | null) => {
     if (!mounted.current) return;
@@ -143,13 +136,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       update(
         serverId,
         flow.status === "failed"
-          ? {
-              flowId: null,
-              status: "failed",
-              authorizationUrl: null,
-              error: result.error,
-              popupBlocked: false,
-            }
+          ? { flowId: null, status: "failed", authorizationUrl: null, error: result.error, popupBlocked: false }
           : null,
       );
       if (mounted.current) finished.current(result);
@@ -182,23 +169,12 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
           if (flows.current.get(serverId) !== flowId) return;
           const deadline = attempts.current.get(serverId)?.deadline ?? 0;
           if (mcpErrorStatus(error) !== 404 && Date.now() < deadline) {
-            pollRef.current(
-              serverId,
-              flowId,
-              Math.min(POLL_MS * 2 ** (failures + 1), MAX_POLL_BACKOFF_MS),
-              failures + 1,
-            );
+            const backoff = Math.min(POLL_MS * 2 ** (failures + 1), MAX_POLL_BACKOFF_MS);
+            pollRef.current(serverId, flowId, backoff, failures + 1);
             return;
           }
           void cancelConnectorSignIn(flowId).catch(() => undefined);
-          settle(serverId, {
-            flow_id: flowId,
-            server_id: attempts.current.get(serverId)?.target ?? "",
-            status: "failed",
-            authorization_url: null,
-            tool_count: null,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          settle(serverId, failedFlow(flowId, attempts.current.get(serverId)?.target, error));
           return;
         }
         pollRef.current(serverId, flowId);
@@ -209,8 +185,10 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   );
 
   useEffect(() => {
+    finished.current = onFinished;
+    tRef.current = t;
     pollRef.current = poll;
-  }, [poll]);
+  });
 
   const cancel = useCallback(
     async (key: string) => {
@@ -222,11 +200,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       flows.current.delete(key);
       update(key, null);
       if (flowId) await cancelConnectorSignIn(flowId).catch(() => undefined);
-      if (attempt?.target) {
-        finished.current({
-          key, serverId: attempt.target, ok: false, cancelled: true, toolCount: null, error: null,
-        });
-      }
+      if (attempt?.target) finished.current(cancelledResult(key, attempt.target));
     },
     [closePopup, stopPolling, update],
   );
@@ -270,29 +244,18 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   }, [cancel]);
 
   const start = useCallback(
-    async (
-      serverId: string,
-      options: { fresh?: boolean; create?: () => Promise<string> } = {},
-    ) => {
+    async (serverId: string, options: { fresh?: boolean; create?: () => Promise<string> } = {}) => {
       if (attempts.current.has(serverId)) return;
       const attempt: { target?: string; deadline?: number } = {};
       attempts.current.set(serverId, attempt);
       const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), serverId);
       if (popup) popups.current.set(serverId, popup);
-      update(serverId, {
-        flowId: null,
-        status: "starting",
-        authorizationUrl: null,
-        error: null,
-        popupBlocked: false,
-      });
+      update(serverId, { flowId: null, status: "starting", authorizationUrl: null, error: null, popupBlocked: false });
       let flow: SignInFlow;
       try {
         const target = options.create ? await options.create() : serverId;
         if (attempts.current.get(serverId) !== attempt) {
-          finished.current({
-            key: serverId, serverId: target, ok: false, cancelled: true, toolCount: null, error: null,
-          });
+          finished.current(cancelledResult(serverId, target));
           return;
         }
         attempt.target = target;
@@ -301,42 +264,24 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
             current[serverId] ? { ...current, [serverId]: { ...current[serverId], target } } : current,
           );
         }
-        flow = await startConnectorSignIn(
-          target,
-          connectorCallbackUrl(),
-          options.fresh ?? false,
-        );
+        flow = await startConnectorSignIn(target, connectorCallbackUrl(), options.fresh ?? false);
         if (attempts.current.get(serverId) !== attempt) {
           await cancelConnectorSignIn(flow.flow_id).catch(() => undefined);
           return;
         }
       } catch (error) {
         if (attempts.current.get(serverId) !== attempt) return;
-        closePopup(serverId);
-        settle(serverId, {
-          flow_id: "",
-          server_id: attempts.current.get(serverId)?.target ?? "",
-          status: "failed",
-          authorization_url: null,
-          tool_count: null,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        settle(serverId, failedFlow("", attempt.target, error));
         return;
       }
       if (isTerminal(flow.status)) {
-        closePopup(serverId);
         settle(serverId, flow);
         return;
       }
       const url = flow.authorization_url;
       if (!isSafeAuthorizationUrl(url)) {
-        closePopup(serverId);
         void cancelConnectorSignIn(flow.flow_id).catch(() => undefined);
-        settle(serverId, {
-          ...flow,
-          status: "failed",
-          error: tRef.current("settings.connectors.failed"),
-        });
+        settle(serverId, { ...flow, status: "failed", error: tRef.current("settings.connectors.failed") });
         return;
       }
       attempt.deadline = Date.now() + SIGN_IN_WINDOW_MS;
@@ -350,16 +295,11 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         blocked = true;
       }
       update(serverId, {
-        flowId: flow.flow_id,
-        status: "waiting",
-        authorizationUrl: url,
-        error: null,
-        popupBlocked: blocked,
-        target: attempt.target,
+        flowId: flow.flow_id, status: "waiting", authorizationUrl: url, error: null, popupBlocked: blocked, target: attempt.target,
       });
       poll(serverId, flow.flow_id);
     },
-    [closePopup, poll, settle, update],
+    [poll, settle, update],
   );
 
   const reopen = useCallback(
@@ -375,16 +315,12 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         popup.location.href = url;
         popups.current.set(serverId, popup);
         setStates((current) =>
-          current[serverId]
-            ? { ...current, [serverId]: { ...current[serverId], popupBlocked: false } }
-            : current,
+          current[serverId] ? { ...current, [serverId]: { ...current[serverId], popupBlocked: false } } : current,
         );
       }
     },
     [states],
   );
 
-  const dismiss = useCallback((serverId: string) => void cancel(serverId), [cancel]);
-
-  return { states, start, reopen, cancel, dismiss };
+  return { states, start, reopen, cancel };
 }

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { googlePersonalSetup, parseGoogleClient } from "../src/features/connectors/google-client.ts";
+import { googlePersonalSetup, parseGoogleClient } from "../src/features/connectors/connector-model.ts";
 
 const callback = "http://127.0.0.1:8888/api/mcp/servers/oauth/callback";
 const client = { client_id: "123-example.apps.googleusercontent.com", client_secret: "test" };

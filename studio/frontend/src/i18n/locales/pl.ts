@@ -1467,7 +1467,6 @@ export const pl = {
       customHint: "Połącz zdalny serwer MCP za pomocą jego adresu HTTP lub HTTPS.",
       searchTools: "Szukaj narzędzi",
       searchConnectors: "Szukaj łączników",
-      add: "Dodaj łącznik",
       custom: "Własny łącznik",
       connect: "Połącz",
       signIn: "Zaloguj się",

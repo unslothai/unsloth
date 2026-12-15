@@ -11,17 +11,13 @@ import { useState } from "react";
 import { RefreshCwIcon, Trash2Icon } from "lucide-react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
-import { ConnectorAddress, ConnectorError, ConnectorSearch, FieldRow, SubpageHeader } from "./connector-layout";
-import { ConnectorLogo } from "./connector-logo";
+import {
+  ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader,
+} from "./connector-layout";
 import { type ConnectorStatus, filterTools, setToolsEnabled, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
-function ToolRow({
-  tool,
-  enabled,
-  disabled,
-  onChange,
-}: {
+function ToolRow({ tool, enabled, disabled, onChange }: {
   tool: McpServerToolInfo;
   enabled: boolean;
   disabled: boolean;
@@ -39,11 +35,11 @@ function ToolRow({
           <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]" title={tool.name}>
             {label}
           </span>
-          {label !== tool.name ? (
+          {label !== tool.name && (
             <span className="min-w-0 [overflow-wrap:anywhere] font-mono text-ui-11 text-muted-foreground">
               {tool.name}
             </span>
-          ) : null}
+          )}
           {tool.destructive ? (
             <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-ui-10 leading-none text-amber-700 dark:text-amber-400">
               {t("settings.connectors.destructive")}
@@ -57,10 +53,7 @@ function ToolRow({
         {description && (
           <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
             {long && !expanded
-              ? `${description
-                  .slice(0, 136)
-                  .replace(/\s+\S*$/u, "")
-                  .replace(/[.,;:]+$/, "")}…`
+              ? `${description.slice(0, 136).replace(/\s+\S*$/u, "").replace(/[.,;:]+$/, "")}…`
               : description}
             {long && (
               <button
@@ -75,48 +68,23 @@ function ToolRow({
           </p>
         )}
       </div>
-      <Switch
-        className="mt-0.5 shrink-0"
-        checked={enabled}
-        disabled={disabled}
-        onCheckedChange={onChange}
-        aria-label={label}
-      />
+      <Switch className="mt-0.5 shrink-0" checked={enabled} disabled={disabled} onCheckedChange={onChange} aria-label={label} />
     </div>
   );
 }
 
 export function ConnectorDetail({
-  server,
-  entry,
-  status,
-  authState,
-  tools,
-  toolsLoading,
-  toolsFailed,
-  busy,
-  checking,
-  signIn,
-  signInPrompted,
-  onBack,
-  fromGoogle,
-  onEnabledChange,
-  onSignIn,
-  onSignOut,
-  onCheck,
-  onEdit,
-  onDelete,
-  onToolsChange,
-  onReopen,
-  onCancelSignIn,
+  server, entry, status, authState, tools, toolsLoading, busy, checking, signIn,
+  signInPrompted, onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
+  onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
-  tools: McpServerToolInfo[] | null;
+  // undefined: not loaded yet; null: the listing failed.
+  tools: McpServerToolInfo[] | null | undefined;
   toolsLoading: boolean;
-  toolsFailed: boolean;
   busy: boolean;
   checking: boolean;
   signIn: SignInState | undefined;
@@ -137,15 +105,15 @@ export function ConnectorDetail({
   const disabled = new Set(server.disabled_tools ?? []);
   const signedIn = authState === "signed_in";
   const waiting = signIn && signIn.status !== "failed";
+  const accountBusy = busy || Boolean(waiting);
   const [query, setQuery] = useState("");
-  const searchable = tools !== null && tools.length > 5;
+  const searchable = Boolean(tools && tools.length > 5);
   const filter = searchable ? query.trim() : "";
   const visible = filterTools(tools ?? [], filter);
   const canCheck = !server.use_oauth || signedIn;
   const allOff = visible.every((tool) => disabled.has(tool.name));
   const headers = Object.keys(server.headers);
   const tokenHeader = entry?.token_header ?? (headers.length === 1 ? headers[0] : undefined);
-
   const tokenRow = Boolean(tokenHeader) && (!entry || entry.auth === "token");
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
@@ -208,22 +176,10 @@ export function ConnectorDetail({
                 <div className="flex flex-wrap justify-end gap-2 @max-[480px]:justify-start">
                   {signedIn ? (
                     <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy || Boolean(waiting)}
-                        onClick={() => onSignIn(true)}
-                      >
+                      <Button type="button" size="sm" variant="ghost" disabled={accountBusy} onClick={() => onSignIn(true)}>
                         {t("settings.connectors.switchAccount")}
                       </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={busy || Boolean(waiting)}
-                        onClick={onSignOut}
-                      >
+                      <Button type="button" size="sm" variant="outline" disabled={accountBusy} onClick={onSignOut}>
                         {t("settings.connectors.signOut")}
                       </Button>
                     </>
@@ -232,7 +188,7 @@ export function ConnectorDetail({
                       type="button"
                       size="sm"
                       variant="primary"
-                      disabled={busy || Boolean(waiting)}
+                      disabled={accountBusy}
                       onClick={() => onSignIn(authState === "expired")}
                       className={signInPrompted ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : undefined}
                       data-connector-sign-in-button=""
@@ -251,11 +207,11 @@ export function ConnectorDetail({
                 </div>
               </FieldRow>
             ) : null}
-            {headers.length > 1 ? (
+            {headers.length > 1 && (
               <p className="text-xs text-muted-foreground">
                 {t("settings.connectors.header")} · {t("shell.commandPalette.manageMcpServers")}
               </p>
-            ) : null}
+            )}
           </section>
         )}
 
@@ -272,9 +228,7 @@ export function ConnectorDetail({
               </div>
               {visible.length > 1 && (
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
+                  type="button" variant="ghost" size="sm"
                   className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                   disabled={busy || toolsLoading || checking}
                   onClick={() => onToolsChange(setToolsEnabled(disabled, visible, allOff))}
@@ -287,14 +241,14 @@ export function ConnectorDetail({
             {searchable && (
               <ConnectorSearch value={query} onChange={setQuery} label={t("settings.connectors.searchTools")} />
             )}
-            {tools === null && (toolsLoading || checking) ? (
+            {!tools && (toolsLoading || checking) ? (
               <div role="status" className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
                 <Spinner className="size-4" />
                 {t("common.loading")}
               </div>
-            ) : tools === null ? (
+            ) : !tools ? (
               <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-                {toolsFailed ? t("settings.connectors.toolsFailed") : t("settings.connectors.check")}
+                {tools === null ? t("settings.connectors.toolsFailed") : t("settings.connectors.check")}
               </p>
             ) : visible.length === 0 ? (
               <p role="status" className="py-4 text-center text-sm text-muted-foreground">
@@ -317,14 +271,7 @@ export function ConnectorDetail({
         )}
 
         <div className="flex justify-start border-t border-border/60 pt-4">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="text-destructive hover:text-destructive"
-            disabled={busy}
-            onClick={onDelete}
-          >
+          <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={busy} onClick={onDelete}>
             <Trash2Icon className="size-3.5" />
             {t("settings.connectors.remove")}
           </Button>

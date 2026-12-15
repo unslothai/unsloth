@@ -1465,7 +1465,6 @@ export const uk = {
       customHint: "Підключіть віддалений сервер MCP за його HTTP- або HTTPS-адресою.",
       searchTools: "Пошук інструментів",
       searchConnectors: "Пошук конекторів",
-      add: "Додати конектор",
       custom: "Власний конектор",
       connect: "Підключити",
       signIn: "Увійти",

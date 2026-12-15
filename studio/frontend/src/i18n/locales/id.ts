@@ -1458,7 +1458,6 @@ export const id = {
       customHint: "Hubungkan server MCP jarak jauh dengan alamat HTTP atau HTTPS.",
       searchTools: "Cari alat",
       searchConnectors: "Cari konektor",
-      add: "Tambah konektor",
       custom: "Konektor khusus",
       connect: "Hubungkan",
       signIn: "Masuk",

@@ -1404,7 +1404,6 @@ export const th = {
       customHint: "เชื่อมต่อเซิร์ฟเวอร์ MCP ระยะไกลผ่านที่อยู่ HTTP หรือ HTTPS",
       searchTools: "ค้นหาเครื่องมือ",
       searchConnectors: "ค้นหาตัวเชื่อมต่อ",
-      add: "เพิ่มตัวเชื่อมต่อ",
       custom: "ตัวเชื่อมต่อแบบกำหนดเอง",
       connect: "เชื่อมต่อ",
       signIn: "เข้าสู่ระบบ",

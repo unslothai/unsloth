@@ -195,12 +195,9 @@ export function useMcpMenu({
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
         if (rows.some((row) => row.use_oauth)) {
-          void listConnectorAuthState().then(
-            (states) => {
-              if (listRefreshGenerationRef.current === generation) setAuthState(states);
-            },
-            () => undefined,
-          );
+          void listConnectorAuthState().then((states) => {
+            if (listRefreshGenerationRef.current === generation) setAuthState(states);
+          }, () => undefined);
         }
         return rows;
       } catch {
@@ -396,7 +393,7 @@ export function useMcpMenu({
 
   function openConnectors(serverId?: string, signIn = false) {
     closeRef.current();
-    if (serverId) useConnectorsDeepLink.getState().request(serverId, signIn);
+    if (serverId) useConnectorsDeepLink.setState({ serverId, signIn });
     useSettingsDialogStore.getState().openDialog("connectors");
   }
 

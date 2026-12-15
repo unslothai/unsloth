@@ -1350,7 +1350,6 @@ export const zhCN = {
       customHint: "使用 HTTP 或 HTTPS 地址连接远程 MCP 服务器。",
       searchTools: "搜索工具",
       searchConnectors: "搜索连接器",
-      add: "添加连接器",
       custom: "自定义连接器",
       connect: "连接",
       signIn: "登录",

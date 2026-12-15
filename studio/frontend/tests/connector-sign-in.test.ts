@@ -8,64 +8,6 @@ import type { SignInResult } from "../src/features/connectors/use-connector-sign
 
 type SignInModule = typeof import("../src/features/connectors/use-connector-sign-in.ts");
 
-for (const stage of ["create", "start"]) {
-  test(`cancelling during ${stage} cannot reopen a popup or lose the provisional id`, async (context) => {
-    const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-    Object.defineProperty(globalThis, "window", {
-      configurable: true, value: { location: { href: "http://localhost/" } },
-    });
-    context.after(() => {
-      if (original) Object.defineProperty(globalThis, "window", original);
-      else Reflect.deleteProperty(globalThis, "window");
-    });
-    const results: SignInResult[] = [];
-    const cancelled: string[] = [];
-    const opened: string[] = [];
-    const started: string[] = [];
-    let release!: () => void;
-    const pending = new Promise<void>((done) => { release = done; });
-    const { useConnectorSignIn } = loadWithStubs<SignInModule>(
-      new URL("../src/features/connectors/use-connector-sign-in.ts", import.meta.url),
-      {
-        react: {
-          useRef: (current: unknown) => ({ current }),
-          useEffect: () => undefined,
-          useCallback: (fn: unknown) => fn,
-          useState: () => [{}, () => undefined],
-        },
-        "@/features/chat": { mcpErrorStatus: () => undefined },
-        "@/i18n": { useT: () => (key: string) => key },
-        "@/lib/api-base": { isTauri: true, apiUrl: () => "/callback" },
-        "@/lib/open-link": { openExternalLink: (url: string) => opened.push(url) },
-        "./connector-model": { isSafeAuthorizationUrl: () => true },
-        "./api": {
-          startConnectorSignIn: async (target: string) => {
-            started.push(target);
-            await pending;
-            return { status: "waiting", flow_id: "flow", authorization_url: "https://example.test/" };
-          },
-          cancelConnectorSignIn: async (id: string) => cancelled.push(id),
-        },
-      },
-    );
-    const signIn = useConnectorSignIn((result) => results.push(result));
-    const task = signIn.start("new:custom", {
-      create: async () => {
-        if (stage === "create") await pending;
-        return "provisional";
-      },
-    });
-    await Promise.resolve();
-    await signIn.cancel("new:custom");
-    release();
-    await task;
-    assert.deepEqual(started, stage === "start" ? ["provisional"] : []);
-    assert.deepEqual(cancelled, stage === "start" ? ["flow"] : []);
-    assert.deepEqual(opened, []);
-    assert.deepEqual(results.map((result) => [result.serverId, result.cancelled]), [["provisional", true]]);
-  });
-}
-
 type Slot = { current?: unknown; fn?: unknown; deps?: unknown[]; cleanup?: (() => void) | void; value?: unknown };
 
 function hookHarness() {
@@ -159,11 +101,19 @@ function browserWindow(context: test.TestContext) {
   };
 }
 
+const WAITING = { status: "waiting", flow_id: "flow", authorization_url: "https://provider.test/authorize" };
+
 function loadSignIn(
   harness: ReturnType<typeof hookHarness>,
-  options: { tauri: boolean; translate: () => (key: string) => string; poll: () => Promise<unknown> },
+  options: {
+    tauri: boolean;
+    translate?: () => (key: string) => string;
+    poll?: () => Promise<unknown>;
+    start?: (target: string) => Promise<unknown>;
+  },
 ) {
   const cancelled: string[] = [];
+  const external: string[] = [];
   const { useConnectorSignIn } = loadWithStubs<SignInModule>(
     new URL("../src/features/connectors/use-connector-sign-in.ts", import.meta.url),
     {
@@ -171,20 +121,52 @@ function loadSignIn(
       "@/features/chat": {
         mcpErrorStatus: (error: unknown) => (error as { status?: number }).status,
       },
-      "@/i18n": { useT: () => options.translate() },
+      "@/i18n": { useT: () => options.translate?.() ?? ((key: string) => key) },
       "@/lib/api-base": { isTauri: options.tauri, apiUrl: () => "/callback" },
-      "@/lib/open-link": { openExternalLink: () => undefined },
+      "@/lib/open-link": { openExternalLink: (url: string) => external.push(url) },
       "./connector-model": { isSafeAuthorizationUrl: () => true },
       "./api": {
-        startConnectorSignIn: async () => ({
-          status: "waiting", flow_id: "flow", authorization_url: "https://provider.test/authorize",
-        }),
-        getConnectorSignIn: options.poll,
+        startConnectorSignIn: options.start ?? (async () => WAITING),
+        getConnectorSignIn: options.poll ?? (() => new Promise(() => undefined)),
         cancelConnectorSignIn: async (id: string) => cancelled.push(id),
       },
     },
   );
-  return { useConnectorSignIn, cancelled };
+  return { useConnectorSignIn, cancelled, external };
+}
+
+for (const stage of ["create", "start"]) {
+  test(`cancelling during ${stage} cannot reopen a popup or lose the provisional id`, async (context) => {
+    browserWindow(context);
+    const harness = hookHarness();
+    const results: SignInResult[] = [];
+    const started: string[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>((done) => { release = done; });
+    const { useConnectorSignIn, cancelled, external } = loadSignIn(harness, {
+      tauri: true,
+      start: async (target) => {
+        started.push(target);
+        await pending;
+        return WAITING;
+      },
+    });
+    const signIn = harness.render(() => useConnectorSignIn((result) => results.push(result)));
+    const task = signIn.start("new:custom", {
+      create: async () => {
+        if (stage === "create") await pending;
+        return "provisional";
+      },
+    });
+    await Promise.resolve();
+    await signIn.cancel("new:custom");
+    release();
+    await task;
+    assert.deepEqual(started, stage === "start" ? ["provisional"] : []);
+    assert.deepEqual(cancelled, stage === "start" ? ["flow"] : []);
+    assert.deepEqual(external, []);
+    assert.deepEqual(results.map((result) => [result.serverId, result.cancelled]), [["provisional", true]]);
+  });
 }
 
 test("the provider page in the sign-in popup cannot reach back into Studio through window.opener", async (context) => {
@@ -192,8 +174,6 @@ test("the provider page in the sign-in popup cannot reach back into Studio throu
   const harness = hookHarness();
   const { useConnectorSignIn } = loadSignIn(harness, {
     tauri: false,
-    translate: () => (key) => key,
-    poll: () => new Promise(() => undefined),
   });
   const useSignIn = () => useConnectorSignIn(() => undefined);
   await harness.render(useSignIn).start("s1");
@@ -222,7 +202,6 @@ test("changing the language mid sign-in keeps the flow; only unmount cancels it"
   const { useConnectorSignIn, cancelled } = loadSignIn(harness, {
     tauri: true,
     translate: () => translators[language],
-    poll: () => new Promise(() => undefined),
   });
   const useSignIn = () => useConnectorSignIn((result) => results.push(result));
   await harness.render(useSignIn).start("s1");
@@ -248,7 +227,6 @@ test("a transient poll failure is retried; a flow the backend no longer has fail
   const results: SignInResult[] = [];
   const { useConnectorSignIn, cancelled } = loadSignIn(harness, {
     tauri: true,
-    translate: () => (key) => key,
     poll: () => responses.shift()!(),
   });
   const useSignIn = () => useConnectorSignIn((result) => results.push(result));
@@ -275,8 +253,6 @@ test("a provisional sign-in records the server it created so its detail view can
   const harness = hookHarness();
   const { useConnectorSignIn } = loadSignIn(harness, {
     tauri: true,
-    translate: () => (key) => key,
-    poll: () => new Promise(() => undefined),
   });
   const useSignIn = () => useConnectorSignIn(() => undefined);
   await harness.render(useSignIn).start("new:gmail", { create: async () => "srv" });
@@ -295,7 +271,6 @@ test("a second consent request during sign-in is what reopening the window opens
   ];
   const { useConnectorSignIn } = loadSignIn(harness, {
     tauri: false,
-    translate: () => (key) => key,
     poll: async () => replies.shift() ?? new Promise(() => undefined),
   });
   const useSignIn = () => useConnectorSignIn(() => undefined);

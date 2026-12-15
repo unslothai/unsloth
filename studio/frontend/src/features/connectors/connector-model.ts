@@ -3,8 +3,10 @@
 
 import type { useT } from "@/i18n";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
+import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
+  ConnectorAuth,
   ConnectorAuthState,
   ConnectorCategory,
   ConnectorEntry,
@@ -13,6 +15,14 @@ import type {
 export const CONNECTOR_CALLBACK_PATH = "/api/mcp/servers/oauth/callback";
 
 const CATEGORY_ORDER: ConnectorCategory[] = ["popular", "developer", "work"];
+
+function parseUrl(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
 
 export function isRemoteServer(server: McpServerConfig): boolean {
   if (server.builtin_id) return false;
@@ -26,13 +36,7 @@ export function connectorForServer(
   catalog: readonly ConnectorEntry[],
 ): ConnectorEntry | undefined {
   // Legacy presets can match by address. Never give a repointed row the provider's identity.
-  const address = (value: string) => {
-    try {
-      return new URL(value).href.replace(/\/+$/, "");
-    } catch {
-      return "";
-    }
-  };
+  const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
     (entry.category !== "google" || server.connector_id === entry.id) &&
@@ -70,39 +74,24 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
 }
 
 export function canParseUrl(value: string): boolean {
-  try {
-    new URL(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return parseUrl(value) !== null;
 }
 
 export function serverHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
+  return parseUrl(url)?.host ?? url;
 }
 
 export function isSafeAuthorizationUrl(url: string | null | undefined): url is string {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-export interface ConnectorGalleryGroup {
-  id: ConnectorCategory;
-  items: ConnectorEntry[];
+  const protocol = url ? parseUrl(url)?.protocol : undefined;
+  return protocol === "https:" || protocol === "http:";
 }
 
 function searchable(entry: ConnectorEntry): string {
   return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)}`.toLowerCase();
+}
+
+function hasTerms(haystack: string, query: string): boolean {
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
 }
 
 export function matchesConnector(
@@ -116,7 +105,7 @@ export function matchesConnector(
     entry && searchable(entry),
     entry?.category === "google" && "google workspace",
   ].filter(Boolean).join(" ").toLowerCase();
-  return query.toLowerCase().trim().split(/\s+/).every((term) => haystack.includes(term));
+  return hasTerms(haystack, query);
 }
 
 export function googleWorkspaceMatches(
@@ -124,24 +113,16 @@ export function googleWorkspaceMatches(
   query = "",
 ): boolean {
   const google = catalog.filter((entry) => entry.category === "google");
-  if (google.length === 0) return false;
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const haystack = `google workspace ${google.map(searchable).join(" ")}`;
-  return terms.every((term) => haystack.includes(term));
+  return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
 }
 
 export function buildConnectorGallery(
   catalog: readonly ConnectorEntry[],
   query = "",
-): ConnectorGalleryGroup[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (entry: ConnectorEntry) => {
-    const haystack = searchable(entry);
-    return terms.every((term) => haystack.includes(term));
-  };
+): { id: ConnectorCategory; items: ConnectorEntry[] }[] {
   return CATEGORY_ORDER.map((id) => ({
     id,
-    items: catalog.filter((entry) => entry.category === id && matches(entry)),
+    items: catalog.filter((entry) => entry.category === id && hasTerms(searchable(entry), query)),
   })).filter((group) => group.items.length > 0);
 }
 
@@ -154,13 +135,7 @@ export interface ConnectorProbe {
   checkedAt: number;
 }
 
-export type ConnectorStatusTone = "ok" | "warn" | "error" | "muted";
-
-export interface ConnectorStatus {
-  tone: ConnectorStatusTone;
-  label: string;
-  detail?: string;
-  full?: string;
+export interface ConnectorStatus extends ConnectionStatus {
   action?: "sign-in" | "reconnect" | "check";
 }
 
@@ -186,33 +161,16 @@ export function connectorStatus(
   const probe = options.probe;
   if (server.use_oauth) {
     if (options.authState === "expired") {
-      return {
-        tone: "warn",
-        label: t("settings.connectors.expired"),
-        action: "reconnect",
-      };
+      return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect" };
     }
-    if (
-      options.authState === "signed_out" ||
-      (probe && probeRequiresSignIn(probe))
-    ) {
-      return {
-        tone: "warn",
-        label: t("settings.connectors.signedOut"),
-        action: "sign-in",
-      };
+    if (options.authState === "signed_out" || (probe && probeRequiresSignIn(probe))) {
+      return { tone: "warn", label: t("settings.connectors.signedOut"), action: "sign-in" };
     }
   }
   if (!server.is_enabled && !probe) return { tone: "muted", label: t("settings.mcp.status.off") };
   if (probe && !probe.ok) {
     const message = (probe.error ?? "").trim() || t("settings.connectors.failed");
-    return {
-      tone: "error",
-      label: t("settings.connectors.failed"),
-      detail: message,
-      full: message,
-      action: "check",
-    };
+    return { tone: "error", label: t("settings.connectors.failed"), detail: message, full: message, action: "check" };
   }
   if (probe) {
     return {
@@ -258,8 +216,7 @@ export function setToolsEnabled(
 }
 
 export function toolsSummary(t: ReturnType<typeof useT>, total: number, disabled: number): string {
-  const on = Math.max(0, total - disabled);
-  return t("settings.mcp.tools.count", { on, total });
+  return t("settings.mcp.tools.count", { on: Math.max(0, total - disabled), total });
 }
 
 export function tokenHeaders(
@@ -278,7 +235,7 @@ export function connectorEdits(
   input: {
     name: string;
     url: string;
-    auth: "oauth" | "token" | "none";
+    auth: ConnectorAuth;
     headers?: Record<string, string>;
     clientId: string | null;
     clientSecret?: string;
@@ -321,4 +278,29 @@ export function connectorEdits(
     patch.headers = null;
   }
   return patch;
+}
+
+export function googlePersonalSetup(desktop: boolean): string {
+  const type = desktop ? "desktop" : "web";
+  return `https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=${type}&isAgent=true`;
+}
+
+// Import only credentials; Studio picks the issuer, token endpoint and callback.
+export function parseGoogleClient(text: string, desktop: boolean, callbackUrl: string) {
+  try {
+    const { installed, web } = JSON.parse(text);
+    if (installed && (!desktop || web)) return null;
+    const client = installed ?? web;
+    if (web && (!Array.isArray(web.redirect_uris) || !web.redirect_uris.includes(callbackUrl))) return null;
+    const id = client?.client_id;
+    const secret = client?.client_secret;
+    if (
+      typeof id !== "string" ||
+      !/^[\w-]+\.apps\.googleusercontent\.com$/.test(id) ||
+      typeof secret !== "string" || !secret.trim()
+    ) return null;
+    return { id, secret };
+  } catch {
+    return null;
+  }
 }

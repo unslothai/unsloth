@@ -1354,7 +1354,6 @@ export const ja = {
       customHint: "HTTP または HTTPS のアドレスでリモート MCP サーバーに接続します。",
       searchTools: "ツールを検索",
       searchConnectors: "コネクタを検索",
-      add: "コネクタを追加",
       custom: "カスタムコネクタ",
       connect: "接続",
       signIn: "ログイン",

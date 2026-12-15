@@ -1357,7 +1357,6 @@ export const ptBR = {
       customHint: "Conecte um servidor MCP remoto pelo endereço HTTP ou HTTPS.",
       searchTools: "Buscar ferramentas",
       searchConnectors: "Buscar conectores",
-      add: "Adicionar conector",
       custom: "Conector personalizado",
       connect: "Conectar",
       signIn: "Entrar",

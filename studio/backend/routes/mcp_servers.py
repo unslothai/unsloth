@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import secrets
 import sys
 import uuid
 from typing import Annotated, Optional
@@ -10,7 +11,7 @@ from urllib.parse import urlparse
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from integrations import editors
 from integrations import unreal as unreal_tools
 from integrations.blender import service as blender
@@ -656,7 +657,7 @@ async def create_mcp_server(
 
 
 def _disabled_tools_json(names) -> str | None:
-    names = sorted({name for name in names or () if name})
+    names = sorted(set(names or ()))
     return json.dumps(names) if names else None
 
 
@@ -744,10 +745,8 @@ async def update_mcp_server(
             )
     if old.get("connector_id") and not mcp_connectors.connector_for_row({**old, **changes}):
         changes["connector_id"] = None
-        if "oauth_client_id" not in changes:
-            changes["oauth_client_id"] = None
-        if "oauth_client_secret" not in changes:
-            changes["oauth_client_secret"] = None
+        changes.setdefault("oauth_client_id", None)
+        changes.setdefault("oauth_client_secret", None)
     if old.get("oauth_flow") == OAUTH_FLOW_WEB and changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_flow" in changes and not changes["oauth_flow"]:
             raise HTTPException(
@@ -1033,12 +1032,11 @@ async def test_mcp_server(
     headers = _normalize_headers(payload.headers)
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
-    stored = (
+    saved = (
         mcp_servers_db.get_server(payload.server_id) if use_oauth and payload.server_id else None
     )
-    if stored and stored.get("url") != url:
-        stored = None
-    saved = stored or {}
+    if not saved or saved.get("url") != url:
+        saved = {}
     if client_id and not client_secret and saved.get("oauth_client_id") == client_id:
         client_secret = saved.get("oauth_client_secret")
     saved_host = saved.get("oauth_callback_host")
@@ -1302,7 +1300,6 @@ def get_google_approval(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    from fastapi.responses import JSONResponse
     from state.tool_approvals import google_approval_preview
 
     if via_api_key or no_credential:
@@ -1343,13 +1340,7 @@ async def replace_google_client(
     client_id = payload.client_id.strip()
     if not client_id or not payload.client_secret.strip():
         raise HTTPException(status_code = 400, detail = "Enter the Google client ID and secret.")
-    rows = [
-        row
-        for row in mcp_servers_db.list_servers()
-        if mcp_connectors.is_google(row.get("connector_id"))
-        and mcp_connectors.connector_for_row(row)
-        and row.get("oauth_client_id") == payload.previous_client_id
-    ]
+    rows = mcp_connectors.google_rows(payload.previous_client_id, mcp_servers_db.list_servers())
     if not rows:
         raise HTTPException(status_code = 409, detail = "The saved Google app has changed.")
     mcp_servers_db.replace_google_client(
@@ -1457,43 +1448,28 @@ async def sign_out_mcp_server(
 
 @public_router.get("/oauth/callback", include_in_schema = False)
 async def oauth_callback(request: Request):
-    import secrets as _secrets
-
-    params = {key: value for key, value in request.query_params.items()}
+    params = dict(request.query_params)
     flow = mcp_connectors.flow_for_state(params.get("state"))
-    nonce = _secrets.token_urlsafe(16)
+    nonce = secrets.token_urlsafe(16)
+    ok = False
     if flow is None:
-        title, message, ok, flow_id = (
-            "This sign-in has expired",
-            "Go back to Unsloth and choose Connect again.",
-            False,
-            None,
-        )
+        title, message = "This sign-in has expired", "Go back to Unsloth and choose Connect again."
     else:
         try:
             mcp_connectors.complete_callback(flow, params)
         except mcp_connectors.SignInError as exc:
-            title, message, ok = "Sign-in already finished", str(exc), False
+            title, message = "Sign-in already finished", str(exc)
         else:
             if params.get("error") or not params.get("code"):
-                title, message, ok = (
-                    "Sign-in was not completed",
-                    "Nothing was saved. Go back to Unsloth to try again.",
-                    False,
-                )
+                title = "Sign-in was not completed"
+                message = "Nothing was saved. Go back to Unsloth to try again."
             else:
-                title, message, ok = (
-                    f"Finishing sign-in to {flow.server_name}",
-                    "Return to Unsloth to check the connection.",
-                    True,
-                )
-        flow_id = flow.id
-    body = mcp_connectors.callback_page(title, message, ok, flow_id, nonce)
+                title = f"Finishing sign-in to {flow.server_name}"
+                message = "Return to Unsloth to check the connection."
+                ok = True
+    body = mcp_connectors.callback_page(title, message, ok, flow and flow.id, nonce)
     csp = (
         "default-src 'none'; style-src 'unsafe-inline'; "
         f"script-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
-    return HTMLResponse(
-        body,
-        headers = {"Content-Security-Policy": csp, "Cache-Control": "no-store"},
-    )
+    return HTMLResponse(body, headers = {"Content-Security-Policy": csp, "Cache-Control": "no-store"})

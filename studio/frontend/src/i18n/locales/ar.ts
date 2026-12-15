@@ -1353,7 +1353,6 @@ export const ar = {
       customHint: "اتصل بخادم MCP بعيد باستخدام عنوان HTTP أو HTTPS الخاص به.",
       searchTools: "البحث في الأدوات",
       searchConnectors: "البحث في الموصلات",
-      add: "إضافة موصّل",
       custom: "موصّل مخصّص",
       connect: "اتصال",
       signIn: "تسجيل الدخول",

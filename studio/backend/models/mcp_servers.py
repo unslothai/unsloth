@@ -233,8 +233,6 @@ class McpConnectorResponse(BaseModel):
     token_url: Optional[str] = None
     needs_client: bool = False
     client_hint: Optional[str] = None
-    available: bool = True
-    unavailable_reason: Optional[str] = None
 
 
 class McpGoogleApproval(BaseModel):

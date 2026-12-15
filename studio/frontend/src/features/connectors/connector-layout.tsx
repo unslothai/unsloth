@@ -6,6 +6,8 @@ import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ApiProviderLogo } from "@/features/chat";
+import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { Copy01Icon } from "@hugeicons/core-free-icons";
@@ -15,11 +17,7 @@ import { toast } from "sonner";
 import { serverHost } from "./connector-model";
 import { type ReactNode, useRef, useState } from "react";
 
-export function ConnectorSearch({
-  value,
-  onChange,
-  label,
-}: {
+export function ConnectorSearch({ value, onChange, label }: {
   value: string;
   onChange: (value: string) => void;
   label: string;
@@ -119,13 +117,7 @@ export function ConnectorAddress({ url, docs }: { url: string; docs?: string | n
   );
 }
 
-export function FieldRow({
-  id,
-  label,
-  description,
-  stacked,
-  children,
-}: {
+export function FieldRow({ id, label, description, stacked, children }: {
   id?: string;
   label: string;
   description?: ReactNode;
@@ -144,9 +136,9 @@ export function FieldRow({
         <Label htmlFor={id} className="text-sm font-medium">
           {label}
         </Label>
-        {description ? (
+        {description && (
           <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{description}</p>
-        ) : null}
+        )}
       </div>
       <div className="min-w-0">{children}</div>
     </div>
@@ -186,5 +178,61 @@ export function CopyField({ id, value }: { id: string; value: string }) {
         <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
       </button>
     </div>
+  );
+}
+
+const SVG_LOGO_IDS = new Set([
+  "linear", "notion", "github", "atlassian", "huggingface", "sentry", "microsoft-learn", "jam", "vercel",
+  "cloudflare", "supabase", "neon", "prisma", "posthog", "netlify", "airtable", "clickup", "intercom", "webflow",
+]);
+
+const PNG_LOGO_IDS = new Set([
+  "canva", "context7", "granola", "monday",
+  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
+]);
+
+const DARK_INVERT = new Set(["notion", "github", "vercel", "posthog", "netlify", "prisma"]);
+
+const DARK_LIGHTEN = new Set(["sentry"]);
+
+function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
+  const base = import.meta.env.BASE_URL;
+  if (!connectorId) return undefined;
+  if (connectorId === "unsloth-docs") return `${base}rounded-512.png`;
+  if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
+  if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png`;
+  return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg` : undefined;
+}
+
+export function ConnectorLogo({ connectorId, name, className }: {
+  connectorId?: string | null;
+  name: string;
+  className?: string;
+}) {
+  const src = connectorLogoSrc(connectorId);
+  if (!src) {
+    return (
+      <ApiProviderLogo
+        providerType={`connector:${connectorId ?? name}`}
+        name={name}
+        title={name}
+        className={cn("size-5", className)}
+      />
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      title={name}
+      draggable={false}
+      className={cn(
+        "size-5 shrink-0 object-contain",
+        connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
+        connectorId && DARK_LIGHTEN.has(connectorId) && "dark:invert dark:hue-rotate-180",
+        connectorId === "unsloth-docs" && "rounded-full",
+        className,
+      )}
+    />
   );
 }

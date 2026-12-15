@@ -1449,7 +1449,6 @@ export const fa = {
       customHint: "با نشانی HTTP یا HTTPS به سرور MCP راه دور وصل شوید.",
       searchTools: "جستجوی ابزارها",
       searchConnectors: "جستجوی اتصال‌ها",
-      add: "افزودن رابط",
       custom: "رابط سفارشی",
       connect: "اتصال",
       signIn: "ورود",

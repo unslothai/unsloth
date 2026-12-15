@@ -15,22 +15,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MoreHorizontalIcon, Wifi02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ConnectorLogo } from "./connector-logo";
+import { ConnectorLogo } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
 
 export function ConnectorRow({
-  server,
-  connectorId,
-  status,
-  source,
-  busy,
-  checking,
-  signingIn,
-  onOpen,
-  onSignIn,
-  onCheck,
-  onDelete,
-  onEnabledChange,
+  server, connectorId, status, source, busy, checking, signingIn, onOpen, onSignIn, onCheck,
+  onDelete, onEnabledChange,
 }: {
   server: McpServerConfig;
   connectorId: string | null;
@@ -50,6 +40,7 @@ export function ConnectorRow({
   const line =
     healthy && source ? { ...status, detail: status.detail ? `${status.detail} · ${source}` : source } : status;
   const needsSignIn = status.action === "sign-in" || status.action === "reconnect";
+  const signInLabel = status.action === "reconnect" ? t("settings.connectors.expired") : t("settings.connectors.signIn");
   return (
     <div
       data-connector-server={server.id}
@@ -79,7 +70,7 @@ export function ConnectorRow({
           disabled={busy || signingIn}
           onClick={onSignIn}
         >
-          {status.action === "reconnect" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
+          {signInLabel}
         </Button>
       )}
       {!server.is_enabled && !needsSignIn && (
@@ -104,18 +95,14 @@ export function ConnectorRow({
             disabled={busy}
             aria-label={`${t("library.menu.moreActions")} · ${server.display_name}`}
           >
-            {checking ? (
-              <Spinner className="size-4" />
-            ) : (
-              <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
-            )}
+            {checking ? <Spinner className="size-4" /> : <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4}>
           <DropdownMenuItem onSelect={onOpen}>{t("settings.mcp.tools.choose")}</DropdownMenuItem>
           {needsSignIn ? (
             <DropdownMenuItem disabled={signingIn} onSelect={onSignIn}>
-              {status.action === "reconnect" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}
+              {signInLabel}
             </DropdownMenuItem>
           ) : (
             <DropdownMenuItem disabled={checking || signingIn} onSelect={onCheck}>

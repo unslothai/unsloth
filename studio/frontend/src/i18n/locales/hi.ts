@@ -1357,7 +1357,6 @@ export const hi = {
       customHint: "रिमोट MCP सर्वर को उसके HTTP या HTTPS पते से जोड़ें।",
       searchTools: "टूल खोजें",
       searchConnectors: "कनेक्टर खोजें",
-      add: "कनेक्टर जोड़ें",
       custom: "कस्टम कनेक्टर",
       connect: "कनेक्ट करें",
       signIn: "साइन इन करें",

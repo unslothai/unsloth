@@ -1360,7 +1360,6 @@ export const fr = {
       customHint: "Connectez un serveur MCP distant avec son adresse HTTP ou HTTPS.",
       searchTools: "Rechercher des outils",
       searchConnectors: "Rechercher des connecteurs",
-      add: "Ajouter un connecteur",
       custom: "Connecteur personnalisé",
       connect: "Connecter",
       signIn: "Se connecter",

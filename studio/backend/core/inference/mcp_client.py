@@ -783,13 +783,11 @@ def _remember_server_metadata(auth, store) -> None:
 
 
 def _issued_secret_method(info, metadata) -> None:
-    if not getattr(info, "client_secret", None) or info.token_endpoint_auth_method not in (
-        None,
-        "none",
-    ):
+    method = info.token_endpoint_auth_method
+    if not getattr(info, "client_secret", None) or method not in (None, "none"):
         return
-    supported = list(getattr(metadata, "token_endpoint_auth_methods_supported", None) or [])
-    if "none" in supported and info.token_endpoint_auth_method == "none":
+    supported = getattr(metadata, "token_endpoint_auth_methods_supported", None) or []
+    if method == "none" and "none" in supported:
         return
     info.token_endpoint_auth_method = (
         "client_secret_basic"
@@ -871,7 +869,7 @@ class McpSignInRequired(RuntimeError):
         )
 
 
-def sign_in_required(error: BaseException) -> Optional[McpSignInRequired]:
+def find_error(error: BaseException, kind: type) -> Optional[BaseException]:
     seen: set[int] = set()
     stack = [error]
     while stack:
@@ -879,26 +877,25 @@ def sign_in_required(error: BaseException) -> Optional[McpSignInRequired]:
         if current is None or id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, McpSignInRequired):
+        if isinstance(current, kind):
             return current
         stack.extend(getattr(current, "exceptions", ()) or ())
         stack.extend((current.__cause__, current.__context__))
     return None
 
 
+def sign_in_required(error: BaseException) -> Optional[McpSignInRequired]:
+    return find_error(error, McpSignInRequired)
+
+
 def disabled_tool_names(row: Optional[dict]) -> frozenset[str]:
-    raw = (row or {}).get("disabled_tools_json")
-    if not raw:
-        return frozenset()
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads((row or {}).get("disabled_tools_json") or "[]")
     except (TypeError, ValueError):
         return frozenset()
-    return (
-        frozenset(name for name in parsed if isinstance(name, str))
-        if isinstance(parsed, list)
-        else frozenset()
-    )
+    if not isinstance(parsed, list):
+        return frozenset()
+    return frozenset(name for name in parsed if isinstance(name, str))
 
 
 def tool_enabled(row: Optional[dict], name: str) -> bool:
@@ -1049,8 +1046,7 @@ async def _check_tool_grant(url, name, oauth):
 async def oauth_sign_in_state(url: str, **oauth) -> str:
     """signed_in, expired (a token that cannot refresh) or signed_out; never raises."""
     try:
-        auth = _oauth(url, **oauth)
-        adapter = auth.token_storage_adapter
+        adapter = _oauth(url, **oauth).token_storage_adapter
         tokens = await adapter.get_tokens()
         if tokens is None or not tokens.access_token:
             return "signed_out"
@@ -1322,8 +1318,7 @@ def oauth_client_kwargs(row: dict) -> dict:
     if row.get("oauth_callback_host") not in (None, DEFAULT_OAUTH_CALLBACK_HOST):
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
-        kwargs["oauth_flow"] = OAUTH_FLOW_WEB
-        kwargs.update(oauth_storage_kwargs(row))
+        kwargs.update(oauth_flow = OAUTH_FLOW_WEB, **oauth_storage_kwargs(row))
         if row.get("id"):
             kwargs["oauth_server_id"] = row["id"]
     if row.get("connector_id"):

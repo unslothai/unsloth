@@ -8,6 +8,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Optional
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -20,6 +21,7 @@ OAUTH_CALLBACK_PATH = "/api/mcp/servers/oauth/callback"
 _GOOGLE_CLIENT_HINT = (
     'Use a Google OAuth client with "Use this client for an AI-powered agent" enabled.'
 )
+_GOOGLE_ENV = ("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "UNSLOTH_GOOGLE_MCP_CLIENT_SECRET")
 
 
 @dataclass(frozen = True)
@@ -27,10 +29,10 @@ class Connector:
     id: str
     name: str
     description: str
-    category: str
     url: str
+    docs_url: str
+    category: str
     auth: str = "oauth"
-    docs_url: Optional[str] = None
     token_header: Optional[str] = None
     token_prefix: Optional[str] = None
     token_hint: Optional[str] = None
@@ -43,327 +45,244 @@ class Connector:
     allowed_tools: Optional[frozenset[str]] = None
 
 
-_GOOGLE_ENV = ("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "UNSLOTH_GOOGLE_MCP_CLIENT_SECRET")
+_popular = partial(Connector, category = "popular")
+_developer = partial(Connector, category = "developer")
+_work = partial(Connector, category = "work")
+
+
+def _google(
+    id: str,
+    name: str,
+    description: str,
+    scopes: tuple,
+    tools: str = "",
+) -> Connector:
+    service = id.removeprefix("google-")
+    return Connector(
+        id,
+        name,
+        description,
+        f"https://{service}mcp.googleapis.com/mcp/v1",
+        f"https://developers.google.com/workspace/{service}/api/guides/configure-mcp-server",
+        "google",
+        needs_client = True,
+        client_hint = _GOOGLE_CLIENT_HINT,
+        client_env = _GOOGLE_ENV,
+        scopes = tuple(f"https://www.googleapis.com/auth/{scope}" for scope in scopes),
+        allowed_tools = frozenset(tools.split()) or None,
+    )
+
 
 CONNECTORS: tuple[Connector, ...] = (
-    Connector(
+    _popular(
         "linear",
         "Linear",
         "Track issues, projects and cycles.",
-        "popular",
         "https://mcp.linear.app/mcp",
-        docs_url = "https://linear.app/docs/mcp",
+        "https://linear.app/docs/mcp",
     ),
-    Connector(
+    _popular(
         "notion",
         "Notion",
         "Search and edit pages and databases.",
-        "popular",
         "https://mcp.notion.com/mcp",
-        docs_url = "https://developers.notion.com/docs/mcp",
+        "https://developers.notion.com/docs/mcp",
     ),
-    Connector(
+    _popular(
         "github",
         "GitHub",
         "Work with code, issues and pull requests.",
-        "popular",
         "https://api.githubcopilot.com/mcp/",
+        "https://github.com/github/github-mcp-server",
         auth = "token",
-        docs_url = "https://github.com/github/github-mcp-server",
         token_header = "Authorization",
         token_prefix = "Bearer ",
         token_hint = "Use a token with access to your repositories.",
         token_url = "https://github.com/settings/personal-access-tokens/new",
     ),
-    Connector(
+    _popular(
         "atlassian",
         "Atlassian",
         "Find Jira issues and Confluence pages.",
-        "popular",
         "https://mcp.atlassian.com/v2/mcp",
-        docs_url = "https://support.atlassian.com/atlassian-rovo-mcp-server/",
+        "https://support.atlassian.com/atlassian-rovo-mcp-server/",
     ),
-    Connector(
+    _popular(
         "huggingface",
         "Hugging Face",
         "Find models, datasets, Spaces and papers.",
-        "popular",
         "https://huggingface.co/mcp?login",
-        docs_url = "https://huggingface.co/docs/hub/en/hf-mcp-server",
+        "https://huggingface.co/docs/hub/en/hf-mcp-server",
     ),
-    Connector(
+    _popular(
         "sentry",
         "Sentry",
         "Investigate errors and releases.",
-        "popular",
         "https://mcp.sentry.dev/mcp",
-        docs_url = "https://docs.sentry.io/product/sentry-mcp/",
+        "https://docs.sentry.io/product/sentry-mcp/",
     ),
-    Connector(
+    _google(
         "gmail",
         "Gmail",
         "Read mail and draft replies.",
-        "google",
-        "https://gmailmcp.googleapis.com/mcp/v1",
-        docs_url = "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
-        needs_client = True,
-        client_hint = _GOOGLE_CLIENT_HINT,
-        client_env = _GOOGLE_ENV,
-        scopes = (
-            "https://www.googleapis.com/auth/gmail.readonly",
-            "https://www.googleapis.com/auth/gmail.drafts",
-        ),
-        allowed_tools = frozenset(
-            {
-                "create_draft",
-                "update_draft",
-                "list_drafts",
-                "get_draft",
-                "get_thread",
-                "get_message",
-                "search_threads",
-                "list_labels",
-                "list_filters",
-            }
-        ),
+        ("gmail.readonly", "gmail.drafts"),
+        "create_draft update_draft list_drafts get_draft get_thread get_message search_threads"
+        " list_labels list_filters",
     ),
-    Connector(
+    _google(
         "google-drive",
         "Google Drive",
         "Find and read files.",
-        "google",
-        "https://drivemcp.googleapis.com/mcp/v1",
-        docs_url = "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
-        needs_client = True,
-        client_hint = _GOOGLE_CLIENT_HINT,
-        client_env = _GOOGLE_ENV,
-        scopes = ("https://www.googleapis.com/auth/drive.readonly",),
-        allowed_tools = frozenset(
-            {
-                "download_file_content",
-                "get_file_metadata",
-                "get_file_permissions",
-                "get_shared_drive_metadata",
-                "list_file_revisions",
-                "list_recent_files",
-                "list_shared_drives",
-                "read_file_content",
-                "search_files",
-            }
-        ),
+        ("drive.readonly",),
+        "download_file_content get_file_metadata get_file_permissions get_shared_drive_metadata"
+        " list_file_revisions list_recent_files list_shared_drives read_file_content search_files",
     ),
-    Connector(
+    _google(
         "google-calendar",
         "Google Calendar",
         "Check events and availability.",
-        "google",
-        "https://calendarmcp.googleapis.com/mcp/v1",
-        docs_url = "https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server",
-        needs_client = True,
-        client_hint = _GOOGLE_CLIENT_HINT,
-        client_env = _GOOGLE_ENV,
-        scopes = ("https://www.googleapis.com/auth/calendar.readonly",),
-        allowed_tools = frozenset(
-            {
-                "list_events",
-                "get_event",
-                "list_calendars",
-                "suggest_time",
-                "search_events",
-            }
-        ),
+        ("calendar.readonly",),
+        "list_events get_event list_calendars suggest_time search_events",
     ),
-    Connector(
-        "google-sheets",
-        "Google Sheets",
-        "Read and update spreadsheets.",
-        "google",
-        "https://sheetsmcp.googleapis.com/mcp/v1",
-        docs_url = "https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server",
-        needs_client = True,
-        client_hint = _GOOGLE_CLIENT_HINT,
-        client_env = _GOOGLE_ENV,
-        scopes = ("https://www.googleapis.com/auth/spreadsheets",),
-    ),
-    Connector(
-        "google-docs",
-        "Google Docs",
-        "Read and edit documents.",
-        "google",
-        "https://docsmcp.googleapis.com/mcp/v1",
-        docs_url = "https://developers.google.com/workspace/docs/api/guides/configure-mcp-server",
-        needs_client = True,
-        client_hint = _GOOGLE_CLIENT_HINT,
-        client_env = _GOOGLE_ENV,
-        scopes = ("https://www.googleapis.com/auth/documents",),
-    ),
-    Connector(
-        "google-slides",
-        "Google Slides",
-        "Read and edit presentations.",
-        "google",
-        "https://slidesmcp.googleapis.com/mcp/v1",
-        docs_url = "https://developers.google.com/workspace/slides/api/guides/configure-mcp-server",
-        needs_client = True,
-        client_hint = _GOOGLE_CLIENT_HINT,
-        client_env = _GOOGLE_ENV,
-        scopes = ("https://www.googleapis.com/auth/presentations",),
-    ),
-    Connector(
+    _google("google-sheets", "Google Sheets", "Read and update spreadsheets.", ("spreadsheets",)),
+    _google("google-docs", "Google Docs", "Read and edit documents.", ("documents",)),
+    _google("google-slides", "Google Slides", "Read and edit presentations.", ("presentations",)),
+    _developer(
         "vercel",
         "Vercel",
         "Check deployments and build logs.",
-        "developer",
         "https://mcp.vercel.com",
-        docs_url = "https://vercel.com/docs/mcp/vercel-mcp",
+        "https://vercel.com/docs/mcp/vercel-mcp",
     ),
-    Connector(
+    _developer(
         "cloudflare",
         "Cloudflare",
         "Manage Workers, DNS and storage.",
-        "developer",
         "https://mcp.cloudflare.com/mcp",
-        docs_url = "https://developers.cloudflare.com/agents/model-context-protocol/",
+        "https://developers.cloudflare.com/agents/model-context-protocol/",
     ),
-    Connector(
+    _developer(
         "supabase",
         "Supabase",
         "Query and manage databases.",
-        "developer",
         "https://mcp.supabase.com/mcp",
-        docs_url = "https://supabase.com/docs/guides/getting-started/mcp",
+        "https://supabase.com/docs/guides/getting-started/mcp",
     ),
-    Connector(
+    _developer(
         "neon",
         "Neon",
         "Manage Postgres branches and queries.",
-        "developer",
         "https://mcp.neon.tech/mcp",
-        docs_url = "https://neon.com/docs/ai/neon-mcp-server",
+        "https://neon.com/docs/ai/neon-mcp-server",
     ),
-    Connector(
+    _developer(
         "prisma",
         "Prisma",
         "Manage Postgres databases.",
-        "developer",
         "https://mcp.prisma.io/mcp",
-        docs_url = "https://www.prisma.io/docs/postgres/integrations/mcp-server",
+        "https://www.prisma.io/docs/postgres/integrations/mcp-server",
     ),
-    Connector(
+    _developer(
         "posthog",
         "PostHog",
         "Explore analytics and feature flags.",
-        "developer",
         "https://mcp.posthog.com/mcp",
-        docs_url = "https://posthog.com/docs/model-context-protocol",
+        "https://posthog.com/docs/model-context-protocol",
     ),
-    Connector(
+    _developer(
         "netlify",
         "Netlify",
         "Deploy and manage sites.",
-        "developer",
         "https://netlify-mcp.netlify.app/mcp",
-        docs_url = "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
+        "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
     ),
-    Connector(
+    _developer(
         "jam",
         "Jam",
         "Review bug reports and logs.",
-        "developer",
         "https://mcp.jam.dev/mcp",
-        docs_url = "https://jam.dev/docs/debug-a-jam/mcp",
+        "https://jam.dev/docs/debug-a-jam/mcp",
     ),
-    Connector(
+    _developer(
         "context7",
         "Context7",
         "Library docs and examples. No sign-in.",
-        "developer",
         "https://mcp.context7.com/mcp",
+        "https://context7.com",
         auth = "none",
-        docs_url = "https://context7.com",
     ),
-    Connector(
+    _developer(
         "deepwiki",
         "DeepWiki",
         "Public GitHub repos. No sign-in.",
-        "developer",
         "https://mcp.deepwiki.com/mcp",
+        "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
         auth = "none",
-        docs_url = "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
     ),
-    Connector(
+    _developer(
         "microsoft-learn",
         "Microsoft Learn",
         "Microsoft and Azure docs. No sign-in.",
-        "developer",
         "https://learn.microsoft.com/api/mcp",
+        "https://learn.microsoft.com/training/support/mcp",
         auth = "none",
-        docs_url = "https://learn.microsoft.com/training/support/mcp",
     ),
-    Connector(
+    _developer(
         "unsloth-docs",
         "Unsloth Docs",
         "Search Unsloth docs. No sign-in.",
-        "developer",
         "https://unsloth.ai/docs/~gitbook/mcp",
+        "https://unsloth.ai/docs",
         auth = "none",
-        docs_url = "https://unsloth.ai/docs",
     ),
-    Connector(
+    _work(
         "canva",
         "Canva",
         "Create and edit designs.",
-        "work",
         "https://mcp.canva.com/mcp",
-        docs_url = "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
+        "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
     ),
-    Connector(
+    _work(
         "airtable",
         "Airtable",
         "View and update records.",
-        "work",
         "https://mcp.airtable.com/mcp",
-        docs_url = "https://support.airtable.com/docs/using-the-airtable-mcp-server",
+        "https://support.airtable.com/docs/using-the-airtable-mcp-server",
     ),
-    Connector(
+    _work(
         "clickup",
         "ClickUp",
         "Manage tasks, docs and comments.",
-        "work",
         "https://mcp.clickup.com/mcp",
-        docs_url = "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+        "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
     ),
-    Connector(
+    _work(
         "monday",
         "monday.com",
         "Work with boards and items.",
-        "work",
         "https://mcp.monday.com/mcp",
-        docs_url = "https://support.monday.com/hc/en-us/articles/28588158981266",
+        "https://support.monday.com/hc/en-us/articles/28588158981266",
     ),
-    Connector(
+    _work(
         "intercom",
         "Intercom",
         "Find conversations and contacts.",
-        "work",
         "https://mcp.intercom.com/mcp",
-        docs_url = "https://developers.intercom.com/docs/guides/mcp",
+        "https://developers.intercom.com/docs/guides/mcp",
     ),
-    Connector(
+    _work(
         "granola",
         "Granola",
         "Search meeting notes and transcripts.",
-        "work",
         "https://mcp.granola.ai/mcp",
-        docs_url = "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+        "https://docs.granola.ai/help-center/sharing/integrations/mcp",
     ),
-    Connector(
+    _work(
         "webflow",
         "Webflow",
         "Manage sites and CMS collections.",
-        "work",
         "https://mcp.webflow.com/mcp",
-        docs_url = "https://developers.webflow.com/mcp/reference/overview",
+        "https://developers.webflow.com/mcp/reference/overview",
     ),
 )
 
@@ -387,11 +306,11 @@ def scoped_tools(url: str, scope: Optional[str] = None) -> Optional[frozenset[st
     if not granted:
         return frozenset()
     if entry.id == "gmail":
-        allowed = entry.allowed_tools
-        if "https://www.googleapis.com/auth/gmail.readonly" not in granted:
-            return allowed & _DRAFT_TOOLS
-        if "https://www.googleapis.com/auth/gmail.drafts" not in granted:
-            return allowed - _DRAFT_WRITES
+        read, drafts = entry.scopes
+        if read not in granted:
+            return entry.allowed_tools & _DRAFT_TOOLS
+        if drafts not in granted:
+            return entry.allowed_tools - _DRAFT_WRITES
     return entry.allowed_tools
 
 
@@ -440,16 +359,8 @@ def google_approval_handler(entry, tool, session_id, output_callback, cancel_eve
             return decline
 
         approval_id = tool_approvals.new_approval_id()
-        slot = tool_approvals.begin_tool_decision(
-            session_id,
-            approval_id,
-            google_preview = {
-                "app": entry.name,
-                "tool": tool,
-                "question": question,
-                "message": message,
-            },
-        )
+        preview = {"app": entry.name, "tool": tool, "question": question, "message": message}
+        slot = tool_approvals.begin_tool_decision(session_id, approval_id, google_preview = preview)
         try:
             output_callback({"google_approval": approval_id})
             decision = await asyncio.to_thread(
@@ -478,11 +389,13 @@ def get_connector(connector_id: Optional[str]) -> Optional[Connector]:
 
 def connector_for_row(row: dict) -> Optional[Connector]:
     entry = get_connector(row.get("connector_id"))
-    if entry is None or row.get("url") != entry.url:
-        return None
-    if bool(row.get("use_oauth")) != (entry.auth == "oauth"):
-        return None
-    return entry
+    if (
+        entry
+        and row.get("url") == entry.url
+        and bool(row.get("use_oauth")) == (entry.auth == "oauth")
+    ):
+        return entry
+    return None
 
 
 def env_client(connector: Connector) -> tuple[Optional[str], Optional[str]]:
@@ -500,17 +413,20 @@ def is_google(connector_id: Optional[str]) -> bool:
     return connector is not None and connector.client_env == _GOOGLE_ENV
 
 
-def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
+def google_rows(client_id: str, rows: list[dict]) -> list[dict]:
     """One Google client serves every Google connector, so its secret is entered once."""
-    for row in rows:
-        if (
-            connector_for_row(row)
-            and is_google(row.get("connector_id"))
-            and row.get("oauth_client_id") == client_id
-        ):
-            if row.get("oauth_client_secret"):
-                return row["oauth_client_secret"]
-    return None
+    return [
+        row
+        for row in rows
+        if is_google(row.get("connector_id"))
+        and connector_for_row(row)
+        and row.get("oauth_client_id") == client_id
+    ]
+
+
+def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
+    saved = (row.get("oauth_client_secret") for row in google_rows(client_id, rows))
+    return next(filter(None, saved), None)
 
 
 def connector_oauth_kwargs(row: dict) -> dict:
@@ -529,27 +445,14 @@ def connector_oauth_kwargs(row: dict) -> dict:
 
 
 def catalog() -> list[dict]:
-    out = []
-    for connector in CONNECTORS:
-        has_env_client = connector.needs_client and all(env_client(connector))
-        out.append(
-            {
-                "id": connector.id,
-                "name": connector.name,
-                "description": connector.description,
-                "category": connector.category,
-                "url": connector.url,
-                "auth": connector.auth,
-                "docs_url": connector.docs_url,
-                "token_header": connector.token_header,
-                "token_prefix": connector.token_prefix,
-                "token_hint": connector.token_hint,
-                "token_url": connector.token_url,
-                "needs_client": connector.needs_client and not has_env_client,
-                "client_hint": connector.client_hint,
-            }
-        )
-    return out
+    private = ("client_env", "scopes", "allowed_tools")
+    return [
+        {
+            **{key: value for key, value in vars(entry).items() if key not in private},
+            "needs_client": entry.needs_client and not all(env_client(entry)),
+        }
+        for entry in CONNECTORS
+    ]
 
 
 def validate_callback_url(value: str) -> str:
@@ -608,9 +511,11 @@ class SignInFlow:
 
         self.attempts += 1
         async with auth.httpx_client_factory() as client:
-            picker = authorization_url
-            if self.fresh:
-                picker = _with_prompt(authorization_url, "select_account")
+            picker = (
+                _with_prompt(authorization_url, "select_account")
+                if self.fresh
+                else authorization_url
+            )
             response = await client.get(picker, follow_redirects = False)
             if picker != authorization_url and _refused(response, self.redirect_uri):
                 # OIDC lets a provider refuse a prompt it lacks; switch without the picker.
@@ -636,8 +541,6 @@ class SignInFlow:
         self.url_ready.set()
 
     async def wait_for_callback(self):
-        if self.callback is None:
-            raise RuntimeError("The sign-in never started.")
         try:
             return await asyncio.wait_for(asyncio.shield(self.callback), SIGN_IN_WINDOW_SECONDS)
         except asyncio.TimeoutError:
@@ -650,14 +553,10 @@ class SignInFlow:
 
 
 def _refusal_text(response, server_name: str) -> str:
-    try:
-        body = " ".join((response.text or "").split())
-    except Exception:  # noqa: BLE001
-        body = ""
+    body = " ".join((response.text or "").split())
     if len(body) > 240:
         body = body[:240] + "..."
-    lowered = body.lower()
-    if "redirect" in lowered:
+    if "redirect" in body.lower():
         return (
             f"{server_name} did not accept Unsloth's return address. If you use your own OAuth "
             f"client, add the redirect URL shown in Unsloth to it. {body}"
@@ -692,10 +591,8 @@ _flows: dict[str, SignInFlow] = {}
 def _prune() -> None:
     now = time.monotonic()
     for flow_id, flow in list(_flows.items()):
-        done_for = now - flow.finished_at if flow.finished_at is not None else None
-        if (done_for is not None and done_for > _FLOW_KEEP_SECONDS) or (
-            now - flow.created_at > SIGN_IN_WINDOW_SECONDS + _FLOW_KEEP_SECONDS
-        ):
+        ended = flow.finished_at is not None and now - flow.finished_at > _FLOW_KEEP_SECONDS
+        if ended or now - flow.created_at > SIGN_IN_WINDOW_SECONDS + _FLOW_KEEP_SECONDS:
             _flows.pop(flow_id, None)
 
 
@@ -776,6 +673,7 @@ async def start_sign_in(
 ) -> SignInFlow:
     from core.inference.mcp_client import (
         clear_oauth_tokens_async,
+        find_error,
         oauth_client_kwargs,
         sign_in_required,
     )
@@ -783,8 +681,11 @@ async def start_sign_in(
 
     _prune()
     cancel_server_flows(server["id"])
-    oauth = {k: v for k, v in oauth_client_kwargs(server).items() if k != "oauth_flow"}
-    oauth.pop("oauth_callback_host", None)
+    oauth = {
+        k: v
+        for k, v in oauth_client_kwargs(server).items()
+        if k not in ("oauth_flow", "oauth_callback_host")
+    }
     # Stage new logins separately so a cancelled switch or late callback keeps the current one.
     oauth["oauth_session"] = secrets.token_hex(16)
 
@@ -809,12 +710,11 @@ async def start_sign_in(
                 flow.status = "cancelled"
             raise
         except Exception as exc:  # noqa: BLE001
-            cause = _first(exc, SignInError)
             if flow.status == "cancelled":
                 return
-            if cause is not None:
+            if cause := find_error(exc, SignInError):
                 flow.error = str(cause)
-            elif sign_in_required(exc) is not None:
+            elif sign_in_required(exc):
                 flow.error = "The sign-in did not finish. Try again."
             else:
                 logger.warning(
@@ -840,15 +740,12 @@ async def start_sign_in(
 
 
 async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
-    """Google lists tools anonymously. Use its web client grant without invoking any tool.
-
-    Discovery can replace the selected scopes with every scope a server supports.
-    Start the SDK's PKCE grant directly with Google's fixed issuer and endpoints.
-    """
+    # Google lists tools anonymously, so run the PKCE grant directly against its fixed endpoints:
+    # discovery could swap the selected scopes for every scope the server supports.
     from mcp.shared.auth import OAuthMetadata
     from core.inference.mcp_client import (
-        _oauth,
         _managed_mcp_restricted,
+        _oauth,
         _public_http_client_factory,
     )
 
@@ -904,21 +801,6 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     if await oauth_sign_in_state(url, **oauth) != "signed_in":
         raise SignInError(f"{flow.server_name} answered without asking for a sign-in.")
     return tools
-
-
-def _first(error: BaseException, kind: type) -> Optional[BaseException]:
-    seen: set[int] = set()
-    stack = [error]
-    while stack:
-        current = stack.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, kind):
-            return current
-        stack.extend(getattr(current, "exceptions", ()) or ())
-        stack.extend((current.__cause__, current.__context__))
-    return None
 
 
 def _innermost(error: BaseException) -> BaseException:

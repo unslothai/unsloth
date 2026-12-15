@@ -1364,7 +1364,6 @@ export const en = {
       customHint: "Enter the address of your MCP server.",
       searchTools: "Search tools",
       searchConnectors: "Search connectors",
-      add: "Add a connector",
       custom: "Custom connector",
       connect: "Connect",
       signIn: "Sign in",

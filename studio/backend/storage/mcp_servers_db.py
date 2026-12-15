@@ -168,7 +168,6 @@ def update_server(id: str, changes: dict) -> bool:
 
 
 def replace_google_client(server_ids: list[str], client_id: str, secret: str) -> None:
-    """Rotate the shared Google app and detach the old grants in one transaction."""
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()

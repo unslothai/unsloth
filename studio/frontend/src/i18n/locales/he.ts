@@ -1388,7 +1388,6 @@ export const he = {
       customHint: "התחברו לשרת MCP מרוחק באמצעות כתובת HTTP או HTTPS שלו.",
       searchTools: "חיפוש כלים",
       searchConnectors: "חיפוש מחברים",
-      add: "הוספת מחבר",
       custom: "מחבר מותאם אישית",
       connect: "חיבור",
       signIn: "כניסה",

@@ -1352,7 +1352,6 @@ export const ko = {
       customHint: "HTTP 또는 HTTPS 주소로 원격 MCP 서버를 연결하세요.",
       searchTools: "도구 검색",
       searchConnectors: "커넥터 검색",
-      add: "커넥터 추가",
       custom: "사용자 지정 커넥터",
       connect: "연결",
       signIn: "로그인",
