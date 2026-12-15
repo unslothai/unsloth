@@ -9,7 +9,11 @@ import re
 import pytest
 
 from tests.version_compat._fetch import fetch_text, first_match, has_def, is_bound
-from tests.version_compat._rl_anchors import _reject_aux_loss_opt_in, _rl_py_constant
+from tests.version_compat._rl_anchors import (
+    _reject_aux_loss_opt_in,
+    _rl_py_constant,
+    _rl_py_function,
+)
 
 
 # 0.19.0 is pyproject-excluded (broken) but kept to see which symbols break.
@@ -429,9 +433,20 @@ def test_trl_grpo_peft_ref_adapter_block_contract(tag: str):
         )
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "elif is_peft_model(model) and args.beta != 0.0:" in src, (
-        f"{tag}: PEFT ref-adapter `elif` anchor gone; unsloth/models/rl.py "
-        f"peft_pattern re.sub no-ops and TRL's ref adapter init runs under Unsloth"
+    # The behaviour that matters: rl.py's own pass puts TRL's `add_adapter("ref")` under `if False:`, whatever
+    # spelling the owning condition uses (one-line `elif` through 1.x releases, a multi-line `if (` on main).
+    skip = _rl_py_function(
+        "_skip_rl_ref_adapter",
+        "_RL_REF_ADAPTER_HEADER",
+        "_RL_REF_ADAPTER_MULTILINE_HEADER",
+        "_is_rl_ref_adapter_multiline_header",
+    )
+    assert (
+        'add_adapter("ref"' in src
+    ), f"{tag}: TRL no longer adds a ref adapter; re-check unsloth/models/rl.py"
+    assert "Unsloth: no frozen ref adapter" in skip(src), (
+        f"{tag}: unsloth/models/rl.py _skip_rl_ref_adapter no longer finds the condition owning "
+        f'add_adapter("ref"), so TRL\'s ref adapter init runs under Unsloth'
     )
     assert "ref_param.data.copy_(param.data)" in src, (
         f"{tag}: `ref_param.data.copy_(param.data)` end-anchor gone; "

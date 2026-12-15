@@ -34,6 +34,11 @@ _FORMS = {
     "    elif is_peft_model(model) and args.beta != 0.0:" + _BODY,
     "rloo_new": "    if peft_config is not None:\n        log.append('wrap')\n"
     "    elif is_peft_model(model):" + _BODY + "    else:\n        log.append('else')\n",
+    # TRL main (#8945): a multi-line `if (` condition that also skips a zero-initialized adapter
+    "grpo_main": "    if (\n        is_peft_model(model)\n        and args.beta != 0.0\n"
+    "        and (peft_config is None and not is_adapter_zero_initialized(model))\n    ):" + _BODY,
+    "rloo_main": "    if (\n        is_peft_model(model)  # the policy's adapter\n"
+    "        and (peft_config is None and not is_adapter_zero_initialized(model))\n    ):" + _BODY,
 }
 
 
@@ -53,7 +58,11 @@ def _run(source, peft_config = None):
     code = (
         "def init(model, args, peft_config, log, ref_param = None):\n" + source + "    return log\n"
     )
-    namespace = {"is_peft_available": lambda: True, "is_peft_model": lambda m: True}
+    namespace = {
+        "is_peft_available": lambda: True,
+        "is_peft_model": lambda m: True,
+        "is_adapter_zero_initialized": lambda m: False,
+    }
     exec(code, namespace)
     model, log = _Model(), []
     namespace["init"](model, type("A", (), {"beta": 0.04})(), peft_config, log)
@@ -81,6 +90,10 @@ def test_dpo_and_commented_blocks_are_left_alone():
         "        # " + line.strip() for line in _FORMS["grpo_old"].splitlines() if line.strip()
     )
     assert rl._skip_rl_ref_adapter(commented) == commented
+    multiline_dpo = (
+        "    if (\n        is_peft_model(model)\n        and ref_model is None\n    ):" + _BODY
+    )
+    assert rl._skip_rl_ref_adapter(multiline_dpo) == multiline_dpo
 
 
 @pytest.mark.parametrize("trainer", ["rloo", "grpo"])
