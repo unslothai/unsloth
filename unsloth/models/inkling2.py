@@ -1117,8 +1117,6 @@ def inkling2_lora_gguf_adapter(
         lora_config = json.load(f)
     alpha = float(lora_config.get("lora_alpha") or 0)
 
-    # The adapter saved in adapter_dir: the one the caller names (the active one), else "default", which PEFT saves
-    # at the root; fold that adapter's live scaling.
     if adapter_name is not None:
         adapter = adapter_name
     elif "default" in (getattr(model, "peft_config", None) or {}):

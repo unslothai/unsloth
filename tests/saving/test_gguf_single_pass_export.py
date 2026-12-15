@@ -192,7 +192,6 @@ def test_parallel_quants_env_kill_switch(monkeypatch, tmp_path):
 
 
 def _container(monkeypatch, tmp_path, limit, used):
-    """A cgroup v2 container with `limit` bytes, `used` of them taken, on a host psutil reports as 512 GiB free."""
     import types
 
     import psutil
@@ -217,7 +216,7 @@ def _container(monkeypatch, tmp_path, limit, used):
 
 
 def test_parallel_quants_respect_a_container_memory_limit(monkeypatch, tmp_path):
-    # The 4-byte base needs 10 bytes for two llama-quantize passes; the container has 6 left on a host with 512 GiB.
+    # The 4-byte base needs 10 bytes for two llama-quantize passes; the container has 6 left.
     _container(monkeypatch, tmp_path, limit = 1 << 20, used = (1 << 20) - 6)
     h = _Harness(monkeypatch, tmp_path, quantize_delays = {"q4_k_m": 0.05, "q5_k_m": 0.05})
     _run(tmp_path, ["q4_k_m", "q5_k_m"])

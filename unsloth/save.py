@@ -1701,7 +1701,6 @@ def _release_nf4_dequant_cache():
 
 
 def _host_memory_bytes():
-    """(total, available) host RAM bytes, capped by any enforcing cgroup limit or Windows commit headroom."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
         total, available = host_memory_bytes()
@@ -4679,8 +4678,7 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
         return False
-    # A packed GGUF model's folder holds the .gguf, not a checkpoint the converter reads: the export writes its
-    # dequantized base (write_gguf_dense_base) first, so the preflight must budget that 16-bit copy.
+    # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
     from unsloth.models.gguf_packed import is_gguf_packed_model
 
     if is_gguf_packed_model(model):
@@ -6980,8 +6978,6 @@ def _is_glm5_next_config(config) -> bool:
 
 
 def _lora_gguf_adapter_name(model):
-    """The one adapter a LoRA GGUF holds: the active one. llama.cpp loads one adapter per file, so several active
-    adapters are refused rather than all but the first being dropped."""
     peft_config = getattr(model, "peft_config", None) or {}
     active = getattr(model, "active_adapters", None)
     if callable(active):
@@ -7000,7 +6996,6 @@ def _lora_gguf_adapter_name(model):
 
 
 def _lora_gguf_adapter_dir(root, adapter = "default"):
-    """Where PEFT's save_pretrained put `adapter`: the folder itself for "default", else its `<root>/<name>` subfolder."""
     return root if adapter == "default" else os.path.join(root, adapter)
 
 
@@ -7023,7 +7018,6 @@ def _lora_gguf_converter_input(
 
     if not getattr(model, "peft_config", None):
         return lora_dir
-    # PEFT saves every adapter; the converter reads one folder, so point it at the active adapter's.
     adapter = _lora_gguf_adapter_name(model)
     source = _lora_gguf_adapter_dir(lora_dir, adapter)
     with lora_saved_relative_to_original_base(model) as rewritten_base:

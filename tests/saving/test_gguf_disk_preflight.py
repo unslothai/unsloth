@@ -1148,7 +1148,6 @@ class TestSixteenBitCheckpointDetection:
         assert S._gguf_writes_16bit_checkpoint(_FakeModel()) is True
 
     def test_a_packed_gguf_model_from_a_local_folder_writes_its_dense_base(self, tmp_path):
-        """The folder holds the .gguf, which the converter cannot read: the export writes the dequantized base."""
         import torch
         from unsloth.kernels import gguf_reference as ref
         from unsloth.models import gguf_packed as gp

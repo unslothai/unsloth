@@ -160,7 +160,6 @@ def _with_second_adapter(
     r = 2 * R,
     lora_alpha = 4,
 ):
-    """Adds a trained adapter "sft" (different rank and alpha) and makes it the active one."""
     lora = LoraConfig(r = r, lora_alpha = lora_alpha, target_modules = list(TARGETS))
     lora.base_model_name_or_path = base_dir
     model.add_adapter("sft", lora)
@@ -174,7 +173,7 @@ def _with_second_adapter(
 
 @pytest.mark.parametrize("fold", [False, True], ids = ["as-saved", "rescaled"])
 def test_the_active_adapter_is_exported_not_default(tmp_path, monkeypatch, fold):
-    # PEFT saves "default" at the root and "sft" under sft/: the GGUF must hold the active "sft" adapter.
+    # PEFT saves "default" at the root and "sft" under sft/; the GGUF must hold the active one.
     model, original = _trained_model(tmp_path)
     model = _with_second_adapter(model, str(tmp_path / "base"), lora_alpha = 4 if fold else 2 * R)
     trained = copy.deepcopy(model).merge_and_unload(adapter_names = ["sft"]).state_dict()
