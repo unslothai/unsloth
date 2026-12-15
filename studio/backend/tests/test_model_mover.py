@@ -3,6 +3,8 @@
 
 """Tests for moving local and HF-cached models between custom folders (#21915)."""
 
+from __future__ import annotations
+
 import asyncio
 import errno
 import os
@@ -727,3 +729,102 @@ def test_move_leave_symlink_preflights_and_handles_post_move_symlink_error(move_
     assert res.symlink_created is False
     assert (folder_b / "postmove-fail.gguf").read_bytes() == b"moved-payload"
     assert not moved_file.exists()
+
+
+def test_cross_device_staging_dir_excluded_from_inventory_scans(move_env, monkeypatch):
+    from hub.utils import gguf as hub_gguf
+    from utils.models import model_config
+    from utils.paths.path_utils import MOVE_STAGING_PREFIX
+
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    real_model = folder_b / "real-model"
+    real_model.mkdir()
+    (real_model / "config.json").write_text('{"model_type": "llama"}')
+    (real_model / "model.safetensors").write_bytes(b"real-weights")
+
+    staged_llm = folder_b / f"{MOVE_STAGING_PREFIX}staged-llm-deadbeef1234"
+    staged_llm.mkdir()
+    (staged_llm / "config.json").write_text('{"model_type": "llama"}')
+    (staged_llm / "model.safetensors").write_bytes(b"partial-weights")
+
+    staged_gguf = folder_b / f"{MOVE_STAGING_PREFIX}staged-gguf-cafebabe1234"
+    staged_gguf.mkdir()
+    (staged_gguf / "model-Q4_K_M.gguf").write_bytes(b"GGUF\x00\x00\x00\x03")
+
+    publisher_dir = folder_b / "pub"
+    publisher_dir.mkdir()
+    nested_staged = publisher_dir / f"{MOVE_STAGING_PREFIX}nested-123456789abc"
+    nested_staged.mkdir()
+    (nested_staged / "config.json").write_text('{"model_type": "llama"}')
+    (nested_staged / "model.safetensors").write_bytes(b"nested-partial")
+
+    staged_publisher = folder_b / f"{MOVE_STAGING_PREFIX}pub-fedcba987654"
+    staged_publisher.mkdir()
+    staged_pub_model = staged_publisher / "nested-model"
+    staged_pub_model.mkdir()
+    (staged_pub_model / "config.json").write_text('{"model_type": "llama"}')
+    (staged_pub_model / "model.safetensors").write_bytes(b"pub-partial")
+
+    assert {Path(row.path).name for row in local_inventory._scan_models_dir(folder_b)} == {
+        "real-model"
+    }
+    assert {Path(row.path).name for row in local_inventory._scan_lmstudio_dir(folder_b)} == {
+        "real-model"
+    }
+    assert {Path(row.path).name for row in local_inventory._scan_custom_folder(folder_b)} == {
+        "real-model"
+    }
+    assert list(hub_gguf.iter_gguf_files(folder_b, recursive = True)) == []
+    assert list(model_config._iter_gguf_files(folder_b, recursive = True)) == []
+
+    # Verify in-flight cross-device directory move exposes no transient staging row to inventory scans.
+    src_xdev = folder_a / "moving-llm"
+    src_xdev.mkdir()
+    (src_xdev / "config.json").write_text('{"model_type": "llama"}')
+    (src_xdev / "model.safetensors").write_bytes(b"moving-weights")
+    move_env["rows"].append(_row(src_xdev, "custom"))
+
+    real_prepare = model_mover._prepare_move_plan
+    real_commit_staged = model_mover._commit_staged_dir_blocking
+    observed_during_commit: dict[str, object] = {}
+
+    def force_cross_device_dir(row, source_target, dst_parent, protected):
+        plan = real_prepare(row, source_target, dst_parent, protected)
+        if source_target == src_xdev:
+            return model_mover._MovePlan(
+                kind = plan.kind,
+                sources = plan.sources,
+                destinations = plan.destinations,
+                primary_destination = plan.primary_destination,
+                same_device = False,
+            )
+        return plan
+
+    def spy_commit_staged(src_target, staging, dst_dir, protected, leave_symlink):
+        observed_during_commit["staging_exists"] = staging.is_dir()
+        observed_during_commit["staging_name"] = staging.name
+        observed_during_commit["models_dir_names"] = {
+            Path(row.path).name for row in local_inventory._scan_models_dir(folder_b)
+        }
+        observed_during_commit["custom_names"] = {
+            Path(row.path).name for row in local_inventory._scan_custom_folder(folder_b)
+        }
+        return real_commit_staged(src_target, staging, dst_dir, protected, leave_symlink)
+
+    monkeypatch.setattr(model_mover, "_prepare_move_plan", force_cross_device_dir)
+    monkeypatch.setattr(model_mover, "_commit_staged_dir_blocking", spy_commit_staged)
+
+    res = asyncio.run(model_mover.move_local_model_response(str(src_xdev), str(folder_b)))
+    assert res.status == "moved"
+    assert observed_during_commit["staging_exists"] is True
+    assert str(observed_during_commit["staging_name"]).startswith(MOVE_STAGING_PREFIX)
+    assert observed_during_commit["models_dir_names"] == {"real-model"}
+    assert observed_during_commit["custom_names"] == {"real-model"}
+    assert not src_xdev.exists()
+    assert (folder_b / "moving-llm" / "model.safetensors").read_bytes() == b"moving-weights"
+    assert {Path(row.path).name for row in local_inventory._scan_custom_folder(folder_b)} == {
+        "real-model",
+        "moving-llm",
+    }
