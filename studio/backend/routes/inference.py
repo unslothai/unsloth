@@ -32404,6 +32404,22 @@ def _compaction_share(payload) -> float:
     return percent / 100 if percent else 1 - _EXTERNAL_COMPACTION_HEADROOM
 
 
+async def served_memory_window(
+    provider_type, context_window, compaction_threshold, compaction_share, read_served
+):
+    loaded = None
+    if provider_type == "ollama" or not context_window:
+        loaded = await read_served()
+    window = min(filter(None, (context_window, loaded)), default = None)
+    if (
+        window
+        and compaction_share
+        and (not compaction_threshold or (provider_type == "ollama" and loaded))
+    ):
+        window = min(_EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * compaction_share))
+    return window
+
+
 # Max fills what the window leaves after the prompt: unbounded, Ollama context-shifts past num_ctx.
 # Not OpenRouter: a router id or an unloaded catalog overstates the routed endpoint's window.
 _WINDOW_ROOM_REPLY_PROVIDERS = frozenset({"ollama", "custom"})
@@ -33229,8 +33245,11 @@ async def _proxy_to_external_provider(
     *,
     managed = None,
     early_close_status = None,
+    size_memory = False,
 ) -> Response:
     """Managed upstream streams are tracked for swap cancel; early_close_status defaults to cancelled."""
+    from core.chat_memory import apply_to_request
+
     provider_type = payload.provider_type
     base_url = payload.provider_base_url
     api_type = payload.provider_api_type
@@ -33284,6 +33303,9 @@ async def _proxy_to_external_provider(
             detail = "Either provider_id or provider_type is required for external provider routing.",
         )
     _refuse_decision_connection(provider_type, api_type)
+    if size_memory and provider_type not in _SERVED_WINDOW_PROVIDERS:
+        apply_to_request(payload, payload.context_window)
+        size_memory = False
     if _request_has_video(payload):
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
@@ -33919,6 +33941,15 @@ async def _proxy_to_external_provider(
     # Metadata preflights (served context window, template) run before streaming starts.
     if extra_headers:
         client.set_header_context(payload.thread_id, model)
+    if size_memory:
+        memory_window = await served_memory_window(
+            provider_type,
+            payload.context_window,
+            payload.compaction_threshold,
+            _compaction_share(payload) if payload.context_overflow == "truncate_oldest" else None,
+            lambda: client.served_context_window(model),
+        )
+        apply_to_request(payload, memory_window)
     _live_inputs = None
     if (
         provider_type == "openrouter"
@@ -36395,17 +36426,29 @@ async def produce_openai_chat_completions(
                 detail = "Audio input is only supported on a local model with audio support.",
             )
         # A hosted request must not inherit an unrelated local model's window.
-        apply_to_request(
-            payload,
-            payload.context_window
-            or await asyncio.to_thread(
-                connection_memory_window,
-                payload.provider_type,
-                payload.provider_id,
-                payload.external_model or payload.model,
-            ),
+        memory_provider_type = payload.provider_type
+        if payload.context_window and not memory_provider_type and payload.provider_id:
+            row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
+            memory_provider_type = row["provider_type"] if row else None
+        # Ollama's loaded num_ctx, read in the proxy, can be far below the catalogued window.
+        memory_window = (
+            payload.context_window if memory_provider_type != "ollama" else None
+        ) or await asyncio.to_thread(
+            connection_memory_window,
+            payload.provider_type,
+            payload.provider_id,
+            payload.external_model or payload.model,
         )
-        return await _proxy_to_external_provider(payload, request, current_subject)
+        from core.chat_memory import thread_context
+
+        size_memory = not memory_window and bool(
+            await asyncio.to_thread(thread_context, payload.thread_id)
+        )
+        if not size_memory:
+            apply_to_request(payload, memory_window)
+        return await _proxy_to_external_provider(
+            payload, request, current_subject, size_memory = size_memory
+        )
 
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     # Local path only: the lift targets audio_base64, which the proxy never reads.

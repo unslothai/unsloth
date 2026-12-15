@@ -219,8 +219,10 @@ import {
 import { LiveContextUsageBar } from "./components/live-context-usage-bar";
 import { resolveModelCatalogEntry } from "./model-catalog";
 import {
+  AUTO_COMPACT_PERCENT_DEFAULT,
   autoCompactPercentForModel,
   cloudCompactionTrigger,
+  normalizeAutoCompactPercent,
 } from "./utils/auto-compaction";
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
@@ -3445,14 +3447,34 @@ export function ChatPage({
         })
       : null;
   const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
-  const memoryConnection = useMemo(
-    () => ({
+  const memoryCompactionPercent =
+    isExternalModel && autoCompactEnabled
+      ? (normalizeAutoCompactPercent(
+          autoCompactPercentForModel(
+            activeExternalProvider,
+            parseExternalModelId(inferenceCheckpoint)?.modelId,
+          ),
+        ) ?? AUTO_COMPACT_PERCENT_DEFAULT)
+      : null;
+  const memoryConnection = useMemo(() => {
+    const modelId = parseExternalModelId(inferenceCheckpoint)?.modelId ?? null;
+    return {
       providerType: toExternalBackendProviderType(activeExternalProviderType),
       providerId: activeExternalProvider?.id ?? null,
-      model: parseExternalModelId(inferenceCheckpoint)?.modelId ?? null,
-    }),
-    [activeExternalProviderType, activeExternalProvider?.id, inferenceCheckpoint],
-  );
+      model: modelId,
+      compactionPercent: memoryCompactionPercent,
+      contextWindow:
+        memoryCompactionPercent && activeExternalProviderType && modelId
+          ? (resolveModelCatalogEntry(activeExternalProviderType, modelId)
+              ?.contextLength ?? null)
+          : null,
+    };
+  }, [
+    activeExternalProviderType,
+    activeExternalProvider?.id,
+    inferenceCheckpoint,
+    memoryCompactionPercent,
+  ]);
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
