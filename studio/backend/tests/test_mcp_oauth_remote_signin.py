@@ -107,7 +107,6 @@ async def _connect_from_another_machine(url: str, paste) -> dict:
 
 async def _paste(location):
     from models.mcp_servers import McpOauthComplete
-
     await routes_mcp.complete_pending_oauth_signin(McpOauthComplete(callback_url = location))
 
 
