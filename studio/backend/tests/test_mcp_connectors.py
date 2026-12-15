@@ -193,9 +193,36 @@ def test_callback_url_accepts_only_studio_addresses():
     proxied = "https://studio.example.com/proxy/8888/api/mcp/servers/oauth/callback"
     for value in (CALLBACK, proxied):
         assert mcp_connectors.validate_callback_url(value) == value
-    for value in ("https://evil.example/collect", "javascript:alert(1)", CALLBACK + "?x=1", ""):
+    for value in (
+        "https://evil.example/collect",
+        "javascript:alert(1)",
+        CALLBACK + "?x=1",
+        "http://user:pw@127.0.0.1/api/mcp/servers/oauth/callback",
+        "",
+    ):
         with pytest.raises(ValueError):
             mcp_connectors.validate_callback_url(value)
+
+
+def test_sign_in_failure_is_unwrapped_without_the_311_builtin(monkeypatch):
+    import builtins
+
+    group = mcp_connectors._ExceptionGroup("tasks", [ValueError("token exchange failed")])
+    monkeypatch.delattr(builtins, "BaseExceptionGroup")
+    error = ValueError("discovery failed")
+    assert mcp_connectors._innermost(error) is error
+    assert str(mcp_connectors._innermost(group)) == "token exchange failed"
+
+
+def test_web_rows_do_not_wait_minutes_for_a_browser():
+    assert mcp_client.probe_timeout("https://x/mcp", True, "web") < 30
+    assert mcp_client.probe_timeout("https://x/mcp", True, None) > 300
+
+
+def test_unknown_connector_is_refused(studio):
+    with pytest.raises(HTTPException) as caught:
+        _add(display_name = "x", url = "https://x.example/mcp", connector_id = "nope")
+    assert caught.value.status_code == 400
 
 
 def test_full_web_sign_in_lists_tools_and_saves_the_account(studio, oauth_server):

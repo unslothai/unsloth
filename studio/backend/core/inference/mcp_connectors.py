@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+import sys
 import time
 from dataclasses import dataclass, field
 from functools import partial
@@ -803,8 +804,14 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     return tools
 
 
+if sys.version_info >= (3, 11):
+    _ExceptionGroup = BaseExceptionGroup  # novermin
+else:
+    from exceptiongroup import BaseExceptionGroup as _ExceptionGroup  # novermin, the backport
+
+
 def _innermost(error: BaseException) -> BaseException:
-    while isinstance(error, BaseExceptionGroup) and error.exceptions:
+    while isinstance(error, _ExceptionGroup) and error.exceptions:
         error = error.exceptions[0]
     return error
 
