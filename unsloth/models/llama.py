@@ -4430,7 +4430,24 @@ class FastLlamaModel:
                     f"explicitly (for example YaRN) to use max_seq_length = {max_seq_length}."
                 )
 
-            linear_scaling, native_type = _extended_rope_scaling(model_config, factor)
+            # A Llama 3 GGUF keeps its scaling in rope_freqs.weight, which model_config never saw: read it first so
+            # the window is widened over the native llama3 scaling (restored after the load), not linear.
+            gguf_native_type = None
+            if kwargs.get("gguf_file"):
+                from .gguf_packed import gguf_native_rope_type
+                gguf_native_type = gguf_native_rope_type(
+                    model_config,
+                    model_name,
+                    kwargs["gguf_file"],
+                    subfolder = kwargs.get("subfolder"),
+                    revision = revision,
+                    token = token,
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = kwargs.get("local_files_only") or None,
+                )
+            linear_scaling, native_type = _extended_rope_scaling(
+                model_config, factor, gguf_native_type
+            )
             if linear_scaling is not None:
                 logger.warning_once(
                     f"Unsloth: {model_name} can only handle sequence lengths of at most "

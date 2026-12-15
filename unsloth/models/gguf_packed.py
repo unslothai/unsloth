@@ -3104,6 +3104,65 @@ def _read_gguf_rope_freqs(path):
     return None
 
 
+def _gguf_llama3_rope(
+    model_name,
+    gguf_file,
+    theta,
+    quiet = False,
+    **hub_kwargs,
+):
+    """(factors, unscaled inv_freq, factor) of the Llama 3 scaling a GGUF keeps in `rope_freqs.weight`, else None."""
+    subfolder = hub_kwargs.get("subfolder") or ""
+    try:
+        path = os.path.join(model_name, subfolder, gguf_file)
+        if not os.path.isfile(path):
+            from transformers.utils import cached_file
+            path = cached_file(
+                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
+            )
+        factors = _read_gguf_rope_freqs(path)
+    except Exception as error:
+        if not quiet:
+            print(f"Unsloth: could not read the RoPE scaling of {gguf_file} ({error}).")
+        return None
+    if factors is None or bool((factors == 1).all()):
+        return None
+    dim = 2 * factors.numel()
+    base_inv_freq = 1.0 / (
+        theta ** (torch.arange(0, dim, 2, dtype = torch.int64, device = "cpu").float() / dim)
+    )
+    scaling = float(factors.max())
+    if not torch.allclose(factors, _llama3_rope_factors(base_inv_freq, scaling), rtol = 1e-3):
+        if not quiet:
+            print(
+                f"Unsloth: {gguf_file} carries RoPE frequency factors that are not Llama 3 scaling; they are not "
+                "applied, so this model runs with unscaled RoPE."
+            )
+        return None
+    return factors, base_inv_freq, scaling
+
+
+def gguf_native_rope_type(config, model_name, gguf_file, **hub_kwargs):
+    """ "llama3" when a Llama GGUF keeps Llama 3 scaling in `rope_freqs.weight` (its AutoConfig says default, as
+    transformers drops the tensor), else None. Read before deciding how to extend the window past the native one,
+    so that decision keeps the native scaling (restore_gguf_rope_freqs applies it after the load) instead of
+    picking linear."""
+    if not gguf_file or not isinstance(model_name, (str, os.PathLike)):
+        return None
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    if getattr(config, "model_type", None) != "llama":
+        return None
+    parameters = getattr(config, "rope_parameters", None) or getattr(config, "rope_scaling", None)
+    parameters = parameters if isinstance(parameters, dict) else {}
+    if parameters.get("rope_type", parameters.get("type", "default")) != "default":
+        return None
+    theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
+    hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
+    # Quiet: restore_gguf_rope_freqs reads the same file after the load and reports any problem once.
+    found = _gguf_llama3_rope(os.fspath(model_name), gguf_file, theta, quiet = True, **hub_kwargs)
+    return None if found is None else "llama3"
+
+
 def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     """Restore the Llama 3 RoPE scaling that a GGUF keeps only in `rope_freqs.weight`, which transformers drops. Once
     per model: FastLanguageModel can hand a load to FastModel."""
@@ -3124,32 +3183,11 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
         if base:
             model_name = os.fspath(base)
             hub_kwargs.pop("revision", None)
-    subfolder = hub_kwargs.get("subfolder") or ""
-    try:
-        path = os.path.join(model_name, subfolder, gguf_file)
-        if not os.path.isfile(path):
-            from transformers.utils import cached_file
-            path = cached_file(
-                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
-            )
-        factors = _read_gguf_rope_freqs(path)
-    except Exception as error:
-        print(f"Unsloth: could not read the RoPE scaling of {gguf_file} ({error}).")
-        return False
-    if factors is None or bool((factors == 1).all()):
-        return False
     theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
-    dim = 2 * factors.numel()
-    base_inv_freq = 1.0 / (
-        theta ** (torch.arange(0, dim, 2, dtype = torch.int64, device = "cpu").float() / dim)
-    )
-    scaling = float(factors.max())
-    if not torch.allclose(factors, _llama3_rope_factors(base_inv_freq, scaling), rtol = 1e-3):
-        print(
-            f"Unsloth: {gguf_file} carries RoPE frequency factors that are not Llama 3 scaling; they are not applied, "
-            "so this model runs with unscaled RoPE."
-        )
+    found = _gguf_llama3_rope(model_name, gguf_file, theta, **hub_kwargs)
+    if found is None:
         return False
+    factors, base_inv_freq, scaling = found
     llama3 = dict(
         rope_type = "llama3",
         factor = scaling,
