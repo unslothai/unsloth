@@ -576,6 +576,27 @@ def test_ingestion_empty_doc_reports_failure(rag_home, stub_embeddings, tmp_path
     assert status["status"] == "failed"
 
 
+def test_ingestion_empty_doc_failure_write_keeps_the_held_lock(
+    rag_home, stub_embeddings, monkeypatch, tmp_path
+):
+    # The no-text branch raises inside BEGIN IMMEDIATE so the failed write commits with the lease renewal.
+    held = []
+    real = store.set_document_status
+
+    def record(conn, document_id, status, **kwargs):
+        if status == "failed":
+            held.append(conn.in_transaction)
+        return real(conn, document_id, status, **kwargs)
+
+    monkeypatch.setattr(store, "set_document_status", record)
+    path = _write(tmp_path, "empty.txt", "   \n  ")
+    scope = store.kb_scope("K1")
+    _, job_id = ingestion.start_ingestion(scope, "K1", None, "empty.txt", path)
+    _drain(job_id)
+    assert _wait_completed(job_id)["status"] == "failed"
+    assert held == [True]
+
+
 def test_ingestion_add_chunks_failure_rolls_back_partial_chunks(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):

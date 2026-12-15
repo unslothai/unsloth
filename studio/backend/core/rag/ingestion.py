@@ -763,8 +763,6 @@ def _run(
         try:
             if conn is None:
                 conn = rag_db.get_connection()
-            elif conn.in_transaction:
-                conn.rollback()
             store.set_document_status(conn, document_id, "failed", error = str(exc))
             _set_job(conn, job_id, status = "failed", stage = "error", error = str(exc))
         except Exception:  # noqa: BLE001
