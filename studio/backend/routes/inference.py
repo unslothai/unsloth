@@ -33376,7 +33376,6 @@ async def _proxy_to_external_provider(
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
             if saved_provider_snapshot is None:
-                # Request-chosen target: an inference-only key may not aim this host at its LAN.
                 await asyncio.to_thread(refuse_private_url_for_inference_key, base_url)
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None

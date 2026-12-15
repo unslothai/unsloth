@@ -955,10 +955,8 @@ def _managed_account_caller() -> bool:
 
 
 def _inference_key_caller() -> bool:
-    """An inference-only API key: it may chat, but not choose where this host connects."""
     from utils.account_context import current_account
     from core.inference.load_policy import LoadPolicy, current_load_policy
-
     return current_account().via_api_key and current_load_policy() is LoadPolicy.NEVER
 
 
@@ -969,11 +967,7 @@ INFERENCE_KEY_PUBLIC_ONLY_TEXT = (
 
 
 def refuse_private_url_for_inference_key(base_url: str) -> None:
-    """Refuse a request-supplied loopback / LAN base URL from an inference-only API key.
-
-    Saved providers are the owner's choice and are not checked here. The owner's
-    managed-account opt-in for private provider URLs applies to these keys too.
-    """
+    """Refuse a private base URL from an inference-only key; callers pass only request-chosen URLs."""
     if not _inference_key_caller():
         return
     try:
