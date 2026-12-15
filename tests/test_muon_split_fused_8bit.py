@@ -52,7 +52,9 @@ def _phi3():
 
 def _qwen3_5():
     if not hasattr(transformers, "Qwen3_5TextConfig"):
-        pytest.skip("transformers has no Qwen3.5")
+        pytest.skip(
+            reason = "Qwen3.5 GatedDeltaNet needs a transformers release that ships Qwen3_5TextConfig"
+        )
     torch.manual_seed(0)
     config = transformers.Qwen3_5TextConfig(
         vocab_size = 128,
