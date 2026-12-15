@@ -113,6 +113,7 @@ def test_mistral_inputs_embeds_training_loss_and_grads(monkeypatch):
 
 def test_mistral_generate_with_inputs_embeds(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    monkeypatch.setattr(L, "DEVICE_COUNT", 1)
     model = _tiny_mistral()
     model.forward = types.MethodType(M.MistralForCausalLM_fast_forward, model)
     model.prepare_inputs_for_generation = types.MethodType(
