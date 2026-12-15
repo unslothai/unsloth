@@ -73,6 +73,7 @@ from .diffusion_families import (
     DIFFUSION_CANCELLED_MSG,
     DIFFUSION_NOT_LOADED_MSG,
     IDEOGRAM4_FAMILY_NAME,
+    IDEOGRAM46_FAMILY_NAME,
     LUMINA2_FAMILY_NAME,
     DiffusionFamily,
     DiffusionModelReplacedError,  # re-exported: callers import it from either module
@@ -175,6 +176,13 @@ from .diffusion_ideogram4 import (
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
     load_ideogram4_pipeline,
+)
+from .diffusion_ideogram4_6 import (
+    edit_kwargs as ideogram46_edit_kwargs,
+    load_ideogram46_pipeline,
+    reference_budget_error as ideogram46_reference_budget_error,
+    reference_snap_size as ideogram46_reference_snap_size,
+    snapback_available as ideogram46_snapback_available,
 )
 from .diffusion_hidream import (
     HIDREAM_FAMILY_NAME,
@@ -2897,6 +2905,9 @@ def _family_model_class(diffusers: Any, name: str) -> Any:
     ):
         from .diffusion_minimax_h3_image import in_tree_class as h3_image_class
         return h3_image_class(name)
+    if name in ("Ideogram46Pipeline", "Ideogram46Transformer2DModel"):
+        from .diffusion_ideogram4_6 import in_tree_class as ideogram46_class
+        return ideogram46_class(name)
     return getattr(diffusers, name)
 
 
@@ -5449,6 +5460,7 @@ def _image_cast_candidates(
             KREA2_FAMILY_NAME,
             ANIMA_FAMILY_NAME,
             IDEOGRAM4_FAMILY_NAME,
+            IDEOGRAM46_FAMILY_NAME,
         ):
             return []
         return candidates(
@@ -8707,6 +8719,7 @@ class DiffusionBackend:
         return hosted_vae_plan_files(
             fam,
             base,
+            cache_dir = hub_cache_dir(),
             kind = kind,
             dtype = dtype,
             hf_token = hf_token,
@@ -10390,7 +10403,9 @@ class DiffusionBackend:
 
         from .diffusion_te_prequant import te_prequant_unmirrored
 
-        for repo, files in (*te_files.values(), *vae_hosted_files.values()):
+        # GGUF reuses the cached VAE in place. Never add it to a sibling encoder's download job.
+        vae_downloads = vae_hosted_files.values() if kind == "pipeline" else ()
+        for repo, files in (*te_files.values(), *vae_downloads):
             # A mirrored encoder still drops the dense shards above but is never staged: the Hub may not hold it.
             files = te_prequant_unmirrored(repo, files)
             if not files:
@@ -12578,6 +12593,24 @@ class DiffusionBackend:
                 native_streamed = False
                 # Set when an fp16-only card read its int8 DiT from the hosted ConvRot file (no at-load quantise).
                 hosted_native_scheme = None
+
+                def supply_vae(pipe_kwargs: dict[str, Any]) -> None:
+                    if "vae" not in pipe_kwargs:
+                        pipe_kwargs.update(
+                            hosted_vae_pipe_kwargs(
+                                fam,
+                                fetch_base,
+                                kind = kind,
+                                dtype = dtype,
+                                hf_token = hub_token,
+                                local_files_only = local_files_only,
+                                config_source = _base_local_dir,
+                                cache_dir = hub_cache_dir(),
+                                dense_staged = not _hosted_vae_planned,
+                                logger = logger,
+                            )
+                        )
+
                 try:
                     self._raise_if_load_cancelled(_load_token)
                     if (
@@ -12608,6 +12641,7 @@ class DiffusionBackend:
                                 local_files_only = local_files_only,
                                 _load_token = _load_token,
                                 seed_plan = quant_plan if quant_plan is not None else plan,
+                                supply_vae = supply_vae,
                             )
                             transformer_quant_artifact = self._gguf_route_artifact(
                                 pipe,
@@ -12721,6 +12755,37 @@ class DiffusionBackend:
                                     ),
                                     text_encoder = ideogram_te,
                                     **({"fp8_storage": True} if ideogram_fp8_storage else {}),
+                                )
+                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
+                                ideogram_te = te_prequant_pipe_kwargs(
+                                    fam,
+                                    fetch_base,
+                                    te_quant_mode = text_encoder_quant,
+                                    target = target,
+                                    dtype = dtype,
+                                    hf_token = hf_token,
+                                    logger = logger,
+                                    local_files_only = local_files_only,
+                                    dense_source = fetch_base if local_files_only else None,
+                                ).get("text_encoder")
+                                self._raise_if_load_cancelled(_load_token)
+                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
+                                    fam,
+                                    fetch_base,
+                                    dtype,
+                                    hf_token = hf_token,
+                                    text_encoder_ready = ideogram_te is not None,
+                                    lora_active = _has_active_lora(loras),
+                                )
+                                pipe = load_ideogram46_pipeline(
+                                    fetch_base,
+                                    dtype,
+                                    hf_token = hf_token,
+                                    check_cancelled = lambda: self._raise_if_load_cancelled(
+                                        _load_token
+                                    ),
+                                    text_encoder = ideogram_te,
+                                    fp8_storage = ideogram_fp8_storage,
                                 )
                             else:
                                 pipe_kwargs = {
@@ -12865,22 +12930,7 @@ class DiffusionBackend:
                                         )
                                     )
                                     self._raise_if_load_cancelled(_load_token)
-                                # A miss reads vae/, fetched here when the plan dropped it.
-                                if "vae" not in pipe_kwargs:
-                                    pipe_kwargs.update(
-                                        hosted_vae_pipe_kwargs(
-                                            fam,
-                                            fetch_base,
-                                            kind = kind,
-                                            dtype = dtype,
-                                            hf_token = hub_token,
-                                            local_files_only = local_files_only,
-                                            config_source = _base_local_dir,
-                                            cache_dir = hub_cache_dir(),
-                                            dense_staged = not _hosted_vae_planned,
-                                            logger = logger,
-                                        )
-                                    )
+                                supply_vae(pipe_kwargs)
                                 if pipeline_seed_scheme is not None:
                                     from .diffusion_denoiser_prequant import (
                                         denoiser_prequant_pipe_kwargs,
@@ -13704,6 +13754,8 @@ class DiffusionBackend:
                                         config_source = _base_local_dir,
                                     )
                                 )
+                                if kind == "gguf":
+                                    supply_vae(pipe_kwargs)
                                 self._raise_if_load_cancelled(_load_token)
                                 # the companions (15.8 GB bf16 Qwen2.5-VL at fp32) fill the host here
                                 small_host = self._small_host_decision(
@@ -15772,6 +15824,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
         _load_token: Optional[int] = None,
         seed_plan: Any = None,
+        supply_vae: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> tuple[Any, str]:
         """Prefers a prequant checkpoint, else quantises the dense base before compile; a baked LoRA forces the dense path; raises so load_pipeline falls back to GGUF."""
         if _load_token is None:
@@ -15867,6 +15920,7 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         local_files_only = local_files_only,
                         check_cancelled = check_cancelled,
+                        supply_vae = supply_vae,
                     )
                     check_cancelled()
                     return pipe, scheme
@@ -15913,6 +15967,7 @@ class DiffusionBackend:
             fetch_base = fetch_base,
             local_files_only = local_files_only,
             check_cancelled = check_cancelled,
+            supply_vae = supply_vae,
         )
         check_cancelled()
         if _has_active_lora(lora_specs):
@@ -16221,6 +16276,7 @@ class DiffusionBackend:
         fetch_base: Optional[str] = None,
         local_files_only: bool = False,
         check_cancelled: Optional[Callable[[], None]] = None,
+        supply_vae: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> Any:
         """Fetches via fetch_base, since a gated upstream id would 401 when nothing was staged locally."""
         check_cancelled = check_cancelled or (lambda: None)
@@ -16394,6 +16450,8 @@ class DiffusionBackend:
                 family = getattr(fam, "name", None),
             )
         )
+        if supply_vae is not None:
+            supply_vae(pipe_kwargs)
         with _converted_shards_pread(dtype, None, _load_device(target, device)):
             pipe = pipeline_cls.from_pretrained(
                 base_local_dir or base,
@@ -17484,6 +17542,16 @@ class DiffusionBackend:
             ):
                 # Local fp8 mirror never matches base_repo by name; detect fp8 from shard headers (nf4 stays packed).
                 is_narrow_base = ideogram4_repo_is_fp8(repo_id)
+            if not is_narrow_base and fam.name == IDEOGRAM46_FAMILY_NAME and repo_id:
+                # The bf16 base is priced from its own bytes; the vendor fp8 repo widens to bf16 at load (nf4 stays
+                # packed), by id, or by shard header for a local copy.
+                is_narrow_base = _release_repo_id(
+                    repo_id
+                ).lower() == "ideogram-ai/ideogram-4.6-dev-fp8" or bool(
+                    local_repo is not None
+                    and local_repo.is_dir()
+                    and ideogram4_repo_is_fp8(repo_id)
+                )
             table = None
             if is_narrow_base:
                 table = family_bf16_components_gb(fam, fam.base_repo)
@@ -19068,16 +19136,28 @@ class DiffusionBackend:
                         "reference_resolution applies only to the reference and edit workflows."
                     )
                 source_sized = _is_source_sized(workflow, fam)
+                # Ideogram 4.6 with no size: the pipeline returns the first reference's exact size (snapback needs it).
+                ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
                         if not conditioned:
                             raise ValueError("width and height are required for this workflow.")
-                        width, height = match_source_size(
-                            fam, init_pil.size, ref_resolution or 1024
-                        )
+                        if fam.name == IDEOGRAM46_FAMILY_NAME:
+                            width, height = ideogram46_reference_snap_size(*init_pil.size)
+                            ideogram46_source_size = True
+                        else:
+                            width, height = match_source_size(
+                                fam, init_pil.size, ref_resolution or 1024
+                            )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
                     width = height = 1024
+                if fam.name == IDEOGRAM46_FAMILY_NAME and conditioned and init_pil is not None:
+                    budget_error = ideogram46_reference_budget_error(
+                        [im.size for im in (init_pil, *ref_extra)]
+                    )
+                    if budget_error is not None:
+                        raise ValueError(budget_error)
 
                 # ControlNet (diffusers): txt2img only. Builds the family CN pipeline around resident modules.
                 if controlnet is not None:
@@ -19276,6 +19356,21 @@ class DiffusionBackend:
                         kwargs["width"] = iw
                     if "height" in call_params:
                         kwargs["height"] = ih
+                if state.family.name == IDEOGRAM46_FAMILY_NAME:
+                    kwargs.pop("image", None)
+                    if init_pil is not None:
+                        kwargs.pop("width", None)
+                        kwargs.pop("height", None)
+                        kwargs.update(
+                            ideogram46_edit_kwargs(
+                                [init_pil, *ref_extra],
+                                width,
+                                height,
+                                size_from_source = ideogram46_source_size,
+                            )
+                        )
+                    if "snapback" in call_params:
+                        kwargs["snapback"] = ideogram46_snapback_available()
                 if shift is not None or base_shift is not None or max_shift is not None:
                     shift_w, shift_h = kwargs.get("width"), kwargs.get("height")
                     if (not shift_w or not shift_h) and init_pil is not None:
@@ -20046,6 +20141,15 @@ class DiffusionBackend:
                                 chunk_kwargs["negative_prompt"] = [
                                     chunk_kwargs["negative_prompt"]
                                 ] * len(chunk)
+                        if state.family.name == IDEOGRAM46_FAMILY_NAME:
+                            # reference_images is one list per prompt; the negative prompt is one string for all.
+                            _refs = chunk_kwargs.get("reference_images")
+                            if _refs and isinstance(chunk_kwargs.get("prompt"), list):
+                                chunk_kwargs["reference_images"] = [list(_refs[0])] * len(
+                                    chunk_kwargs["prompt"]
+                                )
+                            if isinstance(chunk_kwargs.get("negative_prompt"), list):
+                                chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
                         # Per chunk, since a prompts list varies in length.
                         t5_len = flux_t5_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
                         if t5_len is not None:
@@ -22139,7 +22243,8 @@ def _explicit_pipeline_components(fam: Any) -> Optional[tuple[str, ...]]:
         return FLUX3_COMPONENTS
     if is_anima_family(fam):
         return ANIMA_COMPONENTS
-    if name in (KREA2_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME):
+    if name in (KREA2_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
+        # Ideogram 4.6's repo also carries magic_prompt_lora/ (2.9 GB), which no render reads.
         return ("scheduler", "text_encoder", "tokenizer", "transformer", "vae")
     if name == MINIMAX_H3_IMAGE_FAMILY_NAME:
         # Encoder comes from download_plan's te_files, never the bundled text_encoder/.

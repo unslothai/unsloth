@@ -15,6 +15,7 @@ registerBundlerResolver();
 installLocalStorageFake();
 const {
   CREATE_IMAGE_MCP_TOOL,
+  deferImageLoadToTurn,
   createImageToolName,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
@@ -366,7 +367,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
     picker,
-    /useCreateImageConfirmStore\.getState\(\)\.setPending\(pick\)/,
+    /useCreateImageConfirmStore\.getState\(\)\.setPending\(\{ \.\.\.pick, replacingImage: loaded !== null \}\)/,
   );
   assert.match(picker, /if \(gguf && !loaded\) \{\s+onToggle\(\);/);
   assert.match(picker, /filename: quant\.filename/);
@@ -378,7 +379,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
     dialog,
     /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
   );
-  assert.match(dialog, /void loadPick\(done\.pick\)/);
+  assert.match(dialog, /void loadPick\(done\.pick, done\.plan\)/);
   // One host in the root layout, outside the per-thread composers.
   assert.match(readSrc("app/routes/__root.tsx"), /<Suspense fallback=\{null\}>\s*<CreateImageDownloads \/>/);
   for (const file of [
@@ -510,7 +511,7 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   useCreateImageConfirmStore.getState().setPending(b);
   assert.equal(useCreateImageConfirmStore.getState().latest, b);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /if \(useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\) return;\s*void loadPick\(done\.pick\);/);
+  assert.match(dialog, /if \(useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\) return;\s*void loadPick\(done\.pick, done\.plan\);/);
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /const loading = !status\?\.loaded && \(Boolean\(status\?\.load_id\) \|\| preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
@@ -526,6 +527,31 @@ test("Eject during a load POST cancels the load once the backend registers it", 
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /await trackCreateImageLoad\(\(\) =>\s*loadDiffusionModel\(/);
   assert.match(dialog, /\} catch \(error\) \{\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) return;/);
+});
+
+test("defer a local pick even under Fit, but load replacements and MCP picks immediately", async () => {
+  const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
+  const local = "unsloth/Qwen4-35B-A3B-GGUF";
+  assert.equal(deferImageLoadToTurn(local, false, true, true, {}), true);
+  assert.equal(deferImageLoadToTurn(local, true, true, true, {}), false);
+  assert.equal(deferImageLoadToTurn(local, false, false, true, {}), false);
+  assert.equal(deferImageLoadToTurn("", false, true, true, {}), false);
+  assert.equal(deferImageLoadToTurn(buildExternalModelId("provider", "model"), false, true, true, {}), false);
+});
+
+test("full access cannot defer when another chat model prevents swapping or status is unknown", () => {
+  assert.equal(deferImageLoadToTurn("local/chat", false, true, false, {}), false);
+  assert.equal(deferImageLoadToTurn("local/chat", false, true, undefined, {}), false);
+});
+
+test("an incomplete plan needs the loader even after staging every listed file", () => {
+  for (const entries of [[], [{ repo_id: "a/A", files: ["model.gguf"] }]]) {
+    const plan = { plan_failed: true, entries };
+    assert.equal(deferImageLoadToTurn("local/chat", false, true, true, plan), false);
+  }
+  const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
+  assert.match(dialog, /void loadPick\(pending, plan\.plan\)/);
+  assert.match(dialog, /staged\.current = \{ pick: pending, plan: plan\.plan, toastId \}/);
 });
 
 test("a local Create image turn forces the swap-aware native tool with the picked generator", () => {

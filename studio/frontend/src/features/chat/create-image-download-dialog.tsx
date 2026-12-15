@@ -20,6 +20,7 @@ import {
   type DiffusionDownloadPlan,
   getDiffusionDownloadPlan,
   getDiffusionLoadProgress,
+  getDiffusionStatus,
   loadDiffusionModel,
 } from "@/features/images/api";
 import {
@@ -33,8 +34,9 @@ import {
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { stagingBytes } from "./create-image-mode";
-import { trackCreateImageLoad } from "./create-image-ready";
+import { deferImageLoadToTurn, stagingBytes } from "./create-image-mode";
+import { localCreateImageSwapAllowed, trackCreateImageLoad } from "./create-image-ready";
+import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   type CreateImagePick,
   generatorName,
@@ -58,7 +60,22 @@ function loadRequest(pick: CreateImagePick) {
 const LOAD_POLL_MS = 1500;
 const LOAD_WATCH_MS = 30 * 60 * 1000;
 
-async function loadPick(pick: CreateImagePick): Promise<void> {
+async function loadPick(pick: CreateImagePick, plan: DiffusionDownloadPlan): Promise<void> {
+  // Recheck at download completion: the user may have switched chats or providers.
+  const status = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
+  if (!useCreateImageStore.getState().enabled) return;
+  if (useCreateImageConfirmStore.getState().latest !== pick) return;
+  const loadOnSend = deferImageLoadToTurn(
+    useChatRuntimeStore.getState().params.checkpoint,
+    !!pick.replacingImage,
+    localCreateImageSwapAllowed(),
+    status?.chat_swap_available,
+    plan,
+  );
+  if (loadOnSend) {
+    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
+    return;
+  }
   const fail = (message: string) =>
     toast.error(`Couldn't load ${pick.name}`, { description: message });
   try {
@@ -104,6 +121,7 @@ export function CreateImageDownloads() {
   const pickToast = useDiffusionPickToast();
   const staged = useRef<{
     pick: CreateImagePick;
+    plan: DiffusionDownloadPlan;
     toastId: string | undefined;
   } | null>(null);
 
@@ -117,7 +135,7 @@ export function CreateImageDownloads() {
       // Ejected, or another model picked, while it downloaded.
       if (!useCreateImageStore.getState().enabled) return;
       if (useCreateImageConfirmStore.getState().latest !== done.pick) return;
-      void loadPick(done.pick);
+      void loadPick(done.pick, done.plan);
     },
     onCancelled: () => {
       const done = staged.current;
@@ -181,20 +199,20 @@ export function CreateImageDownloads() {
     if (!loadsNow || !pending) return;
     setPending(null);
     useCreateImageStore.getState().setEnabled(true);
-    void loadPick(pending);
-  }, [loadsNow, pending, setPending]);
+    void loadPick(pending, plan.plan);
+  }, [loadsNow, pending, plan, setPending]);
 
   const confirm = () => {
     if (!pending || plan.status !== "ready" || refusal) return;
     setPending(null);
     useCreateImageStore.getState().setEnabled(true);
     if (entries.length === 0) {
-      void loadPick(pending);
+      void loadPick(pending, plan.plan);
       return;
     }
     const name = stagedDownloadRepoId(entries, pending.repoId);
     const toastId = pickToast.show(name);
-    staged.current = { pick: pending, toastId };
+    staged.current = { pick: pending, plan: plan.plan, toastId };
     pickToast.setPhase(toastId, "downloading", stage(entries), name);
   };
 
@@ -223,7 +241,7 @@ export function CreateImageDownloads() {
                     ? `${entries.length > 0 ? `${formatBytes(bytes)} listed, but it` : "It"} couldn't list every file it needs, so more may download while it loads.`
                   : entries.length === 0
                     ? "Already on this device."
-                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}. It loads once downloaded.`}
+                    : `${formatBytes(bytes)}${entries.length > 1 ? ", with the encoders it needs" : ""}.`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

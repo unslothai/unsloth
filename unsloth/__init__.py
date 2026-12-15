@@ -2421,6 +2421,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import patch_trainer_torchao_block_size as _patch_torchao_block_size
+        _patch_torchao_block_size()
+        del _patch_torchao_block_size
+    except Exception:
+        pass
+    try:
         from .import_fixes import (
             patch_trainer_resume_converted_weights as _patch_resume_converted,
         )

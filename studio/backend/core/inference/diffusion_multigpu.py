@@ -1675,6 +1675,8 @@ REPLICA_LAYOUT_UNSPLITTABLE: dict[str, str] = {
     "HiDreamImageTransformer2DModel": "the pipeline batches both branches inside its llama states (dim 1), which no "
     "cut separates",
     "Ideogram4Transformer2DModel": "the negative branch runs a separate unconditional transformer",
+    "Ideogram46Transformer2DModel": "one denoiser call per step at the default guidance 1; above it the negative "
+    "branch packs its own sequence",
     "MiniMaxH3Transformer3DModel": "one denoiser call per step (no guidance pair)",
     "MiniMaxH3ImageTransformer2DModel": "guidance-distilled: one denoiser call per step",
     "CosmosTransformer3DModel": "Anima's modular guider prepares the models before each branch, so the branches "
@@ -6259,14 +6261,27 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
+# "0" restricts the loan back to square 1536 / 2048 canvases.
+FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
+_FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
+
+
+def _flux3_split_loan_canvas_ok(width: Any, height: Any) -> bool:
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        return False
+    raw = (os.environ.get(FLUX3_SPLIT_TE_LOAN_ASPECT_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return height in (1536, 2048) and height == width
+    return width * height > _FLUX3_SPLIT_LOAN_MIN_PIXELS
+
+
 @contextlib.contextmanager
 def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
     """A large Klein call may borrow space from the replica card's idle encoder until this modular call ends."""
     if (
         os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "1") == "0"
         or steps < 8
-        or kwargs.get("height") not in (1536, 2048)
-        or kwargs.get("height") != kwargs.get("width")
+        or not _flux3_split_loan_canvas_ok(kwargs.get("width"), kwargs.get("height"))
         or kwargs.get("image") is not None
         or not pipe.is_distilled
         or getattr(pipe, "_unsloth_cuda_graphs", None)
