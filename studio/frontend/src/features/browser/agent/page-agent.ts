@@ -442,8 +442,7 @@ export function installPageAgent(): PageAgent {
     return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
   };
 
-  // Hidden by a wrapper between it and top, which a walk that jumps straight to it never checks.
-  // Not visibility: a child can set it back, so the control's own style decides that.
+  // Not visibility: a child can restore it, so the control's own style decides.
   const hiddenWithin = (el: Element, top: Element): boolean => {
     for (let up = el.parentElement; up && up !== top; up = up.parentElement) {
       const style = getComputedStyle(up);
@@ -594,7 +593,7 @@ export function installPageAgent(): PageAgent {
             }
           }
         }
-        // Its words are its name unless they run past it or hold controls (a linked card); a custom combobox wraps its field.
+        // A custom combobox wraps its field, so the walk must go on into it.
         const field = tag === "select" || tag === "textarea";
         const more =
           !inHeading &&
