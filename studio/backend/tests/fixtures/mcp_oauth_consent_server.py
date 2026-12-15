@@ -81,14 +81,5 @@ async def revoke(request: Request):
     return JSONResponse({"revoked": True})
 
 
-@server.custom_route("/admin/stats", methods = ["GET"])
-async def stats(request: Request):
-    clients = [
-        {"id": c.client_id, "redirect_uris": [str(u) for u in c.redirect_uris or []]}
-        for c in provider.clients.values()
-    ]
-    return JSONResponse({"clients": clients})
-
-
 if __name__ == "__main__":
     server.run(transport = "http", host = "127.0.0.1", port = PORT, path = "/mcp", show_banner = False)

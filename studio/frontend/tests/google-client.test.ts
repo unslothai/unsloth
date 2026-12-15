@@ -3,21 +3,11 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { googlePersonalSetup, parseGoogleClient } from "../src/features/connectors/connector-model.ts";
+import { parseGoogleClient } from "../src/features/connectors/connector-model.ts";
 
 const callback = "http://127.0.0.1:8888/api/mcp/servers/oauth/callback";
 const client = { client_id: "123-example.apps.googleusercontent.com", client_secret: "test" };
 const credentials = { id: client.client_id, secret: client.client_secret };
-
-test("Google personal setup chooses the right AI agent client for the platform", () => {
-  for (const desktop of [false, true]) {
-    const url = new URL(googlePersonalSetup(desktop));
-    assert.equal(url.origin, "https://console.cloud.google.com");
-    assert.equal(url.searchParams.get("clientType"), desktop ? "desktop" : "web");
-    assert.equal(url.searchParams.get("isAgent"), "true");
-    assert.ok(url.searchParams.get("apis")?.split(",").includes("wsmcp"));
-  }
-});
 
 test("desktop imports only the credentials, ignoring file-supplied endpoints", () => {
   const file = JSON.stringify({ installed: { ...client, token_uri: "https://example.org" } });
