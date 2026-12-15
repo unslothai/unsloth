@@ -1698,6 +1698,30 @@ def _parse_gpu_ids(value: Optional[str]) -> Optional[List[int]]:
     return ids or None
 
 
+def _load_option_conflict(
+    engine: str,
+    engine_parallelism: str,
+    gguf_variant: Optional[str],
+    engram: Optional[str],
+    *,
+    llama_args: bool = False,
+    npu: bool = False,
+) -> Optional[str]:
+    if engine not in ("auto", "strata") and (gguf_variant or llama_args):
+        return (
+            f"--engine {engine} serves safetensors checkpoints; GGUF variants and "
+            "llama-server flags apply only to the default backend."
+        )
+    if engram and (npu or engine != "auto" or not gguf_variant):
+        return (
+            "--engram applies to a GGUF quant of a Hugging Face repo; name one with "
+            "--model repo:QUANT or --gguf-variant."
+        )
+    if engine == "auto" and engine_parallelism != "tensor":
+        return "--engine-parallelism applies only to --engine vllm or --engine sglang."
+    return None
+
+
 def _load_model_via_http(
     port: int,
     api_key: str,
@@ -2803,25 +2827,16 @@ def run(
         if unused:
             typer.echo(f"Error: --engine strata does not use {' or '.join(unused)}.", err = True)
             raise typer.Exit(2)
-    elif engine != "auto" and (gguf_variant or extra_llama_args):
-        typer.echo(
-            f"Error: --engine {engine} serves safetensors checkpoints; GGUF variants and "
-            "llama-server flags apply only to the default backend.",
-            err = True,
-        )
-        raise typer.Exit(2)
-    if engram and (npu_path or engine != "auto" or not gguf_variant):
-        typer.echo(
-            "Error: --engram applies to a GGUF quant of a Hugging Face repo; name one with "
-            "--model repo:QUANT or --gguf-variant.",
-            err = True,
-        )
-        raise typer.Exit(2)
-    if engine == "auto" and engine_parallelism != "tensor":
-        typer.echo(
-            "Error: --engine-parallelism applies only to --engine vllm or --engine sglang.",
-            err = True,
-        )
+    conflict = _load_option_conflict(
+        engine,
+        engine_parallelism,
+        gguf_variant,
+        engram,
+        llama_args = bool(extra_llama_args),
+        npu = bool(npu_path),
+    )
+    if conflict:
+        typer.echo(f"Error: {conflict}", err = True)
         raise typer.Exit(2)
     try:
         gpu_ids = _parse_gpu_ids(gpus)
@@ -3066,10 +3081,6 @@ def run(
             except RuntimeError as exc:
                 typer.echo(f"Error: {exc}", err = True)
                 raise typer.Exit(1)
-        if engine_parallelism != "tensor" and not gpu_ids:
-            # The engine otherwise gets one GPU, which makes pipeline / data a no-op.
-            from utils.hardware.hardware import resolve_requested_gpu_ids
-            gpu_ids = resolve_requested_gpu_ids(None)
         if npu_path:
             from unsloth_cli._npu import prepare_npu_model
             def _npu_request(method, path, payload, timeout):
