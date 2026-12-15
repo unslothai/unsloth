@@ -224,7 +224,7 @@ def model_facts(model):
             value = getattr(cfg, key, None)
             if isinstance(value, (int, float)) and value > 0:
                 dropout = True
-        heads = getattr(cfg, "num_attention_heads", None)
+        heads = config_value(cfg, "num_attention_heads")
         hidden = getattr(cfg, "hidden_size", None)
         layer_dims = ()
         try:
