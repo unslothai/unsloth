@@ -11911,8 +11911,7 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
 
     @functools.wraps(original_convert)
     def convert_peft_config_for_transformers(peft_config, model, *args, **kwargs):
-        # As in _convert_peft_config_moe_unsloth, the parameter list already describes
-        # the fused layout. Re-converting bare module names adds unfiltered suffixes.
+        # Resolved target_parameters already name the fused stacks; converting again widens them.
         if preserve_parameter_targets and getattr(peft_config, "target_parameters", None):
             return
         before = getattr(peft_config, "target_modules", None)

@@ -81,8 +81,7 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
-# Keep layer-scoped regexes narrow on PEFT 0.22 and preserve the CPU loader's resolved
-# expert parameters. CPU still relies on PEFT to discover fused experts from regexes.
+# PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
     from peft.utils import transformers_weight_conversion as _twc
 except (ImportError, AttributeError):
