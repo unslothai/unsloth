@@ -68,6 +68,8 @@ def test_max_num_warps_is_per_device_on_mixed_wave32_wave64(monkeypatch, clear_w
     assert utils_mod.max_num_warps(torch.device("cuda", 0)) == 32
     assert utils_mod.max_num_warps(torch.device("cuda", 1)) == 16
     assert utils_mod.max_num_warps(1) == 16
+    assert utils_mod.max_num_warps("cuda:1") == 16
+    assert utils_mod.max_num_warps("cuda:0") == 32
     assert utils_mod.max_num_warps() == 32  # current device is still 0
 
 

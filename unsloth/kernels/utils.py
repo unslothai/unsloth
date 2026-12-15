@@ -140,6 +140,8 @@ def max_num_warps(device = None):
     # Keyed by device, since one process can hold both wave32 and wave64 GPUs.
     if not is_hip():
         return 32
+    if isinstance(device, str):
+        device = torch.device(device)
     index = getattr(device, "index", device)
     if index is None:
         index = torch.cuda.current_device()
