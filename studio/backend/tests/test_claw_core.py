@@ -860,11 +860,14 @@ def test_jobs_list_reads_on_a_phone(monkeypatch):
     text = jobs.list_text()
     assert text.splitlines() == [
         "**Jobs** · 1 on, 1 paused",
-        "- **watch** · every 30 min · sends findings",
-        "  _next today 12:30_",
-        "- **digest** · daily 07:00 · always sends",
-        "  _paused_",
+        "- **watch** · every 30 min",
+        "  _sends findings · next today 12:30_",
+        "- **digest** · daily 07:00",
+        "  _always sends · paused_",
     ]
+    running = [{"status": "running", "startedAt": now - 120e3, "createdAt": now - 130e3}]
+    monkeypatch.setattr(store, "recent_runs", lambda job_id, n: running)
+    assert "  _sends findings · next today 12:30 · running since today 11:58_" in jobs.list_text()
     assert jobs._when(now - 86400e3, "UTC") == "yesterday 12:00"
     assert jobs._when(now + 3 * 86400e3, "UTC") == "Fri 12:00"
     assert jobs._when(now - 9 * 86400e3, "UTC") == "Sun 1 Mar 12:00"

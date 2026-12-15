@@ -167,22 +167,22 @@ def _when(ms: Optional[int], tz: str) -> str:
 
 
 def describe(job: dict) -> str:
-    """A Markdown list item: name, schedule and delivery, then its state and last run in italics."""
+    """A Markdown list item: name and schedule, then delivery, state and last run in italics."""
     from core.claw.schedule_text import describe_schedule
 
-    delivery = _DELIVERY_WORDS.get(job["deliver"], job["deliver"])
-    detail = [f"next {_when(job['nextRunAt'], job['timezone'])}" if job["enabled"] else "paused"]
+    tz = job["timezone"]
+    detail = [_DELIVERY_WORDS.get(job["deliver"], job["deliver"])]
+    detail.append(f"next {_when(job['nextRunAt'], tz)}" if job["enabled"] else "paused")
     last = next(iter(store.recent_runs(job["id"], 1)), None)
-    if last:
+    if last and last["status"] in ("queued", "running"):
+        detail.append(
+            f"{last['status']} since {_when(last.get('startedAt') or last['createdAt'], tz)}"
+        )
+    elif last:
         outcome = last.get("outcome") or last.get("errorCode") or last["status"]
         outcome = _OUTCOME_WORDS.get(outcome, str(outcome).replace("_", " "))
-        detail.append(
-            f"last {_when(last.get('finishedAt') or last['createdAt'], job['timezone'])}: {outcome}"
-        )
-    return (
-        f"- **{job['slug']}** · {describe_schedule(job['schedule'])} · {delivery}\n"
-        f"  _{' · '.join(detail)}_"
-    )
+        detail.append(f"last {_when(last.get('finishedAt') or last['createdAt'], tz)}: {outcome}")
+    return f"- **{job['slug']}** · {describe_schedule(job['schedule'])}\n  _{' · '.join(detail)}_"
 
 
 def list_text() -> str:

@@ -450,6 +450,7 @@ def _run_from_row(row: sqlite3.Row) -> dict:
         "source": row["source"],
         "status": row["status"],
         "createdAt": row["created_at"],
+        "startedAt": row["started_at"],
         "finishedAt": row["finished_at"],
         "outcome": row["outcome"],
         "message": row["message"],

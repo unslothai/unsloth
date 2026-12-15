@@ -669,9 +669,9 @@ async def test_status_is_formatted_for_the_phone(claw):
     out = await _sent(fake, 0)
     assert out[0]["parse_mode"] == "HTML"
     text = out[0]["text"]
-    assert text.startswith("<b>Ready</b> · fake-model")
+    assert text.startswith("<b>Ready</b> · 33k context\nfake-model")
     assert "<b>Tools</b> sandboxed" in text and "<b>Heartbeat</b> off" in text
-    assert text.index("<b>Tools</b>") < text.index("No jobs yet.")
+    assert text.index("<b>Tools</b>") < text.index("No jobs yet.") < text.index("<b>Workspace</b>")
 
 
 @pytest.mark.asyncio
@@ -781,7 +781,7 @@ async def test_mid_turn_message_is_acknowledged_once_and_status_shows_work(claw,
     out = await _sent(fake, 0, count = 4, timeout = 15)
     texts = _texts(out)
     assert sum(t.startswith("[claw] Got it.") for t in texts) == 1
-    assert any("Working on a reply for 0 min" in t for t in texts)
+    assert any("Working on a reply for under a minute" in t for t in texts)
     assert texts.count("done") == 2
 
 

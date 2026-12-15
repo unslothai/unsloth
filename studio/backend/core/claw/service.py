@@ -1646,7 +1646,7 @@ class ClawService:
         )
 
     def status_text_sync(self) -> str:
-        """Settings, then jobs, in Markdown; /status puts the model above them."""
+        """Settings, jobs, then the workspace, in Markdown; /status puts the model above them."""
         info = self.status()
         heartbeat = self.config.get("heartbeat") or {}
         beat = (
@@ -1659,8 +1659,8 @@ class ClawService:
             folder = "~" + folder[len(str(Path.home())) :]
         tools = "full access, no sandbox" if info["access"] == "full" else "sandboxed"
         return (
-            f"**Tools** {tools}\n**Heartbeat** {beat}\n**Time zone** {info.get('timezone')}\n"
-            f"**Workspace** `{folder}`\n\n{jobs.list_text()}"
+            f"**Tools** {tools}\n**Heartbeat** {beat}\n**Time zone** {info.get('timezone')}\n\n"
+            f"{jobs.list_text()}\n\n**Workspace** `{folder}`"
         )
 
     async def _command(self, text: str) -> None:
@@ -1676,13 +1676,16 @@ class ClawService:
             head = (
                 "Loading" if state.get("loading") else "Ready" if state.get("ready") else "No model"
             )
-            model = " · ".join(str(v) for v in (state.get("model"), state.get("variant")) if v)
-            lines = [f"**{head}**" + (f" · {model}" if model else "")]
+            facts = [state.get("variant")]
             if state.get("context"):
-                lines.append(f"{_k(state['context'])} tokens of context")
+                facts.append(f"{round(state['context'] / 1000)}k context")
+            lines = [" · ".join([f"**{head}**", *(fact for fact in facts if fact)])]
+            if state.get("model"):
+                lines.append(str(state["model"]))
             if self._turn_active:
                 minutes = int((time.monotonic() - self._turn_started) // 60)
-                lines.append(f"Working on a reply for {minutes} min (/stop cancels it)")
+                took = f"{minutes} min" if minutes else "under a minute"
+                lines.append(f"Working on a reply for {took} (/stop cancels it)")
             settings = await asyncio.to_thread(self.status_text_sync)
             await self.notify("\n".join(lines) + "\n\n" + settings, markdown = True)
         elif command == "/context":
