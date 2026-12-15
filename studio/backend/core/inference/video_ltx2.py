@@ -797,7 +797,7 @@ _LTX2_GUIDANCE_OFF: dict[str, float] = {
 
 @contextlib.contextmanager
 def ltx2_audio_timing(pipe: Any, call: dict[str, Any], call_params: Any) -> Iterator[None]:
-    """Keep one audio token for very short LTX-2.x clips. The call dict is local to the render."""
+    """Keep one audio token for one-frame LTX-2.x clips. The call dict is local to the render."""
     if (
         call.get("num_frames") != 1
         or not call.get("frame_rate")
@@ -819,8 +819,7 @@ def ltx2_audio_timing(pipe: Any, call: dict[str, Any], call_params: Any) -> Iter
         yield
         return
 
-    # Diffusers 0.41 uses frame_rate directly for video. The pipeline's separate hop
-    # only sizes audio latents. Leave the audio VAE, vocoder and mux rates alone.
+    # Diffusers 0.41 uses frame_rate for video; scale only the audio hop, not the audio VAE, vocoder or mux rates.
     try:
         pipe.audio_hop_length = hop * audio_rate / fps
         yield
