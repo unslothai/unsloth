@@ -42944,11 +42944,10 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
         elif quants:
             obj["quant"] = quants[0]
         if is_gguf and not loaded:
-            # Only the training window is known before load. The running window
-            # depends on the launch settings and the memory fit.
             native = getattr(info, "_scan_native_context_length", None)
             if native is not None:
-                obj["native_context_length"] = native
+                # No running window before load, only its ceiling; clients such as Hermes read max_context_length (#23596).
+                obj["native_context_length"] = obj["max_context_length"] = native
         display = getattr(info, "display_name", None)
         if display:
             obj["display_name"] = display
@@ -43107,15 +43106,16 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
         resident = listed.get("quant") or resident_quants().get(listed["id"].lower())
         if str(resident or "").lower() == variant.lower():
             return {**listed, "id": pinned_id, "quant": variant}
-    # A different quant need not share even the native context length.
+    # The listed row's context fields describe its own quant, not this one.
     shared = {
         k: listed[k]
         for k in ("object", "created", "owned_by", "display_name", "task")
         if k in listed
     }
     if not listed.get("loaded") and listed.get("quant") == variant:
-        if "native_context_length" in listed:
-            shared["native_context_length"] = listed["native_context_length"]
+        shared.update(
+            (k, listed[k]) for k in ("native_context_length", "max_context_length") if k in listed
+        )
     return {"id": pinned_id, **shared, "loaded": False, "quant": variant}
 
 

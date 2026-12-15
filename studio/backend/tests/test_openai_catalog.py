@@ -123,10 +123,9 @@ def test_unloaded_gguf_lists_native_context_before_first_load(monkeypatch, tmp_p
     for row in (listed, _retrieve(model_id)):
         assert row["loaded"] is False
         assert row.get("quant") == (None if standalone else "Q4_K_M")
-        assert row["native_context_length"] == 1048576
+        assert row["native_context_length"] == row["max_context_length"] == 1048576
         assert "context_length" not in row
         assert "vram_fit_context_length" not in row
-        assert "max_context_length" not in row
 
 
 def test_catalog_lists_loaded_and_available(monkeypatch):
@@ -632,11 +631,19 @@ def _base_row(**extra):
 
 
 def test_retrieve_resolves_an_on_disk_quant_pin(monkeypatch):
-    _pin_setup(monkeypatch, [_base_row(loaded = False, quant = "Q8_0", native_context_length = 8192)])
+    _pin_setup(
+        monkeypatch,
+        [
+            _base_row(
+                loaded = False, quant = "Q8_0", native_context_length = 8192, max_context_length = 8192
+            )
+        ],
+    )
 
-    assert _retrieve("publisher/Qwen3:Q8_0")["native_context_length"] == 8192
+    pinned = _retrieve("publisher/Qwen3:Q8_0")
+    assert pinned["native_context_length"] == pinned["max_context_length"] == 8192
     model = _retrieve("publisher/qwen3:q4_k_m")
-    assert "native_context_length" not in model
+    assert "native_context_length" not in model and "max_context_length" not in model
     assert model["id"] == "publisher/Qwen3:Q4_K_M"
     assert model["quant"] == "Q4_K_M"
     assert model["loaded"] is False

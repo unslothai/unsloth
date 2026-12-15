@@ -800,8 +800,7 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
         return None
     if not _advertises_this_ollama_row(info):
         return None
-    # The catalog scan runs off-loop. Reuse the exact snapshot and quant selected
-    # above instead of walking the repo again or opening a cloud placeholder.
+    # Off-loop catalog scan: read the file the bare id loads, never a cloud placeholder.
     if entry.is_gguf and hasattr(info, "_scan_native_context_length"):
         from utils.models.gguf_metadata import read_gguf_context_length
         from utils.paths.path_utils import file_contents_available_locally
