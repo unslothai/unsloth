@@ -255,13 +255,10 @@ def _save_head_beside_fresh_adapters(
 
 def _push_repo_id(save_directory, kwargs):
     """The repo transformers pushes to: `repo_id`, else the folder name under the token's user."""
-    repo_id = kwargs.get("repo_id") or os.path.basename(
-        os.path.normpath(os.fspath(save_directory))
-    )
+    repo_id = kwargs.get("repo_id") or os.path.basename(os.path.normpath(os.fspath(save_directory)))
     if "/" not in repo_id:
         try:
             from huggingface_hub import whoami
-
             username = whoami(token = kwargs.get("token")).get("name")
         except Exception:
             username = None
