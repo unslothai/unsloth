@@ -10858,8 +10858,7 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
-# ngram-mod chained with MTP on a MoE whose routed experts spill: its 48-64 token drafts make each
-# verify batch route through far more experts than the expert cache holds, so drafts are capped here.
+# Chained ngram-mod's 48-64 token verifies need far more experts than a spilled MoE's cache holds.
 _SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
 _SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
 

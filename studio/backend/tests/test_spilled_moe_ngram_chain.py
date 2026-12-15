@@ -52,8 +52,6 @@ def _value(flags, name):
 
 
 def test_a_spilled_moe_caps_the_chained_ngram_draft(monkeypatch):
-    # 6900 XT, Qwen4-35B-A3B with every routed expert in RAM: ngram-mod's 48-64 token drafts
-    # ran about 2x slower than spec off, against an expert cache of about 10 tokens.
     monkeypatch.delenv(lc._SPILLED_MOE_NGRAM_N_MAX_ENV, raising = False)
     flags = _flags(monkeypatch, "mtp+ngram", spilled = True)
     assert flags[flags.index("--spec-type") + 1] == "ngram-mod,draft-mtp", flags
@@ -71,7 +69,7 @@ def test_a_resident_or_dense_launch_keeps_ngram_mods_draft(monkeypatch, spilled,
 
 
 def test_a_cpu_drafter_alone_keeps_ngram_mods_draft(monkeypatch):
-    # --spec-draft-device cpu sets spilled for the drafter's budget, but the target's experts stay resident.
+    # --spec-draft-device cpu sets spilled; the target's experts stay resident.
     monkeypatch.delenv(lc._SPILLED_MOE_NGRAM_N_MAX_ENV, raising = False)
     flags = _flags(monkeypatch, "mtp+ngram", spilled = True, target_spilled = False)
     assert _value(flags, "--spec-ngram-mod-n-max") == 64, flags
@@ -90,7 +88,6 @@ def test_the_cap_follows_its_switch(monkeypatch, raw, expected):
 
 
 def test_auto_never_chains_ngram_on_a_spilled_moe(monkeypatch):
-    # Auto chains ngram-mod only with no GPU; a spill keeps embedded MTP on its own.
     flags = _flags(
         monkeypatch,
         None,
