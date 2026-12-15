@@ -2014,6 +2014,9 @@ def test_strata_judges_an_hsa_override_by_its_target_where_there_is_no_kfd(
     assert engine_install.support_reason("strata", 0) is None
     monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "9.0.12")
     assert "found gfx90c" in engine_install.support_reason("strata")
+    # A key that names no node is not a per-node override.
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION_bad", "11.0.0")
+    assert "found gfx90c" in engine_install.support_reason("strata")
     # A per-node override can't be placed without KFD node ids, so the target is unknown.
     monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION_1", "9.0.12")
     assert engine_install.support_reason("strata") is None

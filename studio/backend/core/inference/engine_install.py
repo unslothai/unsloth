@@ -960,7 +960,7 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     if not arches:
         kernel = amd_kfd_gpu_nodes()
         accepted, override = _hsa_override_target(os.environ.get("HSA_OVERRIDE_GFX_VERSION", ""))
-        per_node = any(k.startswith("HSA_OVERRIDE_GFX_VERSION_") for k in os.environ)
+        per_node = any(re.fullmatch(r"HSA_OVERRIDE_GFX_VERSION_[0-9]+", k) for k in os.environ)
         if kernel is not None:
             # The kernel's target ignores overrides; ROCr presents a node's own one, else the global one.
             arches = {}
