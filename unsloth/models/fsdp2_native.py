@@ -6696,8 +6696,7 @@ def _match_saved_optimizer_keys(
                 and dtype == value.dtype
                 and math.prod(size) == value.numel()
             ):
-                # A now-unsharded AdamW4bit parameter has flat targets. Keep the saved
-                # row axes so _import_packed can also apply the source shards' v_col.
+                # Flat DCP target: restore the saved row axes so _import_packed can slice rows.
                 entry[name] = value.view(size)
             elif (
                 name in ("state1", "state2")

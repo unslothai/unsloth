@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks) sharded optimizer_dcp/ resume with adamw_4bit_unsloth must continue
-exactly like the uninterrupted run. Fused MoE expert stacks (3-D) and narrow LoRA B matrices (last dim
-below the 4-bit block) used to be written as dense float32 moments and re-quantized on load, so the
-resumed weights drifted from the reference. They now keep their 4-bit codes in the checkpoint. A dense
-checkpoint (UNSLOTH_ADAMW_4BIT_DCP_PACKED=0, the older format) still resumes."""
+"""Packed resume is exact: MoE experts and narrow LoRA B keep 4-bit codes instead of being re-quantized on load."""
 
 from __future__ import annotations
 
@@ -200,7 +196,6 @@ def test_dcp_adamw4bit_resume_matches_uninterrupted(tmp_path, kind, packed):
     print(kind, packed, "bytes", ref[0]["bytes"], "keys", ref[0]["keys"])
     print(kind, packed, "diffs", json.dumps(diffs))
     print(kind, packed, "losses", ref[0]["losses"], res[0]["losses"])
-    # The affected parameters really hold 4-bit state.
     assert narrow, ref[0]["four_bit"]
     assert all(r["four_bit"] == ref[0]["four_bit"] for r in ref + res)
     if packed == "1":

@@ -197,7 +197,6 @@ def _block_case(world, tmp):
     assert unsharded.state[plain.lora_B]["m_codes"].numel() == plain.lora_B.numel() // 2
     assert unsharded.state[plain.experts]["v_col"].shape == (128,)
 
-    # A torch receiver can split inside a block or combine experts from different source ranks.
     ref = opt.state_dict()["state"]
     for placement in (Shard(1), Replicate()):
         target = model(placement)

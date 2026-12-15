@@ -1217,12 +1217,10 @@ class AdamW4bit(torch.optim.Optimizer):
 
     def _export_packed(self, p, raw):
         local = p._local_tensor
-        # Shard(0) owns complete rows or complete experts. The column statistic
-        # still indexes the last dimension, even for a stack of expert matrices.
         rows, width = local.shape[0], math.prod(p.shape[1:])
         total = p.shape[0]
         if width % BLOCK:
-            # LoRA B often has 8-64 columns. Each shard owns whole blocks, not one scale per row.
+            # Width not a block multiple (LoRA B): shards own whole blocks, so scale per block, not per row.
             total, rows, width = p.numel() // BLOCK, local.numel() // BLOCK, BLOCK
         mesh = p.device_mesh
 
@@ -1266,8 +1264,7 @@ class AdamW4bit(torch.optim.Optimizer):
         if width % BLOCK:
             start, n = r0 * width, rows * width
             if not whole_rows or start % BLOCK or n % BLOCK:
-                # A different layout cuts through blocks. DCP read whole tensors for this
-                # target. Decode just the blocks covering its rows, then select its columns.
+                # Layout cuts through blocks. DCP reads whole tensors, so decode only the covering blocks.
                 first, stop = start // BLOCK, (start + n + BLOCK - 1) // BLOCK
                 keys = ("m_codes", "v_codes", "m_scale", "v_scale")
                 raw = {k: st[k][first:stop].reshape(-1) for k in keys}
@@ -1501,8 +1498,7 @@ def _packed_shard_dim(p, raw):
     if len(dims) != 1 or raw["m_codes"].numel() * 2 != local.numel():
         return None
     if p.shape[-1] % BLOCK:
-        # Decide from the global shape on every rank. Equal row shards partition
-        # the block axis identically only if their boundaries are block aligned.
+        # Decide from the global shape so all ranks agree; shards must split on block boundaries.
         shards = p.device_mesh.size(dims[0])
         if p.dim() != 2 or p.shape[0] % shards or p.numel() % (shards * BLOCK) or "v_col" in raw:
             return None
