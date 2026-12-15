@@ -1148,6 +1148,18 @@ class TestEstimate:
         manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers, selected_gpu_ids = [0, 1])
         assert manual.lookup_table_on_disk is on_disk
 
+    @pytest.mark.parametrize("live_child, on_disk", [(False, True), (True, False)])
+    def test_a_live_child_does_not_count_against_its_own_paging_preflight(
+        self, breakdown, monkeypatch, igpu, live_child, on_disk
+    ):
+        """A reload tears the child down before its preflight, so the RAM it holds (16 GiB free
+        now, 256 GiB when it launched) is priced as free."""
+        _ram(monkeypatch, 16)
+        live = ri.get_llama_cpp_backend()
+        monkeypatch.setattr(live, "_launch_host_reading", (256 * 1024, {0: 30000}), raising = False)
+        monkeypatch.setattr(type(live), "is_loaded", property(lambda self: live_child))
+        assert breakdown().lookup_table_on_disk is on_disk
+
     def test_the_loaded_model_does_not_move_the_paging_preflight(
         self, breakdown, monkeypatch, carve_out
     ):

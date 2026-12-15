@@ -16965,6 +16965,7 @@ def _gguf_memory_breakdown(
             file_bytes = _lt_file_bytes,
             lazy_table_bytes = lazy_table_bytes if engram_table_bytes is not None else None,
             placement_args = _lt_placement,
+            launch_reading = _lt_backend.launch_host_reading(),
         )
     if not lookup_table_on_disk and engram_table_bytes is None:
         try:

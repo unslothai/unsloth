@@ -12872,6 +12872,11 @@ class LlamaCppBackend:
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
 
+    def launch_host_reading(self) -> Optional[tuple[Optional[int], dict[int, int]]]:
+        """Free RAM (MiB) and free per GPU the live child's launch read after the teardown, for a
+        preview that must not count this child against itself; None without a live child."""
+        return getattr(self, "_launch_host_reading", None) if self.is_loaded else None
+
     @property
     def is_active(self) -> bool:
         """True if a llama-server process exists (loading or loaded)."""
@@ -16390,14 +16395,16 @@ class LlamaCppBackend:
         file_bytes: Optional[int] = None,
         lazy_table_bytes: Optional[int] = None,
         placement_args: Sequence[str] = (),
+        launch_reading: Optional[tuple[Optional[int], Mapping[int, int]]] = None,
     ) -> tuple[bool, bool]:
         """``(on_disk, paged)`` for this model's lazily read lookup tables at launch.
 
         ``paged``: auto keeps them resident, but the load outgrows host RAM, so the launch maps it
         with ``--lazy-mode on`` (``_page_an_oversized_unmapped_load``). Without ``model_path`` only
         the default answer. ``file_bytes`` / ``lazy_table_bytes`` override the scan for a swapped
-        Engram table. Call it on a backend that read ``model_path``'s metadata: the preflight reads
-        its block count."""
+        Engram table. ``launch_reading``: the live child's ``launch_host_reading``; a reload tears
+        that child down before its preflight. Call it on a backend that read ``model_path``'s
+        metadata: the preflight reads its block count."""
         _env = dict(os.environ if env is None else env)
         try:
             binary = self._find_llama_server_binary()
@@ -16443,6 +16450,17 @@ class LlamaCppBackend:
                 return False, False
             if picked:
                 rows = [row for row in rows if row[0] in picked] or rows
+            avail_mib = None
+            if launch_reading is not None:
+                # The live child's memory returns at the teardown: no less than the launch read.
+                launch_avail, launch_free = launch_reading
+                live_avail = self._available_system_memory_mib()
+                if launch_avail is not None and live_avail is not None:
+                    avail_mib = max(int(live_avail), int(launch_avail))
+                rows = [
+                    (idx, max(free, int(launch_free.get(idx, free))), total)
+                    for idx, free, total in rows
+                ]
             shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
             detected = [(idx, free) for idx, free, _total in rows]
             # The Model Memory settings own the load mode at launch, as in the Metal preview.
@@ -16505,6 +16523,7 @@ class LlamaCppBackend:
                         argv,
                         detected,
                         _env,
+                        avail_mib = avail_mib,
                         shared_gpu_ids = shared,
                         honor_opt_out = False,
                         integrated_gpu_ids = shared,
@@ -43585,6 +43604,10 @@ class LlamaCppBackend:
                 # Pool read before anything spawns (a later reading subtracts the model being priced); the replay and guard must share it, so only the VRAM credit differs.
                 _preflight_avail_mib = (
                     self._available_system_memory_mib() if _cpu_fallback_eligible else None
+                )
+                self._launch_host_reading = (
+                    _preflight_avail_mib,
+                    {int(row[0]): int(row[1]) for row in _detected_gpus},
                 )
                 _reachable_gpus = self._rows_the_child_can_reach(_detected_gpus, _launch_pinned_ids)
                 # reads the argv the child gets, not the mid-fit state that produced it
