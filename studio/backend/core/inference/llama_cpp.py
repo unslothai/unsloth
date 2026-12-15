@@ -21557,6 +21557,9 @@ class LlamaCppBackend:
                 cgroup_mib = self._cgroup_available_memory_mib()
                 if cgroup_mib is None:
                     return None
+                if avail_mib is not None:
+                    # A caller's reading already sits under the cgroup it was taken in.
+                    cgroup_mib = max(cgroup_mib, avail_mib)
                 return self._apu_ram_shortfall_message(heap_bytes, cgroup_mib)
             return self._host_offload_shortfall_message(offload_bytes, avail)
 
