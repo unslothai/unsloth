@@ -37,7 +37,7 @@ urllib3>=2.3.0; python_version < "3.10"
 # installed in every mode: without it the probe cannot render, falls back to always-prefill,
 # and every reasoning model returns blank content. 3.1.0 is the floor -- the |items filter
 # arrives there, and Hermes-3's tool_use branch fails to compile below it.
-jinja2>=3.1.0
+jinja2>=3.1.6
 structlog>=24.1.0
 json5>=0.9.25
 diceware==1.0.1
