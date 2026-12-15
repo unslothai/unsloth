@@ -10515,6 +10515,73 @@ _KV_RESIDENT_MAX_SHARE = 0.3
 _KV_RESIDENT_USER_ENVS = ("LLAMA_ARG_KV_RESIDENT", "LLAMA_KV_RESIDENT")
 
 
+# On by default inside the measured envelope below; UNSLOTH_QWEN4_WINDOW_CTX=0 keeps the stock 32K plan.
+_QWEN4_WINDOW_CTX_ENV = "UNSLOTH_QWEN4_WINDOW_CTX"
+_QWEN4_WINDOW_CTX = 49152
+# Qwen4-35B F16, 10 attention layers × K,V × 2 heads × 256 channels.
+_QWEN4_WINDOW_HOST_BYTES = _QWEN4_WINDOW_CTX * 10 * 2 * 2 * 256 * 2
+
+
+def _qwen4_window_device_bytes(cells: int) -> int:
+    # #628 adds a straddle and a sink page per tensor (2 MiB pages, 20 K/V tensors).
+    return (cells * 1024 + 4 * 1024**2) * 20
+
+
+# The emitted window: 30720 cells plus straddle and sink cover 34,816 cells, so every prompt that fits the
+# stock 32K plan stays resident (a 14336 window paged from about 18K and decoded 28K prompts 6-8% slower).
+_QWEN4_WINDOW_CELLS = 30720
+_QWEN4_WINDOW_DEVICE_BYTES = _qwen4_window_device_bytes(_QWEN4_WINDOW_CELLS)
+# Studio's microbatch and MTP decisions price the smallest window that covers a fresh 16K prompt (the plan
+# measured with --ubatch-size 1536 and MTP); llama.cpp's fit then takes the emitted window's extra 320 MiB
+# from the expert cache (measured on a 3060: 6,724 vs 6,888 MiB without the window, decode unchanged).
+_QWEN4_WINDOW_PLAN_CELLS = 14336
+_QWEN4_WINDOW_PLAN_DEVICE_BYTES = _qwen4_window_device_bytes(_QWEN4_WINDOW_PLAN_CELLS)
+
+
+def _qwen4_window_ctx_enabled(env: Mapping[str, str]) -> bool:
+    return (env.get(_QWEN4_WINDOW_CTX_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _qwen4_window_ctx_ok(
+    model_path, caps, detected, *, available_mib, total_mib, env, slots, kv, backend, rows, mtp
+) -> bool:
+    """The 12 GiB Q4 tier keeps 48K cells with a resident KV window instead of 32K fully resident.
+    #628 backs the full attention range with host pages, including its device window.
+    """
+    return bool(
+        sys.platform.startswith("linux")
+        and backend == "cuda"
+        and len(detected or ()) == 1
+        # Below 11.5 GiB free the original plan can already drop MTP.
+        and 11776 <= detected[0][1] <= (total_mib or 0) <= 12 * 1024
+        and (available_mib or 0) >= 48 * 1024
+        and slots == 1
+        and rows
+        and mtp
+        and (kv or "f16") == "f16"
+        and os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl")
+        and caps.get("supports_kv_resident")
+        and _kv_offload_from_args(None, env)
+        and _moe_switch(_KV_RESIDENT_ENV, env) != "off"
+        and not any(key in env for key in _KV_RESIDENT_USER_ENVS + _CTX_OVERRIDE_ENVS)
+        and not any(
+            key in env
+            for key in (
+                _MOE_CACHE_CPU_SHARE_ENV,
+                "GGML_CUDA_KV_RESIDENT",
+                "LLAMA_KV_RESIDENT_ALL_LAYERS",
+                "LLAMA_KV_RESIDENT_SINK",
+                "LLAMA_ARG_CACHE_TYPE_K",
+                "LLAMA_ARG_CACHE_TYPE_V",
+                "LLAMA_ARG_SPEC_TYPE",
+                "LLAMA_ARG_N_PARALLEL",
+                "LLAMA_ARG_FLASH_ATTN",
+                "LLAMA_ARG_SPEC_DRAFT_N_MAX",
+            )
+        )
+    )
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10525,6 +10592,7 @@ def _kv_resident_flags(
     single_gpu: bool,
     resident_share: Optional[float],
     pinned: bool,
+    cache_window: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
     """``--kv-resident`` for a spilled single-slot Qwen4 above 32K on one Linux CUDA GPU under the pinned Auto
@@ -10549,9 +10617,14 @@ def _kv_resident_flags(
         or not _argv_moe_cache_auto(cmd)
         or not pinned
         or resident_share is None
-        or resident_share >= _KV_RESIDENT_MAX_SHARE
+        or (
+            resident_share >= _KV_RESIDENT_MAX_SHARE
+            and not (cache_window and ctx == _QWEN4_WINDOW_CTX)
+        )
     ):
         return []
+    if cache_window and ctx == _QWEN4_WINDOW_CTX:
+        return ["--kv-resident", str(_QWEN4_WINDOW_CELLS)]
     return ["--kv-resident", str(_KV_RESIDENT_CELLS)]
 
 
@@ -36485,10 +36558,60 @@ class LlamaCppBackend:
                                                     _cache_share,
                                                 )
 
+                                            # Keep the stock floor for unsupported devices and overrides.
+                                            _window_ok = (
+                                                _qwen4_window_ctx_enabled(os.environ)
+                                                and not extra_args
+                                                and not _user_named_batch
+                                                and not intent.spec_draft_n_max
+                                                and not intent.cache_type_kv
+                                                and self._is_qwen4_model(model_path)
+                                                and self._n_layers == 41
+                                                and self._n_kv_heads == 2
+                                                and self._kv_key_length
+                                                == self._kv_value_length
+                                                == 256
+                                                and _qwen4_window_ctx_ok(
+                                                    model_path,
+                                                    server_caps,
+                                                    _detected_gpus,
+                                                    available_mib = self._available_system_memory_mib(),
+                                                    total_mib = total_by_idx.get(ranked[0][0]),
+                                                    env = os.environ,
+                                                    slots = n_parallel,
+                                                    kv = cache_type_kv,
+                                                    backend = self._mtp_draft_gpu_backend(binary),
+                                                    rows = self._qsa_rows_replace_mask(
+                                                        flash_attn = planned_flash_attn,
+                                                        n_parallel = n_parallel,
+                                                        gpu_ids = [g[0] for g in ranked],
+                                                    ),
+                                                    mtp = _mtp_will_engage
+                                                    and _engaged_is_mtp
+                                                    and not _mtp_draft_for_budget,
+                                                )
+                                                and _lib_reads_env(
+                                                    _llama_lib_dir(binary),
+                                                    _GGML_GPU_LIB_GLOBS["cuda"],
+                                                    "GGML_CUDA_KV_RESIDENT",
+                                                )
+                                            )
+
                                             def _cache_capped(_f = _spilled_moe_ctx_at) -> int:
                                                 _want = _f()
                                                 _got, _share = _cache_cap_of(_want)
                                                 _spill_cache_cap.clear()
+                                                if (
+                                                    _window_ok
+                                                    and n_parallel == 1
+                                                    and (cache_type_kv or "f16") == "f16"
+                                                    and _got == _KV_RESIDENT_MIN_CTX
+                                                    and _want > _QWEN4_WINDOW_CTX
+                                                    and _share is not None
+                                                ):
+                                                    # Keep the full-residency floor estimate for the draft-depth gate.
+                                                    _got = _QWEN4_WINDOW_CTX
+                                                    _spill_cache_cap["window"] = True
                                                 _spill_cache_floor_kv[cache_type_kv or "f16"] = (
                                                     bool(
                                                         _got < _want
@@ -38141,6 +38264,13 @@ class LlamaCppBackend:
                             if _short is None:
                                 return None
                             _scan = self._gguf_tensor_scan(model_path) or (None, {}, 0)
+                            if (
+                                _spill_cache_cap.get("window")
+                                and effective_ctx == _QWEN4_WINDOW_CTX
+                            ):
+                                # Price the planning window: the microbatch and MTP decisions match the
+                                # measured plan, and fit takes the larger window from the expert cache.
+                                _short -= _QWEN4_WINDOW_HOST_BYTES - _QWEN4_WINDOW_PLAN_DEVICE_BYTES
                             return _moe_resident_expert_share(_short, _scan[2])
                         except Exception as e:
                             logger.debug(f"MoE resident share unpriceable ({e})")
@@ -40637,6 +40767,9 @@ class LlamaCppBackend:
                             + _cache_fit["mtp_bytes"]
                             + _ckpt_host_bytes,
                         )
+                        if _spill_cache_cap.get("window") and effective_ctx == _QWEN4_WINDOW_CTX:
+                            # CUDA backs even the hot pages with host allocations for eviction.
+                            _peak_growth += _QWEN4_WINDOW_HOST_BYTES
                         self._host_peak_estimate_bytes = self._host_peak_bytes(
                             _cache_fit, _peak_growth
                         )
@@ -44156,6 +44289,7 @@ class LlamaCppBackend:
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
                                 resident_share = _spill_mtp_share,
+                                cache_window = bool(_spill_cache_cap.get("window")),
                                 pinned = _argv_loads_pinned(run_cmd, env),
                             )
                         )
@@ -44166,7 +44300,7 @@ class LlamaCppBackend:
                                 "Qwen4 resident KV window: the newest %s cells of the sparse attention layers stay "
                                 "in VRAM, the rest in host memory, for %.0f%% projected expert residency "
                                 "(set %s=0 to keep the whole KV cache in VRAM).",
-                                _KV_RESIDENT_CELLS,
+                                _kv_resident_now[1],
                                 100 * (_spill_mtp_share or 0.0),
                                 _KV_RESIDENT_ENV,
                             )
