@@ -64,7 +64,7 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
-from .diffusion_step_noise import seeded_scheduler_step
+from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -20130,6 +20130,8 @@ class DiffusionBackend:
                         cross_forward_render(pipe, enabled = "callback_on_step_end" in chunk_kwargs),
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
+                        # One source, several seeds: each row samples the source posterior with its own generator.
+                        edit_row_seeds(pipe, chunk_kwargs),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
