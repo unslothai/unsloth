@@ -152,9 +152,7 @@ def test_dual_role_special_token_plus_extra_special_token_raises(tmp_path):
         tmp_path, pad_token = "<pad>", sep_token = "<pad>", additional_special_tokens = ["<x>"]
     )
     with _no_slow_reload(), pytest.raises(RuntimeError, match = "out of bounds memory accesses"):
-        tu.check_tokenizer(
-            _model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path
-        )
+        tu.check_tokenizer(_model(len(VOCAB)), AutoTokenizer.from_pretrained(path), model_name = path)
 
 
 def test_dual_role_special_token_is_repaired_and_clears_all_slots(tmp_path):
