@@ -18,7 +18,10 @@ from trl import SFTConfig, SFTTrainer
 from unsloth.models import pp_env
 
 if "loss_type" not in {f.name for f in dataclasses.fields(SFTConfig)}:
-    pytest.skip("this TRL has no SFTConfig.loss_type", allow_module_level = True)
+    pytest.skip(
+        reason = "TRL before SFTConfig.loss_type has no DFT option to refuse",
+        allow_module_level = True,
+    )
 
 _LAYOUT = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
 
