@@ -156,3 +156,32 @@ def test_a_release_reaching_the_denoiser_always_re_pins(monkeypatch):
     for _ in range(4):
         card.render(pipe)
     assert len(card.released) == 4 and len(card.repinned) == 4
+
+
+@pytest.mark.parametrize("total_mib,free_mib", [(15_360, 1_200), (24_560, 3_000)])
+@pytest.mark.parametrize("rocm", [True, False])
+def test_every_decode_has_at_least_the_room_the_re_pinning_lend_gave(
+    monkeypatch, total_mib, free_mib, rocm
+):
+    """T4 16 GB and 24 GB: keeping the called-back groups streamed never leaves a decode less free memory."""
+
+    def decode_room(env):
+        if env is None:
+            monkeypatch.delenv(_KEEP_ENV, raising = False)
+        else:
+            monkeypatch.setenv(_KEEP_ENV, env)
+        card = _Card(monkeypatch, rocm = rocm, free_mib = free_mib)
+        monkeypatch.setattr(
+            torch.cuda, "mem_get_info", lambda dev: (card.free_mib * _MIB, total_mib * _MIB)
+        )
+        pipe = card.pipe(_LEND)
+        rooms = []
+        for _ in range(6):
+            restore = dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
+            rooms.append(card.free_mib)  # what the decode runs with
+            if restore is not None:
+                restore()
+        return rooms
+
+    old, new = decode_room("0"), decode_room(None)
+    assert all(n >= o for n, o in zip(new, old)), (old, new)
