@@ -1813,8 +1813,7 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         if not merged:
             think_spans = [m.span() for m in _THINK_TAG_RE.finditer(text)]
         else:
-            # Skip openers inside tool-call spans before matching closing tags so a literal
-            # <think> in an argument cannot stretch across and swallow the next real block.
+            # An opener inside a call is argument data; pairing it would swallow the next real block.
             pos = 0
             while pos < len(text):
                 opener = _THINK_OPEN_RE.search(text, pos)
@@ -1834,7 +1833,7 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     if has_close:
         close = _THINK_CLOSE_RE.search(text)
         if close is not None:
-            # think_spans holds only openers outside calls, so a literal <think> in a rehearsed argument is ignored.
+            # First opener outside calls, not a literal one in a rehearsed argument.
             if (
                 (not think_spans or close.start() < think_spans[0][0])
                 and _enclosing_call_end(close.start()) == -1
