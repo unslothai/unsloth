@@ -45,6 +45,7 @@ CUDA_CARDS = {
     16: ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
+    40: ("NVIDIA A100-PCIE-40GB", "8.0"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -72,6 +73,15 @@ PROFILES = {
     "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
     "x4": {"width": 4},
+    # The same card with f16 pinned: the KV cache cannot step, so the 0.75 fallback keeps the context.
+    "x4_kv_f16": {"width": 4, "kv": "f16"},
+    # The same card with VRAM another process holds: at 182 MiB f16 and q8_0 tie at the slot floor and only q8_0
+    # holds the weak-link share; from 192 MiB neither does and the 0.75 fallback plans as before.
+    "x4_used182": {"width": 4, "vram_used_mib": 182},
+    "x4_used256": {"width": 4, "vram_used_mib": 256},
+    "x4_used512": {"width": 4, "vram_used_mib": 512},
+    # Four chosen slots: f16 reaches the 131,072 slot floor, where the KV pick stops before walking q8_0.
+    "x4_np4_used1792": {"width": 4, "n_parallel": 4, "vram_used_mib": 1792},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
@@ -176,6 +186,10 @@ def cells(full = None):
         add("cuda-linux", model, 8, 4, 64, "x8")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_kv_f16")
+    for used in (182, 256, 512):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, f"x4_used{used}")
+    add("cuda-linux", "qwen4_35b_a3b_q8kxl", 40, 3, 64, "x4_np4_used1792")
     for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         for vram in (16, 24):
             add("vulkan-linux", model, vram, 4, 32, "igpu")
@@ -606,6 +620,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
+    # VRAM another process already holds on the card (nvidia-smi's free column and the free figure).
+    held = PROFILES[cell["profile"]].get("vram_used_mib", 0)
+    if held:
+        free -= held
+        if spec:
+            parts = spec.split("|")
+            parts[2] = str(int(parts[2]) - held)
+            spec = "|".join(parts)
     if spec:
         os.environ["FAKE_GPU"] = spec
     else:
@@ -750,6 +772,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "n_parallel" in prof:
+        req_kw["n_parallel"] = prof["n_parallel"]
     if "load_mode" in prof:
         req_kw["load_mode"] = prof["load_mode"]
     if prof.get("disable_vision"):

@@ -84,6 +84,14 @@
    "header_bytes": 192,
    "size": 11520258240
   },
+  "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf": {
+   "header_bytes": 3063776,
+   "size": 40530169952
+  },
+  "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf": {
+   "header_bytes": 192,
+   "size": 21760487616
+  },
   "unsloth__Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf": {
    "header_bytes": 19776,
    "size": 902822144
@@ -164,6 +172,14 @@
    "weights": [
     "unsloth__Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
     "unsloth__Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+   ]
+  },
+  "qwen4_35b_a3b_q8kxl": {
+   "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "weights": [
+    "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+    "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf"
    ]
   }
  },

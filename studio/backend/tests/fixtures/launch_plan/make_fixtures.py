@@ -34,6 +34,14 @@ MODELS = {
             "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
         ],
     ),
+    "qwen4_35b_a3b_q8kxl": (
+        "unsloth/Qwen4-35B-A3B-GGUF",
+        "3260a77d",
+        [
+            "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+            "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+        ],
+    ),
     "gemma4_26b_a4b_q4kxl": (
         "unsloth/gemma-4-26B-A4B-it-GGUF",
         "c099eb48",

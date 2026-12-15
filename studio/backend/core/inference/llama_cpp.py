@@ -5517,10 +5517,21 @@ _QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 
 
-def _weak_link_cache_cap(cap_of, share: float, want: int) -> tuple[int, Optional[float]]:
-    """Weak-link share only where it holds above the slot floor; else Auto drops to the floor and KV steps to q8_0."""
+def _weak_link_cache_cap(
+    cap_of,
+    share: float,
+    want: int,
+    q8_cap_of = None,
+) -> tuple[int, Optional[float]]:
+    """Weak-link share where f16, or else q8_0 (``q8_cap_of``, when the KV cache may step), holds it above the slot
+    floor; where neither does, the default share keeps the context."""
     got, got_share = cap_of(want)
     if got_share is not None and got_share < share - 1e-9:
+        if q8_cap_of is not None:
+            _q8_got, q8_share = q8_cap_of(want)
+            if q8_share is not None and q8_share >= share - 1e-9:
+                # The q8_0 walk reaches the share, and the KV selection steps there.
+                return got, got_share
         return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
     return got, got_share
 
@@ -32444,6 +32455,8 @@ class LlamaCppBackend:
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
             _spill_cache_floor_kv: dict[str, bool] = {}
+            # Per KV walk: whether the spilled-MoE cache cap held the weak-link share.
+            _weak_link_met: dict[str, bool] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
@@ -34710,12 +34723,16 @@ class LlamaCppBackend:
                             ctx, _np = slots, _n_ubatch = ubatch if ubatch else _effective_ubatch
                         )
 
-                    def _kv_bytes(ctx: int, ctx_checkpoints: int = 0) -> int:
+                    def _kv_bytes(
+                        ctx: int,
+                        ctx_checkpoints: int = 0,
+                        kv_type: Optional[str] = None,
+                    ) -> int:
                         # Checkpoints default OFF: placement prices them itself, and only
                         # on unified memory. The load-mode host figure passes a count.
                         return self._estimate_kv_cache_bytes(
                             ctx,
-                            cache_type_kv,
+                            kv_type or cache_type_kv,
                             n_parallel = n_parallel,
                             swa_full = swa_full,
                             kv_unified = planned_kv_unified,
@@ -36094,6 +36111,18 @@ class LlamaCppBackend:
                                 and spill_mib * 1024 * 1024 <= _SMALL_SPILL_MTP_FRAC * model_size
                             )
 
+                        def _kv_can_step() -> bool:
+                            # Whether Auto may step the KV cache below f16 (read at call time).
+                            return bool(
+                                _kv_step_enabled()
+                                and not _kv_step_user_type
+                                and gpu_memory_mode != "manual"
+                                and not tensor_parallel
+                                and planned_flash_attn
+                                and _kv_offload_from_args(extra_args)
+                                and self._kv_step_head_dims_ok()
+                            )
+
                         def _auto_walk(quiet: bool = False) -> None:
                             nonlocal \
                                 effective_ctx, \
@@ -36479,15 +36508,41 @@ class LlamaCppBackend:
                                             )
 
                                             if _cache_share > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
+                                                # f16 first, then q8_0 where the KV cache may step, then the 0.75
+                                                # fallback (RTX 3090, PCIe 3 x4: 91K q8_0 at 0.89 decoded 162/133/128
+                                                # tok/s vs 121/110/107 at the fallback's 153K f16).
+                                                _q8_cap_of = (
+                                                    functools.partial(
+                                                        _cache_cap_of,
+                                                        kv_bytes = lambda c: _kv_bytes(
+                                                            c, kv_type = "q8_0"
+                                                        ),
+                                                        cc_bytes = lambda c, n = 1: _cc_bytes(
+                                                            c, n, cache_type = "q8_0"
+                                                        ),
+                                                    )
+                                                    if (cache_type_kv or "f16") == "f16"
+                                                    and "q8_0" in _KV_STEP_TYPES
+                                                    and _kv_can_step()
+                                                    else None
+                                                )
                                                 _cache_cap_of = functools.partial(
                                                     _weak_link_cache_cap,
                                                     _cache_cap_of,
                                                     _cache_share,
+                                                    q8_cap_of = _q8_cap_of,
                                                 )
 
-                                            def _cache_capped(_f = _spilled_moe_ctx_at) -> int:
+                                            def _cache_capped(
+                                                _f = _spilled_moe_ctx_at, _target = _cache_share
+                                            ) -> int:
                                                 _want = _f()
                                                 _got, _share = _cache_cap_of(_want)
+                                                if _target > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
+                                                    _weak_link_met[cache_type_kv or "f16"] = bool(
+                                                        _share is not None
+                                                        and _share >= _target - 1e-9
+                                                    )
                                                 _spill_cache_cap.clear()
                                                 _spill_cache_floor_kv[cache_type_kv or "f16"] = (
                                                     bool(
@@ -36645,18 +36700,7 @@ class LlamaCppBackend:
                             _QWEN4_KV_STEP_AUTO_TARGET_CTX if _qwen4_ctx_policy else 0,
                         )
                         _kv_step_types = (
-                            _KV_STEP_TYPES
-                            if (
-                                _kv_step_enabled()
-                                and not _kv_step_user_type
-                                and gpu_memory_mode != "manual"
-                                and not tensor_parallel
-                                and planned_flash_attn
-                                and _kv_offload_from_args(extra_args)
-                                and _kv_step_target > 0
-                                and self._kv_step_head_dims_ok()
-                            )
-                            else ()
+                            _KV_STEP_TYPES if _kv_can_step() and _kv_step_target > 0 else ()
                         )
                         if _kv_step_types:
                             _kv_step_saved = (
@@ -36784,6 +36828,25 @@ class LlamaCppBackend:
                                 ),
                             )
                             _cache_kv_stepped = False
+                            if (
+                                _kv_step_chosen is None
+                                and "q8_0" in _kv_step_types
+                                and _weak_link_met.get("f16") is False
+                            ):
+                                _f16_reach = dict(_kv_step_reaches).get("f16", 0)
+                                # The pick returns f16 without walking q8_0 once f16 reaches the f16-enough context
+                                # (131,072, also the 4-slot floor), so walk q8_0 here.
+                                _q8_reach = dict(_kv_step_reaches).get("q8_0") or _kv_step_reach(
+                                    "q8_0"
+                                )
+                                if _weak_link_met.get("q8_0") and 0 < _f16_reach <= _q8_reach:
+                                    # A tie at the slot floor goes to f16 in the pick; only q8_0 holds the share.
+                                    _kv_step_chosen = "q8_0"
+                                    _cache_kv_stepped = True
+                                    logger.info(
+                                        f"KV cache stepped to q8_0 (K and V): at {_q8_reach:,} tokens it keeps "
+                                        f"the weak-link expert cache share f16 misses at {_f16_reach:,}."
+                                    )
                             if (
                                 _kv_step_chosen is None
                                 and _qwen4_ctx_policy

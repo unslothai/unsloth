@@ -270,3 +270,37 @@ def test_an_unreachable_weak_link_share_keeps_the_default_share():
     ]
     assert share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
     assert got > 65536
+
+
+def test_a_q8_0_walk_that_reaches_the_share_takes_no_fallback():
+    # f16 misses 0.875 at the 64K floor, q8_0 holds it: the f16 walk stays at the floor so the KV step can reach it.
+    cap_of, calls = _fake_cap(_linear_share(0.867))
+    q8_cap_of, q8_calls = _fake_cap(_linear_share(0.898))
+    got, share = lc._weak_link_cache_cap(
+        cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872, q8_cap_of = q8_cap_of
+    )
+    assert calls == [lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK]
+    assert q8_calls == [lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK]
+    assert got == 65536 and share < lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
+
+
+def test_when_neither_kv_type_reaches_the_share_the_default_share_keeps_the_context():
+    cap_of, calls = _fake_cap(_linear_share(0.854))
+    q8_cap_of, _ = _fake_cap(_linear_share(0.8715))
+    got, share = lc._weak_link_cache_cap(
+        cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872, q8_cap_of = q8_cap_of
+    )
+    assert calls == [
+        lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK,
+        lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA,
+    ]
+    assert share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA and got > 65536
+
+
+def test_an_f16_walk_that_reaches_the_share_never_prices_q8_0():
+    cap_of, _ = _fake_cap(_linear_share(0.95))
+    q8_cap_of, q8_calls = _fake_cap(_linear_share(0.97))
+    got, share = lc._weak_link_cache_cap(
+        cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872, q8_cap_of = q8_cap_of
+    )
+    assert q8_calls == [] and share >= lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
