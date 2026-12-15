@@ -542,6 +542,7 @@ def _matches(selector: str, attrs: dict) -> bool:
         ({"data-slot": "accordion-content", "data-state": "open"}, False),
         ({"data-slot": "reasoning-content", "data-state": "open"}, False),
         ({"data-slot": "tool-fallback-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-group-content", "data-state": "open"}, False),
         ({"data-slot": "dropdown-menu-content", "data-state": "open"}, True),
         ({"data-slot": "popover-content", "data-state": "open"}, True),
         ({"data-slot": "select-content", "data-state": "open"}, True),
