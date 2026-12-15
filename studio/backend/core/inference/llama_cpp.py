@@ -10858,13 +10858,11 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
-# Chained ngram-mod's 48-64 token verifies need far more experts than a spilled MoE's cache holds.
 _SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
 _SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
 
 
 def _spilled_moe_ngram_n_max() -> Optional[int]:
-    """Cap on a chained ngram-mod draft for a spilled MoE; None ("off") keeps ngram-mod's own."""
     raw = str(os.environ.get(_SPILLED_MOE_NGRAM_N_MAX_ENV) or "").strip().lower()
     if raw in _MOE_SWITCH_OFF:
         return None
@@ -46660,7 +46658,6 @@ class LlamaCppBackend:
                     ngram_knobs = _build_ngram_mod_flags(
                         caps, n_min = min(48, ngram_cap), n_max = ngram_cap, chain_with_mtp = True
                     )
-                    # Legacy builds take no chained n-max, so the cap is not applied there.
                     if "--spec-ngram-mod-n-max" in ngram_knobs:
                         logger.info(
                             "Spec decoding: ngram-mod drafts at most %d tokens while the routed "

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ngram-mod chained with MTP drafts short when a MoE's routed experts spill to host RAM."""
-
 from __future__ import annotations
 
 import sys
@@ -81,7 +79,6 @@ def test_a_resident_or_dense_launch_keeps_ngram_mods_draft(monkeypatch, spilled,
 
 
 def test_a_cpu_drafter_alone_keeps_ngram_mods_draft(monkeypatch):
-    # --spec-draft-device cpu sets spilled; the target's experts stay resident.
     monkeypatch.delenv(lc._SPILLED_MOE_NGRAM_N_MAX_ENV, raising = False)
     flags = _flags(monkeypatch, "mtp+ngram", spilled = True, target_spilled = False)
     assert _value(flags, "--spec-ngram-mod-n-max") == 64, flags
