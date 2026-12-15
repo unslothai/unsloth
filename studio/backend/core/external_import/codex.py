@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text from message events and completed items; response_item user messages are skipped, except ``!`` shells."""
+"""Codex text: message events or completed items, not response_item (injected context),
+except the user's ``!`` shell records, which exist only there."""
 
 from __future__ import annotations
 
