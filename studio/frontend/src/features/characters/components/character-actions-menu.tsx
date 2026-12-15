@@ -14,10 +14,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
+import { useLocale } from "@/i18n/locale-store";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import {
+  AiTranslateIcon,
   BubbleChatIcon,
   Copy01Icon,
   Download01Icon,
@@ -26,6 +28,7 @@ import {
   StarIcon,
   StarOffIcon,
   TextIcon,
+  Undo02Icon,
   UserSwitchIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -38,6 +41,10 @@ import {
   pickReplacementCard,
   toggleFavorite,
 } from "../actions";
+// eslint-disable-next-line no-restricted-imports -- leaf import; the page barrel is the lazy route.
+import { findTranslateLanguage, translateLanguageLabel } from "@/features/translate/languages";
+import { hasOriginal, targetLanguageFor } from "../translate-settings";
+import { restoreCharacterSettings, translateCharacterSettings } from "../translate-run";
 import type { Character } from "../types";
 
 type CharacterActionsMenuProps = {
@@ -60,12 +67,54 @@ export function CharacterActionsMenu({
   onDeleted,
 }: CharacterActionsMenuProps) {
   const t = useT();
+  const locale = useLocale();
   const [deleting, setDeleting] = useState(false);
   const [replacing, setReplacing] = useState(false);
+  const [translating, setTranslating] = useState(false);
   const copyName = () =>
     void copyToClipboard(character.name).then((copied) =>
       copied ? toast.success(t("characters.actions.nameCopied")) : toast.error(t("characters.actions.copyFailed")),
     );
+  const translate = () => {
+    const code = targetLanguageFor(locale);
+    const language = code ? findTranslateLanguage(code) : undefined;
+    if (!language) {
+      // Answering in English would look like a translation and be wrong, so say so instead.
+      toast.error(t("characters.translate.unsupportedLanguage", { language: locale }));
+      return;
+    }
+    setTranslating(true);
+    void translateCharacterSettings(character, locale)
+      .then((result) => {
+        if ("character" in result) {
+          toast.success(
+            t("characters.translate.done", {
+              name: result.character.name,
+              language: translateLanguageLabel(language, locale),
+            }),
+          );
+          return;
+        }
+        toast.error(
+          result.failure === "noModel"
+            ? t("characters.translate.noModel")
+            : t("characters.translate.failed"),
+        );
+      })
+      .finally(() => setTranslating(false));
+  };
+  const restore = () => {
+    setTranslating(true);
+    void restoreCharacterSettings(character)
+      .then((result) => {
+        if ("character" in result) {
+          toast.success(t("characters.translate.restored", { name: result.character.name }));
+          return;
+        }
+        toast.error(t("characters.translate.restoreFailed"));
+      })
+      .finally(() => setTranslating(false));
+  };
   return (
     <>
       <DropdownMenu>
@@ -127,6 +176,17 @@ export function CharacterActionsMenu({
                 <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
                 {t("characters.actions.replace")}
               </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={translating} onSelect={translate}>
+                <HugeiconsIcon icon={AiTranslateIcon} strokeWidth={1.75} />
+                {t("characters.actions.translateSettings")}
+              </DropdownMenuItem>
+              {hasOriginal(character) ? (
+                <DropdownMenuItem disabled={translating} onSelect={restore}>
+                  <HugeiconsIcon icon={Undo02Icon} strokeWidth={1.75} />
+                  {t("characters.actions.restoreOriginal")}
+                </DropdownMenuItem>
+              ) : null}
             </>
           )}
           <DropdownMenuSeparator />

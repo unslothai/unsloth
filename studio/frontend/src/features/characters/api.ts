@@ -11,6 +11,7 @@ import type {
   AssistantTemplate,
   Persona,
   SceneSettings,
+  TranslateOriginal,
 } from "./types";
 
 const CHARACTERS_API = "/api/characters";
@@ -63,7 +64,9 @@ export async function createCharacter(draft: Partial<CharacterDraft> & { name: s
 }
 
 export type CharacterPatch = Partial<CharacterDraft> & {
-  clear?: ("depthPrompt" | "characterBook" | "voice" | "assistant" | "model")[];
+  clear?: ("depthPrompt" | "characterBook" | "voice" | "assistant" | "model" | "translateOriginal")[];
+  /** The settings before the first translation; sent once, when they are captured. */
+  translateOriginal?: TranslateOriginal | null;
 };
 
 export async function updateCharacter(id: string, patch: CharacterPatch): Promise<Character> {

@@ -52,6 +52,10 @@ MAX_CONTEXT_MESSAGES = 200
 REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 # Names this install's models and connections, so never exported either.
 MODEL_EXTENSION = "unsloth_model"
+# The settings a translated character is restored from. Kept out of LOCAL_EXTENSIONS on purpose:
+# replacing a character from a card leaves only those, so a new card drops this with them and the
+# next translation captures a new original.
+TRANSLATE_ORIGINAL_EXTENSION = "unsloth_translate_original"
 LOCAL_EXTENSIONS = (VOICE_EXTENSION, MODEL_EXTENSION)
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
@@ -471,7 +475,11 @@ def normalize_card(
             "This file is not a character card: it has a name but no description, personality, scenario or greeting."
         )
     extensions = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
-    extensions = {k: v for k, v in extensions.items() if k not in LOCAL_EXTENSIONS}
+    extensions = {
+        k: v
+        for k, v in extensions.items()
+        if k not in LOCAL_EXTENSIONS and k != TRANSLATE_ORIGINAL_EXTENSION
+    }
     talkativeness = extensions.get("talkativeness", card.get("talkativeness", 0.5))
     try:
         talkativeness = float(talkativeness)
@@ -700,6 +708,8 @@ def _overlay(character: dict, data: dict) -> dict:
     extensions.update(character.get("extensions") or {})
     for key in LOCAL_EXTENSIONS:
         extensions.pop(key, None)
+    # The only copy of the original text: a shared card carries the translation, not the way back.
+    extensions.pop(TRANSLATE_ORIGINAL_EXTENSION, None)
     if ASSISTANT_EXTENSION not in (character.get("extensions") or {}):
         extensions.pop(ASSISTANT_EXTENSION, None)
     extensions["talkativeness"] = character.get("talkativeness", 0.5)
