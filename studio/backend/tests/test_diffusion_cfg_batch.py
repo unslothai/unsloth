@@ -821,7 +821,6 @@ def test_both_backends_pass_the_requested_speed_mode():
 
     for module in (diffusion, video):
         src = inspect.getsource(module)
-        # uninstall_cfg_batch(pipe) on unload takes no speed mode.
         calls = [
             c
             for c in re.split(r"(?<!un)install_cfg_batch\(", src)[1:]
