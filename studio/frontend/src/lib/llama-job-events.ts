@@ -1,10 +1,18 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+﻿// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 const LLAMA_JOB_STARTED_STORAGE_KEY = "unsloth_llama_job_started_at";
 const LLAMA_JOB_STARTED_EVENT = "unsloth:llama-job-started";
 
+let lastSignaledStartedAt: string | null | undefined = undefined;
+
+export function resetLlamaJobStartedSignalForTests(): void {
+  lastSignaledStartedAt = undefined;
+}
+
 export function signalLlamaJobStarted(startedAt: string | null): void {
+  if (lastSignaledStartedAt === startedAt) return;
+  lastSignaledStartedAt = startedAt;
   try {
     localStorage.setItem(
       LLAMA_JOB_STARTED_STORAGE_KEY,
@@ -21,6 +29,7 @@ export function signalRunningLlamaJob(job: {
   started_at: string | null;
 }): boolean {
   if (job.state !== "running") {
+    lastSignaledStartedAt = undefined;
     return false;
   }
   signalLlamaJobStarted(job.started_at);
