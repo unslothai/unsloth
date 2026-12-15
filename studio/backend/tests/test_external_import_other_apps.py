@@ -256,6 +256,71 @@ def test_pi_preserves_multiple_image_attachment_order(monkeypatch, tmp_path):
     assert assistant_row["content"][1]["result"] == "ok"
 
 
+_PNG = {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+_JPEG = {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ"}
+
+
+def _pi_tool_turns(*results):
+    entries = [_PI_HEAD, _pi("u", None, "user", "Look")]
+    for n, content in enumerate(results):
+        call = {"type": "toolCall", "id": f"k{n}", "name": "read", "arguments": {"path": "a"}}
+        parent = entries[-1]["id"]
+        entries += [
+            _pi(f"a{n}", parent, "assistant", [call]),
+            _pi(f"r{n}", f"a{n}", "toolResult", content, toolCallId = f"k{n}"),
+        ]
+    return entries
+
+
+def _results(rows):
+    return [p["result"] for m in rows for p in m["content"] if p.get("type") == "tool-call"]
+
+
+def test_pi_tool_results_keep_their_images(monkeypatch, tmp_path):
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        _pi_tool_turns(
+            [_txt("Read image file [image/png]"), _PNG],
+            [_PNG],
+            [_txt("Two shots"), _PNG, _JPEG],
+            "plain text",
+        ),
+    )
+    run_import(pi.SOURCE)
+    png = {"data": "iVBORw0KGgo=", "mimeType": "image/png"}
+    assert _results(_chat(pi.SOURCE, "s1")[1]) == [
+        {"text": "Read image file [image/png]", "images": [png]},
+        {"text": "", "images": [png]},
+        {"text": "Two shots", "images": [png, {"data": "/9j/4AAQ", "mimeType": "image/jpeg"}]},
+        "plain text",
+    ]
+
+
+def test_pi_reimport_adds_tool_images_to_an_already_imported_chat(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    _write(path, _pi_tool_turns([_txt("Read image file [image/png]"), _PNG]))
+
+    def old_reader(path, thread_id, session_id):
+        bare = tmp_path / "bare.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if record.get("message", {}).get("role") == "toolResult":
+                record["message"]["content"] = record["message"]["content"][:1]
+        _write(bare, records)
+        return pi.read_transcript(bare, thread_id, session_id)
+
+    run_import(replace(pi.SOURCE, read_transcript = old_reader))
+    assert _results(_chat(pi.SOURCE, "s1")[1]) == ["Read image file [image/png]"]
+
+    run_import(pi.SOURCE)
+    assert _results(_chat(pi.SOURCE, "s1")[1]) == [
+        {
+            "text": "Read image file [image/png]",
+            "images": [{"data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        }
+    ]
+
+
 def test_pi_imports_shell_executions(monkeypatch, tmp_path):
     def shell(eid, parent, command, output, **status):
         message = {
