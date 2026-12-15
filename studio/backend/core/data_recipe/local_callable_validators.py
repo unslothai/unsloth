@@ -215,9 +215,7 @@ def _build_oxc_validation_function(lang: str, validation_mode: str, code_shape: 
 
         columns = [str(col) for col in df.columns]
         if len(columns) == 1:
-            code_values = [
-                "" if value is None else str(value) for value in df.iloc[:, 0].tolist()
-            ]
+            code_values = ["" if value is None else str(value) for value in df.iloc[:, 0].tolist()]
             return pd.DataFrame(_run_values(code_values))
 
         # data_designer passes every target column in one frame; the first failure per row wins.
