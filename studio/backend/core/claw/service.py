@@ -11,6 +11,7 @@ import base64
 import collections
 import json
 import mimetypes
+import os
 import sqlite3
 import threading
 import time
@@ -396,6 +397,7 @@ class ClawService:
         self,
         text: str,
         durable: bool = False,
+        markdown: bool = False,
     ) -> None:
         """A system notice to the owner, never presented as the assistant's reply. A durable one
         (a failure the owner must hear about) goes through the outbox, so the outage that caused
@@ -408,7 +410,12 @@ class ClawService:
         if self.client is None:
             return
         try:
-            await self.client.send_plain(self.owner_chat, text)
+            if markdown:
+                from core.claw.telegram_format import render_chunks
+                for chunk in render_chunks(text):
+                    await self.client.send_html_chunk(self.owner_chat, chunk)
+            else:
+                await self.client.send_plain(self.owner_chat, text)
         except Exception as exc:
             self.last_error = claw_config.redact(str(exc), self.token)
             self.emit("error", f"Could not send a notice: {self.last_error}")
@@ -790,6 +797,7 @@ class ClawService:
             "ready": bool(active) and not loading,
             "loading": loading,
             "model": active,
+            "variant": data.get("gguf_variant"),
             "context": data.get("context_length"),
             "vision": bool(data.get("is_vision")),
         }
@@ -1627,15 +1635,22 @@ class ClawService:
         )
 
     def status_text_sync(self) -> str:
+        """Settings, then jobs, in Markdown; /status puts the model above them."""
         info = self.status()
-        lines = [
-            f"Access: {info['access']}",
-            f"Workspace: {info.get('workspace')}",
-            f"Time zone: {info.get('timezone')}",
-            f"Heartbeat: {'on' if (self.config.get('heartbeat') or {}).get('enabled') else 'off'}",
-        ]
-        lines.append("Jobs:\n" + jobs.list_text())
-        return "\n".join(lines)
+        heartbeat = self.config.get("heartbeat") or {}
+        beat = (
+            f"every {int(heartbeat.get('every_minutes') or 30)} min"
+            if heartbeat.get("enabled")
+            else "off"
+        )
+        folder = str(info.get("workspace") or "none")
+        if folder.startswith(str(Path.home()) + os.sep):
+            folder = "~" + folder[len(str(Path.home())) :]
+        tools = "full access, no sandbox" if info["access"] == "full" else "sandboxed"
+        return (
+            f"**Tools** {tools}\n**Heartbeat** {beat}\n**Time zone** {info.get('timezone')}\n"
+            f"**Workspace** `{folder}`\n\n{jobs.list_text()}"
+        )
 
     async def _command(self, text: str) -> None:
         head, _, rest = text.partition(" ")
@@ -1647,21 +1662,22 @@ class ClawService:
             await self.notify(HELP_TEXT)
         elif command == "/status":
             state = await self.model_state()
-            model = state.get("model") or "none loaded"
-            extra = " (loading)" if state.get("loading") else ""
-            working = ""
+            head = (
+                "Loading" if state.get("loading") else "Ready" if state.get("ready") else "No model"
+            )
+            model = " · ".join(str(v) for v in (state.get("model"), state.get("variant")) if v)
+            lines = [f"**{head}**" + (f" · {model}" if model else "")]
+            if state.get("context"):
+                lines.append(f"{_k(state['context'])} tokens of context")
             if self._turn_active:
                 minutes = int((time.monotonic() - self._turn_started) // 60)
-                working = f"Working on a reply for {minutes} min (/stop cancels it).\n"
-            await self.notify(
-                working
-                + f"Model: {model}{extra}\n"
-                + await asyncio.to_thread(self.status_text_sync)
-            )
+                lines.append(f"Working on a reply for {minutes} min (/stop cancels it)")
+            settings = await asyncio.to_thread(self.status_text_sync)
+            await self.notify("\n".join(lines) + "\n\n" + settings, markdown = True)
         elif command == "/context":
             await self.notify(await self.context_report())
         elif command == "/jobs":
-            await self.notify(await asyncio.to_thread(jobs.list_text))
+            await self.notify(await asyncio.to_thread(jobs.list_text), markdown = True)
         elif command in ("/run", "/pause", "/resume", "/delete"):
             if not arg:
                 await self.notify(f"Usage: {command} NAME")

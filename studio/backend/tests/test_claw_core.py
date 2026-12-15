@@ -115,7 +115,7 @@ def test_job_tool_add_update_pause_resume_delete():
     assert "will run now" in jobs.manage({"action": "run_now", "name": "morning-news"}, tz)
     assert [run["source"] for run in store.queued_runs()] == ["manual"]
     listing = jobs.manage({"action": "list"}, tz)
-    assert listing.startswith("morning-news: daily 09:00")
+    assert "- **morning-news** · daily 09:00" in listing
     assert "deleted" in jobs.manage({"action": "remove", "name": "morning-news"}, tz)
     assert store.get_job("morning-news") is None
     assert jobs.manage({"action": "list"}, tz) == "No jobs yet."
@@ -842,6 +842,32 @@ def test_heartbeat_tasks_are_marked_done_by_text_not_position():
     workspace.heartbeat_done("render")
     workspace.heartbeat_done("GPU price")
     assert workspace.heartbeat_tasks() == ["Tell me when the upload ends"]
+
+
+def test_jobs_list_reads_on_a_phone(monkeypatch):
+    """Active jobs first with their next run; a paused one shows no stale next run; plain words."""
+    now = 1773144000000  # Tue 2026-03-10 12:00 UTC
+    monkeypatch.setattr(store, "now_ms", lambda: now)
+    for name, schedule, deliver in (
+        ("digest", "daily 07:00", "always"),
+        ("watch", "every 30m", "on_finding"),
+    ):
+        jobs.manage(
+            {"action": "add", "name": name, "schedule": schedule, "goal": "g", "deliver": deliver},
+            "UTC",
+        )
+    jobs.manage({"action": "pause", "name": "digest"}, "UTC")
+    text = jobs.list_text()
+    assert text.splitlines() == [
+        "**Jobs** · 1 on, 1 paused",
+        "- **watch** · every 30 min · sends findings",
+        "  _next today 12:30_",
+        "- **digest** · daily 07:00 · always sends",
+        "  _paused_",
+    ]
+    assert jobs._when(now - 86400e3, "UTC") == "yesterday 12:00"
+    assert jobs._when(now + 3 * 86400e3, "UTC") == "Fri 12:00"
+    assert jobs._when(now - 9 * 86400e3, "UTC") == "Sun 1 Mar 12:00"
 
 
 def test_only_a_word_for_word_repeat_is_held_back():

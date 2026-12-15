@@ -136,18 +136,52 @@ def _local(ms: Optional[int], tz: str) -> str:
     )
 
 
+_DELIVERY_WORDS = {"always": "always sends", "on_finding": "sends findings", "never": "silent"}
+_OUTCOME_WORDS = {
+    "finding": "found something",
+    "nothing": "nothing new",
+    "finding-repeat": "repeat, held back",
+    "unreported": "no report",
+}
+
+
+def _when(ms: Optional[int], tz: str) -> str:
+    """A time as it reads on a phone: today 09:00, tomorrow 09:00, Mon 09:00 within the week,
+    else Mon 6 Apr 09:00."""
+    if not ms:
+        return "never"
+    try:
+        zone = ZoneInfo(tz)
+    except Exception:
+        zone = ZoneInfo("UTC")
+    when = datetime.fromtimestamp(ms / 1000, tz = dt_timezone.utc).astimezone(zone)
+    today = datetime.fromtimestamp(store.now_ms() / 1000, tz = dt_timezone.utc).astimezone(zone)
+    days = (when.date() - today.date()).days
+    clock = when.strftime("%H:%M")
+    named = {0: "today", 1: "tomorrow", -1: "yesterday"}
+    if days in named:
+        return f"{named[days]} {clock}"
+    if 0 < days < 7:
+        return f"{when:%a} {clock}"
+    return f"{when:%a} {when.day} {when:%b} {clock}"
+
+
 def describe(job: dict) -> str:
+    """A Markdown list item: name, schedule and delivery, then its state and last run in italics."""
     from core.claw.schedule_text import describe_schedule
 
-    state = "on" if job["enabled"] else "paused"
+    delivery = _DELIVERY_WORDS.get(job["deliver"], job["deliver"])
+    detail = [f"next {_when(job['nextRunAt'], job['timezone'])}" if job["enabled"] else "paused"]
     last = next(iter(store.recent_runs(job["id"], 1)), None)
-    last_text = ""
     if last:
         outcome = last.get("outcome") or last.get("errorCode") or last["status"]
-        last_text = f", last run {_local(last.get('finishedAt') or last['createdAt'], job['timezone'])} ({outcome})"
+        outcome = _OUTCOME_WORDS.get(outcome, str(outcome).replace("_", " "))
+        detail.append(
+            f"last {_when(last.get('finishedAt') or last['createdAt'], job['timezone'])}: {outcome}"
+        )
     return (
-        f"{job['slug']}: {describe_schedule(job['schedule'])} [{state}], delivers {job['deliver']}, "
-        f"next {_local(job['nextRunAt'], job['timezone'])}{last_text}"
+        f"- **{job['slug']}** · {describe_schedule(job['schedule'])} · {delivery}\n"
+        f"  _{' · '.join(detail)}_"
     )
 
 
@@ -155,7 +189,10 @@ def list_text() -> str:
     jobs = [job for job in store.list_jobs() if job["kind"] == "job"]
     if not jobs:
         return "No jobs yet."
-    return "\n".join(describe(job) for job in jobs)
+    jobs.sort(key = lambda job: (not job["enabled"], job["nextRunAt"] or 0))
+    on = sum(1 for job in jobs if job["enabled"])
+    counts = [f"{n} {word}" for n, word in ((on, "on"), (len(jobs) - on, "paused")) if n]
+    return f"**Jobs** · {', '.join(counts)}\n" + "\n".join(describe(job) for job in jobs)
 
 
 def _find(name: Any) -> dict:
