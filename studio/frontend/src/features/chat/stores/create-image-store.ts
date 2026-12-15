@@ -50,6 +50,7 @@ export type CreateImagePick = {
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
   quant?: string;
+  replacingImage?: boolean;
 };
 
 export interface CreateImageConfirmState {
