@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""8-bit embedding state (own_8bit.embedding_state_8bit) floors the second moment of the weight it marks. The
-local-shard bitsandbytes optimizer (FSDP2 / TP) steps a plain alias of the shard, which must carry the floor, also on
-the first step after a resume; and importing a float32 exp_avg_sq (FSDP2 load_state_dict, portable resume into
-AdamW8bit) must keep positive second moments off the zero code. CPU, one Gloo rank."""
-
 import importlib.util
 import os
 import sys
@@ -36,7 +31,6 @@ def own(monkeypatch):
 
 
 def _mark_on_config(monkeypatch, cls, own, marked):
-    # as own_8bit.embedding_state_8bit: get_config marks the Trainer's embedding weight
     original = cls.get_config
 
     def get_config(self, gindex, pindex, group):
@@ -98,7 +92,6 @@ def test_local_shard_alias_carries_the_floor(one_rank, own, monkeypatch, resumed
         for p, t in zip(params, full):
             p.grad = distribute_tensor(torch.randn(t.shape, generator = g) * 1e-2, mesh, [Shard(0)])
         opt.step()
-    # the embedding's alias is floored on every step, the other weight's never
     assert seen == [(True, True), (True, False)] * 2, seen
 
 
@@ -108,7 +101,7 @@ def test_imported_second_moment_keeps_positive_values_off_zero(own, monkeypatch)
     from unsloth.models.fsdp2_bnb_optim import _LocalShardMixin
 
     ref = _load(ADAM_TORCH, "_adam_torch_fsdp2_v_floor")
-    n = 2 * 256 + 37  # a ragged tail block too
+    n = 2 * 256 + 37
     emb = torch.nn.Parameter(torch.zeros(n))
     lin = torch.nn.Parameter(torch.zeros(n))
     opt = bnb.optim.AdamW8bit([emb, lin], lr = 1e-3, min_8bit_size = 0, weight_decay = 0.0)
@@ -127,9 +120,9 @@ def test_imported_second_moment_keeps_positive_values_off_zero(own, monkeypatch)
     assert s_emb["state2"].dtype == torch.uint8
     assert int((s_emb["state2"][rare] == 0).sum()) == 0
     assert int((s_emb["state2"][unseen] != 0).sum()) == 0
-    # a weight without 8-bit embedding state imports as before: bitsandbytes' nearest code
+    # unmarked weight: bitsandbytes' nearest code, so every rare row encodes to zero
     assert int((s_lin["state2"][rare] == 0).sum()) == int(rare.sum())
-    # the first resumed step of a rare row stays an Adam-sized step (m / sqrt(v) ~ 1), not m / eps
+    # a rare row's first resumed step is Adam-sized (m / sqrt(v) ~ 1), not m / eps
     p = torch.zeros(n)
     st = {k: s_emb[k].clone() for k in ("state1", "state2", "absmax1", "absmax2")}
     ref.adam_8bit_blockwise_torch(

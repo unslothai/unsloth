@@ -295,7 +295,6 @@ def _nearest_codes(padded, sorted_code, scale):
 
 
 def _v_floor_module(p):
-    """Return unsloth.optimizers.own_8bit when it marked p for a second-moment floor, else None."""
     import sys
 
     mod = sys.modules.get("unsloth.optimizers.own_8bit")
@@ -343,8 +342,7 @@ def _quantize_into(
         padded = chunk.view(blocks, _BLOCKSIZE)
         index, scale = _quantize_blocks(padded, sorted_code, min_code)
         if floor_pos is not None:
-            # Positive second moments stay off the zero code (8-bit embedding state): rare token rows
-            # sharing a block's absmax with frequent rows would otherwise encode to 0 and jump by m / eps.
+            # Keep positive second moments off the zero code, or rare rows sharing a block's absmax step by m / eps.
             index = torch.where((padded > 0.0) & (index < floor_pos), floor_pos, index)
         codes_out[start:end].copy_(order[index].reshape(-1)[: end - start])
         del index

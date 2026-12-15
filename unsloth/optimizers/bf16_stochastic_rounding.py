@@ -245,7 +245,7 @@ if triton is not None:
         HAS_DECAY: tl.constexpr,  # weight_decay > 0: bitsandbytes skips the decay multiply at 0
         DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
         BLOCK: tl.constexpr,  # 256: one absmax per program
-        V_FLOOR: tl.constexpr = False,  # positive v keeps a code (8-bit embedding state)
+        V_FLOOR: tl.constexpr = False,
     ):
         # bitsandbytes' kOptimizerStatic8bit2StateBlockwise on the bfloat16 weight, rounded stochastically.
         b = tl.program_id(0).to(tl.int64)
@@ -451,7 +451,6 @@ def _decay_order_known(device):
 
 
 def _v_floor_owner(owner, p):
-    """Return own_8bit when embedding_state_8bit marked owner (or its shard p) for a second-moment floor."""
     import sys
 
     loaded = sys.modules.get("unsloth.optimizers.own_8bit")
