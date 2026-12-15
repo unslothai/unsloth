@@ -1362,6 +1362,10 @@ class ClawService:
                 job = await asyncio.to_thread(store.get_job_by_id, run["jobId"])
                 if job is None:
                     continue
+                if not job["enabled"] and run["source"] == "schedule":
+                    # Paused while it waited for a slot; a manual /run of a paused job still runs.
+                    await asyncio.to_thread(store.delete_run, run["id"])
+                    continue
                 task = asyncio.create_task(self._run_job(job, run), name = f"claw-job-{job['slug']}")
                 self._job_tasks[job["id"]] = task
                 task.add_done_callback(lambda _t, job_id = job["id"]: self._job_done(job_id))

@@ -865,6 +865,31 @@ async def test_undelivered_reply_is_kept_and_resent_without_rerunning(claw, monk
 
 
 @pytest.mark.asyncio
+async def test_a_scheduled_run_queued_before_a_pause_does_not_start(claw):
+    """More jobs due than slots leaves runs queued; pausing one of those jobs stops its run."""
+    import uuid as _uuid
+
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage({"action": "add", "name": "digest", "schedule": "every 1h", "goal": "g"}, "UTC")
+    jobs.manage({"action": "pause", "name": "digest"}, "UTC")
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO claw_job_runs (id, job_id, source, status, created_at)"
+            " VALUES (?, ?, 'schedule', 'queued', ?)",
+            (str(_uuid.uuid4()), store.get_job("digest")["id"], store.now_ms()),
+        )
+    job_id = store.get_job("digest")["id"]
+    service._jobs_wake.set()
+    deadline = time.time() + 10
+    while time.time() < deadline and store.queued_runs():
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.5)
+    assert store.recent_runs(job_id, 5) == [] and script.calls == []
+
+
+@pytest.mark.asyncio
 async def test_manual_run_of_a_paused_job_runs_and_keeps_it_paused(claw):
     service, script, fake = claw
     from core.claw import jobs
