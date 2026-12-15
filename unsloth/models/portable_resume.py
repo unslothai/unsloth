@@ -1689,10 +1689,20 @@ def _written_by_adamw_4bit(saved):
 
 
 def _adapt_bnb_moment_precision(inner, saved):
-    if type(inner).__module__ not in ("bitsandbytes.optim.adam", "bitsandbytes.optim.adamw"):
+    # Stock bnb slots only. A single accumulator, two Adam moments, and AdEMAMix's
+    # two stacked EMAs plus variance each have a different checkpoint layout.
+    package, _, module = (type(inner).__module__ or "").rpartition(".")
+    if package != "bitsandbytes.optim":
+        return saved
+    one_state = module in ("lion", "rmsprop", "adagrad", "sgd", "lars")
+    stacked = module == "ademamix"
+    if module in ("adam", "adamw"):
+        if not _is_bnb_adam(inner):
+            return saved
+    elif not (one_state or stacked or module == "lamb") or not hasattr(inner, "optimizer_name"):
         return saved
     groups = saved.get("param_groups") or []
-    if saved.get("dtensor") or not _is_bnb_adam(inner) or len(groups) != len(inner.param_groups):
+    if saved.get("dtensor") or len(groups) != len(inner.param_groups):
         return saved
     state = saved.get("state") or {}
     if not any(
@@ -1700,7 +1710,7 @@ def _adapt_bnb_moment_precision(inner, saved):
     ):
         return saved
     if any(
-        len(g.get("betas", ())) != 2 or len(g["params"]) != len(live["params"])
+        len(g.get("betas", ())) != (3 if stacked else 2) or len(g["params"]) != len(live["params"])
         for g, live in zip(groups, inner.param_groups)
     ):
         return saved
@@ -1708,6 +1718,7 @@ def _adapt_bnb_moment_precision(inner, saved):
         _BLOCKSIZE,
         _dequantize,
         _quantize_into,
+        _state_lead,
         is_local_shard_bnb_optimizer,
     )
 
@@ -1717,6 +1728,7 @@ def _adapt_bnb_moment_precision(inner, saved):
     # bnb only inits empty slots and updates by the restored dtype, so convert to this run's precision.
     if not inner.initialized:
         inner.check_overrides()
+    maps = (("1", "dynamic"),) if one_state else (("1", "dynamic"), ("2", "udynamic"))
     state = dict(state)
     changed = False
     for gi, (group, live) in enumerate(zip(groups, inner.param_groups)):
@@ -1725,19 +1737,22 @@ def _adapt_bnb_moment_precision(inner, saved):
             if not isinstance(entry, dict) or not entry:
                 continue
             raw = entry.get(_BNB_WRAPPED, entry)
-            if not isinstance(raw, dict) or not all(
-                torch.is_tensor(raw.get(k)) and raw[k].shape == p.shape
-                for k in ("state1", "state2")
+            if not isinstance(raw, dict) or (one_state and "state2" in raw):
+                continue
+            if not all(
+                torch.is_tensor(raw.get("state" + i))
+                and raw["state" + i].shape == _state_lead(inner, "state" + i) + p.shape
+                for i, _ in maps
             ):
                 continue
             cfg = inner.get_config(gi, pi, live)
             want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
             if want8 == (raw["state1"].dtype == torch.uint8):
                 continue
-            if not want8 and not all(k in raw for k in ("qmap1", "qmap2", "absmax1", "absmax2")):
+            if not want8 and not all("qmap" + i in raw and "absmax" + i in raw for i, _ in maps):
                 continue  # legacy non-blockwise format
             out = dict(raw)
-            for i, name in (("1", "dynamic"), ("2", "udynamic")):
+            for i, name in maps:
                 key, qmap, scale = "state" + i, "qmap" + i, "absmax" + i
                 value = raw[key]
                 if want8:
@@ -1745,11 +1760,12 @@ def _adapt_bnb_moment_precision(inner, saved):
                         inner.fill_qmap()
                     out[qmap] = inner.name2qmap[name].to(value.device)
                     out[key] = torch.empty(value.shape, dtype = torch.uint8, device = value.device)
-                    blocks = (value.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
-                    out[scale] = torch.empty(blocks, dtype = torch.float32, device = value.device)
-                    _quantize_into(value, out[qmap], out[key], out[scale])
+                    blocks = (p.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
+                    shape = _state_lead(inner, key) + (blocks,)
+                    out[scale] = torch.empty(shape, dtype = torch.float32, device = value.device)
+                    _quantize_into(value, out[qmap], out[key], out[scale], device = p.device)
                 else:
-                    out[key] = _dequantize(raw, key, value.device)
+                    out[key] = _dequantize(raw, key, value.device, stepped_on = p.device)
                     del out[qmap], out[scale]
             state[index] = {**entry, _BNB_WRAPPED: out} if _BNB_WRAPPED in entry else out
             changed = True
