@@ -20132,8 +20132,10 @@ class LlamaCppBackend:
         """The torch arm of ``_get_gpu_memory``."""
         try:
             import torch
-        except ImportError:
-            # A chat-only install has no torch: not a failure, #22093's inventory covers it.
+        except Exception as e:
+            # No torch (chat-only) or a broken native lib: not a read failure, #22093's inventory covers it.
+            if not isinstance(e, ImportError):
+                logger.warning(f"torch GPU probe failed: {type(e).__name__}: {e}")
             return []
         try:
             if not hasattr(torch, "cuda") or not torch.cuda.is_available():
@@ -20319,6 +20321,8 @@ class LlamaCppBackend:
                 )
                 _load_probe_memo_put("hip_list_devices_rocm_torch", binary, rows)
             arch_keeps = LlamaCppBackend._rocm_arch_gate_keep(binary, torch, for_llama_server)
+            # Windows lists some APUs as a bare "AMD Radeon(TM) Graphics"; torch's classifier still knows them.
+            unified_ids = LlamaCppBackend._rocm_unified_memory_gpu_ids()
             gpus: list[tuple[int, int, int]] = []
             for row in rows:
                 ordinal = row["index"]
@@ -20328,7 +20332,7 @@ class LlamaCppBackend:
                     idx = physical_ids[ordinal]
                 else:
                     idx = ordinal
-                if not arch_keeps(idx):
+                if idx in unified_ids or not arch_keeps(idx):
                     continue
                 free_mib = row["free_mib"]
                 # Linux: DRM free also counts the desktop and Vulkan users HIP misses (None elsewhere).

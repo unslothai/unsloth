@@ -273,3 +273,29 @@ def test_an_unreadable_arch_keeps_the_blind_cap(counted, gr33n):
 def test_cuda_torch_keeps_the_blind_cap(counted, monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda t: False))
     assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(BINARY) is False
+
+
+def test_a_torch_classified_apu_with_a_generic_name_is_not_listed_as_discrete(gr33n, monkeypatch):
+    # Windows names the gfx1036 iGPU "AMD Radeon(TM) Graphics", which the name classifier misses.
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {2}))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_llama_gfx_archs", staticmethod(lambda b = None: None)
+    )
+    gr33n["read"] = _hip_error
+    rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
+    assert [r[0] for r in rows] == [0, 1]
+
+
+def test_a_torch_import_that_raises_oserror_is_contained(gr33n, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _import(name, *a, **k):
+        if name == "torch":
+            raise OSError("libamdhip64.so: cannot open shared object file")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", _import)
+    assert LlamaCppBackend._get_gpu_memory_torch(BINARY, True) == []
+    assert llama_cpp._TORCH_GPU_READ_FAILED.get() is False
