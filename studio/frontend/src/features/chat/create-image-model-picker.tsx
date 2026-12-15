@@ -329,7 +329,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     } else {
       // Opened at once, the closing panel would take the dialog's focus.
       afterPlusPanelCloses(() =>
-        useCreateImageConfirmStore.getState().setPending(pick),
+        useCreateImageConfirmStore.getState().setPending({ ...pick, replacingImage: loaded !== null }),
       );
     }
     onClose();
