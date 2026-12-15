@@ -9,6 +9,11 @@ export interface SpeechVoiceOverride {
   studioVoiceId?: string;
   systemVoiceURI?: string;
   providerVoice?: string;
+  /** A connection of the character's own for read aloud; unset follows Settings → Voice. */
+  providerId?: string;
+  providerModel?: string;
+  /** Delivery notes sent as `instructions` to speech models that take them. */
+  providerInstructions?: string;
   rate?: number;
   pitch?: number;
 }

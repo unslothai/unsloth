@@ -418,10 +418,33 @@ export async function generateStudioTtsAudio(
   return `data:audio/wav;base64,${data.audio.data}`;
 }
 
+/** A character's own connection, speech model and delivery notes; unset parts follow Settings → Voice. */
+export interface CustomTtsOverride {
+  providerId?: string;
+  providerModel?: string;
+  providerInstructions?: string;
+}
+
+/** The connection and model a read aloud uses: a character's own, else the Settings → Voice pair. */
+export function customTtsTarget(
+  override: CustomTtsOverride | null | undefined,
+  settings: { ttsProviderId: string; ttsProviderModel: string },
+): { providerId: string; model: string } {
+  const providerId = override?.providerId?.trim() || settings.ttsProviderId;
+  // The Settings model belongs to the Settings connection; another connection needs its own.
+  const settingsModel =
+    providerId === settings.ttsProviderId ? settings.ttsProviderModel : "";
+  return {
+    providerId,
+    model: (override?.providerModel?.trim() || settingsModel).trim(),
+  };
+}
+
 export async function generateCustomTtsAudio(
   text: string,
   signal?: AbortSignal,
   voiceName?: string,
+  override?: CustomTtsOverride | null,
 ): Promise<string> {
   const providersState = useExternalProvidersStore.getState();
   if (!providersState.connectionsEnabled) {
@@ -429,13 +452,20 @@ export async function generateCustomTtsAudio(
       "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
     );
   }
-  const { ttsProviderId, ttsProviderModel, ttsProviderVoice } =
-    useVoiceSettingsStore.getState();
-  const model = ttsProviderModel.trim();
-  const voice = voiceName?.trim() || ttsProviderVoice.trim() || "alloy";
+  const settings = useVoiceSettingsStore.getState();
+  const { providerId: ttsProviderId, model } = customTtsTarget(override, settings);
+  const ownConnection = ttsProviderId !== settings.ttsProviderId;
+  // Another connection's voices differ, so the Settings voice only goes to the Settings connection.
+  const voice =
+    voiceName?.trim() ||
+    (ownConnection ? "" : settings.ttsProviderVoice.trim()) ||
+    "alloy";
+  const instructions = override?.providerInstructions?.trim();
   if (!ttsProviderId || !model) {
     throw new Error(
-      "Custom TTS is not configured. Pick a connection and model in Settings → Voice.",
+      override?.providerId
+        ? "This character's connection has no speech model. Pick one in the character's Voice section."
+        : "Custom TTS is not configured. Pick a connection and model in Settings → Voice.",
     );
   }
   // A failed key migration leaves a legacy key; send it like chat and STT, or this is unauthenticated.
@@ -443,9 +473,11 @@ export async function generateCustomTtsAudio(
     (candidate) => candidate.id === ttsProviderId,
   );
   if (!provider) {
-    useVoiceSettingsStore.getState().setTtsProviderId("");
+    if (!ownConnection) useVoiceSettingsStore.getState().setTtsProviderId("");
     throw new Error(
-      "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
+      ownConnection
+        ? "This character's connection no longer exists. Pick another in the character's Voice section."
+        : "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
     );
   }
   const legacyApiKey = provider.hasApiKey
@@ -468,7 +500,7 @@ export async function generateCustomTtsAudio(
       (candidate) => candidate.id === ttsProviderId,
     );
     if (!currentProvider) {
-      useVoiceSettingsStore.getState().setTtsProviderId("");
+      if (!ownConnection) useVoiceSettingsStore.getState().setTtsProviderId("");
       throw new Error(
         "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
       );
@@ -497,6 +529,7 @@ export async function generateCustomTtsAudio(
         provider_base_url: provider.baseUrl,
         model,
         voice,
+        ...(instructions ? { instructions } : {}),
         ...(encryptedApiKey ? { encrypted_api_key: encryptedApiKey } : {}),
       }),
       signal,
@@ -767,7 +800,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     const speakWithModel = () => {
       const generate = (chunk: string, signal?: AbortSignal) =>
         ttsEngine === "custom"
-          ? generateCustomTtsAudio(chunk, signal, voice?.providerVoice)
+          ? generateCustomTtsAudio(chunk, signal, voice?.providerVoice, voice)
           : generateStudioTtsAudio(chunk, signal, voice?.studioVoiceId, voice?.studioModel ? { path: voice.studioModel, variant: voice.studioModelVariant, automatic } : undefined);
       const onEnd = (
         reason: "finished" | "error" | "cancelled",
