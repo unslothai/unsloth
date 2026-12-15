@@ -6979,6 +6979,31 @@ def _is_glm5_next_config(config) -> bool:
     return getattr(text, "model_type", None) == "glm5_next_text"
 
 
+def _lora_gguf_adapter_name(model):
+    """The one adapter a LoRA GGUF holds: the active one. llama.cpp loads one adapter per file, so several active
+    adapters are refused rather than all but the first being dropped."""
+    peft_config = getattr(model, "peft_config", None) or {}
+    active = getattr(model, "active_adapters", None)
+    if callable(active):
+        active = active()
+    if isinstance(active, str):
+        active = [active]
+    active = [a for a in (active or []) if a in peft_config]
+    if len(active) > 1:
+        raise NotImplementedError(
+            f"Unsloth: a LoRA GGUF holds one adapter, but {active} are active. Call `model.set_adapter(name)` "
+            "to pick one, or export the merged model as GGUF instead."
+        )
+    if active:
+        return active[0]
+    return "default" if "default" in peft_config or not peft_config else next(iter(peft_config))
+
+
+def _lora_gguf_adapter_dir(root, adapter = "default"):
+    """Where PEFT's save_pretrained put `adapter`: the folder itself for "default", else its `<root>/<name>` subfolder."""
+    return root if adapter == "default" else os.path.join(root, adapter)
+
+
 def _lora_gguf_converter_input(
     model,
     tokenizer,
@@ -6998,11 +7023,13 @@ def _lora_gguf_converter_input(
 
     if not getattr(model, "peft_config", None):
         return lora_dir
-    source = lora_dir
+    # PEFT saves every adapter; the converter reads one folder, so point it at the active adapter's.
+    adapter = _lora_gguf_adapter_name(model)
+    source = _lora_gguf_adapter_dir(lora_dir, adapter)
     with lora_saved_relative_to_original_base(model) as rewritten_base:
         if rewritten_base:
             save_lora_to_custom_dir(model, tokenizer, scratch_dir)
-            source = scratch_dir
+            source = _lora_gguf_adapter_dir(scratch_dir, adapter)
     with open(os.path.join(source, "adapter_config.json"), encoding = "utf-8") as f:
         config = json.load(f)
     init = config.get("init_lora_weights")
@@ -7023,12 +7050,12 @@ def _lora_gguf_converter_input(
     # LoRA-GA saves in the converted form on its own (_unsloth_residual_save).
     converted_save = rewritten_base or getattr(model, "_unsloth_residual_save", False)
     converted = (
-        {n for _, _, n in _residual_lora_rows(model, {"default"})} if converted_save else set()
+        {n for _, _, n in _residual_lora_rows(model, {adapter})} if converted_save else set()
     )
     live = {
         n: m
         for n, m in model.named_modules()
-        if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
+        if isinstance(getattr(m, "scaling", None), dict) and adapter in m.scaling
     }
     from transformers.pytorch_utils import Conv1D
 
@@ -7050,8 +7077,8 @@ def _lora_gguf_converter_input(
         module = live.get(prefix) if prefix not in converted else None
         # Live rank: an expert stack's rank_pattern key names its parameter, not this prefix. Converted factors are
         # saved at rank 2r with r / alpha doubled, so they keep the saved config.
-        if module is not None and "default" in getattr(module, "r", {}):
-            r, scale = module.r["default"], module.scaling["default"]
+        if module is not None and adapter in getattr(module, "r", {}):
+            r, scale = module.r[adapter], module.scaling[adapter]
         else:
             r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
@@ -7407,12 +7434,16 @@ def _unsloth_save_lora_gguf(
             )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
+            active_adapter = _lora_gguf_adapter_name(model)
+            unmodified_dir = _lora_gguf_adapter_dir(lora_dir, active_adapter)
             converted = ()
-            if converter_input != lora_dir or getattr(model, "_unsloth_residual_save", False):
+            if os.path.normpath(converter_input) != os.path.normpath(unmodified_dir) or getattr(
+                model, "_unsloth_residual_save", False
+            ):
                 from .models._utils import _residual_lora_rows
-                converted = {n for _, _, n in _residual_lora_rows(model, {"default"})}
+                converted = {n for _, _, n in _residual_lora_rows(model, {active_adapter})}
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
-                model, converter_input, converted = converted
+                model, converter_input, converted = converted, adapter_name = active_adapter
             )
         elif expert_targets:
             converter_input = (
