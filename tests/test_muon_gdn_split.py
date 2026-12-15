@@ -106,8 +106,7 @@ def test_gdn_qkv_registered_as_three_row_blocks():
 
 @pytest.fixture
 def _ieee_float32_matmul():
-    # TF32 Newton-Schulz on the GPU would miss the 1e-4 float64 oracle bound. torch >= 2.9 refuses
-    # mixing allow_tf32 with fp32_precision, so use the newer flag when it exists.
+    # TF32 misses the 1e-4 fp64 oracle bound; torch >= 2.9 rejects allow_tf32 with fp32_precision.
     matmul = torch.backends.cuda.matmul
     name, value = (
         ("fp32_precision", "ieee") if hasattr(matmul, "fp32_precision") else ("allow_tf32", False)
