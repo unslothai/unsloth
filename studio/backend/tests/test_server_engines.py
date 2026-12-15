@@ -1588,9 +1588,8 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
 
     monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
     monkeypatch.setattr(managed_engine, "support_reason", lambda *a: None)
-    monkeypatch.setattr(wsl_host, "active", lambda: False)
-    monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
-    monkeypatch.delenv("GPU_DEVICE_ORDINAL", raising = False)
+    # True on every Windows host, where Strata still runs natively.
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
     monkeypatch.setattr(
         managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1, 2]
     )

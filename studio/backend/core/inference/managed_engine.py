@@ -248,7 +248,8 @@ def validate_load(engine: str, request) -> list[int]:
             raise ValueError(f"GPU {gpu_id}: {reason}")
     server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask:
-        if profile(engine)["platform"] == "rocm" and not wsl_host.active():
+        if profile(engine)["platform"] == "rocm":
+            # None off Windows: the adapter list is read only there.
             usable = _windows_rows_matching_hip()
             if usable and not request.gpu_ids:
                 # The first GPU can be one the engine reads as the integrated Radeon.
