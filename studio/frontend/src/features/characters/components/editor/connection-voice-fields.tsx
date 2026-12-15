@@ -17,7 +17,7 @@ import type { ConnectionVoice } from "@/features/audio/api";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
 import { useState } from "react";
 import type { CharacterVoice } from "../../types";
-import { speechModelOptions, useSpeechConnections } from "./connection-voices";
+import { speechModelOptions, useSpeechCatalog, useSpeechConnections } from "./connection-voices";
 import { EditorField } from "./editor-section";
 
 const SAME = "settings";
@@ -38,7 +38,7 @@ export function ConnectionVoiceFields({
   const ownConnection = voice.providerId ? connections.find((c) => c.id === voice.providerId) : undefined;
   const connection = voice.providerId ? ownConnection : settingsConnection;
   const sameModel = connection && connection.id === settingsProviderId ? settingsModel.trim() : "";
-  const models = speechModelOptions(connection, voice.providerModel);
+  const models = speechModelOptions(connection, voice.providerModel, useSpeechCatalog(connection));
 
   return (
     <>

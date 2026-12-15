@@ -453,9 +453,11 @@ export async function generateCustomTtsAudio(
   const settings = useVoiceSettingsStore.getState();
   const { providerId: ttsProviderId, model } = customTtsTarget(override, settings);
   const ownConnection = ttsProviderId !== settings.ttsProviderId;
+  // The Settings voice belongs to the Settings connection and model; another model may not take it.
+  const inheritsVoice = !ownConnection && model === settings.ttsProviderModel.trim();
   const voice =
     voiceName?.trim() ||
-    (ownConnection ? "" : settings.ttsProviderVoice.trim()) ||
+    (inheritsVoice ? settings.ttsProviderVoice.trim() : "") ||
     "alloy";
   const instructions = override?.providerInstructions?.trim();
   if (!ttsProviderId || !model) {

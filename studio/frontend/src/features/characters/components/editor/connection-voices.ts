@@ -2,7 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type ConnectionVoice, fetchConnectionVoices } from "@/features/audio/api";
-import { connectionSpeechModels, isDirectOpenAISpeechProvider } from "@/features/audio/speak-connection-models";
+import { speechCatalog } from "@/features/audio/hooks/use-speak-connection";
+import {
+  type ConnectionSpeechModel,
+  connectionSpeechModels,
+  isDirectOpenAISpeechProvider,
+} from "@/features/audio/speak-connection-models";
 import { type ExternalProviderConfig, isDecisionConnection, useExternalProvidersStore } from "@/features/chat";
 import { useEffect, useMemo, useState } from "react";
 
@@ -13,11 +18,30 @@ export function useSpeechConnections(): ExternalProviderConfig[] {
 }
 
 /** Speech models first; the rest stay pickable (except direct OpenAI), since the name heuristic misses some (Maya1, Supertonic). */
-export function speechModelOptions(connection: ExternalProviderConfig | undefined, current?: string): string[] {
+export function speechModelOptions(
+  connection: ExternalProviderConfig | undefined,
+  current?: string,
+  catalog?: readonly ConnectionSpeechModel[],
+): string[] {
   if (!connection) return current ? [current] : [];
-  const speech = connectionSpeechModels(connection).map((model) => model.id);
+  const speech = connectionSpeechModels(connection, catalog).map((model) => model.id);
   const options = isDirectOpenAISpeechProvider(connection) ? speech : [...new Set([...speech, ...connection.models])];
   return current && !options.includes(current) ? [...options, current] : options;
+}
+
+/** Direct OpenAI's live speech catalog, as the Audio page uses; undefined until it loads. */
+export function useSpeechCatalog(connection: ExternalProviderConfig | undefined): readonly ConnectionSpeechModel[] | undefined {
+  const direct = connection && isDirectOpenAISpeechProvider(connection) ? connection : undefined;
+  const [loaded, setLoaded] = useState<{ id: string; catalog: readonly ConnectionSpeechModel[] }>();
+  useEffect(() => {
+    if (!direct) return;
+    let live = true;
+    void speechCatalog(direct).then((catalog) => live && setLoaded({ id: direct.id, catalog }));
+    return () => {
+      live = false;
+    };
+  }, [direct]);
+  return direct && loaded?.id === direct.id ? loaded.catalog : undefined;
 }
 
 export function useConnectionVoices(providerId: string, model: string): ConnectionVoice[] {

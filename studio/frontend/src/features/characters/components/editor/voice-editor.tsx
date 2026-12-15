@@ -340,7 +340,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
             <ConnectionVoicePicker
               value={current.providerVoice ?? ""}
               voices={connectionVoices}
-              fallback={(target.providerId === settingsProviderId ? settingsProviderVoice.trim() : "") || "alloy"}
+              fallback={(target.providerId === settingsProviderId && target.model === settingsProviderModel.trim() ? settingsProviderVoice.trim() : "") || "alloy"}
               onChange={(providerVoice) => update({ providerVoice })}
             />
           )}

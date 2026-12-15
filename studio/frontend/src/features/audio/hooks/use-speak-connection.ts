@@ -33,7 +33,7 @@ const speechCatalogs = new Map<
   { fetchedAt: number; catalog: Promise<readonly ConnectionSpeechModel[]> }
 >();
 
-function speechCatalog(
+export function speechCatalog(
   connection: ExternalProviderConfig,
 ): Promise<readonly ConnectionSpeechModel[]> {
   // A shared connection's models are the owner's grant, which can change without updatedAt.
