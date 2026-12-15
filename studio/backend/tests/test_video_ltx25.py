@@ -599,7 +599,6 @@ def _ltx25_first_frame_at(
     height,
     seed = 0,
 ):
-    """A random PNG of ``size`` through the request path, at an explicit ``width`` x ``height`` canvas."""
     import base64
     import io
 
@@ -621,8 +620,6 @@ def _ltx25_first_frame_at(
 
 
 def _ltx25_preprocess(first, width, height, monkeypatch):
-    """The real LTX2ConditionPipeline.preprocess_conditions on ``first`` (CRF 18 round trip, cover, centre crop), with
-    every interpolate refused before it allocates past LTX25_COVER_MAX_BYTES; returns the frame and the largest one."""
     import numpy as np
     import torch
 
@@ -714,8 +711,6 @@ _LTX25_CANVASES = [(1280, 704), (704, 1280), (960, 512), (768, 512), (1792, 448)
     ],
 )
 def test_ltx25_start_image_unchanged_whenever_it_already_worked(size):
-    # Every start image the condition pipeline already took (cover <= 1 GiB, no zero edge) is the plain Lanczos fit,
-    # byte for byte, at every explicit canvas: 4:1 and 1:4 pictures on the opposite canvas included.
     import math
 
     from PIL import Image
@@ -731,7 +726,7 @@ def test_ltx25_start_image_unchanged_whenever_it_already_worked(size):
         w, h = (
             expected.size[0] // 2 * 2,
             expected.size[1] // 2 * 2,
-        )  # the CRF round trip's even floor
+        )
         scale = max(canvas[1] / max(h, 1), canvas[0] / max(w, 1))
         if not w or not h or math.ceil(w * scale) * math.ceil(h * scale) * 12 > 1 << 30:
             continue
@@ -741,8 +736,6 @@ def test_ltx25_start_image_unchanged_whenever_it_already_worked(size):
 
 
 def test_ltx25_cover_bound_borderline_cases():
-    # The pre-crop starts exactly where the cover passes 1 GiB: just below it is the plain fit (borderline cases main
-    # renders), just above it is cropped to the canvas aspect; a zero even-floored edge always is.
     bound = v25.LTX25_COVER_MAX_BYTES
     assert v25.ltx25_cover_bytes((1536, 1), 1280, 704) is None
     assert (
@@ -755,7 +748,6 @@ def test_ltx25_cover_bound_borderline_cases():
     below = Image.new("RGB", (1536, 10))
     assert v25.prepare_ltx25_first_frame(below, 1280, 704) is below
     above = v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8)), 1280, 704)
-    # 1536x8 keeps its central 15x8 (the 1280:704 region), fitted to 1536x819.
     assert above.size == (1536, 819)
     assert v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8))).size == (1536, 8)
 

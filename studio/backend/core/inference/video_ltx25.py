@@ -239,8 +239,6 @@ def ltx25_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[
 # trip; LTX2ConditionPipeline then applies the CRF and fits the result to each stage's canvas (bilinear cover + centre
 # crop), in that order.
 LTX25_FIRST_FRAME_LONG_EDGE = 1536
-# The cover resize is one float32 RGB tensor on the device. Past this an extreme-aspect start image (2x1536 on a
-# 1792x448 canvas asks for 27.6 GiB) is pre-cropped to the canvas aspect instead; no 1:4 to 4:1 image gets near it.
 LTX25_COVER_MAX_BYTES = 1 << 30
 
 
@@ -250,8 +248,7 @@ def _ltx25_fit_size(width: int, height: int) -> tuple[int, int]:
 
 
 def ltx25_cover_bytes(size: tuple[int, int], width: int, height: int) -> Optional[int]:
-    """Bytes of the condition pipeline's float32 RGB cover resize of a ``size`` start image to a ``width`` x
-    ``height`` canvas; None when the CRF round trip's even floor leaves a zero edge (the H.264 encode fails)."""
+    """Float32 RGB cover-resize bytes; None if the CRF's even floor leaves a zero edge (H.264 can't encode it)."""
     import math
 
     w, h = size[0] // 2 * 2, size[1] // 2 * 2
@@ -267,9 +264,7 @@ def prepare_ltx25_first_frame(
     height: Optional[int] = None,
 ) -> Any:
     """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept, not yet cropped to the canvas. Only when that image would fail the CRF round trip or blow up the
-    cover resize on the ``width`` x ``height`` canvas (an explicit size with an extreme-aspect picture) is it first
-    centre-cropped to the canvas aspect, the region the pipeline's cover + centre crop keeps."""
+    aspect kept; pre-cropped to canvas aspect only if its cover fails or is too big."""
     from PIL import Image
 
     size = _ltx25_fit_size(*image.size)
