@@ -1086,7 +1086,15 @@ class TestEstimate:
             supports_load_mode_auto = True,
         )
         _static(monkeypatch, "_is_vulkan_backend", lambda b = None: True)
+        _static(monkeypatch, "_cgroup_available_memory_mib", lambda: None)
         _gpus(monkeypatch, (0, 30000, 0))
+
+    @pytest.fixture
+    def carve_out(self, monkeypatch, igpu):
+        """A 100 GB iGPU reading beside 16 GiB of RAM: a carve-out the Auto fit credits."""
+        _gpus(monkeypatch, (0, 100_000, 0))
+        _ram(monkeypatch, 16)
+        _static(monkeypatch, "_total_system_memory_mib", lambda: 16 * 1024)
 
     @pytest.mark.parametrize(
         "ram_gib, kw, on_disk",
@@ -1120,18 +1128,54 @@ class TestEstimate:
         b = breakdown(engram_table_bytes = 5 * GIB)
         assert b.lookup_table_on_disk is on_disk
 
+    @pytest.mark.parametrize("gpu_layers, on_disk", [(5, False), (2, True)])
     def test_manual_layers_size_the_paging_preflight_as_launched(
-        self, breakdown, monkeypatch, igpu
+        self, breakdown, carve_out, gpu_layers, on_disk
     ):
-        """A partial --gpu-layers N --fit off leaves the iGPU pool uncredited, so host RAM must
-        hold the load (the one-block fixture is partial only at 0). A 100 GB reading beside
-        16 GiB of RAM is a carve-out the Auto fit credits."""
-        _gpus(monkeypatch, (0, 100_000, 0))
-        _ram(monkeypatch, 16)
-        _static(monkeypatch, "_total_system_memory_mib", lambda: 16 * 1024)
+        """--gpu-layers N --fit off credits the iGPU pool only when N covers all 4 blocks, so a
+        partial offload leaves the load to host RAM, which the launch then maps."""
         assert breakdown().lookup_table_on_disk is False
-        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = 0)
-        assert manual.lookup_table_on_disk is True
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers)
+        assert manual.lookup_table_on_disk is on_disk
+
+    def test_the_loaded_model_does_not_move_the_paging_preflight(self, breakdown, carve_out):
+        """The preview reads the priced GGUF, not the live backend's block count or Engram table."""
+        live = ri.get_llama_cpp_backend()
+        live._n_layers, live._n_weight_layers = 12, None
+        live._launch_ple = ("/elsewhere/model.gguf", "/elsewhere/table.gguf")
+        manual = breakdown(gpu_memory_mode = "manual", gpu_layers = 5)
+        assert manual.lookup_table_on_disk is False
+
+    def test_manual_cpu_experts_size_the_paging_preflight_as_launched(
+        self, breakdown, tmp_path, carve_out
+    ):
+        """--n-cpu-moe keeps experts on the host, so every block on the iGPU is no longer a full
+        offload and the pool is not credited."""
+        tensors = [
+            ("token_embd.weight", [2048, 151936], IQ4_NL),
+            (PLE, [160, 320001536], IQ4_NL),
+            ("blk.0.ffn_up_exps.weight", [256, 256, 8], F16),
+        ]
+        moe = _write(
+            tmp_path / "moe" / "Qwen4-MoE.gguf",
+            _header("qwen4exp", tensors, {**_ATTN, "expert_count": 8, "expert_used_count": 2}),
+        )
+        kw = {"gguf": moe, "gpu_memory_mode": "manual", "gpu_layers": 5}
+        assert breakdown(**kw).lookup_table_on_disk is False
+        assert breakdown(**kw, n_cpu_moe = 1).lookup_table_on_disk is True
+
+    def test_an_engram_table_for_a_quant_without_its_own_streams_when_paged(
+        self, breakdown, tmp_path, monkeypatch, igpu
+    ):
+        """A quant downloaded without its table shard has nothing for the scan to find; the swapped
+        table the launch reads is what streams."""
+        _ram(monkeypatch, 16)
+        bare = _write(
+            tmp_path / "bare" / "Qwen4-NoTable.gguf",
+            _header("qwen4exp", [("token_embd.weight", [2048, 151936], IQ4_NL)], _ATTN),
+        )
+        b = breakdown(gguf = bare, engram_table_bytes = 14 * GIB)
+        assert (b.lookup_table_bytes, b.lookup_table_on_disk) == (14 * GIB, True)
 
     def test_an_explicit_lazy_mode_on_prices_every_flagged_table(self, breakdown, monkeypatch):
         modes = []

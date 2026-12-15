@@ -16388,6 +16388,7 @@ class LlamaCppBackend:
         tensor_parallel: Optional[bool] = None,
         load_mode: Optional[str] = None,
         file_bytes: Optional[int] = None,
+        lazy_table_bytes: Optional[int] = None,
         placement_args: Sequence[str] = (),
     ) -> tuple[bool, bool]:
         """``(on_disk, paged)`` for this model's lazily read lookup tables at launch.
@@ -16395,8 +16396,9 @@ class LlamaCppBackend:
         ``paged``: auto keeps them resident on this GPU, but the load outgrows host RAM, so the
         launch maps it and appends ``--lazy-mode on`` (``_page_an_oversized_unmapped_load``).
         Without ``model_path`` only the default answer. ``load_mode`` is the request's Load Mode,
-        ``file_bytes`` the GGUF size with a swapped Engram table, ``placement_args`` the layer
-        flags Studio emits."""
+        ``file_bytes`` / ``lazy_table_bytes`` the GGUF size and lazily read table bytes with a
+        swapped Engram table, ``placement_args`` the layer flags Studio emits. Call it on a
+        backend that read ``model_path``'s metadata: the preflight reads its block count."""
         _env = dict(os.environ if env is None else env)
         try:
             binary = self._find_llama_server_binary()
@@ -16488,7 +16490,9 @@ class LlamaCppBackend:
             lazy: list = []
 
             def lazy_table_flags(paged_argv: list) -> list:
-                lazy[:] = self._paged_lookup_table_flags(model_path, caps, paged_argv, _env)
+                lazy[:] = self._paged_lookup_table_flags(
+                    model_path, caps, paged_argv, _env, table_bytes = lazy_table_bytes
+                )
                 return lazy
 
             self._page_an_oversized_unmapped_load(
@@ -22129,9 +22133,12 @@ class LlamaCppBackend:
         caps: Optional[Mapping[str, object]],
         argv: Iterable[str],
         env: Optional[Mapping[str, str]] = None,
+        *,
+        table_bytes: Optional[int] = None,
     ) -> list[str]:
         """``[<lazy flag>, "on"]`` to stream the tables auto streams elsewhere: mmap prefetch skips
-        only lazy ranges (llama-mmap.cpp). Empty when a lazy mode is set or nothing would stream."""
+        only lazy ranges (llama-mmap.cpp). Empty when a lazy mode is set or nothing would stream.
+        ``table_bytes`` replaces the scan (an Engram table the GGUF on disk does not hold)."""
         caps = caps or {}
         if not model_path or not caps.get("supports_lazy_mode"):
             return []
@@ -22143,7 +22150,11 @@ class LlamaCppBackend:
             argv, flags
         ):
             return []
-        if self._lazy_read_host_bytes(model_path, caps = caps, extra_args = argv, env = source_env) <= 0:
+        if table_bytes is None:
+            table_bytes = self._lazy_read_host_bytes(
+                model_path, caps = caps, extra_args = argv, env = source_env
+            )
+        if table_bytes <= 0:
             return []
         return [flag, "on"]
 

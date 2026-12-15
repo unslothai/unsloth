@@ -16947,7 +16947,18 @@ def _gguf_memory_breakdown(
     # --lazy-mode on at launch (paged), which leaves the table on disk.
     _lt_paged = False
     if lazy_table_bytes:
-        lookup_table_on_disk, _lt_paged = _lt_backend.lookup_table_launch_placement(
+        # Manual layers launch as --gpu-layers N --fit off [--n-cpu-moe K]; Auto's flags come
+        # from its plan.
+        _lt_placement: list[str] = []
+        if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0:
+            _lt_placement = ["--gpu-layers", str(gpu_layers), "--fit", "off"]
+            _lt_moe = probe._resolve_cpu_moe_flag(
+                int(n_cpu_moe or 0), probe.n_moe_layers, probe._leading_dense_block_count or 0
+            )
+            if _lt_moe is not None:
+                _lt_placement += ["--n-cpu-moe", str(_lt_moe)]
+        # The per-request probe read this GGUF; the live backend holds the loaded model's state.
+        lookup_table_on_disk, _lt_paged = probe.lookup_table_launch_placement(
             gguf_path,
             _lt_extras,
             _lt_env,
@@ -16955,12 +16966,8 @@ def _gguf_memory_breakdown(
             tensor_parallel = tensor_parallel,
             load_mode = load_mode,
             file_bytes = _lt_file_bytes,
-            # Manual layers launch as --gpu-layers N --fit off; Auto's flags come from its plan.
-            placement_args = (
-                ["--gpu-layers", str(gpu_layers), "--fit", "off"]
-                if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0
-                else ()
-            ),
+            lazy_table_bytes = lazy_table_bytes if engram_table_bytes is not None else None,
+            placement_args = _lt_placement,
         )
     if not lookup_table_on_disk and engram_table_bytes is None:
         try:
