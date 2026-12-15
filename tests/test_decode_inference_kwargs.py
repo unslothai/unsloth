@@ -59,6 +59,8 @@ class _CpuRotaryEmbedding(torch.nn.Module):
 
 def test_cohere_decode_accepts_prepare_inputs_and_transformers_kwargs(monkeypatch):
     monkeypatch.setattr(L, "DEVICE_TYPE_TORCH", "cpu")
+    monkeypatch.setattr(C, "DEVICE_COUNT", 1)
+    monkeypatch.setattr(L, "DEVICE_COUNT", 1)
     cfg = CohereConfig(
         vocab_size = 64,
         hidden_size = 32,
