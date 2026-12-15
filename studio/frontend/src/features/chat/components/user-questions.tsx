@@ -61,20 +61,42 @@ export function QuestionsForThread({ threadId }: { threadId: string }) {
     alive.current = true;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let version = 0;
     const refresh = async () => {
+      const requestedVersion = ++version;
+      const startedIdle =
+        !aui.thread().getState().isRunning &&
+        !useChatRuntimeStore.getState().runningByThreadId[threadId];
       const response = await authFetch(
         `/api/inference/questions?${new URLSearchParams({ thread_id: threadId })}`,
         { signal: controller.signal },
       );
       if (!response.ok) throw new Error(tRef.current("chatAgent.loadFailed"));
       const data = (await response.json()) as { questions: Question[] };
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && requestedVersion === version) {
         const fresh = data.questions.findIndex(
           (q) => q.answer === null && !knownQuestionIds.current.has(q.id),
         );
         knownQuestionIds.current = new Set(data.questions.map((q) => q.id));
         setQuestions(data.questions);
         if (fresh >= 0) setIndex(0);
+        // Every successful poll can finish an accepted submission, including
+        // after a failed refresh or after the active agent becomes idle.
+        if (
+          startedIdle &&
+          resumeAfterAnswer.current.size &&
+          !aui.thread().getState().isRunning &&
+          !useChatRuntimeStore.getState().runningByThreadId[threadId]
+        ) {
+          const needsTurn = data.questions.some(
+            (q) => resumeAfterAnswer.current.has(q.id) && !q.received,
+          );
+          resumeAfterAnswer.current.clear();
+          if (needsTurn)
+            window.dispatchEvent(
+              new CustomEvent(RESUME_CHAT_EVENT, { detail: threadId }),
+            );
+        }
       }
       return data.questions;
     };
@@ -94,27 +116,10 @@ export function QuestionsForThread({ threadId }: { threadId: string }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [threadId]);
+  }, [aui, threadId]);
   useEffect(() => {
     if (running || !resumeAfterAnswer.current.size) return;
-    let cancelled = false;
-    void refreshRef
-      .current()
-      .then((rows) => {
-        if (cancelled) return;
-        const needsTurn = rows.some(
-          (q) => resumeAfterAnswer.current.has(q.id) && !q.received,
-        );
-        resumeAfterAnswer.current.clear();
-        if (needsTurn)
-          window.dispatchEvent(
-            new CustomEvent(RESUME_CHAT_EVENT, { detail: threadId }),
-          );
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    void refreshRef.current().catch(() => {});
   }, [running, threadId]);
   const batchId = questions.find((q) => q.answer === null)?.batch_id;
   const visible = questions.filter((q) => q.batch_id === batchId);
@@ -169,18 +174,13 @@ export function QuestionsForThread({ threadId }: { threadId: string }) {
             : t("chatAgent.sendFailed"),
         );
       if (!alive.current) return;
-      await refreshRef.current();
-      // Active loops read answers before their next model call. An idle chat needs a new turn.
-      if (
-        !aui.thread().getState().isRunning &&
-        !useChatRuntimeStore.getState().runningByThreadId[threadId]
-      ) {
-        window.dispatchEvent(
-          new CustomEvent(RESUME_CHAT_EVENT, { detail: threadId }),
-        );
-      } else {
-        for (const q of staged) resumeAfterAnswer.current.add(q.id);
-      }
+      // The POST already committed. A failed GET must neither report submission
+      // failure nor forget to resume; polling retries delivery until it succeeds.
+      for (const q of staged) resumeAfterAnswer.current.add(q.id);
+      setQuestions((rows) =>
+        rows.filter((q) => q.batch_id !== current.batch_id),
+      );
+      void refreshRef.current().catch(() => {});
       setIndex(0);
     } catch (failure) {
       if (alive.current)

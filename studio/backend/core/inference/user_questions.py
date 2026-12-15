@@ -300,7 +300,8 @@ def execute(
         if not rows:
             return "Question cancelled: the chat was deleted."
         if all(q["answer"] is not None for q in rows):
-            mark_received(thread_id, [q["id"] for q in rows])
+            from .question_delivery import stage_received
+            stage_received(thread_id, [q["id"] for q in rows])
             return json.dumps(
                 [
                     {

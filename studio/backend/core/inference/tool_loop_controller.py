@@ -10,6 +10,7 @@ import copy
 import json
 import math
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
@@ -1158,16 +1159,15 @@ def _resumed_read_key(key: str) -> bool:
         command = json.loads(arguments).get("command")
     except (ValueError, AttributeError):
         return False
-    # Only simple read commands with literal, unquoted operands. Shell substitutions,
-    # redirection, pipelines, and ambiguous programs stay protected as possible writes.
-    return (
-        isinstance(command, str)
-        and re.fullmatch(
-            r"(?:cat|head|tail|wc|ls|pwd|stat)(?:[ \t]+(?:--|[A-Za-z0-9_./][A-Za-z0-9_./:-]*))*[ \t]*",
-            command.strip(" \t"),
-        )
-        is not None
-    )
+    # Quotes and escaped spaces are ordinary operands. Keep shell execution,
+    # substitutions and redirection protected, even when their outcome is unknown.
+    if not isinstance(command, str) or re.search(r"[$`|;&<>\r\n]", command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return bool(words) and words[0] in {"cat", "head", "tail", "wc", "ls", "pwd", "stat"}
 
 
 # Cached in the clear for CLI reuse; masked before the model; mask has no prefix to re-match.
@@ -1439,14 +1439,14 @@ class ToolLoopController:
         if self._thread_id and "request_user_input" in self._allowed_tool_names:
             from .user_questions import (
                 question_context,
-                mark_received,
                 context_answer_ids,
                 merge_question_context,
             )
             responses = question_context(self._thread_id)
             if responses:
                 messages = merge_question_context(messages, responses)
-                mark_received(self._thread_id, context_answer_ids(responses))
+                from .question_delivery import stage_received
+                stage_received(self._thread_id, context_answer_ids(responses))
         return messages
 
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

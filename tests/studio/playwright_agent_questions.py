@@ -51,17 +51,26 @@ async def check(url):
             submissions = []
             stale = None
             held = asyncio.Event()
+            question_status = 200
+            get_failures = 0
+            fail_after_submit = 0
 
             async def api(route):
-                nonlocal stale
+                nonlocal stale, get_failures
                 request = route.request
                 if request.method == "POST":
                     body = request.post_data_json
                     submissions.append(body)
                     for answer in body["answers"]:
                         next(q for q in rows if q["id"] == answer["id"]).update(answer)
+                    get_failures = fail_after_submit
                     await route.fulfill(json = {"accepted": True})
                 else:
+                    if question_status != 200 or get_failures:
+                        status = question_status if question_status != 200 else 503
+                        get_failures = max(0, get_failures - 1)
+                        await route.fulfill(status = status, json = {"detail": "Unavailable"})
+                        return
                     snapshot = copy.deepcopy(rows)
                     if stale is not None:
                         wait, stale = stale, None
@@ -92,8 +101,10 @@ async def check(url):
                     ],
                 }
             ]
+            await page.wait_for_function("window.resumeEvents.length === 1")
             assert await page.evaluate("window.resumeEvents") == ["chat"]
             await page.reload()
+            await expect(page.locator("main")).to_be_visible()
             await expect(panel).to_have_count(0)
             assert await page.evaluate("window.resumeEvents") == []
 
@@ -143,6 +154,27 @@ async def check(url):
                 else:
                     await page.wait_for_timeout(250)
                     assert await page.evaluate("window.resumeEvents") == []
+
+            # A committed POST survives failed refreshes, including the active-to-idle transition.
+            for running in [False, True]:
+                rows[:] = [question("retry")]
+                await page.goto(url + f"?retry={running}")
+                await expect(panel).to_be_visible()
+                await page.evaluate(f"window.setAgentRunning({str(running).lower()})")
+                fail_after_submit = 0 if running else 2
+                count = len(submissions)
+                await page.get_by_role("textbox").fill("Committed answer")
+                await page.get_by_role("button", name = "Send", exact = True).click()
+                await expect(panel).to_have_count(0)
+                if running:
+                    get_failures = 2
+                    await page.evaluate("window.setAgentRunning(false)")
+                await page.wait_for_function("window.resumeEvents.length === 1", timeout = 15_000)
+                await page.wait_for_timeout(1700)
+                assert await page.evaluate("window.resumeEvents.length") == 1
+                assert len(submissions) == count + 1
+                assert rows[0]["answer"] == "Committed answer"
+            fail_after_submit = 0
 
             # Translation, semantic colours, collapse and keyboard focus on the real component.
             theme_colors = []
@@ -210,6 +242,23 @@ async def check(url):
             await page.wait_for_function("window.nativeContinuations.length === 1")
             assert await page.evaluate("window.nativeContinuations") == ["chat"]
             assert not await page.evaluate("Boolean(window.workRun)")
+
+            # Missing question support must not disable Resume on older servers.
+            for status in [404, 405, 501]:
+                question_status = status
+                await page.goto(url + f"?resume&old={status}")
+                await page.evaluate("window.setResumeModel('loaded')")
+                await page.locator(".aui-composer-resume").click()
+                await page.wait_for_function("Boolean(window.workRun)", timeout = 60_000)
+                assert await page.evaluate("window.workRun.custom.unslothWorkResume") is True
+            # A transient failure is not evidence that the endpoint is unsupported.
+            question_status = 503
+            await page.goto(url + "?resume&failure")
+            await page.evaluate("window.setResumeModel('loaded')")
+            await page.locator(".aui-composer-resume").click()
+            await expect(page.locator(".aui-composer-resume")).to_be_enabled()
+            assert not await page.evaluate("Boolean(window.workRun)")
+            question_status = 200
 
             # Speech selections cannot start a work run; plain Transformers cannot compact.
             await page.goto(url + "?resume")

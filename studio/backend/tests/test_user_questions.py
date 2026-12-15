@@ -233,7 +233,7 @@ def test_async_answer_is_inserted_before_fitting_and_not_repeated_in_prompt(stor
     second = controller.prepare_messages(first)
     assert len(second) == len(first)
     assert "Green" in second[-1]["content"]
-    assert questions.list_questions("chat")[0]["received"]
+    assert not questions.list_questions("chat")[0]["received"]
     # The after-fit hook must not inject uncounted answers.
     assert controller.messages_to_send(original) == original
 
@@ -332,7 +332,17 @@ def test_refresh_keeps_already_received_answers_while_other_questions_are_pendin
     }
 
 
-def test_resume_reads_are_invalidated_but_writes_remain_protected():
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat scene.txt",
+        'cat "scene.txt"',
+        "cat 'scene file.txt'",
+        r"cat scene\ file.txt",
+        'head -n 5 "scene file.txt"',
+    ],
+)
+def test_resume_reads_are_invalidated_but_writes_remain_protected(command):
     from core.inference.tool_loop_controller import ToolLoopController
 
     def call(id, command):
@@ -342,7 +352,7 @@ def test_resume_reads_are_invalidated_but_writes_remain_protected():
         }
 
     write = call("write", "mkdir scene")
-    read = call("read", "cat scene.txt")
+    read = call("read", command)
     history = [
         {"role": "user", "content": "Build"},
         {"role": "assistant", "tool_calls": [write]},
@@ -397,8 +407,7 @@ def test_resume_capacity_endpoint_recovers_received_answers(store):
     assert answer in preview[0]["content"]
 
 
-@pytest.mark.parametrize("continuing", [False, True])
-def test_request_recovers_delivered_answers_only_for_explicit_continuation(store, continuing):
+def _request_context_injector():
     """Execute the real request-context branch without loading the inference engines."""
     source = Path(__file__).resolve().parents[1] / "routes" / "inference.py"
     tree = ast.parse(source.read_text(encoding = "utf-8"))
@@ -407,6 +416,7 @@ def test_request_recovers_delivered_answers_only_for_explicit_continuation(store
         for node in tree.body
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "produce_openai_chat_completions"
     )
+    assert any(ast.unparse(item) == "preserve_question_answers" for item in request.decorator_list)
     branch = next(
         node
         for node in request.body
@@ -432,6 +442,12 @@ def test_request_recovers_delivered_answers_only_for_explicit_continuation(store
         "_continue_final_message": lambda payload, **kwargs: payload.continue_final_message,
     }
     exec(compile(ast.fix_missing_locations(wrapper), str(source), "exec"), scope)
+    return scope["inject"], Message
+
+
+@pytest.mark.parametrize("continuing", [False, True])
+def test_request_recovers_delivered_answers_only_for_explicit_continuation(store, continuing):
+    inject, Message = _request_context_injector()
     questions.execute(ask(), "chat")
     row = questions.list_questions("chat")[0]
     questions.submit_answer("chat", row["id"], "Blue", False)
@@ -444,6 +460,159 @@ def test_request_recovers_delivered_answers_only_for_explicit_continuation(store
             Message(role = "assistant", content = "Partial"),
         ],
     )
-    result = asyncio.run(scope["inject"](payload))
+    result = asyncio.run(inject(payload))
     assert any("Blue" in message.content for message in result.messages) is continuing
     assert result.messages[-1].role == "assistant"
+
+
+def test_request_validation_after_context_injection_does_not_consume_answers(store):
+    from core.inference.question_delivery import preserve_question_answers
+
+    inject, Message = _request_context_injector()
+    questions.execute(ask(), "chat")
+    row = questions.list_questions("chat")[0]
+    questions.submit_answer("chat", row["id"], "Blue", False)
+    payload = types.SimpleNamespace(
+        thread_id = "chat",
+        continue_final_message = False,
+        messages = [Message(role = "user", content = "Request")],
+    )
+
+    @preserve_question_answers
+    async def invalid_request():
+        await inject(payload)
+        raise ValueError("Selected model is unavailable")
+
+    with pytest.raises(ValueError, match = "unavailable"):
+        asyncio.run(invalid_request())
+    assert "Blue" in payload.messages[-1].content
+    assert "Blue" in questions.question_context("chat")[0]["content"]
+    assert not questions.list_questions("chat")[0]["received"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "validation",
+        "exception",
+        "sse",
+        "partial_sse",
+        "disconnect",
+        "cancel",
+        "json",
+        "http",
+        "finish_error",
+    ],
+)
+def test_failed_inference_keeps_answers_available(store, failure):
+    from core.inference.question_delivery import preserve_question_answers
+    from core.inference.tool_loop_controller import ToolLoopController
+    from starlette.responses import JSONResponse, StreamingResponse
+
+    questions.execute(ask(), "chat")
+    row = questions.list_questions("chat")[0]
+    questions.submit_answer("chat", row["id"], "Blue", False)
+
+    @preserve_question_answers
+    async def generate():
+        controller = ToolLoopController(tools = [questions.QUESTION_TOOL], thread_id = "chat")
+        controller.prepare_messages([{"role": "user", "content": "Continue"}])
+        if failure == "validation":
+            raise ValueError("Invalid model")
+        if failure in ("json", "http"):
+            return JSONResponse(
+                {"error": {"message": "Provider failed"}},
+                status_code = 503 if failure == "http" else 200,
+            )
+        if failure == "finish_error":
+            return JSONResponse({"choices": [{"finish_reason": "error"}]})
+
+        async def stream():
+            yield 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+            if failure == "exception":
+                raise RuntimeError("Provider unavailable")
+            if failure in ("partial_sse", "disconnect"):
+                yield 'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n'
+            if failure == "disconnect":
+                return
+            yield 'data: {"error":{"message":"Provider failed"}}\n\n'
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(stream())
+
+    async def run():
+        try:
+            response = await generate()
+            if hasattr(response, "body_iterator"):
+                async for _ in response.body_iterator:
+                    if failure == "cancel":
+                        await response.body_iterator.aclose()
+                        break
+        except (ValueError, RuntimeError):
+            pass
+
+    asyncio.run(run())
+    assert not questions.list_questions("chat")[0]["received"]
+    assert "Blue" in questions.question_context("chat")[0]["content"]
+
+
+@pytest.mark.parametrize("streaming", [False, True, "iterable"])
+def test_successful_inference_acknowledges_only_its_own_answers(store, streaming):
+    from core.inference.question_delivery import preserve_question_answers
+    from core.inference.tool_loop_controller import ToolLoopController
+    from starlette.responses import JSONResponse, StreamingResponse
+
+    for thread in ("chat", "other"):
+        questions.execute(ask(), thread)
+        row = questions.list_questions(thread)[0]
+        questions.submit_answer(thread, row["id"], "Blue", False)
+
+    @preserve_question_answers
+    async def generate():
+        controller = ToolLoopController(tools = [questions.QUESTION_TOOL], thread_id = "chat")
+
+        async def stream():
+            # Inference engines prepare prompts in account-context worker threads.
+            await asyncio.to_thread(
+                controller.prepare_messages, [{"role": "user", "content": "Go"}]
+            )
+            assert not questions.list_questions("chat")[0]["received"]
+            frame = 'data: {"choices":[{"delta":{"content":"Bleu é"},"finish_reason":"stop"}]}\r\n\r\ndata: [DONE]\r\n\r\n'.encode()
+            for byte in frame:
+                yield bytes([byte])
+
+        if streaming:
+
+            class Source:
+                def __aiter__(self):
+                    return stream()
+
+            return StreamingResponse(Source() if streaming == "iterable" else stream())
+        controller.prepare_messages([{"role": "user", "content": "Go"}])
+        return JSONResponse({"choices": [{"message": {"role": "assistant", "content": "Blue"}}]})
+
+    async def run():
+        response = await generate()
+        if streaming:
+            async for _ in response.body_iterator:
+                pass
+
+    asyncio.run(run())
+    assert questions.list_questions("chat")[0]["received"]
+    assert not questions.question_context("chat")
+    assert not questions.list_questions("other")[0]["received"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cat "$(touch scene.txt)"',
+        'cat "scene.txt" > other.txt',
+        "cat scene.txt; touch other.txt",
+        "cat `touch scene.txt`",
+        'cat "unterminated',
+    ],
+)
+def test_resumed_shell_effects_stay_protected_after_edits(command):
+    from core.inference.tool_loop_controller import _resumed_read_key
+    assert not _resumed_read_key("terminal:" + json.dumps({"command": command}))

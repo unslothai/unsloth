@@ -6,6 +6,7 @@ Inference API routes for model loading and text generation.
 """
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+from core.inference.question_delivery import preserve_question_answers
 import copy
 import math
 import os
@@ -36311,6 +36312,7 @@ def connection_memory_window(provider_type, provider_id, model) -> Optional[int]
     return 16 * 4 * MAX_BYTES
 
 
+@preserve_question_answers
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -36340,7 +36342,6 @@ async def produce_openai_chat_completions(
     if _ui_events and payload.thread_id:
         from core.inference.user_questions import (
             question_context,
-            mark_received,
             context_answer_ids,
         )
         from core.inference.resume_history import _is_resume
@@ -36357,7 +36358,9 @@ async def produce_openai_chat_completions(
                 payload.messages = [*payload.messages[:-1], *context, payload.messages[-1]]
             else:
                 payload.messages = [*payload.messages, *context]
-            await asyncio.to_thread(mark_received, payload.thread_id, context_answer_ids(answers))
+            from core.inference.question_delivery import stage_received
+
+            stage_received(payload.thread_id, context_answer_ids(answers))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
 

@@ -169,9 +169,14 @@ export function ResumeConversationControl({
       const questionResponse = await authFetch(
         `/api/inference/questions?${new URLSearchParams({ thread_id: threadId, recover: "true" })}`,
       );
-      if (!questionResponse.ok)
+      // Older Studio servers do not expose questions yet. Other errors must
+      // retain the answers/capacity check rather than silently discarding it.
+      const unavailable = [404, 405, 501].includes(questionResponse.status);
+      if (!questionResponse.ok && !unavailable)
         throw new Error(t("chatAgent.checkAnswersFailed"));
-      const questionData = (await questionResponse.json()) as {
+      const questionData = (
+        unavailable ? {} : await questionResponse.json()
+      ) as {
         context: typeof history.messages;
       };
       const messages = [...history.messages, ...(questionData.context ?? [])];

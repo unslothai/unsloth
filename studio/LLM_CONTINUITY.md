@@ -142,3 +142,48 @@ outcome and instructs the model to inspect state before retrying. This is not an
 exactly-once guarantee for arbitrary external tools. Plain Transformers and
 unsupported local configurations offer model selection instead of unsupported
 compaction. Incognito chats do not receive the persistent question tool.
+
+## December 15 review fixes
+
+Answers are staged for delivery while preparing requests and running tools. They
+are marked received only after a successful non-streaming response or successful
+stream completion. Validation errors, provider/HTTP errors, error SSE frames,
+cancellation and incomplete streams leave answers available for a retry. Delivery
+state is scoped to each request and follows the existing worker context; assistant
+prefill ordering and ordinary-turn deduplication are unchanged.
+
+An accepted answer submission dismisses its batch immediately. Failed refreshes
+keep the automatic-resume intent; every successful poll can finish it once the
+agent is idle. Older overlapping polls cannot restore the submitted batch. A
+received answer does not trigger a second agent turn.
+
+Resume tolerates a missing questions endpoint (404, 405 or 501) on older servers
+and continues its normal context-capacity check. Other HTTP failures still block
+that check. Completed reads with quoted or escaped filenames can run again after
+edits; shell substitutions, pipelines, redirects and interrupted writes remain
+protected against automatic repetition.
+
+Verification used PR head `7f6aa34344` with the fixes applied, on the Windows/Node/
+Python/Edge environment above. No additional live-model testing was performed.
+
+- The same three-file backend command above: **244 passed**, 41.36 seconds,
+  including the real request-context injection branch followed by failed validation,
+  JSON/HTTP/SSE errors, partial streams, cancellation, split UTF-8/CRLF frames,
+  successful JSON/async-iterator/async-iterable delivery, chat isolation, quoted
+  reads and shell-effect exclusions.
+- With only `ToolLoopController` replaced in memory by the pre-fix version from
+  `7f6aa34344`, `-k 'failed_inference or resume_reads_are_invalidated'` on the new
+  question tests (before the extra async-iterable case): **13 failed, 1 passed,
+  37 deselected**. This is a component
+  before/after check, not a whole-branch or GPU inference run.
+- `python tests/studio/playwright_agent_questions.py`: **passed**, no page errors.
+  Added two failed refreshes after an idle submission and at a running-to-idle
+  transition, one POST/one resume after recovery, 404/405/501 compatibility and
+  continued rejection of a transient 503. The reload check waits for the fixture
+  to mount before asserting that no new resume was requested.
+- The four-file focused Node command above: **43 passed**. Production build,
+  type checking, strict i18n and bundle budget passed. Targeted ESLint, Biome,
+  Python Ruff and repository-pinned Python formatting passed on the changed files.
+- Full suites were not repeated for this focused follow-up. The earlier full-run
+  counts and inherited upstream/environmental limitations above remain historical
+  results, rather than claims about a new full-suite run.
