@@ -1501,6 +1501,7 @@ class UnslothTrainer:
         batch_size = training_args.get("batch_size", 2)
         gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
         warmup_steps_val = training_args.get("warmup_steps", 5)
+        warmup_ratio_val = training_args.get("warmup_ratio")
         max_steps_val = training_args.get("max_steps", 0)
         learning_rate = training_args.get("learning_rate", 2e-4)
         weight_decay = training_args.get("weight_decay", 0.001)
@@ -1511,7 +1512,6 @@ class UnslothTrainer:
         config = {
             "per_device_train_batch_size": batch_size,
             "gradient_accumulation_steps": gradient_accumulation_steps,
-            "warmup_steps": warmup_steps_val if warmup_steps_val is not None else 5,
             "learning_rate": learning_rate,
             "fp16": not is_bfloat16_supported(),
             "bf16": is_bfloat16_supported(),
@@ -1530,6 +1530,12 @@ class UnslothTrainer:
             config["logging_dir"] = str(
                 resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
             )
+
+        # Explicit warmup_steps wins; a warmup_ratio is used only when no steps were given.
+        if warmup_steps_val is None and warmup_ratio_val is not None:
+            config["warmup_ratio"] = warmup_ratio_val
+        else:
+            config["warmup_steps"] = warmup_steps_val if warmup_steps_val is not None else 5
 
         if max_steps_val and max_steps_val > 0:
             config["max_steps"] = max_steps_val
