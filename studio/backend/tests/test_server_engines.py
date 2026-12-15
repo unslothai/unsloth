@@ -1996,6 +1996,29 @@ def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, mo
     assert engine_install.support_reason("strata", 1) is None
 
 
+def test_strata_judges_an_hsa_override_by_its_target_where_there_is_no_kfd(
+    strata_on_rocm, monkeypatch
+):
+    from utils.hardware import amd, hardware
+
+    monkeypatch.setattr(amd, "amd_kfd_gpu_nodes", lambda: _kfd_nodes(None))
+    monkeypatch.setattr(
+        hardware,
+        "get_physical_gpu_inventory",
+        lambda *, block = True: {"devices": [{"vendor": "amd", "gfx": "gfx1034"}]},
+    )
+    assert "found gfx1034" in engine_install.support_reason("strata")
+    # ROCr presents gfx1030 for the RX 6500 XT, which Strata ships a build for.
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    assert engine_install.support_reason("strata") is None
+    assert engine_install.support_reason("strata", 0) is None
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "9.0.12")
+    assert "found gfx90c" in engine_install.support_reason("strata")
+    # A per-node override can't be placed without KFD node ids, so the target is unknown.
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION_1", "9.0.12")
+    assert engine_install.support_reason("strata") is None
+
+
 def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
     from utils.hardware import amd, hardware
 

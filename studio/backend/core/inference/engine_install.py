@@ -960,6 +960,7 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
     if not arches:
         kernel = amd_kfd_gpu_nodes()
         accepted, override = _hsa_override_target(os.environ.get("HSA_OVERRIDE_GFX_VERSION", ""))
+        per_node = any(k.startswith("HSA_OVERRIDE_GFX_VERSION_") for k in os.environ)
         if kernel is not None:
             # The kernel's target ignores overrides; ROCr presents a node's own one, else the global one.
             arches = {}
@@ -973,9 +974,12 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
                 elif accepted:
                     target = override
                 arches[position] = target
-        elif accepted and override is None and platform.system() != "Windows":
-            # The Windows runtime ignores HSA_OVERRIDE_GFX_VERSION, so its inventory still names the cards.
-            return None
+        elif platform.system() != "Windows" and (accepted or per_node):
+            # ROCr presents the override, not the card's own target. With no KFD node ids a per-node
+            # one can't be placed, so that target is unknown. (The Windows runtime ignores both.)
+            if override is None or per_node:
+                return None
+            arches = {gpu_id if gpu_id is not None else 0: override}
         else:
             # No KFD (Windows): the OS inventory, whose order names a pick only on a one-AMD-GPU host.
             from utils.hardware import hardware
