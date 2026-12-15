@@ -1138,11 +1138,16 @@ class TestEstimate:
         manual = breakdown(gpu_memory_mode = "manual", gpu_layers = gpu_layers)
         assert manual.lookup_table_on_disk is on_disk
 
-    def test_the_loaded_model_does_not_move_the_paging_preflight(self, breakdown, carve_out):
+    def test_the_loaded_model_does_not_move_the_paging_preflight(
+        self, breakdown, monkeypatch, carve_out
+    ):
         """The preview reads the priced GGUF, not the live backend's block count or Engram table."""
         live = ri.get_llama_cpp_backend()
-        live._n_layers, live._n_weight_layers = 12, None
-        live._launch_ple = ("/elsewhere/model.gguf", "/elsewhere/table.gguf")
+        monkeypatch.setattr(live, "_n_layers", 12, raising = False)
+        monkeypatch.setattr(live, "_n_weight_layers", None, raising = False)
+        monkeypatch.setattr(
+            live, "_launch_ple", ("/elsewhere/model.gguf", "/elsewhere/table.gguf"), raising = False
+        )
         manual = breakdown(gpu_memory_mode = "manual", gpu_layers = 5)
         assert manual.lookup_table_on_disk is False
 
