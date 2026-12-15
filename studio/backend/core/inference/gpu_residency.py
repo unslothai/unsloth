@@ -429,15 +429,20 @@ def _auto_te_may_keep_bf16(
     ):
         return False
     try:
-        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_device import (
+            diffusion_device_scope,
+            resolve_diffusion_device_target,
+        )
         from core.inference.diffusion_memory import snapshot_device_memory
 
-        target = (
-            resolve_diffusion_device_target(ordinal = gpu_ordinal)
-            if gpu_ordinal is not None
-            else resolve_diffusion_device_target()
-        )
-        return snapshot_device_memory(target).memory_kind == "discrete_vram"
+        # The memory read follows the current CUDA device, so pin the selected card like the loader does.
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                if gpu_ordinal is not None
+                else resolve_diffusion_device_target()
+            )
+            return snapshot_device_memory(target).memory_kind == "discrete_vram"
     except Exception:  # noqa: BLE001
         return True
 

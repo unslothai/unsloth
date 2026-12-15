@@ -1186,6 +1186,34 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
 
+    def test_the_memory_kind_is_read_on_the_selected_card(self):
+        import contextlib
+
+        pinned = []
+
+        @contextlib.contextmanager
+        def scope(ordinal):
+            pinned.append(ordinal)
+            yield
+
+        def kind(_target):
+            # Unified on the current card, discrete only while the selected card is pinned.
+            return SimpleNamespace(memory_kind = "discrete_vram" if pinned else "unified_memory")
+
+        fam = SimpleNamespace(name = "flux.3-klein", te_quant_auto = "int8")
+        with (
+            patch("core.inference.diffusion_device.diffusion_device_scope", scope),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch("core.inference.diffusion_memory.snapshot_device_memory", kind),
+        ):
+            self.assertTrue(
+                gr._auto_te_may_keep_bf16(fam, SimpleNamespace(text_encoder_quant = None), 1)
+            )
+        self.assertEqual(pinned, [1])
+
     def test_a_standard_pipeline_root_encoder_without_its_config_is_unpriced(self):
         # A cached root encoder substitutes the weights, not the config the loader
         # still reads from text_encoder/: without it the cache cannot assemble.
