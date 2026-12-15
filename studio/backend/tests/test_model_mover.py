@@ -421,11 +421,11 @@ def test_concurrent_moves_into_same_destination_return_409_without_overwriting(
     release = threading.Event()
     real_commit = model_mover._commit_same_device_files_blocking
 
-    def blocked_first_commit(pairs, protected, leave_symlink):
+    def blocked_first_commit(pairs, *args, **kwargs):
         if pairs[0][0] == src_1:
             entered.set()
             assert release.wait(5)
-        return real_commit(pairs, protected, leave_symlink)
+        return real_commit(pairs, *args, **kwargs)
 
     monkeypatch.setattr(model_mover, "_commit_same_device_files_blocking", blocked_first_commit)
 
@@ -553,3 +553,177 @@ def test_non_hf_model_cannot_move_into_unregistered_hf_cache_root(move_env):
     )
     assert res_registered.status == "moved"
     assert (hf_cache / "local-weights.gguf").read_bytes() == b"weights"
+
+
+def test_move_gguf_moves_unshared_mmproj_and_preserves_shared_mmproj(move_env):
+    from utils.models.model_config import detect_mmproj_file
+
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    # 1. Unshared colocated mmproj moves alongside the GGUF weight.
+    unshared_dir = folder_a / "unshared"
+    unshared_dir.mkdir()
+    weight = unshared_dir / "demo-Q4_K_M.gguf"
+    mmproj = unshared_dir / "mmproj-demo-F16.gguf"
+    weight.write_bytes(b"demo-weight")
+    mmproj.write_bytes(b"demo-proj")
+    move_env["rows"].append(_row(weight, "custom"))
+
+    res_unshared = asyncio.run(model_mover.move_local_model_response(str(weight), str(folder_b)))
+    assert res_unshared.status == "moved"
+    assert res_unshared.destination_path == str(folder_b / "demo-Q4_K_M.gguf")
+    assert not weight.exists()
+    assert not mmproj.exists()
+    assert (folder_b / "demo-Q4_K_M.gguf").read_bytes() == b"demo-weight"
+    assert (folder_b / "mmproj-demo-F16.gguf").read_bytes() == b"demo-proj"
+    detected = detect_mmproj_file(str(folder_b / "demo-Q4_K_M.gguf"))
+    assert detected is not None
+    assert Path(detected).resolve() == (folder_b / "mmproj-demo-F16.gguf").resolve()
+
+    # 2. Shared mmproj is copied for the first quant, then unlinked when the last quant leaves.
+    shared_dir = folder_a / "shared"
+    shared_dir.mkdir()
+    q4 = shared_dir / "shared-Q4_K_M.gguf"
+    q8 = shared_dir / "shared-Q8_0.gguf"
+    shared_mmproj = shared_dir / "mmproj-shared-F16.gguf"
+    q4.write_bytes(b"q4-weight")
+    q8.write_bytes(b"q8-weight")
+    shared_mmproj.write_bytes(b"shared-proj")
+    move_env["rows"].extend([_row(q4, "custom"), _row(q8, "custom")])
+
+    res_q4 = asyncio.run(model_mover.move_local_model_response(str(q4), str(folder_b)))
+    assert res_q4.destination_path == str(folder_b / "shared-Q4_K_M.gguf")
+    assert not q4.exists()
+    assert q8.is_file()
+    assert shared_mmproj.read_bytes() == b"shared-proj"
+    assert (folder_b / "mmproj-shared-F16.gguf").read_bytes() == b"shared-proj"
+
+    res_q8 = asyncio.run(model_mover.move_local_model_response(str(q8), str(folder_b)))
+    assert res_q8.destination_path == str(folder_b / "shared-Q8_0.gguf")
+    assert not q8.exists()
+    assert not shared_mmproj.exists()
+    assert not shared_dir.exists()
+    assert (folder_b / "shared-Q8_0.gguf").read_bytes() == b"q8-weight"
+    assert (folder_b / "mmproj-shared-F16.gguf").read_bytes() == b"shared-proj"
+
+    # 3. Conflicting mmproj already present at destination returns 409 without moving weight.
+    conflict_dir = folder_a / "conflict"
+    conflict_dir.mkdir()
+    c_weight = conflict_dir / "conflict-Q4_K_M.gguf"
+    c_mmproj = conflict_dir / "mmproj-conflict-F16.gguf"
+    c_weight.write_bytes(b"conflict-weight")
+    c_mmproj.write_bytes(b"source-mmproj")
+    (folder_b / "mmproj-conflict-F16.gguf").write_bytes(b"existing-different-mmproj")
+    move_env["rows"].append(_row(c_weight, "custom"))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(c_weight), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert c_weight.is_file()
+    assert c_mmproj.read_bytes() == b"source-mmproj"
+    assert (folder_b / "mmproj-conflict-F16.gguf").read_bytes() == b"existing-different-mmproj"
+
+
+def test_move_dir_rebases_external_relative_and_internal_absolute_symlinks(move_env, monkeypatch):
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    sibling = folder_a / "sibling-shared.bin"
+    sibling.write_bytes(b"external-payload")
+
+    def _make_symlinked_dir(name: str) -> Path:
+        src = folder_a / name
+        src.mkdir()
+        (src / "weights.bin").write_bytes(b"internal-payload")
+        (src / "internal_abs.bin").symlink_to((src / "weights.bin").resolve())
+        (src / "internal_rel.bin").symlink_to("weights.bin")
+        (src / "external_rel.bin").symlink_to("../sibling-shared.bin")
+        move_env["rows"].append(_row(src, "custom"))
+        return src
+
+    # Cross-device staging path
+    src_xdev = _make_symlinked_dir("symlinked-xdev")
+    real_prepare = model_mover._prepare_move_plan
+
+    def force_cross_device_dir(row, source_target, dst_parent, protected):
+        plan = real_prepare(row, source_target, dst_parent, protected)
+        if source_target == src_xdev:
+            return model_mover._MovePlan(
+                kind = plan.kind,
+                sources = plan.sources,
+                destinations = plan.destinations,
+                primary_destination = plan.primary_destination,
+                same_device = False,
+            )
+        return plan
+
+    monkeypatch.setattr(model_mover, "_prepare_move_plan", force_cross_device_dir)
+    res_xdev = asyncio.run(model_mover.move_local_model_response(str(src_xdev), str(folder_b)))
+    assert res_xdev.status == "moved"
+    dst_xdev = folder_b / "symlinked-xdev"
+    assert not src_xdev.exists()
+    assert (dst_xdev / "internal_abs.bin").read_bytes() == b"internal-payload"
+    assert (dst_xdev / "internal_rel.bin").read_bytes() == b"internal-payload"
+    assert (dst_xdev / "external_rel.bin").read_bytes() == b"external-payload"
+    assert os.readlink(dst_xdev / "internal_abs.bin") == "weights.bin"
+    assert Path(os.readlink(dst_xdev / "external_rel.bin")).resolve() == sibling.resolve()
+
+    # Same-device move path
+    monkeypatch.setattr(model_mover, "_prepare_move_plan", real_prepare)
+    src_same = _make_symlinked_dir("symlinked-same")
+    res_same = asyncio.run(model_mover.move_local_model_response(str(src_same), str(folder_b)))
+    assert res_same.status == "moved"
+    dst_same = folder_b / "symlinked-same"
+    assert not src_same.exists()
+    assert (dst_same / "internal_abs.bin").read_bytes() == b"internal-payload"
+    assert (dst_same / "internal_rel.bin").read_bytes() == b"internal-payload"
+    assert (dst_same / "external_rel.bin").read_bytes() == b"external-payload"
+    assert os.readlink(dst_same / "internal_abs.bin") == "weights.bin"
+    assert Path(os.readlink(dst_same / "external_rel.bin")).resolve() == sibling.resolve()
+
+
+def test_move_leave_symlink_preflights_and_handles_post_move_symlink_error(move_env, monkeypatch):
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    # 1. Preflight failure aborts with 400 before touching files.
+    real_symlink = os.symlink
+    blocked_file = folder_a / "preflight-fail.gguf"
+    blocked_file.write_bytes(b"keep-source")
+    move_env["rows"].append(_row(blocked_file, "custom"))
+
+    def fail_all_symlinks(*_args, **_kwargs):
+        raise OSError(errno.EPERM, "symlink privilege required")
+
+    monkeypatch.setattr(model_mover.os, "symlink", fail_all_symlinks)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            model_mover.move_local_model_response(
+                str(blocked_file), str(folder_b), leave_symlink = True
+            )
+        )
+    assert exc.value.status_code == 400
+    assert blocked_file.read_bytes() == b"keep-source"
+    assert not (folder_b / "preflight-fail.gguf").exists()
+    assert not any(p.name.startswith(".unsloth-symlink-probe-") for p in folder_a.iterdir())
+
+    # 2. Post-commit symlink failure degrades cleanly without 500 or losing the moved model.
+    moved_file = folder_a / "postmove-fail.gguf"
+    moved_file.write_bytes(b"moved-payload")
+    move_env["rows"].append(_row(moved_file, "custom"))
+
+    def fail_real_compat_link(src, dst, *args, **kwargs):
+        if Path(dst).name.startswith(".unsloth-symlink-probe-"):
+            return real_symlink(src, dst, *args, **kwargs)
+        raise OSError(errno.EPERM, "post-commit link failed")
+
+    monkeypatch.setattr(model_mover.os, "symlink", fail_real_compat_link)
+    res = asyncio.run(
+        model_mover.move_local_model_response(str(moved_file), str(folder_b), leave_symlink = True)
+    )
+    assert res.status == "moved"
+    assert res.destination_path == str(folder_b / "postmove-fail.gguf")
+    assert res.symlink_created is False
+    assert (folder_b / "postmove-fail.gguf").read_bytes() == b"moved-payload"
+    assert not moved_file.exists()
