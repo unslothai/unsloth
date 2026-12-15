@@ -399,6 +399,29 @@ def _zoo_takes_architecture_skip_modules():
     )
 
 
+@functools.lru_cache(maxsize = None)
+def _zoo_takes_rope_scaling_resolver():
+    # An older unsloth_zoo would hand the kwarg to transformers, which refuses it.
+    import inspect
+    from unsloth_zoo.cpu import loader
+    return (
+        "rope_scaling_resolver" in inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    )
+
+
+def _cpu_rope_scaling_resolver(config, rope_scaling, max_seq_length):
+    """The GPU loader's RoPE overrides for the checkpoint the CPU route loads: a caller's rope_scaling normalized
+    as on GPU, and automatic linear scaling when max_seq_length is past the checkpoint's window."""
+    rope = _load_by_file("_rope_scaling", "models", "_rope_scaling.py")
+    overrides = rope.load_rope_overrides(config, rope_scaling, max_seq_length)
+    if rope_scaling is None and "rope_scaling" in overrides:
+        print(
+            f"Unsloth (CPU): this model handles {config.max_position_embeddings} tokens; RoPE scaling of "
+            f"{round(overrides['rope_scaling']['factor'], 3)} extends it to max_seq_length = {max_seq_length}."
+        )
+    return overrides
+
+
 def _attach_inkling2_lora_targets(model):
     """Inkling 2's q/k/v/o_proj wrap .linear, which PEFT cannot target; expose the GPU loader's alias map."""
     config = getattr(model, "config", None)
@@ -453,6 +476,15 @@ def _cpu_from_pretrained(
         kwargs["architecture_skip_modules"] = _load_by_file(
             "_quantization_skip", "models", "_quantization_skip.py"
         )._architecture_skip_modules
+    if _zoo_takes_rope_scaling_resolver() and "rope_scaling_resolver" not in kwargs:
+        # The GPU loaders' RoPE handling (legacy "type", rope_theta on transformers 5, automatic scaling).
+        kwargs["rope_scaling_resolver"] = _cpu_rope_scaling_resolver
+        # The resolver reads rope_scaling only: fold the transformers 5 spelling as the GPU loaders do, else
+        # automatic linear scaling replaces a YaRN request (and with config= it reaches the model constructor).
+        if kwargs.get("rope_parameters") is not None:
+            kwargs["rope_scaling"] = _load_by_file(
+                "_rope_scaling", "models", "_rope_scaling.py"
+            )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):

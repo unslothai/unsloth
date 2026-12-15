@@ -1384,6 +1384,71 @@ def gdn_blocks_for(model):
     return blocks
 
 
+_PACKED_QKV_CLASSES = ("MptAttention", "DbrxAttention", "GPTBigCodeAttention", "GPT2Attention")
+
+
+def _class_in(module, names):
+    return next((c.__name__ for c in type(module).__mro__ if c.__name__ in names), None)
+
+
+_SPLIT_PACKED_ENV = "UNSLOTH_MUON_SPLIT_PACKED"
+
+
+def _split_packed_on():
+    # Opt-in: square blocks lose the cheaper Gram Newton-Schulz (T4 whole-step: MPT/GPT-2 +3.5-4%, DBRX +15%).
+    return os.environ.get(_SPLIT_PACKED_ENV, "0").strip().lower() in _TRUE_VALUES + ("on",)
+
+
+def packed_blocks_for(model):
+    """Skips multi-head GPTBigCode (interleaved q/k/v); not in fused_blocks_for, which the 8-bit default reads."""
+    blocks = {}
+    if not _split_packed_on():
+        return blocks
+    for module in model.modules():
+        if _class_in(module, ("DbrxExpertGLU",)):
+            count = getattr(module, "moe_num_experts", None)
+            width = getattr(module, "ffn_hidden_size", None)
+            hidden = getattr(module, "hidden_size", None)
+            if not all(type(n) is int and n > 0 for n in (count, width, hidden)) or count < 2:
+                continue
+            for attr in ("w1", "v1", "w2"):
+                weight = _weight_of(module, attr)
+                if (
+                    weight is not None
+                    and weight.requires_grad
+                    and weight.shape == (count * width, hidden)
+                ):
+                    blocks[id(weight)] = (0, _row_blocks((width,) * count))
+            continue
+        kind = _class_in(module, _PACKED_QKV_CLASSES)
+        if kind is None or getattr(module, "is_cross_attention", False):
+            continue
+        axis = 0
+        if kind == "GPT2Attention":
+            axis, weight = 1, _weight_of(module, "c_attn")
+            q = kv = getattr(module, "split_size", None)
+        elif kind == "GPTBigCodeAttention":
+            if not getattr(module, "multi_query", False):
+                continue
+            weight = _weight_of(module, "c_attn")
+            q, kv = getattr(module, "embed_dim", None), getattr(module, "kv_dim", None)
+        else:
+            weight = _weight_of(module, "Wqkv")
+            q = kv = getattr(module, "hidden_size", None)
+            if kind == "DbrxAttention":
+                heads, dim = (
+                    getattr(module, "num_key_value_heads", None),
+                    getattr(module, "head_dim", None),
+                )
+                kv = heads * dim if type(heads) is int and type(dim) is int else None
+        if weight is None or not weight.requires_grad or weight.ndim != 2:
+            continue
+        if type(q) is int and type(kv) is int and min(q, kv) > 0:
+            if weight.shape[axis] == q + 2 * kv and weight.shape[1 - axis] == q:
+                blocks[id(weight)] = (axis, _row_blocks((q, kv, kv)))
+    return blocks
+
+
 def _block_views(t, spec):
     axis, slices = spec
     index = [slice(None)] * t.ndim
@@ -1793,6 +1858,12 @@ class UnslothMuon(torch.optim.Optimizer):
         """Replicas must call this equally often or hang. New stacks re-agree only when every replica stacks the same
         way: DDP gives each the same grads, but stack caps follow the card."""
         state = self._half_gram_agreement
+        follows = getattr(self.__dict__.get("_unsloth_state_offloader"), "chunks_follow_rank", None)
+        if callable(follows) and follows():
+            # Per-rank chunks make stacks differ: no collective; wanted stacks go to cuBLAS, equal on every replica.
+            state.table.update(dict.fromkeys(state.wanted, False))
+            state.wanted.clear()
+            return
         if state.groups == len(self.param_groups) and not (state.wanted and state.same_cards):
             state.wanted.clear()
             return
@@ -4233,7 +4304,11 @@ def get_muon_cls_and_kwargs(args, model):
         "adamw_eps": args.adam_epsilon,
         "adamw_param_ids": adamw_param_ids_for(model),
         "require_muon": True,
-        "fused_blocks": {**fused_blocks_for(model), **gdn_blocks_for(model)},
+        "fused_blocks": {
+            **fused_blocks_for(model),
+            **gdn_blocks_for(model),
+            **packed_blocks_for(model),
+        },
     }
     kwargs.update(_parse_optim_args(getattr(args, "optim_args", None)))
     if "momentum_8bit" not in kwargs and default_momentum_8bit(args, model):

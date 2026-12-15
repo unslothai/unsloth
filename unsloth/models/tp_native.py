@@ -8032,7 +8032,13 @@ def _block_fp8_quantization(config):
         get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
         method = get("quant_method", None)
         method = getattr(method, "value", method)
-        if method == "fp8" and get("expert_dtype", "fp8") in (None, "fp8"):
+        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the model config, not in quantization_config.
+        experts = (
+            get("expert_dtype", None)
+            or getattr(c, "expert_dtype", None)
+            or getattr(config, "expert_dtype", None)
+        )
+        if method == "fp8" and experts in (None, "fp8"):
             return True
     return False
 
@@ -9256,6 +9262,44 @@ def _optimizer_local_state(optimizer, state_dict = None):
     return {"state": state, "param_groups": state_dict["param_groups"], "dtensor": dtensors}
 
 
+def _tp_pack_adam_shards(optimizer, payload):
+    from .fsdp2_native import _inner_optimizer
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    inner = _inner_optimizer(optimizer)
+    if not isinstance(inner, AdamW4bit) or type(inner).state_dict is not AdamW4bit.state_dict:
+        return
+    saved = payload["optimizer"]
+    slots = inner._slots()
+    shapes = {}
+    for i, key in saved["dtensor"]:
+        if key != "exp_avg":
+            continue
+        p, _ = slots[i]
+        raw = inner.state.get(p, {})
+        if "m_codes" in raw:
+            shapes[i] = tuple(p._local_tensor.shape)
+            saved["state"][i] = {k: v.detach() if torch.is_tensor(v) else v for k, v in raw.items()}
+    if shapes:
+        # Older readers see a layout mismatch and use the portable fallback.
+        saved["packed_shapes"] = shapes
+        payload["layout"]["packed_adam_shards"] = 1
+
+
+def _tp_unpack_adam_shards(inner, saved):
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    if isinstance(inner, AdamW4bit):
+        return saved  # load_state_dict imports local codes directly, including precision changes.
+    from ..optimizers.cpu_offload_step import float_moments
+
+    eps = {i: g["eps"] for g in saved["param_groups"] for i in g["params"]}
+    state = dict(saved["state"])
+    for i, shape in saved["packed_shapes"].items():
+        state[i] = float_moments(state[i], shape, eps[i])
+    return dict(saved, state = state)
+
+
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
 
@@ -9412,6 +9456,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
+    if shared is not None and payload["layout"]["tp"] > 1:
+        _tp_pack_adam_shards(optimizer, payload)
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
@@ -9476,6 +9522,8 @@ def _tp_resume_payload(self, checkpoint):
             else:
                 payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
+            if got.get("packed_adam_shards") == 1:
+                got = {k: v for k, v in got.items() if k != "packed_adam_shards"}
         except Exception as exc:
             payload, got = None, None
             error = RuntimeError(
@@ -9600,6 +9648,8 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
 
         saved = payload["optimizer"]
         inner = _inner_optimizer(self.optimizer)
+        if "packed_shapes" in saved:
+            saved = _tp_unpack_adam_shards(inner, saved)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
         from .portable_resume import _is_bnb_adam, _torchao_low_bit

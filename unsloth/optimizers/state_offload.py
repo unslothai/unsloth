@@ -1103,6 +1103,9 @@ class _StateOffloader:
             chunks.append(chunk)
         return chunks
 
+    def chunks_follow_rank(self):
+        return _resident_setting() == "auto"
+
     def _pre_step(self, optimizer, args, kwargs):
         if self.inside:
             return

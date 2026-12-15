@@ -5,6 +5,7 @@
 import numpy as np
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 from torch import nn
 
 from unsloth.kernels import gguf_reference as ref
@@ -93,7 +94,7 @@ def test_modules_to_save_decodes_packed_expert_stacks(tmp_path, monkeypatch):
         pytest.skip(reason = "packed GGUF loading needs a newer transformers")
     pytest.importorskip("transformers.models.qwen3_moe")
     peft = pytest.importorskip("peft")
-    if not torch.cuda.is_available():
+    if not has_real_cuda():
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "")
     model = _load_packed(tmp_path)
     experts = model.get_submodule(_EXPERTS)
