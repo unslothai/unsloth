@@ -93,6 +93,19 @@ def test_resume_is_scoped_to_its_owner_and_kept_bytes(monkeypatch):
     assert kept == b"89ab" and refused == [None] * 4
 
 
+def test_a_frame_larger_than_the_cap_still_reaches_a_caught_up_reader(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_BUFFER", 8)
+
+    async def run():
+        sid = _id("g")
+        assert resumable_streams.reserve(sid, OWNER)
+        _attach(sid, _reply(["ab", "0123456789"], []))
+        await resumable_streams._STREAMS[sid].task
+        return b"".join([c async for c in resumable_streams.resume(sid, OWNER, 2)])
+
+    assert asyncio.run(run()) == b"0123456789"
+
+
 def test_stop_is_owner_scoped_and_reaches_the_generator_at_its_next_yield():
     async def run():
         log = []

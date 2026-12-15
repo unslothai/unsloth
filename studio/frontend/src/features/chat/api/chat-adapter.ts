@@ -35,7 +35,7 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/features/auth";
 import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
@@ -563,6 +563,8 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         keepalive: true,
       });
+      // A phone asleep past its token's lifetime still has to stop the reply.
+      if (response.status === 401 && attempt === 0 && (await refreshSession())) return stop(1);
       if (response.status < 500) return;
     } catch {
     }

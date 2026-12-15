@@ -46,7 +46,8 @@ class _Stream:
     def append(self, chunk: bytes) -> None:
         self.data += chunk
         if len(self.data) > _MAX_BUFFER:
-            drop = len(self.data) - _MAX_BUFFER // 2
+            # Never into the newest chunk: one frame (an inline image) can outgrow the cap.
+            drop = min(len(self.data) - _MAX_BUFFER // 2, len(self.data) - len(chunk))
             del self.data[:drop]
             self.base += drop
         self.wake()
