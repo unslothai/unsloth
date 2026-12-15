@@ -21,7 +21,11 @@ def _fp8_linear(
     seed = 0,
 ):
     g = torch.Generator().manual_seed(seed)
-    base = fp8.FP8Linear(in_features, out_features, block_size = block_size)
+    # transformers 4.x FP8Linear rejects block_size=None (per-tensor): build with one block, then clear it.
+    base = fp8.FP8Linear(
+        in_features, out_features, block_size = block_size or (out_features, in_features)
+    )
+    base.block_size = block_size
     w = torch.randn(out_features, in_features, generator = g, dtype = torch.float64)
     if block_size is None:
         scale = (w.abs().amax() / 448.0).float()
