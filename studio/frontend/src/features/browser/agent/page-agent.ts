@@ -573,11 +573,13 @@ export function installPageAgent(): PageAgent {
       // Code lines share one buffer, so each keeps the per-block rule: a line off screen or with no size stays out.
       if (codeLine && !(shown && sized(rect))) return;
       const ariaRole = el.getAttribute("role")?.trim().split(/\s+/)[0] ?? "";
-      // A row holding a table or a code block is layout, read line by line.
+      // A row holding a table, code, headings, lists or paragraphs is layout (an email or old site), read line by line.
       const opensRow =
         !row &&
         (tag === "tr" || ariaRole === "row") &&
-        !el.querySelector("table, pre, [role=table], [role=grid], [role=treegrid], [role=row]");
+        !el.querySelector(
+          "table, pre, h1, h2, h3, h4, h5, h6, ul, ol, dl, blockquote, p ~ p, [role=table], [role=grid], [role=treegrid], [role=row], [role=heading], [role=list]",
+        );
       const opensCell = Boolean(row) && !cell && (tag === "td" || tag === "th" || CELL_ROLES.has(ariaRole));
       if (opensRow) {
         flush();

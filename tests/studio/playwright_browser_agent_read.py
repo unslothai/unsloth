@@ -389,6 +389,18 @@ def test_layout_table_keeps_its_lines(page):
     inner = "<table><tr><td>1.</td><td>Story title</td></tr></table>"
     html = f"<table><tr><td><p>Header</p><p>Intro paragraph</p>{inner}</td></tr></table>"
     assert page(html).splitlines() == ["Header", "Intro paragraph", "1. | Story title"]
+    article = (
+        "<table><tr><td><h2>Weekly news</h2><p>First paragraph.</p><p>Second paragraph.</p>"
+        "<ul><li>item one</li></ul></td></tr></table>"
+    )
+    assert page(article).splitlines() == [
+        "## Weekly news",
+        "First paragraph.",
+        "Second paragraph.",
+        "item one",
+    ]
+    email = "<table><tr><td>Logo</td><td><h1>Hello</h1><p>Body line one.</p></td></tr></table>"
+    assert page(email).splitlines() == ["Logo", "# Hello", "Body line one."]
 
 
 def test_row_off_screen_stays_out(page):
