@@ -2616,7 +2616,9 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
         if not auto or auto[0] != bos_token_id:
             return None
         for gap in ("", " "):
-            if tokenizer(bos_token + gap + text, add_special_tokens = False)["input_ids"] == auto:
+            ids = tokenizer(bos_token + gap + text, add_special_tokens = False)["input_ids"]
+            # Prefix: a `<s> $A </s>` post-processor also appends EOS.
+            if auto[: len(ids)] == ids:
                 return gap
     except Exception:
         return None

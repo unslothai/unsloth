@@ -29,6 +29,7 @@ def _tokenizer(
     prepends_bos = True,
     bos_token = BOS,
     metaspace = False,
+    appends_eos = False,
 ):
     specials = [BOS, EOS] if metaspace else [BOS, EOS, "<|im_start|>"]
     if metaspace:
@@ -52,8 +53,11 @@ def _tokenizer(
     tk.add_special_tokens([AddedToken(t, special = True) for t in specials])
     if prepends_bos:
         # Mistral v0.3's tokenizer.json post-processor: `<s> $A`.
+        eos = f" {EOS}" if appends_eos else ""
         tk.post_processor = processors.TemplateProcessing(
-            single = f"{BOS} $A", pair = f"{BOS} $A {BOS} $B", special_tokens = [(BOS, 1)]
+            single = f"{BOS} $A{eos}",
+            pair = f"{BOS} $A {BOS} $B{eos}",
+            special_tokens = [(BOS, 1), (EOS, 2)],
         )
     return PreTrainedTokenizerFast(
         tokenizer_object = tk, bos_token = bos_token, eos_token = EOS, unk_token = "<unk>"
@@ -73,11 +77,17 @@ def _prompt_ids(tokenizer, messages):
     )
 
 
+@pytest.mark.parametrize("appends_eos", [False, True], ids = ["bos", "bos-eos"])
 @pytest.mark.parametrize("metaspace", [False, True], ids = ["wordlevel", "metaspace"])
 @pytest.mark.parametrize("map_eos_token", [True, False])
-def test_chatml_training_and_chat_prompt_start_with_one_bos(map_eos_token, metaspace, tmp_path):
+def test_chatml_training_and_chat_prompt_start_with_one_bos(
+    map_eos_token, metaspace, appends_eos, tmp_path
+):
     tok = get_chat_template(
-        _tokenizer(metaspace = metaspace), "chatml", mapping = SHAREGPT, map_eos_token = map_eos_token
+        _tokenizer(metaspace = metaspace, appends_eos = appends_eos),
+        "chatml",
+        mapping = SHAREGPT,
+        map_eos_token = map_eos_token,
     )
     text = tok.apply_chat_template(ROW, tokenize = False, add_generation_prompt = False)
     train = _sft_ids(tok, text)
@@ -87,8 +97,8 @@ def test_chatml_training_and_chat_prompt_start_with_one_bos(map_eos_token, metas
         text.startswith(BOS + (" " if metaspace else "") + "<|im_start|>") and text.count(BOS) == 1
     )
     assert train[0] == bos_id and train.count(bos_id) == 1
-    # Same SFT ids as before: the BOS-less render plus the automatic BOS.
-    assert train == tok(text[len(BOS) :].lstrip(" ")).input_ids
+    # Same SFT ids as before (the BOS-less render plus the automatic BOS), up to an appended EOS.
+    assert tok(text[len(BOS) :].lstrip(" ")).input_ids[: len(train)] == train
 
     tok.save_pretrained(tmp_path)
     saved = AutoTokenizer.from_pretrained(tmp_path)
