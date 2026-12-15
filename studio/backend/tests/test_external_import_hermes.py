@@ -9,6 +9,7 @@ import pytest
 
 from core.external_import import hermes, project_id_for, run_import
 from core.external_import.setup import MCP_READERS
+from storage import studio_db
 
 from .test_external_import_other_apps import _chat, _texts
 from .test_external_import_sources import isolated_project_workspaces  # noqa: F401
@@ -194,6 +195,282 @@ def test_hermes_reimport_keeps_new_turns_after_consecutive_earlier_undos(home):
     summary = run_import(hermes.SOURCE)
     assert summary.messages == 2
     assert {"New A1", "Follow-up"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
+
+
+def test_hermes_legacy_multi_undo_checkpoint_preserves_studio_edits(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy undo")
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Old A1", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "Old Q2", 3.0, active = 0, compacted = 0)
+    _message(conn, "u", "assistant", "New A1", 4.0)
+    _message(conn, "u", "user", "Follow-up", 5.0)
+    conn.commit()
+
+    assert run_import(hermes.SOURCE).messages == 3
+    chat, rows = _chat(hermes.SOURCE, "u")
+    followup = next(r for r in rows if r["content"][0].get("text") == "Follow-up")
+    edited = {**followup, "content": [{"type": "text", "text": "Follow-up (edited)"}]}
+    studio_db.sync_chat_messages(chat["id"], [edited], prune_missing = False)
+
+    # Simulate a pre-fix checkpoint that recorded only MAX(id) for multiple undone rows.
+    studio_db.record_external_import_mark("hermes", "u", 3, "undo3")
+
+    # Unchanged source upgrades the revision without replaying or overwriting Studio edits.
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 0
+    assert studio_db.get_external_import_mark("hermes", "u") == (5, "id:2,3")
+    assert "Follow-up (edited)" in _texts(_chat(hermes.SOURCE, "u")[1])
+    assert "Follow-up" not in _texts(_chat(hermes.SOURCE, "u")[1])
+
+    # A subsequent turn still imports while keeping the Studio edit intact.
+    _message(conn, "u", "assistant", "Reply", 6.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 1
+    texts = _texts(_chat(hermes.SOURCE, "u")[1])
+    assert "Follow-up (edited)" in texts and "Reply" in texts
+
+
+def test_hermes_legacy_non_undo_migration_does_not_resurrect_deleted_turn(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy delete")
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Answer", 2.0)
+    _message(conn, "u", "user", "Follow-up", 3.0)
+    conn.commit()
+
+    assert run_import(hermes.SOURCE).messages == 3
+    chat, rows = _chat(hermes.SOURCE, "u")
+    kept = [r for r in rows if r["content"][0].get("text") != "Follow-up"]
+    studio_db.sync_chat_messages(chat["id"], kept, prune_missing = True)
+    studio_db.record_external_import_mark("hermes", "u", 3, "")
+
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 0
+    assert studio_db.get_external_import_mark("hermes", "u") == (3, "id")
+    assert "Follow-up" not in _texts(_chat(hermes.SOURCE, "u")[1])
+
+
+def test_hermes_legacy_single_undo_migration_does_not_resurrect_deleted_turn(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy single undo delete")
+    _message(conn, "u", "user", "M1", 1.0)
+    _message(conn, "u", "assistant", "M2", 2.0)
+    _message(conn, "u", "user", "M3", 3.0)
+    _message(conn, "u", "assistant", "M4", 4.0, active = 0, compacted = 0)
+    conn.commit()
+
+    assert run_import(hermes.SOURCE).messages == 3
+    chat, rows = _chat(hermes.SOURCE, "u")
+    kept = [r for r in rows if r["content"][0].get("text") != "M3"]
+    studio_db.sync_chat_messages(chat["id"], kept, prune_missing = True)
+    studio_db.record_external_import_mark("hermes", "u", 3, "undo4")
+
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 0
+    assert studio_db.get_external_import_mark("hermes", "u") == (3, "id:4")
+    assert "M3" not in _texts(_chat(hermes.SOURCE, "u")[1])
+
+
+def test_hermes_rebase_does_not_resurrect_untombstoned_deleted_turn(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Rebase delete")
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Old A1", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "Old Q2", 3.0, active = 0, compacted = 0)
+    _message(conn, "u", "assistant", "Keep", 4.0)
+    _message(conn, "u", "user", "ToUndo", 5.0)
+    conn.commit()
+
+    assert run_import(hermes.SOURCE).messages == 3
+    chat, rows = _chat(hermes.SOURCE, "u")
+    # Delete message 4 via untombstoned pruning, then undo 5 externally and append 6.
+    kept = [r for r in rows if r["content"][0].get("text") != "Keep"]
+    studio_db.sync_chat_messages(chat["id"], kept, prune_missing = True)
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'ToUndo'")
+    _message(conn, "u", "user", "Fresh", 6.0)
+    conn.commit()
+
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 1
+    texts = _texts(_chat(hermes.SOURCE, "u")[1])
+    assert "Fresh" in texts
+    assert "Keep" not in texts
+
+
+def test_hermes_legacy_undo_checkpoint_imports_new_reply_after_mid_thread_undo(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy mid undo")
+    _message(conn, "u", "user", "M1", 1.0)
+    _message(conn, "u", "assistant", "M2", 2.0)
+    _message(conn, "u", "user", "M3", 3.0)
+    _message(conn, "u", "assistant", "M4", 4.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M5", 5.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 4
+    studio_db.record_external_import_mark("hermes", "u", 4, "undo4")
+
+    # Undo M3 and append M6 while still carrying legacy checkpoint (4, "undo4").
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'M3'")
+    _message(conn, "u", "assistant", "M6", 6.0)
+    conn.commit()
+
+    run_import(hermes.SOURCE)
+    _, rows = _chat(hermes.SOURCE, "u")
+    by_text = {r["content"][0].get("text"): r for r in rows}
+    assert "M6" in by_text
+    assert by_text["M5"]["parentId"] == by_text["M2"]["id"]
+    assert by_text["M6"]["parentId"] == by_text["M5"]["id"]
+
+
+def test_hermes_reparents_surviving_stored_turn_without_overwriting_edits(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Reparent")
+    _message(conn, "u", "user", "M1", 1.0)
+    _message(conn, "u", "assistant", "M2", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M3", 3.0)
+    _message(conn, "u", "assistant", "M4", 4.0)
+    _message(conn, "u", "user", "M5", 5.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 4
+
+    chat, rows = _chat(hermes.SOURCE, "u")
+    m5 = next(r for r in rows if r["content"][0].get("text") == "M5")
+    studio_db.sync_chat_messages(
+        chat["id"],
+        [{**m5, "content": [{"type": "text", "text": "M5 (edited)"}]}],
+        prune_missing = False,
+    )
+
+    # Undo M4 and append M6: M5 must reparent from M4 to M3 while keeping its Studio edit.
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'M4'")
+    _message(conn, "u", "assistant", "M6", 6.0)
+    conn.commit()
+
+    run_import(hermes.SOURCE)
+    _, rows = _chat(hermes.SOURCE, "u")
+    by_text = {r["content"][0].get("text"): r for r in rows}
+    assert "M5 (edited)" in by_text and "M5" not in by_text
+    assert by_text["M5 (edited)"]["parentId"] == by_text["M3"]["id"]
+    assert by_text["M6"]["parentId"] == by_text["M5 (edited)"]["id"]
+
+
+def test_hermes_reactivating_earliest_undone_turn_imports_and_reparents(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Reactivate")
+    _message(conn, "u", "user", "M1", 1.0)
+    _message(conn, "u", "assistant", "M2", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M3", 3.0)
+    _message(conn, "u", "assistant", "M4", 4.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M5", 5.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 3
+
+    # Reactivate earliest undone row M2 -> visible [1, 2, 3, 5], undone {4}.
+    conn.execute("UPDATE messages SET active = 1 WHERE content = 'M2'")
+    conn.commit()
+
+    run_import(hermes.SOURCE)
+    _, rows = _chat(hermes.SOURCE, "u")
+    by_text = {r["content"][0].get("text"): r for r in rows}
+    assert "M2" in by_text
+    assert by_text["M2"]["parentId"] == by_text["M1"]["id"]
+    assert by_text["M3"]["parentId"] == by_text["M2"]["id"]
+    assert by_text["M5"]["parentId"] == by_text["M3"]["id"]
+
+
+def test_hermes_legacy_undo_checkpoint_imports_reactivated_earlier_turn(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy reactivate")
+    _message(conn, "u", "user", "M1", 1.0)
+    _message(conn, "u", "assistant", "M2", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M3", 3.0)
+    _message(conn, "u", "assistant", "M4", 4.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M5", 5.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 3
+    studio_db.record_external_import_mark("hermes", "u", 3, "undo4")
+
+    # Reactivate M2 before upgrading from legacy checkpoint (3, "undo4").
+    conn.execute("UPDATE messages SET active = 1 WHERE content = 'M2'")
+    conn.commit()
+
+    run_import(hermes.SOURCE)
+    _, rows = _chat(hermes.SOURCE, "u")
+    by_text = {r["content"][0].get("text"): r for r in rows}
+    assert "M2" in by_text
+    assert by_text["M2"]["parentId"] == by_text["M1"]["id"]
+    assert by_text["M3"]["parentId"] == by_text["M2"]["id"]
+    assert by_text["M5"]["parentId"] == by_text["M3"]["id"]
+
+
+def test_hermes_legacy_undo_checkpoint_still_imports_after_second_earlier_undo(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy consecutive undo")
+    for role, text, ts in (
+        ("user", "Hi", 1.0),
+        ("assistant", "A1", 2.0),
+        ("user", "Q2", 3.0),
+        ("assistant", "A2", 4.0),
+    ):
+        _message(conn, "u", role, text, ts)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 4
+
+    # First undo under legacy checkpoint format "(3, 'undo4')".
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'A2'")
+    conn.commit()
+    studio_db.record_external_import_mark("hermes", "u", 3, "undo4")
+
+    # Second earlier undo + new turns before upgrading the mark.
+    conn.execute("UPDATE messages SET active = 0 WHERE content IN ('A1', 'Q2')")
+    _message(conn, "u", "assistant", "New A1", 5.0)
+    _message(conn, "u", "user", "Follow-up", 6.0)
+    conn.commit()
+
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 2
+    assert studio_db.get_external_import_mark("hermes", "u") == (6, "id:2,3,4")
+    assert {"New A1", "Follow-up"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
+
+
+def test_hermes_distinct_undo_sets_with_same_bounds_and_count_do_not_collide(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Same bounds")
+    _message(conn, "u", "user", "M1", 1.0)
+    _message(conn, "u", "assistant", "M2", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "M3", 3.0, active = 0, compacted = 0)
+    _message(conn, "u", "assistant", "M4", 4.0)
+    _message(conn, "u", "user", "M5", 5.0, active = 0, compacted = 0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 2
+
+    # Change undone set from {2, 3, 5} to {2, 4, 5}: same MAX, MIN, COUNT but different set.
+    conn.execute("UPDATE messages SET active = 1 WHERE content = 'M3'")
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'M4'")
+    conn.commit()
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 1
+    assert "M3" in _texts(_chat(hermes.SOURCE, "u")[1])
+
+
+def test_hermes_reimport_does_not_skip_new_turn_before_earliest_undo(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Pre-undo turn")
+    _message(conn, "u", "user", "First", 1.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 1
+
+    # Between imports: turn 2 is added, turns 3 and 4 are undone, and turn 5 is appended.
+    _message(conn, "u", "assistant", "Before undo", 2.0)
+    _message(conn, "u", "user", "Undone Q", 3.0, active = 0, compacted = 0)
+    _message(conn, "u", "assistant", "Undone A", 4.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "After undo", 5.0)
+    conn.commit()
+
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 2
+    assert {"First", "Before undo", "After undo"} <= set(_texts(_chat(hermes.SOURCE, "u")[1]))
 
 
 def test_hermes_reads_profiles(home):

@@ -73,6 +73,9 @@ class Transcript:
     reread: frozenset[str] = frozenset()
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
+    # Monotonic per-message source ids (Hermes AUTOINCREMENT ids) for mutable histories where
+    # undos can shrink turn counts; the mark holds the highest imported cursor under "id[:...]".
+    cursors: tuple[int, ...] = ()
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
 
@@ -431,6 +434,83 @@ def _reader(revision: str) -> str:
     return "items" if tag in ("images", "generated") else tag
 
 
+def _undone_ids(revision: str) -> frozenset[int]:
+    if not revision.startswith("id:"):
+        return frozenset()
+    return frozenset(int(part) for part in revision[3:].split(",") if part.isdigit())
+
+
+def _reseat_parent(
+    parent: Optional[str], present: set[str], by_id: dict[str, dict]
+) -> Optional[str]:
+    seen = set()
+    while parent and parent not in present and parent not in seen:
+        seen.add(parent)
+        parent = by_id.get(parent, {}).get("parentId")
+    return None if parent in seen else parent
+
+
+def _cursor_messages(
+    transcript: Transcript, turns: int, revision: str, stored: list[dict]
+) -> list[dict]:
+    """Incremental sync for sources with monotonic per-message cursors (Hermes SQLite ids)."""
+    rows = {m["id"]: m for m in stored}
+    present = set(rows)
+    by_id = {m["id"]: m for m in transcript.messages}
+    late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
+    is_cursor_mark = revision == "id" or revision.startswith("id:")
+    revision_changed = revision != transcript.revision
+    reactivated = (
+        _undone_ids(revision) - _undone_ids(transcript.revision)
+        if is_cursor_mark and revision_changed
+        else frozenset()
+    )
+    # One-time migration from pre-cursor checkpoints ("" or "undo<max>"):
+    # - "" -> "id" (no undos) and unchanged single-undo "undo<max>" -> "id:<max>" (when no
+    #   earlier row was inserted before `turns`) resume positionally at `turns`, preserving
+    #   both Studio edits and untombstoned Studio deletions.
+    # - Multi-undo / state-changing legacy upgrades have an inherent ambiguity between an
+    #   untombstoned Studio deletion and a new/reactivated turn, so they prioritize preserving
+    #   Studio edits (never replaying stored rows) and never silently dropping new/reactivated turns.
+    curr_undone = _undone_ids(transcript.revision)
+    legacy_undo_max = (
+        int(revision[4:])
+        if not is_cursor_mark and revision.startswith("undo") and revision[4:].isdigit()
+        else None
+    )
+    same_single_undo = (
+        legacy_undo_max is not None
+        and curr_undone == frozenset({legacy_undo_max})
+        and not any(m["id"] in rows for m in transcript.messages[turns:])
+    )
+    positional_legacy = (revision == "" and transcript.revision == "id") or same_single_undo
+    legacy_start = turns if positional_legacy else min(turns, transcript.inherited)
+    pending = []
+    for index, (message, cursor) in enumerate(zip(transcript.messages, transcript.cursors)):
+        parent = _reseat_parent(message.get("parentId"), present, by_id)
+        row = rows.get(message["id"])
+        if row is not None:
+            if revision_changed and row.get("parentId") != parent:
+                pending.append({**late.get(row["id"], row), "parentId": parent})
+            continue
+        should_import = (
+            (cursor > turns or cursor in reactivated)
+            if is_cursor_mark
+            else (
+                index >= legacy_start
+                or (
+                    not positional_legacy
+                    and legacy_undo_max is not None
+                    and cursor <= legacy_undo_max
+                )
+            )
+        )
+        if should_import:
+            pending.append({**message, "parentId": parent})
+            present.add(message["id"])
+    return pending
+
+
 def _pending_messages(
     transcript: Transcript, existing: bool, stored: list[dict], mark: Optional[tuple[int, str]]
 ) -> list[dict]:
@@ -441,6 +521,8 @@ def _pending_messages(
         # No rows and no mark = shell thread from an interrupted import.
         return [] if stored else list(transcript.messages)
     turns, revision = mark
+    if transcript.cursors:
+        return _cursor_messages(transcript, turns, revision, stored)
     if transcript.by_time:
         pending = [m for m in transcript.messages if m["createdAt"] > turns]
     elif revision == transcript.revision:
@@ -459,13 +541,7 @@ def _pending_messages(
     by_id = {message["id"]: message for message in transcript.messages}
     reseated = []
     for message in pending:
-        parent = message.get("parentId")
-        seen = set()
-        while parent and parent not in present and parent not in seen:
-            seen.add(parent)
-            parent = by_id.get(parent, {}).get("parentId")
-        if parent in seen:
-            parent = None  # cycle: no surviving ancestor
+        parent = _reseat_parent(message.get("parentId"), present, by_id)
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
     return reseated
@@ -561,6 +637,8 @@ def _import_session(
         session_id = session_id,
         turns = max(m["createdAt"] for m in transcript.messages)
         if transcript.by_time
+        else max(transcript.cursors)
+        if transcript.cursors
         else len(transcript.messages),
         revision = transcript.revision,
     )
