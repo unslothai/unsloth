@@ -397,6 +397,41 @@ def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path,
     assert calls == [] and uploads == []
 
 
+def test_plain_private_push_refuses_an_existing_public_repo(save_module, tmp_path, monkeypatch):
+    """transformers' create_repo(private = True) keeps an existing public repo public."""
+    import huggingface_hub
+    import torch
+
+    looked_up = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def repo_info(
+            self,
+            repo_id,
+            repo_type = None,
+        ):
+            looked_up.append(repo_id)
+            return SimpleNamespace(private = repo_id != "me/public")
+
+        def upload_folder(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(save_module, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    model, calls = _wrapped_adapter(torch)
+    with pytest.raises(RuntimeError, match = "already exists and is public"):
+        model.save_pretrained(
+            str(tmp_path / "p"), push_to_hub = True, repo_id = "me/public", private = True
+        )
+    assert calls == []
+    model.save_pretrained(str(tmp_path / "q"), push_to_hub = True, repo_id = "me/private", private = True)
+    model.save_pretrained(str(tmp_path / "r"), push_to_hub = True, repo_id = "me/public")
+    assert looked_up == ["me/public", "me/private"] and len(calls) == 2
+
+
 def test_adapter_save_without_a_head_drops_a_stale_one(save_module, tmp_path):
     import torch
 
