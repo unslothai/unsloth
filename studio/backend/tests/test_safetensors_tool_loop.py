@@ -3493,6 +3493,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll check the docs and answer yes or no.",
             "I'll check when you confirmed the payment.",
             "I'll check your permission to access the repository.",
+            'I\'ll write "Continue? Press Enter" to prompt.txt.',
             'I\'ll search for "Authentication failed. Please confirm your account" now.',
             "I'll search the web for 'please confirm your email address' now.",
             "I'll check your permission settings first.",

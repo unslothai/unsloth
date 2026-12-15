@@ -219,7 +219,7 @@ _QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'[^'\n]*'(?
 
 def _mask_quote(match: re.Match) -> str:
     quoted = match.group(0)
-    first = (quoted[1:-1].split() or [""])[0]
+    first = re.match(r"[\w'’-]*", quoted[1:-1]).group()
     return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
 
 
