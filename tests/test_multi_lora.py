@@ -1095,3 +1095,16 @@ def test_torch_path_traces_fullgraph_on_cpu():
         assert all(p.grad is not None for p in m.parameters() if p.requires_grad)
     finally:
         torch._dynamo.reset()
+
+
+def test_torch_path_trains_a_base_built_under_inference_mode():
+    with torch.inference_mode():
+        m = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.Linear(32, 8))
+    ml.inject_multi_lora(m, ["0", "1"], 2, r = 4)
+    ml.set_multi_lora_batch(m, torch.tensor([0, 1, -1]))
+    ml.set_multi_lora_triton(False)
+    try:
+        m(torch.randn(3, 16, requires_grad = True)).sum().backward()
+    finally:
+        ml.set_multi_lora_triton(True)
+    assert all(p.grad is not None for p in m.parameters() if p.requires_grad)
