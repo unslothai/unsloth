@@ -1240,7 +1240,8 @@ def test_move_hf_sweeps_verified_shared_store_blob(move_env):
     assert payload.exists() == (deletion.shared_blob_target is None)
 
 
-def test_move_refuses_to_separate_loose_lora_from_local_base(move_env):
+@pytest.mark.parametrize("move_base", [False, True])
+def test_move_refuses_to_separate_loose_lora_from_local_base(move_env, move_base):
     import struct
     from utils.models.gguf_lora import resolve_gguf_lora
 
@@ -1255,10 +1256,11 @@ def test_move_refuses_to_separate_loose_lora_from_local_base(move_env):
             stream.write(
                 struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value
             )
-    move_env["rows"].append(_row(adapter, "custom"))
+    selected = base if move_base else adapter
+    move_env["rows"].append(_row(selected, "custom"))
     assert resolve_gguf_lora(adapter).base_gguf == str(base)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(model_mover.move_local_model_response(str(adapter), str(dst)))
+        asyncio.run(model_mover.move_local_model_response(str(selected), str(dst)))
     assert exc.value.status_code == 409
     assert resolve_gguf_lora(adapter).base_gguf == str(base)
     assert not (dst / adapter.name).exists()
@@ -1286,3 +1288,58 @@ def test_move_cache_management_only_row(move_env, monkeypatch, gguf):
     assert exc.value.status_code == 404
     asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
     assert (dst / repo.name / "snapshots" / "rev1" / "model.safetensors").is_file()
+
+
+def test_move_preserves_snapshot_selection(move_env):
+    from hub.utils.hf_cache_state import latest_snapshot_dir
+
+    src, _ = _write_hf_repo(move_env["hf_cache"], "models--org--demo")
+    snapshots = src / "snapshots"
+    (snapshots / "rev2").mkdir()
+    first, second = snapshots.iterdir()
+    os.utime(first, (200000, 200000))
+    os.utime(second, (100000, 100000))
+    staged = model_mover._stage_hf_repo_blocking(src, move_env["folder_b"])[0]
+    assert latest_snapshot_dir(staged).name == latest_snapshot_dir(src).name
+    assert (staged / "snapshots" / first.name).stat().st_mtime == first.stat().st_mtime
+
+
+@pytest.mark.parametrize("variant", [None, "Q4_K_M"])
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_move_preserves_interrupted_download_state(move_env, monkeypatch, variant, cancelled):
+    from hub.utils import download_manifest, state_dir
+
+    hub, dst = move_env["hf_cache"], move_env["folder_b"]
+    monkeypatch.setattr(state_dir, "cache_root", lambda: move_env["tmp_path"] / "state")
+    repo, _ = _write_hf_repo(hub, "models--org--demo")
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/demo"))
+    if cancelled:
+        assert download_manifest.write_cancel_marker("model", "org/demo", variant, hub_cache = hub)
+    else:
+        assert download_manifest.write_manifest(
+            "model",
+            "org/demo",
+            variant,
+            [download_manifest.ExpectedFile("model.safetensors", 1000)],
+            hub_cache = hub,
+        )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert exc.value.status_code == 409
+    assert repo.is_dir() and not (dst / repo.name).exists()
+
+
+@pytest.mark.parametrize(
+    "engine, model, repo",
+    [
+        ("transformers", "small", "unsloth/whisper-small"),
+        ("gguf", "small", "unslothai/whisper-small-GGUF"),
+        ("mtmd", "qwen3-asr-0.6b", "unslothai/Qwen3-ASR-0.6B-GGUF"),
+    ],
+)
+def test_move_guards_dictation_aliases(monkeypatch, engine, model, repo):
+    from core.inference import stt_registry
+
+    monkeypatch.setattr(stt_registry, "resident", lambda: {"engine": engine, "model": model})
+    assert model_mover._stt_blocks_move(repo)
+    assert not model_mover._stt_blocks_move("other/model")
