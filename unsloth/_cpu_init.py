@@ -81,6 +81,17 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+# Keep layer-scoped regexes narrow on PEFT 0.22 and preserve the CPU loader's resolved
+# expert parameters. CPU still relies on PEFT to discover fused experts from regexes.
+try:
+    from peft.utils import transformers_weight_conversion as _twc
+except (ImportError, AttributeError):
+    pass
+else:
+    from .import_fixes import _patch_peft_moe_keep_linear_targets
+    _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
+    del _patch_peft_moe_keep_linear_targets, _twc
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
