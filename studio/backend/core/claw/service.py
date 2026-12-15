@@ -1060,7 +1060,7 @@ class ClawService:
             state, result = await self._answer(thread_id, context, batch)
             # Under the message it answers, even if Studio's UI added one to the thread meanwhile.
             await asyncio.to_thread(self._save_reply, thread_id, result, str(uuid.uuid4()), ids[-1])
-            reply = _final_text(result.content)
+            reply = _reply_text(result)
             if not reply.strip() and not context.files:
                 reply = "(The model returned an empty reply.)"
             if (result.finish_reason or "") == "length":
@@ -1462,7 +1462,7 @@ class ClawService:
                 )
             else:
                 outcome = "unreported"
-                message = _final_text(result.content)
+                message = _reply_text(result)
         except TurnFailed as failure:
             if failure.code == "cancelled" and not self.running:
                 raise asyncio.CancelledError from None  # shutdown, as below
@@ -1943,6 +1943,14 @@ def _final_text(text: str) -> str:
     import re
     text = re.sub(r"<think>.*?</think>", "", text or "", flags = re.DOTALL)
     return prompt.strip_tool_notes(text)
+
+
+def _reply_text(result) -> str:
+    """Every text of the turn in order, as Chat shows it: an answer written before a last tool call
+    (a memory edit, say) belongs to the reply, not only the words after it."""
+    texts = [part.get("text") for part in result.steps if part.get("type") == "text"]
+    segments = (_final_text(text).strip() for text in [*texts, result.content])
+    return "\n\n".join(segment for segment in segments if segment)
 
 
 def _describe_file(relative: str, data: bytes, mime: Optional[str]) -> dict:

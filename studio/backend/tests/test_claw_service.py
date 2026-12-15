@@ -39,6 +39,7 @@ class Script:
         self.gate_cancelled = True
         self.finish_reason = None
         self.replay: dict = {}
+        self.steps: list = []
 
     async def __call__(
         self,
@@ -97,7 +98,7 @@ class Script:
             checkpoint = "fake-model",
             gguf_variant = None,
             provider = None,
-            steps = [],
+            steps = self.steps,
             reasoning_durations = [],
             replay = self.replay,
             usage = {"prompt_tokens": 100},
@@ -229,6 +230,28 @@ async def test_a_reply_goes_under_the_message_it_answers(claw):
     saved = {m["id"]: m for m in studio_db.list_chat_messages(thread)}
     answer = next(m for m in saved.values() if m["role"] == "assistant")
     assert saved[answer["parentId"]]["content"][0]["text"].endswith("from telegram")
+
+
+@pytest.mark.asyncio
+async def test_an_answer_written_before_the_last_tool_call_is_sent(claw):
+    """The model answers, then edits a memory file and closes with one line: the owner gets the
+    answer too, not only the line after the last tool call."""
+    service, script, fake = claw
+    script.steps = [
+        {"type": "reasoning", "text": "Read it first."},
+        {"type": "text", "text": "All three runners passed."},
+        {
+            "type": "tool-call",
+            "toolCallId": "c1",
+            "toolName": "edit_file",
+            "args": {},
+            "result": "ok",
+        },
+    ]
+    script.reply = lambda messages, context, thread: "Memory updated."
+    fake.inject_text("Did the nightly build pass?")
+    out = await _sent(fake, 0)
+    assert _texts(out) == ["All three runners passed.\n\nMemory updated."]
 
 
 @pytest.mark.asyncio
