@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -45,8 +46,9 @@ def page():
                     scroll = 0,
                     **command,
                 ):
-                    page.set_content(html)
-                    page.evaluate(source)
+                    if html is not None:
+                        page.set_content(html)
+                        page.evaluate(source)
                     page.evaluate(f"window.scrollTo(0, {scroll})")
                     return page.evaluate(
                         "(c) => window[Symbol.for('unsloth.agent')].run(c)",
@@ -153,6 +155,87 @@ def test_boxless_wrapper_in_code_keeps_its_text(page):
         page('<pre>a = <span style="display: contents">value</span> + 1</pre>')
         == "```\na = value + 1\n```"
     )
+
+
+DRAFT = (
+    "Dear Sam,\nThanks for the proposal. We can agree to the price if delivery is in May.\n"
+    "The code word for the warehouse gate is PELICAN.\nBest, Alex"
+)
+LINK = "https://example.com/share/document/9f8a7b6c5d4e3f2a1b0c/view?token=QX7729"
+NOTES = "Meeting notes: budget approved for the first quarter. Next review is on Thursday at 4pm in room B12."
+FIELDS = (
+    f'<label for="d">Draft</label><textarea id="d" rows="6" cols="80">{DRAFT}</textarea>'
+    f'<label for="s">Share link</label><input id="s" size="90" value="{LINK}">'
+    f'<div contenteditable="true" aria-label="Notes">{NOTES}</div>'
+)
+
+
+@pytest.mark.parametrize("full_page", [False, True])
+def test_field_values_reach_the_model_whole(page, full_page):
+    text = page(FIELDS, fullPage = full_page)
+    assert f'textbox "Draft" value={json.dumps(DRAFT)}' in text
+    assert f'textbox "Share link" value={json.dumps(LINK)}' in text
+    assert f'textbox "Notes" value={json.dumps(NOTES)}' in text
+
+
+def test_snapshot_of_a_field_ref_reads_its_whole_value(page):
+    ref = re.search(r'\[(r\d+)\] textbox "Draft"', page(FIELDS))[1]
+    assert page(None, ref = ref) == f'[{ref}] textbox "Draft" value={json.dumps(DRAFT)}'
+
+
+@pytest.mark.parametrize("query", ["PELICAN", "QX7729", "B12"])
+def test_find_searches_a_field_past_its_start(page, query):
+    hit = page(FIELDS, op = "find", query = query)
+    assert re.match(r"\[r\d+\] textbox ", hit) and query in hit
+
+
+SECRETS = (
+    f'<input type="password" aria-label="Password" value="hunter2-{LINK}">'
+    f'<div contenteditable="true" aria-label="Card number">4111 1111 1111 1111 {NOTES}</div>'
+)
+
+
+def test_secret_fields_stay_hidden(page):
+    text = page(SECRETS, fullPage = True)
+    assert "hunter2" not in text and "4111" not in text
+    assert text.count("filled") == 2
+    assert page(SECRETS, op = "find", query = "QX7729").startswith("Nothing on this page matches")
+
+
+def test_field_longer_than_the_budget_is_cut_there(page):
+    text = page(
+        f'<p style="font-size: 8px">{"word " * 1300}</p><textarea aria-label="Log">{"entry " * 5000}</textarea><p>After</p>'
+    )
+    field = next(line for line in text.splitlines() if "] textbox" in line)
+    assert re.match(r'\[r\d+\] textbox "Log" value="entry entry', field)
+    assert 7000 < len(text) < 8200
+    assert "After" not in text and "for the rest" not in field
+    assert text.endswith("(more below: use browser_scroll, browser_find, or a snapshot ref)")
+
+
+@pytest.mark.parametrize("full_page", [False, True])
+@pytest.mark.parametrize("value", ["line\n" * 1400, "x" * 7990])
+def test_long_field_leaves_room_for_the_controls_after_it(page, full_page, value):
+    field, save = page(
+        f'<textarea aria-label="Log">{value}</textarea><button>Save</button>', fullPage = full_page
+    ).splitlines()
+    assert re.match(r'\[r\d+\] textbox "Log" value="', field) and len(field) <= 2000
+    assert field.endswith('…" (snapshot its ref for the rest)')
+    assert save.endswith('] button "Save"')
+    ref = re.match(r"\[(r\d+)\]", field)[1]
+    assert json.dumps(value.strip()) in page(None, ref = ref)
+
+
+BIG = "x" * 30000
+
+
+def test_find_hits_stay_short_and_show_the_match(page):
+    html = f'<textarea aria-label="Big">{BIG} NEEDLE {BIG}</textarea><input aria-label="Second" value="hello">'
+    both = page(html, op = "find", query = "textbox").splitlines()
+    assert len(both) == 2 and 'textbox "Second" value="hello"' in both[1]
+    assert len(both[0]) < 400
+    hit = page(html, op = "find", query = "needle")
+    assert "NEEDLE" in hit and len(hit) < 400
 
 
 @pytest.mark.parametrize("full_page", [False, True])
