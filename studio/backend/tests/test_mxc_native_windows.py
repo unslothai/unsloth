@@ -582,3 +582,33 @@ def test_native_git_bash_is_named_and_not_reprobed(monkeypatch):
     )
     assert probed == [], "the incompatible shell was probed again"
     assert again.reason == mxc_probe.MSYS_NAMESPACE_REASON
+
+
+_TEMP_PROBE = (
+    "import os\n"
+    "for name in ('TMP', 'TEMP'):\n"
+    "    print('TEMP_PROBE', name, os.path.isdir(os.environ.get(name) or ''), repr(os.environ.get(name)))\n"
+    "print('TEMP_PROBE LOCALAPPDATA', repr(os.environ.get('LOCALAPPDATA')))\n"
+)
+
+
+@pytest.mark.native_mxc
+def test_native_mxc_temp_directory_exists_inside_the_container(monkeypatch):
+    # uv's console-script trampolines chdir to the temp dir and warn on stderr when it is missing (#23646).
+    import warnings
+
+    _require_native_mxc()
+    outputs = {}
+    with monkeypatch.context() as m:
+        m.setattr(mxc_policy, "_appcontainer_local_appdata", lambda workdir: workdir)
+        outputs["base"] = tools._python_exec(
+            _TEMP_PROBE, None, 60, "__LOCALID_native_mxc_temp", tool_execution_mode = "required"
+        )
+    outputs["head"] = tools._python_exec(
+        _TEMP_PROBE, None, 60, "__LOCALID_native_mxc_temp", tool_execution_mode = "required"
+    )
+    warnings.warn(
+        f"DIAG23646 {sys.getwindowsversion()} {mxc_runtime.selected_pin().version} {outputs!r}"
+    )
+    assert "TEMP_PROBE TMP True" in outputs["head"], outputs
+    assert "TEMP_PROBE TEMP True" in outputs["head"], outputs
