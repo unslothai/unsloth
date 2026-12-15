@@ -1396,3 +1396,46 @@ def test_private_weights_stay_private_during_copy(move_env, monkeypatch):
     monkeypatch.setattr(model_mover.shutil, "copyfile", observe)
     model_mover._stage_files_blocking(((src, dst / src.name),), dst)
     assert modes == [0o600]
+
+
+def test_hidden_speech_cache_requires_inventory_link(move_env):
+    from hub.utils.hf_cache_state import hf_cache_roots
+
+    hub, dst = move_env["hf_cache"], move_env["folder_b"]
+    repo, _ = _write_hf_repo(hub, "models--unsloth--whisper-small")
+    row = _row(repo, "hf_cache", model_id = "unsloth/whisper-small")
+    move_env["rows"].append(row)
+    assert not local_inventory._filter_hidden_models([row])
+    assert dst not in hf_cache_roots()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(dst)))
+    assert exc.value.status_code == 409
+    assert repo.is_dir()
+
+
+@pytest.mark.parametrize("directory", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+def test_move_keeps_shared_speculative_drafter(move_env, directory, split):
+    from utils.models.model_config import detect_mtp_file
+
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    parent = root / "Q4_K_M" if directory else root
+    parent.mkdir(exist_ok = True)
+    weight = parent / "model-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    sibling = root / "model-Q8_0.gguf"
+    sibling.write_bytes(b"other")
+    names = (
+        ["mtp-model.gguf"] if not split else [f"mtp-model-0000{i}-of-00002.gguf" for i in (1, 2)]
+    )
+    for name in names:
+        (root / name).write_bytes(b"draft")
+    assert detect_mtp_file(str(weight), search_root = str(root)) == str(root / names[0])
+    selected = parent if directory else weight
+    move_env["rows"].append(_row(selected, "custom"))
+    asyncio.run(model_mover.move_local_model_response(str(selected), str(dst)))
+    moved = dst / weight.relative_to(root)
+    assert detect_mtp_file(str(moved), search_root = str(dst)) == str(dst / names[0])
+    assert detect_mtp_file(str(sibling)) == str(root / names[0])
+    for name in names:
+        assert (dst / name).read_bytes() == b"draft"
