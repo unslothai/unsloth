@@ -1583,6 +1583,11 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
     else:
         # block=False: /api/system holds _system_gpu_cache_lock for the whole call.
         candidates = get_physical_gpu_inventory(block = False).get("devices") or []
+    # Windows numbers AMD adapters by DirectX LUID, which HIP's order only matches when there is one to number.
+    unmapped = (
+        platform.system() == "Windows"
+        and sum(1 for d in candidates if d.get("vendor") == "amd") > 1
+    )
     rows = []
     for device in candidates:
         vendor = device.get("vendor")
@@ -1600,13 +1605,14 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
             logger.debug("AMD arch check failed: %s", exc)
             continue
         backend = _VENDOR_TORCH_BACKEND[vendor]
+        index = None if unmapped and vendor == "amd" else device["index"]
         rows.append(
             {
                 "vendor": vendor,
                 "backend": backend,
-                "index": device["index"],
-                "index_kind": "physical",
-                "qualified_id": qualified_gpu_id(backend, device["index"]),
+                "index": index,
+                "index_kind": "physical" if index is not None else "unmapped",
+                "qualified_id": qualified_gpu_id(backend, index) if index is not None else None,
                 "name": device.get("name"),
                 "memory_total_gb": device.get("memory_total_gb"),
                 "source": device.get("source"),

@@ -6,7 +6,7 @@
 export interface OtherVendorGpuDevice {
   vendor?: string;
   backend?: string;
-  index?: number;
+  index?: number | null;
   qualified_id?: string | null;
   name?: string | null;
   memory_total_gb?: number | null;

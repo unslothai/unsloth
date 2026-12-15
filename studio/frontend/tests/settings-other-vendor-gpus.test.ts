@@ -103,3 +103,21 @@ test("the System tab renders other_vendor_devices from the training inventory", 
   assert.match(tab, /settings\.resources\.gpu\.runsGguf/);
   assert.match(tab, /settings\.resources\.gpu\.otherVendorNote/);
 });
+
+test("an unmapped Windows AMD row gets no ROCm id and no GGUF label", () => {
+  const rows = otherVendorGpuRows(
+    [
+      { vendor: "amd", backend: "rocm", index: null, qualified_id: null, name: "AMD Radeon AI PRO R9700" },
+      { vendor: "amd", backend: "rocm", index: null, qualified_id: null, name: "AMD Radeon RX 7900 XTX" },
+    ],
+    { backend: "rocm", devices: [{ index: 0 }, { index: 1 }] },
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.qualifiedId, r.runsGguf]),
+    [
+      [null, false],
+      [null, false],
+    ],
+  );
+  assert.equal(new Set(rows.map((r) => r.key)).size, 2);
+});

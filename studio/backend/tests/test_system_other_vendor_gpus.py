@@ -372,3 +372,64 @@ def test_windows_amd_rows_skip_igpus_named_or_tagged(monkeypatch, card, listed):
     )
 
     assert bool(hw.other_vendor_gpu_report("cuda")) is listed
+
+
+def _windows_amd_host(monkeypatch, amd_rows):
+    import utils.hardware.hardware as hw
+    import utils.llama_cpp_path_settings as ps
+
+    monkeypatch.setattr(hw, "platform", SimpleNamespace(system = lambda: "Windows"))
+    monkeypatch.setattr(ps, "reachable_gpu_vendors", lambda: {"nvidia", "amd"})
+    monkeypatch.setattr(hw, "_amd_device_can_establish_a_mismatch", lambda device: True)
+    rows = [
+        {"vendor": "amd", "memory_total_gb": 32.0, "source": "directx-registry", **row}
+        for row in amd_rows
+    ]
+    monkeypatch.setattr(
+        hw,
+        "get_physical_gpu_inventory",
+        lambda block = True: {"devices": [dict(_RTX_4090), *rows]},
+    )
+    return hw
+
+
+def test_windows_amd_rows_drop_the_rocm_id_when_luid_order_cannot_match_hip(monkeypatch):
+    """DirectX LUID order and HIP order can differ across AMD adapters, and llama-server lists neither LUID nor PCI."""
+    hw = _windows_amd_host(
+        monkeypatch,
+        [
+            {"index": 0, "name": "AMD Radeon AI PRO R9700"},
+            {"index": 1, "name": "AMD Radeon RX 7900 XTX"},
+        ],
+    )
+
+    rows = hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
+
+    assert [r["name"] for r in rows] == ["AMD Radeon AI PRO R9700", "AMD Radeon RX 7900 XTX"]
+    assert all(r["index"] is None and r["qualified_id"] is None for r in rows)
+    assert all(r["index_kind"] == "unmapped" for r in rows)
+
+
+def test_windows_igpu_beside_one_amd_card_still_unmaps_it(monkeypatch):
+    """HIP enumerates the iGPU too, so the discrete card's HIP ordinal is not known from LUID order."""
+    hw = _windows_amd_host(
+        monkeypatch,
+        [
+            {"index": 0, "name": "AMD Radeon(TM) Graphics", "gfx": "gfx1036"},
+            {"index": 1, "name": "AMD Radeon AI PRO R9700"},
+        ],
+    )
+
+    (row,) = hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
+
+    assert row["name"] == "AMD Radeon AI PRO R9700"
+    assert row["qualified_id"] is None
+
+
+def test_windows_single_amd_card_keeps_its_rocm_id(monkeypatch):
+    hw = _windows_amd_host(monkeypatch, [{"index": 0, "name": "AMD Radeon AI PRO R9700"}])
+
+    (row,) = hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
+
+    assert row["qualified_id"] == "rocm:0"
+    assert row["index_kind"] == "physical"
