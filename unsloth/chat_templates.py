@@ -2899,7 +2899,7 @@ def get_chat_template(
 
     # ChatML has no BOS, so where plain encodes prepend one (Mistral v0.3) SFT rows got it but
     # apply_chat_template(tokenize = True) and vLLM, which encode without special tokens, did not (#23522).
-    if type_chat_template == "chatml" and "bos_token" not in chat_template:
+    if type_chat_template == "chatml":
         gap = _auto_bos_gap(tokenizer)
         if gap is not None:
             chat_template = "{{ bos_token }}" + gap + chat_template
