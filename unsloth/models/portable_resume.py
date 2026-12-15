@@ -1557,7 +1557,6 @@ def _remap_embedding_bits(
     if any("param_names" in g for g in groups):
         return state_dict
     if any("unsloth_embedding_split" in g for g in groups):
-        # Token rows and a saved lm_head share one embedding-LR group; only the full table moves to a trailing FP32 one.
         from .._optimizer_groups import _TOKEN_ROWS_SPLIT, _trainable_token_row_ids
 
         if (
