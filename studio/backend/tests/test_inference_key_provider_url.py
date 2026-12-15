@@ -82,3 +82,36 @@ def test_the_chat_proxy_refuses_a_request_chosen_private_url_for_an_inference_ke
         )
     assert caught.value.status_code == 400
     assert "inference-only API key" in str(caught.value.detail)
+
+
+def test_only_a_request_chosen_private_check_asks_for_a_pin():
+    public = "https://8.8.8.8/v1"
+    assert run_as(INFERENCE_KEY, providers.refuse_private_url_for_inference_key, public) is True
+    assert not run_as(
+        INFERENCE_KEY,
+        providers.refuse_private_url_for_inference_key,
+        providers.get_base_url("openai"),
+    )
+    assert not run_as(FULL_KEY, providers.refuse_private_url_for_inference_key, public)
+
+
+def test_a_pinned_inference_key_request_cannot_rebind_to_loopback(monkeypatch):
+    import socket
+
+    import httpx
+    from core.inference import external_provider
+
+    def rebound(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    async def scenario():
+        assert external_provider._client() is external_provider._http_client
+        providers.pin_public_egress()
+        client = external_provider._client()
+        assert client is not external_provider._http_client
+        monkeypatch.setattr(socket, "getaddrinfo", rebound)
+        with pytest.raises(httpx.ConnectError):
+            await client.get("http://rebind.example.test:9/v1/models")
+
+    asyncio.run(arun_as(INFERENCE_KEY, scenario()))
+    assert not providers.public_only_egress()

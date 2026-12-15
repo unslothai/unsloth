@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -966,10 +967,22 @@ INFERENCE_KEY_PUBLIC_ONLY_TEXT = (
 )
 
 
-def refuse_private_url_for_inference_key(base_url: str) -> None:
-    """Refuse a private base URL from an inference-only key; callers pass only request-chosen URLs."""
+# Per request context: only that request's egress is pinned.
+_PUBLIC_ONLY_EGRESS: ContextVar[bool] = ContextVar("unsloth_public_only_egress", default = False)
+
+
+def public_only_egress() -> bool:
+    return _PUBLIC_ONLY_EGRESS.get()
+
+
+def pin_public_egress() -> None:
+    _PUBLIC_ONLY_EGRESS.set(True)
+
+
+def refuse_private_url_for_inference_key(base_url: str) -> bool:
+    """For request-chosen URLs only; True means pin the dial too, since a name can rebind after this check."""
     if not _inference_key_caller():
-        return
+        return False
     try:
         parts = urlsplit(base_url)
         hostname = (parts.hostname or "").rstrip(".")
@@ -977,8 +990,9 @@ def refuse_private_url_for_inference_key(base_url: str) -> None:
     except ValueError as exc:
         raise ValueError("Provider base URL is malformed.") from exc
     if _public_registry_hostname(hostname) or _managed_private_urls_allowed():
-        return
+        return False
     _reject_non_public(hostname, port, parts.scheme.lower(), INFERENCE_KEY_PUBLIC_ONLY_TEXT)
+    return True
 
 
 def _managed_private_urls_allowed() -> bool:
