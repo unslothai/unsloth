@@ -277,7 +277,6 @@ def test_bf16_full_finetuning_reference_gets_the_policy_autocast(monkeypatch):
     assert reference is not policy and reference.model.norm.weight.dtype == torch.float32
     ids = torch.randint(0, 64, (2, 8))
     with torch.no_grad():
-        # Separately built models may round apart in the last bits; a reference outside the autocast raises instead.
         torch.testing.assert_close(reference(input_ids = ids).logits, policy(input_ids = ids).logits)
     # Without an autocast-wrapped policy the reference forward is left alone.
     plain = _bf16_llama(2)

@@ -368,9 +368,7 @@ def _case_liveness(rank, tmp, arg):
         return sum(ref() is not None for ref in decoded)
 
     def settled():
-        # gloo's worker thread can still hold the previous gather's input (the decoded shard) for a moment after
-        # the wait returns; it lets go on its own. A reference the export keeps stays while this rank waits here.
-        # Only the rank that does not write is asserted on; the writer keeps what it gathers.
+        # gloo's worker may still hold the last gather's shard after the wait; only the non-writer waits it out.
         deadline = time.monotonic() + (2.0 if rank != writer else 0.0)
         while alive() and time.monotonic() < deadline:
             time.sleep(0.005)
