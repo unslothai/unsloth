@@ -28,9 +28,11 @@ def _flags(
     spilled,
     moe = True,
     gpus = True,
+    flavor = "new",
     **kwargs,
 ):
     backend = _backend(monkeypatch)
+    backend.probe_server_capabilities()["ngram_mod_flavor"] = flavor
     backend._architecture = "qwen4exp"
     backend._nextn_predict_layers = 1
     monkeypatch.setattr(type(backend), "n_moe_layers", property(lambda self: 40 if moe else 0))
@@ -58,6 +60,16 @@ def test_a_spilled_moe_caps_the_chained_ngram_draft(monkeypatch):
     cap = lc._SPILLED_MOE_NGRAM_N_MAX_DEFAULT
     assert _value(flags, "--spec-ngram-mod-n-max") == cap, flags
     assert _value(flags, "--spec-ngram-mod-n-min") == min(48, cap), flags
+
+
+@pytest.mark.parametrize("flavor", ["legacy", None])
+def test_no_cap_is_logged_when_the_build_cannot_apply_it(monkeypatch, flavor):
+    monkeypatch.delenv(lc._SPILLED_MOE_NGRAM_N_MAX_ENV, raising = False)
+    logged = []
+    monkeypatch.setattr(lc.logger, "info", lambda msg, *args, **kw: logged.append(msg))
+    flags = _flags(monkeypatch, "mtp+ngram", spilled = True, flavor = flavor)
+    assert "--spec-ngram-mod-n-max" not in flags, flags
+    assert not [m for m in logged if "ngram-mod drafts at most" in m], logged
 
 
 @pytest.mark.parametrize("spilled,moe", [(False, True), (True, False)], ids = ["resident", "dense"])

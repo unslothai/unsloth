@@ -46657,12 +46657,14 @@ class LlamaCppBackend:
                     ngram_knobs = _build_ngram_mod_flags(
                         caps, n_min = min(48, ngram_cap), n_max = ngram_cap, chain_with_mtp = True
                     )
-                    logger.info(
-                        "Spec decoding: ngram-mod drafts at most %d tokens while the routed "
-                        "experts spill to host RAM (%s=off keeps 64).",
-                        ngram_cap,
-                        _SPILLED_MOE_NGRAM_N_MAX_ENV,
-                    )
+                    # Legacy builds take no chained n-max, so the cap is not applied there.
+                    if "--spec-ngram-mod-n-max" in ngram_knobs:
+                        logger.info(
+                            "Spec decoding: ngram-mod drafts at most %d tokens while the routed "
+                            "experts spill to host RAM (%s=off keeps 64).",
+                            ngram_cap,
+                            _SPILLED_MOE_NGRAM_N_MAX_ENV,
+                        )
                 if ngram_knobs:
                     spec_value = f"ngram-mod,{mtp_token}"
                 else:
