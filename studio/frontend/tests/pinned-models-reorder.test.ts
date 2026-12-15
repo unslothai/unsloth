@@ -622,3 +622,17 @@ test("local path pins keep their case; Hub ids still fold case", () => {
   usePinnedModelsStore.getState().toggleRepoPinned("/models/llama");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, ["/models/Llama", "Org/Repo::Q4_K_M"]);
 });
+
+test("moving a model updates path pins and descendant quants only", () => {
+  setPinned([
+    "/a/model",
+    "/a/model/sub::Q4",
+    "/a/model2",
+    "org/model",
+    "/b/model",
+  ]);
+  usePinnedModelsStore.getState().retargetLocalPins("/a/model", "/b/model");
+  const expected = ["/b/model", "/b/model/sub::Q4", "/a/model2", "org/model"];
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, expected);
+  assert.deepEqual(storedPinned(), expected);
+});
