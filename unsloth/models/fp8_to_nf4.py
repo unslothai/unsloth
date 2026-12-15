@@ -232,7 +232,7 @@ def fp8_to_nf4_armed(config) -> bool:
 
 
 def _checkpoint_expert_dtype(config, quant: dict) -> str:
-    """Lower-case expert_dtype ("" when unset); DeepSeek-V4 keeps it at the top level, not in quantization_config."""
+    """DeepSeek-V4 keeps expert_dtype at the top level, not in quantization_config."""
     value = quant.get("expert_dtype")
     if not value:
         for holder in [config, *_configs_with_quantization(config)]:
