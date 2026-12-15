@@ -42,6 +42,7 @@ _NS = _functions(
         "_unsloth_dpo_copy_policy_into_reference",
         "_unsloth_complete_reference_adapter",
         "_unsloth_resize_reference_vocab",
+        "_unsloth_sync_reference_rope",
         "dpo_trainer_reference_snapshot",
         "preference_trainer_complete_reference_adapter",
     },

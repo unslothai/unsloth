@@ -25,6 +25,7 @@ def _hooks():
         "_unsloth_dpo_reference_loadable",
         "_unsloth_dpo_copy_policy_into_reference",
         "_unsloth_resize_reference_vocab",
+        "_unsloth_sync_reference_rope",
         "dpo_trainer_reference_snapshot",
     }
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
@@ -95,6 +96,7 @@ def _run(
         "_unsloth_dpo_reference_loadable": _NS["_unsloth_dpo_reference_loadable"],
         "_unsloth_dpo_copy_policy_into_reference": _NS["_unsloth_dpo_copy_policy_into_reference"],
         "_unsloth_resize_reference_vocab": _NS.get("_unsloth_resize_reference_vocab"),
+        "_unsloth_sync_reference_rope": _NS.get("_unsloth_sync_reference_rope"),
         "create_model_from_path": lambda path, **kwargs: _Policy(out),
         "is_peft_model": lambda m: peft,
         "get_config_model_id": lambda config: config,

@@ -5003,6 +5003,37 @@ _RL_REF_ADAPTER_HEADER = re.compile(
 )
 
 
+# TRL main (#8945) spells the GRPO / RLOO owner over several lines: `if (`, `is_peft_model(model)`, `and ...`, `):`.
+_RL_REF_ADAPTER_MULTILINE_HEADER = re.compile(
+    r"^(?:el)?if\s*\((?:is_peft_available\(\)\s+and\s+)?is_peft_model\(model\)(?:\s+and\s+.*)?\)\s*:$"
+)
+
+
+def _is_rl_ref_adapter_multiline_header(lines, close, indent):
+    """True if lines[close] is the `):` ending an `if (` / `elif (` condition that _RL_REF_ADAPTER_MULTILINE_HEADER owns."""
+    if not re.match(r"^\)\s*:\s*(?:#.*)?$", lines[close].strip()):
+        return False
+    for k in range(close - 1, -1, -1):
+        line = lines[k]
+        if (
+            line.strip()
+            and not line.lstrip().startswith("#")
+            and len(line) - len(line.lstrip()) <= indent
+        ):
+            if len(line) - len(line.lstrip()) < indent or not re.match(
+                r"^(?:el)?if\s*\(\s*(?:#.*)?$", line.strip()
+            ):
+                return False
+            condition = " ".join(
+                x.split("#")[0].strip() for x in lines[k : close + 1] if x.split("#")[0].strip()
+            )
+            condition = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", condition))
+            return "ref_model" not in condition and bool(
+                _RL_REF_ADAPTER_MULTILINE_HEADER.match(condition)
+            )
+    return False
+
+
 def _skip_rl_ref_adapter(init):
     """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights; the base model is the reference).
     The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning."""
@@ -5019,7 +5050,9 @@ def _skip_rl_ref_adapter(init):
             if indent >= depth:
                 continue
             depth = indent
-            if _RL_REF_ADAPTER_HEADER.match(above):
+            if _RL_REF_ADAPTER_HEADER.match(above) or _is_rl_ref_adapter_multiline_header(
+                lines, j, indent
+            ):
                 end = j + 1
                 while end < len(lines) and (
                     not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent
@@ -5034,7 +5067,11 @@ def _skip_rl_ref_adapter(init):
                     + "if False:  # Unsloth: no frozen ref adapter, the base model is the reference"
                 ] + [("    " + x) if x.strip() else x for x in body]
                 break
-            if above.lstrip().startswith(("if ", "elif ", "def ")) or indent == 0:
+            if (
+                above.lstrip().startswith(("if ", "elif ", "def "))
+                or re.match(r"^\)\s*(?:->.*)?:\s*(?:#.*)?$", above.strip())
+                or indent == 0
+            ):
                 break  # another condition owns it (DPO's ref_model is None, ...): leave it
         else:
             continue
