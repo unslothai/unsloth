@@ -230,6 +230,14 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   page.name = "game.html";
   page.sandbox = { sessionId: "s", name: "game.html" };
   assert.equal(await openChatFile(page), true);
+  assert.equal(pages.length, 1);
+  // A sandbox file must carry a working refetch so the tab's Reload re-reads instead of
+  // re-showing this snapshot. The closure is fresh per open, so assert the rest by shape and
+  // the refetch by behavior.
+  const htmlPage = pages[0] as { refetch?: () => Promise<Blob> } & Record<string, unknown>;
+  assert.equal(typeof htmlPage.refetch, "function");
+  const refetch = htmlPage.refetch as () => Promise<Blob>;
+  delete htmlPage.refetch;
   assert.deepEqual(pages, [
     {
       key: "sandbox:s:game.html",
@@ -240,6 +248,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       view: "preview",
     },
   ]);
+  assert.equal(await (await refetch()).text(), "<p>hi</p>");
 
   const snippet = file(2);
   snippet.name = "snippet.py";

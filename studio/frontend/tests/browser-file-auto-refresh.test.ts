@@ -373,6 +373,148 @@ test("an out-of-order refresh fetch does not apply stale bytes last", async () =
   assert.equal(await shownText(tabId), "newest");
 });
 
+test("a delayed tool refresh does not overwrite a just-reopened file", async () => {
+  // Imagineer99 finding: the reopen reads the file after the refresh fetch was claimed, so the
+  // refresh's bytes can only be older. The open moves the key's epoch; the delayed fetch must
+  // skip the key instead of clobbering the fresh bytes.
+  const key = "sandbox:s18:log.md";
+  const first = openChatFile(key, "v1");
+  const held: ((text: string) => void)[] = [];
+  globals.__authFetch = () =>
+    new Promise<Response>((resolve) => {
+      held.push((text) => resolve(new Response(text)));
+    });
+
+  refreshSandboxFileTabs("s18", "log.md"); // claims a token, fetch parked
+  useBrowserStore.getState().closeTab(first);
+  const reopened = openChatFile(key, "fresh-from-reopen"); // reads the file, claims a newer token
+  assert.notEqual(reopened, first);
+
+  held[0]("stale-disk-read"); // the delayed refresh lands last
+  await flush();
+  assert.equal(await shownText(reopened), "fresh-from-reopen");
+});
+
+test("a Reload in one chat updates the file's tab in another chat too", async () => {
+  // Imagineer99 finding: Reload claims the file's shared token, superseding an in-flight
+  // tool-result refresh. Applying the Reload's bytes only to its own tab would leave the other
+  // chat's tab stale — its refresh was dropped and the Reload never reached it — so the Reload
+  // applies to every tab showing the file.
+  const key = "sandbox:s19:log.md";
+  const tabOther = openChatFile(key, "v1");
+  // Move it to another chat so the same key can open a second tab in this one.
+  useBrowserStore.setState((state) => ({
+    tabs: state.tabs.map((tab) => (tab.id === tabOther ? { ...tab, chat: "single:other" } : tab)),
+  }));
+  const heldReload: ((text: string) => void)[] = [];
+  openChatFile(key, "v1", () =>
+    new Promise<Blob>((resolve) => {
+      heldReload.push((text) => resolve(new Blob([text], { type: "text/plain" })));
+    }),
+  );
+  const tabHere = useBrowserStore
+    .getState()
+    .tabs.find((tab) => tab.openKey === `file:${key}` && tab.id !== tabOther)?.id;
+  assert.ok(tabHere, "the second open should make a new tab");
+
+  const heldRefresh: ((text: string) => void)[] = [];
+  globals.__authFetch = () =>
+    new Promise<Response>((resolve) => {
+      heldRefresh.push((text) => resolve(new Response(text)));
+    });
+
+  refreshSandboxFileTabs("s19", "log.md"); // claims a token, fetch parked
+  useBrowserStore.getState().reload(tabHere); // claims a newer token, fetch parked
+  heldReload[0]("reload-v2"); // the Reload's fetch lands first
+  await flush();
+  heldRefresh[0]("stale-refresh"); // the superseded tool refresh lands last
+  await flush();
+
+  assert.equal(await shownText(tabOther), "reload-v2");
+  assert.equal(await shownText(tabHere), "reload-v2");
+});
+
+test("opening one variant of a file does not starve the other variant's refresh", async () => {
+  // Peer-review finding on the epoch fix: the open used to claim the file's whole token scope,
+  // which dropped an in-flight refresh for tabs the open never touched. Per-key epochs skip only
+  // the key that was opened; the untouched HTML preview still gets the new bytes.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  const previewKey = `file:html:${sandboxHtmlOpenKey("s20", "page.html")}`;
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:sandbox:s20:page.html`,
+  });
+  const preview = tabFor(previewKey);
+  assert.ok(preview);
+
+  const held: ((text: string) => void)[] = [];
+  globals.__authFetch = () =>
+    new Promise<Response>((resolve) => {
+      held.push((text) => resolve(new Response(text)));
+    });
+  refreshSandboxFileTabs("s20", "page.html"); // claims; snapshots the preview key's epoch
+
+  // The source view of the same file opens while the refresh is in flight: a different key and
+  // a fresh read, but the pending refresh must still reach the preview tab.
+  const sourceId = openChatFile("sandbox:s20:page.html", "source-v1");
+  held[0]("new-bytes");
+  await flush();
+
+  assert.equal(await shownText(preview.id), "new-bytes");
+  assert.equal(await shownText(sourceId), "source-v1");
+});
+
+test("a delayed Reload does not overwrite a just-reopened file", async () => {
+  // The reopen's read is newer than the Reload's fetch. Same tab: clicking the file's chat link
+  // again while the reload fetch is open reuses the tab (focusExisting), so the tab-id guard
+  // cannot catch the stale bytes — only the epoch check does. The Reload drops itself and the
+  // fresh bytes survive.
+  const key = "sandbox:s22:log.md";
+  const heldReload: ((text: string) => void)[] = [];
+  const tabId = openChatFile(key, "v1", () =>
+    new Promise<Blob>((resolve) => {
+      heldReload.push((text) => resolve(new Blob([text], { type: "text/plain" })));
+    }),
+  );
+  useBrowserStore.getState().reload(tabId); // claims a token, fetch parked
+  const reopened = openChatFile(key, "fresh-from-reopen"); // same tab, fresh bytes queued
+  assert.equal(reopened, tabId);
+  heldReload[0]("stale-disk-read");
+  await flush();
+  assert.equal(await shownText(tabId), "fresh-from-reopen");
+});
+
+test("a Reload in one chat does not clobber an in-memory edit in another chat's tab", async () => {
+  // Safety net for the reload fan-out: editFile's pushEntry detaches that tab's openKey, so the
+  // fan-out's per-tab openKey match skips the edited tab and keeps the user's unsaved edit.
+  const key = "sandbox:s21:log.md";
+  const tabOther = openChatFile(key, "v1");
+  useBrowserStore.setState((state) => ({
+    tabs: state.tabs.map((tab) => (tab.id === tabOther ? { ...tab, chat: "single:other" } : tab)),
+  }));
+  const heldReload: ((text: string) => void)[] = [];
+  openChatFile(key, "v1", () =>
+    new Promise<Blob>((resolve) => {
+      heldReload.push((text) => resolve(new Blob([text], { type: "text/plain" })));
+    }),
+  );
+  const tabHere = useBrowserStore
+    .getState()
+    .tabs.find((tab) => tab.openKey === `file:${key}` && tab.id !== tabOther)?.id;
+  assert.ok(tabHere, "the second open should make a new tab");
+
+  useBrowserStore.getState().reload(tabHere); // fetch parked
+  // The other chat's tab is edited in memory while the reload fetch is open.
+  useBrowserStore.getState().editFile(tabOther, new Blob(["edited-in-memory"], { type: "text/plain" }));
+  heldReload[0]("disk-v2");
+  await flush();
+
+  assert.equal(await shownText(tabOther), "edited-in-memory");
+  assert.equal(await shownText(tabHere), "disk-v2");
+});
+
 test("sandbox file links and chips pass a refetch so Reload re-reads the file", () => {
   // If a refactor drops the refetch from these openers, auto-refresh still works but a manual
   // Reload on those tabs would silently fall back to the stale snapshot.
@@ -383,4 +525,18 @@ test("sandbox file links and chips pass a refetch so Reload re-reads the file", 
   );
   const view = readSrc("components/assistant-ui/sandbox-files-view.tsx");
   assert.match(view, /const refetch = \(\) => loadSandboxFile\(sessionId, file\.name\);/);
+  // Imagineer99 found the chat's Files menu opening sandbox files without a refetch; the
+  // sandbox-link context menu had the same gap. Both open the chips' keys, so both must refetch.
+  const menu = readSrc("features/chat/components/chat-files-menu.tsx");
+  assert.match(
+    menu,
+    /\? \(\) => loadSandboxFile\(sandboxTarget\.sessionId, sandboxTarget\.name\)/,
+  );
+  assert.match(menu, /code: await blob\.text\(\),\n\s+diff,\n\s+refetch,/);
+  assert.match(menu, /openFileInBrowser\(\{ blob, name: file\.name, contentType, key, diff, refetch \}\);/);
+  const contextMenu = readSrc("components/assistant-ui/link-menu-content.tsx");
+  assert.match(
+    contextMenu,
+    /refetch: sandbox \? \(\) => loadSandboxFile\(sandbox\.sessionId, sandbox\.file\) : undefined,/,
+  );
 });

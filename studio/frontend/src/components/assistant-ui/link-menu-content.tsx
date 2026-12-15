@@ -41,6 +41,7 @@ import { FolderOpenIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
+import { loadSandboxFile } from "./sandbox-file-load";
 import { sandboxRoutePrefix } from "./sandbox-files";
 
 import type { ContextFile } from "./link-context-menu";
@@ -159,7 +160,8 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
   const failed = (key: "linkMenu.openFailed" | "linkMenu.revealFailed" | "linkMenu.saveFailed") => () =>
     toast.error(t(key, { name: file.name }));
 
-  const openInBrowser = () =>
+  const openInBrowser = () => {
+    const sandbox = file.sandbox;
     void file
       .load()
       .then((blob) =>
@@ -167,11 +169,15 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
           blob,
           name: file.name,
           contentType: contentType || blob.type,
-          key: file.sandbox ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.file}` : undefined,
-          sandbox: file.sandbox,
+          key: sandbox ? `sandbox:${sandbox.sessionId}:${sandbox.file}` : undefined,
+          sandbox,
+          // Same sandbox key as the chips and links: without a refetch this tab's Reload would
+          // fall back to the snapshot, stale as soon as the agent edits the file.
+          refetch: sandbox ? () => loadSandboxFile(sandbox.sessionId, sandbox.file) : undefined,
         }),
       )
       .catch(failed("linkMenu.openFailed"));
+  };
   const open = () => (file.open ? file.open() : openInBrowser());
   const openInNewChat = () =>
     void file

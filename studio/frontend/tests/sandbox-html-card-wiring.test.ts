@@ -32,7 +32,11 @@ test("every way of opening a sandbox file in the browser records which sandbox f
   const index = read("../src/features/browser/index.ts");
   assert.equal(index.match(/if \(sandbox\) sandboxHtmlOrigins\.set\(/g)?.length, 2);
   assert.match(read("../src/components/assistant-ui/markdown-text.tsx"), /sandbox: \{ sessionId, file \},\s+key: `sandbox:\$\{sessionId\}:\$\{file\}`,/);
-  assert.match(read("../src/components/assistant-ui/link-menu-content.tsx"), /sandbox: file\.sandbox,/);
+  // The opener hoists file.sandbox into a local so its refetch closure stays typed; the pin
+  // follows the local, which carries the same target.
+  assert.match(read("../src/components/assistant-ui/link-menu-content.tsx"), /const sandbox = file\.sandbox;[\s\S]*?\n\s+sandbox,\n/);
+  assert.match(read("../src/components/assistant-ui/link-menu-content.tsx"), /refetch: sandbox \? \(\) => loadSandboxFile\(sandbox\.sessionId, sandbox\.file\) : undefined,/);
   assert.match(read("../src/components/assistant-ui/sandbox-files-view.tsx"), /sandbox: \{ sessionId, file: file\.name \}/);
-  assert.match(read("../src/features/chat/components/chat-files-menu.tsx"), /sandbox: file\.sandbox && \{ sessionId: file\.sandbox\.sessionId, file: file\.sandbox\.name \}/);
+  // Same hoist for the refetch closure: sandboxTarget is file.sandbox.
+  assert.match(read("../src/features/chat/components/chat-files-menu.tsx"), /const sandboxTarget = file\.sandbox;[\s\S]*?sandbox: sandboxTarget && \{ sessionId: sandboxTarget\.sessionId, file: sandboxTarget\.name \}/);
 });
