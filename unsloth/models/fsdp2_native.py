@@ -5852,10 +5852,7 @@ def _unstepped_optimizer_params(root, optimizer, state):
     return unstepped
 
 
-# Sharded (torch.distributed.checkpoint) resume. The optimizer directory is opt-in
-# (UNSLOTH_FSDP2_DCP_OPTIM=1): only a native FSDP2 run can read it back, while the full optimizer.pt
-# also loads into a plain (single GPU) Trainer resume, which would silently skip a directory it does
-# not know. Every resume reads both formats, whichever the checkpoint holds.
+# Sharded (torch.distributed.checkpoint) optimizer directory, opt-in via UNSLOTH_FSDP2_DCP_OPTIM=1.
 _OPTIMIZER_DCP_DIR = "optimizer_dcp"
 
 
