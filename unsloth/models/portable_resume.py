@@ -1688,13 +1688,85 @@ def _written_by_adamw_4bit(saved):
     return any(bits) and not all(bits)
 
 
+def _adapt_bnb_moment_precision(inner, saved):
+    """Match a positional bitsandbytes Adam checkpoint to this run's per-parameter state precision."""
+    if type(inner).__module__ not in ("bitsandbytes.optim.adam", "bitsandbytes.optim.adamw"):
+        return saved
+    groups = saved.get("param_groups") or []
+    if saved.get("dtensor") or not _is_bnb_adam(inner) or len(groups) != len(inner.param_groups):
+        return saved
+    state = saved.get("state") or {}
+    if not any(
+        isinstance(v, dict) and ("state1" in v or _BNB_WRAPPED in v) for v in state.values()
+    ):
+        return saved
+    if any(
+        len(g.get("betas", ())) != 2 or len(g["params"]) != len(live["params"])
+        for g, live in zip(groups, inner.param_groups)
+    ):
+        return saved
+    from .fsdp2_bnb_optim import (
+        _BLOCKSIZE,
+        _dequantize,
+        _quantize_into,
+        is_local_shard_bnb_optimizer,
+    )
+
+    if is_local_shard_bnb_optimizer(inner) or not getattr(inner.args, "block_wise", True):
+        return saved  # local shards import dense moments themselves; non-blockwise has no absmax
+
+    # bnb only calls init_state on empty slots. Its update dispatches on the restored dtype,
+    # even when this run changed optim_bits, min_8bit_size or the embedding override.
+    if not inner.initialized:
+        inner.check_overrides()
+    state = dict(state)
+    changed = False
+    for gi, (group, live) in enumerate(zip(groups, inner.param_groups)):
+        for pi, (index, p) in enumerate(zip(group["params"], live["params"])):
+            entry = state.get(index)
+            if not isinstance(entry, dict) or not entry:
+                continue
+            raw = entry.get(_BNB_WRAPPED, entry)
+            if not isinstance(raw, dict) or not all(
+                torch.is_tensor(raw.get(k)) and raw[k].shape == p.shape
+                for k in ("state1", "state2")
+            ):
+                continue
+            cfg = inner.get_config(gi, pi, live)
+            want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
+            if want8 == (raw["state1"].dtype == torch.uint8):
+                continue  # keep codes and scales bit-for-bit
+            if not want8 and not all(k in raw for k in ("qmap1", "qmap2", "absmax1", "absmax2")):
+                continue  # legacy non-blockwise format
+            out = dict(raw)
+            for i, name in (("1", "dynamic"), ("2", "udynamic")):
+                key, qmap, scale = "state" + i, "qmap" + i, "absmax" + i
+                value = raw[key]
+                if want8:
+                    if name not in inner.name2qmap:
+                        inner.fill_qmap()
+                    out[qmap] = inner.name2qmap[name].to(value.device)
+                    out[key] = torch.empty(value.shape, dtype = torch.uint8, device = value.device)
+                    blocks = (value.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
+                    out[scale] = torch.empty(blocks, dtype = torch.float32, device = value.device)
+                    _quantize_into(value, out[qmap], out[key], out[scale])
+                else:
+                    out[key] = _dequantize(raw, key, value.device)
+                    del out[qmap], out[scale]
+            state[index] = {**entry, _BNB_WRAPPED: out} if _BNB_WRAPPED in entry else out
+            changed = True
+    return dict(saved, state = state) if changed else saved
+
+
 def _prepare_packed_adam(trainer, inner, saved):
     torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
     bf16_adam = _is_adamw_bf16(inner)
     # TP rank files: torch Adam decodes AdamW4bit codes per shard in _load_optimizer_local_state;
     # bitsandbytes / torchao would load the replicated embedding / lm_head codes as moments.
-    if (torch_adam and saved.get("dtensor")) or not _written_by_adamw_4bit(saved):
+    if torch_adam and saved.get("dtensor"):
         return saved
+    if not _written_by_adamw_4bit(saved):
+        return _adapt_bnb_moment_precision(inner, saved)
     if not (torch_adam or bf16_adam or _is_bnb_adam(inner) or _torchao_low_bit(inner)):
         return saved
     # Source moved FP32 embeddings to trailing groups (dropping empties): restore Trainer order
