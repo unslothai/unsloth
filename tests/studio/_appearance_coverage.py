@@ -34,9 +34,16 @@ CUSTOM_MEASURED = {
     "chatWidth": "full",
     "uiFontSize": 20,
     "codeFontSize": 20,
-    # Forced motion, the default until Reduce motion turned on by default.
-    "reduceMotion": "off",
 }
+# Measured by the `+motion` modes, on their own: Reduce motion Off (the default until Reduce motion
+# turned on by default). Not part of CUSTOM_MEASURED: every `+custom` / `+motion` mode is compared with
+# a base that keeps motion reduced, so a `+custom` mode with motion on charged the menus' and dialogs'
+# open animations (frames the base never draws) to the look settings. composer_menu in
+# liquid-3d+custom read 3.5-4.8x that way (1.0-1.2 s CPU, nearly all of the excess the 100 ms zoom
+# re-rasterized every frame at the 20px font size), while the menu still opened promptly (medians: the
+# zoom started 47 ms after the key and ended 172 ms after it, at 1 and at 40 turns alike).
+MOTION_MEASURED = {"reduceMotion": "off"}
+MOTION_EXPECT = ["force-motion"]
 # Root attributes / classes the `+custom` modes must show, so a renamed key cannot measure nothing.
 CUSTOM_EXPECT = [
     "data-contrast-adjust",
@@ -49,7 +56,6 @@ CUSTOM_EXPECT = [
     "data-code-font-size",
     "pointer-cursors",
     "no-font-smoothing",
-    "force-motion",
 ]
 CUSTOM_ALLOW = {
     "colors": "custom colour tokens (CSS variables only, no effect properties)",
@@ -119,7 +125,7 @@ ROOT_FLAGS = {
     "data-code-wrap": "solid+custom",
     "data-interface-zooming": "allow: set only during a zoom gesture",
     "dark": "solid+dark",
-    "force-motion": "default",
+    "force-motion": "solid+motion",
     "force-reduced-motion": "allow: removes motion",
     "pointer-cursors": "solid+custom",
     "no-font-smoothing": "solid+custom",
@@ -321,7 +327,7 @@ def uncovered(mode_names: set[str]) -> list[str]:
     problems = []
     custom = CUSTOM_TS.read_text(encoding = "utf-8")
     for key in object_keys(custom, "DEFAULT_CUSTOMIZATION"):
-        if key not in CUSTOM_MEASURED and key not in CUSTOM_ALLOW:
+        if key not in CUSTOM_MEASURED and key not in MOTION_MEASURED and key not in CUSTOM_ALLOW:
             problems.append(
                 f"appearance setting {key!r} (DEFAULT_CUSTOMIZATION) is not measured by the long-chat gate: "
                 f"add its costliest value to CUSTOM_MEASURED (and its root flag to CUSTOM_EXPECT), or list it in "
@@ -334,7 +340,8 @@ def uncovered(mode_names: set[str]) -> list[str]:
     )
     for key, values in enum_settings(custom).items():
         for v in values:
-            if v == defaults.get(key) or CUSTOM_MEASURED.get(key) == v or (key, v) in ENUM_ALLOW:
+            measured = {**CUSTOM_MEASURED, **MOTION_MEASURED}.get(key)
+            if v == defaults.get(key) or measured == v or (key, v) in ENUM_ALLOW:
                 continue
             problems.append(
                 f"appearance setting {key}={v!r} is not measured: set it in CUSTOM_MEASURED or list "

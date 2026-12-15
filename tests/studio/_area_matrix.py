@@ -154,6 +154,16 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 "expect": cov.CUSTOM_EXPECT,
             }
         )
+        # Motion on its own, against the same base: the `+custom` modes keep motion reduced like
+        # their base, so neither comparison charges one setting for the other's frames.
+        out.append(
+            {
+                "name": f"{name}+motion",
+                "base": base,
+                "set": {**setting, "custom": dict(cov.MOTION_MEASURED)},
+                "expect": cov.MOTION_EXPECT,
+            }
+        )
         out.append(
             {
                 "name": f"{name}+wallpaper",
