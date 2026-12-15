@@ -502,9 +502,11 @@ export function usePlusMenuSearch(
         );
         const top = viewport.getBoundingClientRect().top;
         let pinned: HTMLElement | undefined;
-        for (const heading of viewport.querySelectorAll<HTMLElement>(
+        const headings = viewport.querySelectorAll<HTMLElement>(
           ".plus-menu-section",
-        )) {
+        );
+        content.toggleAttribute("data-plus-sections", headings.length > 0);
+        for (const heading of headings) {
           const stuck =
             viewport.scrollTop > 0 &&
             heading.getBoundingClientRect().top <= top + 1;
@@ -521,9 +523,13 @@ export function usePlusMenuSearch(
       viewport.addEventListener("scroll", update, { passive: true });
       const observer = new ResizeObserver(update);
       observer.observe(viewport);
+      // Swapping in the image picker keeps the viewport's size and scroll, so no other update runs.
+      const swapped = new MutationObserver(update);
+      swapped.observe(viewport, { childList: true });
       detach = () => {
         viewport.removeEventListener("scroll", update);
         observer.disconnect();
+        swapped.disconnect();
       };
     };
     attach();

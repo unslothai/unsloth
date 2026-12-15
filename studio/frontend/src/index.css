@@ -8275,7 +8275,8 @@ html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float
   box-shadow: var(--glass-rim), var(--glass-lift);
 }
 /* Rows clip below the pinned label, drawn outside the clip, so the Glass tint stays one layer. */
-html:is([data-glass], [data-glass-clear])[data-glass-menus] .composer-plus-menu[data-slot] {
+html[data-glass][data-glass-menus] .composer-plus-menu[data-slot],
+html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-menu[data-slot] {
   --plus-bg: var(--glass-page-popover);
   --plus-description: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
   --plus-tint: color-mix(in srgb, var(--plus-bg) 55%, transparent);
@@ -8286,7 +8287,7 @@ html:is([data-glass], [data-glass-clear])[data-glass-menus] .composer-plus-menu[
     background-color: transparent;
   }
   /* Reserve the heading's height before scrolling so pinning never clips the thumb. */
-  &:has(.plus-menu-section) > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+  &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
     margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
   }
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
@@ -8302,6 +8303,13 @@ html:is([data-glass], [data-glass-clear])[data-glass-menus] .composer-plus-menu[
     font-weight: 400;
     color: var(--plus-description);
     pointer-events: none;
+  }
+  /* The clip covers one line, so a long renamed heading must not wrap. */
+  & .plus-menu-section,
+  &[data-plus-heading]::after {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   & .plus-menu-dock::before,
   & .plus-menu-section[data-stuck]::after {
