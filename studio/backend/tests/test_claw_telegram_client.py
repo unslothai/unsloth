@@ -172,9 +172,11 @@ def test_upload_routes_by_type(fake, tmp_path):
     pdf.write_bytes(b"%PDF-1.4\n%fake\n")
     video = tmp_path / "clip.mp4"
     video.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+    webm = tmp_path / "screen.webm"
+    webm.write_bytes(b"\x1a\x45\xdf\xa3fake")
     notes = tmp_path / "notes.txt"
     notes.write_text("hello")
-    order = [png, jpg, gif, wide, huge, pdf, video, notes]
+    order = [png, jpg, gif, wide, huge, pdf, video, webm, notes]
 
     async def body(client):
         return [await client.upload_file(OWNER_ID, path) for path in order]
@@ -190,6 +192,7 @@ def test_upload_routes_by_type(fake, tmp_path):
         "sendDocument",
         "sendVideo",
         "sendDocument",
+        "sendDocument",
     ]
     assert ids == [m["message_id"] for m in fake.sent]
     fields = [next(iter(m["files"])) for m in fake.sent]
@@ -202,11 +205,32 @@ def test_upload_routes_by_type(fake, tmp_path):
         "document",
         "video",
         "document",
+        "document",
     ]
     for message, field, path in zip(fake.sent, fields, order, strict = True):
         upload = message["files"][field]
         assert upload["filename"] == path.name
         assert Path(upload["path"]).read_bytes() == path.read_bytes()
+
+
+def test_rejected_video_is_resent_as_document(fake, tmp_path):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+    original = fake.handle
+
+    def handle(method, params, files):
+        if method == "sendVideo":
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: wrong file"}
+        return original(method, params, files)
+
+    fake.handle = handle
+
+    async def body(client):
+        return await client.upload_file(OWNER_ID, clip)
+
+    message_id = run(_with_client(fake, body))
+    assert [m["method"] for m in fake.sent] == ["sendDocument"]
+    assert fake.sent[0]["message_id"] == message_id
 
 
 def test_rejected_photo_is_resent_as_document(fake, tmp_path):

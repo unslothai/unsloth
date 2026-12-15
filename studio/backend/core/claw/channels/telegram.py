@@ -35,7 +35,8 @@ PHOTO_SIDE_SUM = 10000
 PHOTO_MAX_RATIO = 20
 
 _PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
-_VIDEO_EXTS = {".mp4", ".mov", ".webm"}
+# sendVideo is for MPEG-4; Telegram takes other containers as documents.
+_VIDEO_EXTS = {".mp4"}
 _FIELD = {
     "sendPhoto": "photo",
     "sendDocument": "document",
@@ -344,15 +345,11 @@ class TelegramClient:
         try:
             return await self._upload(method, chat_id, path.name, data, caption)
         except TelegramError as exc:
-            description = exc.description.upper()
-            if (
-                method != "sendPhoto"
-                or exc.code != 400
-                or not ("PHOTO" in description or "IMAGE" in description)
-            ):
+            # A photo, animation or video Telegram will not take as one still goes out as a file.
+            if method == "sendDocument" or exc.code != 400:
                 raise
             logger.warning(
-                "claw.telegram.photo_rejected, sending as a document: %s", exc.description
+                "claw.telegram.%s_rejected, sending as a document: %s", method, exc.description
             )
             return await self._upload("sendDocument", chat_id, path.name, data, caption)
 

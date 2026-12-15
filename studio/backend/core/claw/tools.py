@@ -336,7 +336,7 @@ def _send_file(context: ClawContext, args: dict) -> str:
         else "animation"
         if path.suffix.lower() == ".gif"
         else "video"
-        if path.suffix.lower() in (".mp4", ".mov", ".webm")
+        if path.suffix.lower() == ".mp4"
         else "document"
     )
     when = (
