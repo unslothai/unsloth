@@ -161,7 +161,6 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    # CUDA_VISIBLE_DEVICES replaces Studio's; pipeline/data on one GPU is a no-op.
     if gpu_ids:
         gpu_ids = resolve_requested_gpu_ids(gpu_ids)
     else:

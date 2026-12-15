@@ -458,7 +458,6 @@ def _registered_command_name(command) -> str:
 
 def _scan_start_commands() -> tuple:
     """(all-knob, partial-knob) commands, read off the app: a hardcoded roster missed dsh."""
-    # Claude Code and Codex take only GGUF or MLX models, so they leave off the engine options by design.
     knobs = set(start_cli._LOAD_OPTION_PARAMS) - {
         "engine",
         "engine_precision",
@@ -566,7 +565,6 @@ def test_inferred_reload_carries_the_resident_runtime_settings(monkeypatch):
     assert sent["cache_type_kv"] == "q8_0"
     assert sent["n_batch"] == 1024
     assert sent["llama_extra_args"] == ["--foo"]
-    # Auto may have chosen these, so they stay the server's: no reported default slot count, no manual split.
     assert "n_parallel" not in sent and "tensor_split" not in sent
     assert "load_mode" not in sent
 

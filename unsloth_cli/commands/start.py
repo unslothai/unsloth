@@ -356,7 +356,6 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
 
 
 def _check_gpus(value: Optional[str]) -> Optional[str]:
-    # Avoid circular import.
     from unsloth_cli.commands.studio import _parse_gpu_ids
 
     if value is None:
@@ -2500,11 +2499,9 @@ def _without_planner_choices(
     *,
     mlx: bool = False,
 ) -> dict:
-    """Drop values Auto may have chosen; resending would pin them and force a reload."""
     # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
-    # Only a non-default count was surely chosen; MLX never cuts it.
     if not mlx and (default_slots is None or carried.get("n_parallel") == default_slots):
         carried.pop("n_parallel", None)
     return carried
@@ -2534,7 +2531,6 @@ def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
     for name in ("speculative_type", "spec_draft_n_max"):
         if name in overrides and getattr(load, name) is not None:
             payload[name] = getattr(load, name)
-    # Blank resets to the quant's own table.
     if "engram" in overrides:
         payload["engram_precision"] = load.engram or ""
     if "engine" in overrides:
@@ -2543,7 +2539,6 @@ def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
 
 
 def _dedupe_keeps_old_gpus(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
-    """True when the server dedupe (GPU-aware only for vLLM/SGLang) would ignore a GPU change."""
     if "gpus" not in overrides or not status or status.get("is_gguf") or status.get("is_mlx"):
         return False
     if status.get("engine") not in (None, "auto"):
@@ -2611,7 +2606,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
             # Manual to manual is a real no-op: the payload only sends the implicit gpu_layers = -1 when switching INTO manual, so a resident already pinned to a layer count keeps it through the round-trip and nothing changes.
-        # `unsloth run`'s options are unchanged only when status reports exactly the value asked for; predicting the server's per-backend reuse rules could miss a reload and skip the warning and the gates.
+        # Exact equality on purpose: predicting the server's per-backend reuse rules could miss a reload and skip the warning and gates.
         elif name == "gpus":
             if status.get("requested_gpu_ids") != _gpu_id_list(load.gpus):
                 return True

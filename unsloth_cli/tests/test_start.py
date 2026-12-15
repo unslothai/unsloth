@@ -6417,7 +6417,6 @@ _VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": 
         ({"speculative_type": "auto"}, dict(speculative_type = "ngram"), True),
         ({"spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
         ({"spec_draft_n_max": 2}, dict(spec_draft_n_max = 8), True),
-        # Plain equality: a cap status does not report, or a mode alias, counts as a change.
         ({"speculative_type": "ngram"}, dict(spec_draft_n_max = 8), True),
         ({"is_mlx": True, "speculative_type": "mtp"}, dict(speculative_type = "mtp+ngram"), True),
         ({"engram_precision": "Q8_0"}, dict(engram = "q8_0"), False),
