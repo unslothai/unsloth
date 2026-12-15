@@ -21455,6 +21455,9 @@ class DiffusionBackend:
             state.te_releaser.close()
         for aux in (*self._aux_pipes.values(), *self._cn_pipes.values()):
             prompt_cache.release(aux)
+        # The loop variable still holds the last img2img / inpaint / ControlNet pipe, which shares every
+        # module of the base: drop it, or the gc.collect() in clear_gpu_cache() below cannot free the model.
+        aux = None
         gguf_compile.uninstall_all()
         try:
             from .diffusion_nvfp4_linear import reset_nvfp4_state
