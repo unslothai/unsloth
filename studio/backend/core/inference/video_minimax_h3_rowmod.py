@@ -5,10 +5,7 @@
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
 with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
 product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
-a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. A lost race is timed
-again a few times over the next seconds before stock is final, with the exact kernels running meanwhile
-(``UNSLOTH_DIFFUSION_RACE_RECHECK=0``: the first race is final). ``UNSLOTH_H3_ROW_MOD=0`` disables it; ``UNSLOTH_H3_ROW_MOD_ROCM=0`` disables only the ROCm form.
-"""
+a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs."""
 
 from __future__ import annotations
 
@@ -43,9 +40,7 @@ _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
 _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 _ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
-_RECHECK = (
-    RaceRecheck()
-)  # keys whose exact kernels lost the first race: fused until a later race confirms it
+_RECHECK = RaceRecheck()
 
 
 def row_mod_enabled() -> bool:
@@ -392,7 +387,6 @@ def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
         found = _check(device, dtype, dim)
         if _CHECK_ERRORS[0] == errors:
             if _lost_exact(found) and race_recheck_enabled():
-                # one race under host load is not trusted: fused (exact) runs until verdict() times it again
                 return {**found, "use": True, "recheck": True}
             if _storable(found):
                 _STORE.put(index, slot, found)
@@ -404,10 +398,7 @@ def _lost_exact(found: Any) -> bool:
 
 
 def _recheck(key: tuple, x: Any, found: dict) -> dict:
-    """Time a provisional (lost-once) verdict again once its next race is due; outside a CUDA graph capture only.
-    A clear win settles on fused, a loss in every race settles on stock; either is then stored as usual."""
     import torch
-
     if not _RECHECK.due(key):
         return found
     with torch.cuda.device(x.device):

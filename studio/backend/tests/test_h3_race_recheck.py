@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A first-call fused-vs-stock race lost under host CPU load must not pin the stock math for the whole process
-(or persist it for the next one): the exact kernels keep running and the race is timed again a few seconds later.
-CPU only: ``_check`` and the clock are scripted, the CUDA queries are stubbed."""
-
 from __future__ import annotations
 
 import contextlib
@@ -54,9 +50,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: state["capturing"])
     for mod in (R, Q):
         monkeypatch.setattr(mod, "_VERDICTS", {})
-        if hasattr(
-            pc, "RaceRecheck"
-        ):  # absent on the merge base: the tests then fail on behaviour, not setup
+        if hasattr(pc, "RaceRecheck"):
             monkeypatch.setattr(mod, "_RECHECK", pc.RaceRecheck())
         mod._STORE.forget()
     monkeypatch.setattr(R, "_ERRORED", set())
@@ -94,8 +88,7 @@ def _qk(
     return {**passed, "order": Q._pick_order(passed, ms), "ms": ms}
 
 
-# The #23452 GPU gate: a neighbour compiling Triton kernels made fused time 142 us against 50 us stock, where it
-# normally wins 129 us against 157-169 us.
+# #23452 GPU gate: a neighbour compiling Triton kernels makes fused lose to stock; when quiet it wins.
 _CONTENDED = _row(0.050, 0.142)
 _QUIET = _row(0.160, 0.129)
 _STOCK_WINS = _row(0.100, 0.150)
@@ -116,16 +109,16 @@ def _stored_files(tmp_path):
 
 def test_a_contended_first_race_keeps_fused_and_a_later_win_settles_it(env, monkeypatch):
     calls = _scripted(monkeypatch, R, [_CONTENDED, _QUIET])
-    assert _row_use()  # base: False here, stock for the whole process
+    assert _row_use()
     env["clock"].now += 0.5
-    assert _row_use() and len(calls) == 1  # not due yet: no extra race on the hot path
-    assert _stored_files(env["dir"]) == []  # a single loss is never persisted
+    assert _row_use() and len(calls) == 1
+    assert _stored_files(env["dir"]) == []
     env["clock"].now += 1.0
     assert _row_use() and len(calls) == 2
     env["clock"].now += 100.0
-    assert _row_use() and len(calls) == 2  # settled: no more races
+    assert _row_use() and len(calls) == 2
     assert not _pending(R)
-    assert R._stored(0, f"{_BF}|5376") == _QUIET  # the settled win is what the next process reads
+    assert R._stored(0, f"{_BF}|5376") == _QUIET
 
 
 def test_a_loss_in_every_race_settles_on_stock_and_only_then_is_stored(env, monkeypatch):
@@ -171,9 +164,7 @@ def test_no_race_runs_during_a_cuda_graph_capture(env, monkeypatch):
     assert _row_use()
     env["clock"].now += 2.0
     env["state"]["capturing"] = True
-    assert (
-        _row_use() and len(calls) == 1
-    )  # the provisional (fused) verdict is replayed, nothing timed
+    assert _row_use() and len(calls) == 1
     env["state"]["capturing"] = False
     assert _row_use() and len(calls) == 2
 
@@ -205,24 +196,19 @@ def test_the_hot_path_reads_the_dict_while_nothing_is_pending(env, monkeypatch):
     assert _row_use()
 
 
-# ---------------------------------------------------------------------------------------------------- qknorm
-
-
 def _qk_verdict():
     return Q.verdict(torch.empty(1, 4, 24, 128, dtype = _BF), 96, Q.ROUNDING_ONCE)
 
 
 _QK_CONTENDED = _qk({"stock": 0.05, "fused": 0.14, "rope": 0.15})
 _QK_QUIET = _qk({"stock": 1.0, "fused": 0.2, "rope": 0.5})
-_QK_SPLIT = _qk(
-    {"stock": 1.0, "fused": 1.2, "rope": 0.5}
-)  # rope wins, fused (passed) lost to stock
+_QK_SPLIT = _qk({"stock": 1.0, "fused": 1.2, "rope": 0.5})
 
 
 def test_qk_a_contended_first_race_keeps_the_fused_form_until_a_later_win(env, monkeypatch):
     calls = _scripted(monkeypatch, Q, [_QK_CONTENDED, _QK_QUIET])
     first = _qk_verdict()
-    assert first["order"] == ["fused", "rope"]  # base: [] (stock for the whole process)
+    assert first["order"] == ["fused", "rope"]
     assert _stored_files(env["dir"]) == []
     env["clock"].now += 1.0
     assert _qk_verdict() == _QK_QUIET and len(calls) == 2

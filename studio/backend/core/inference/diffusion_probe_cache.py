@@ -619,11 +619,8 @@ def race_clear(
     return abs(a - b) >= margin * max(a, b)
 
 
-# A first-call race times microsecond launches, so a busy host CPU (e.g. a neighbouring process compiling Triton
-# kernels) can make an exact fast path lose it. Such a loss is not trusted at once: the fast path keeps running
-# (it is exact, so the output is the same) and the race is timed again at these offsets (seconds) after the
-# first one. Any clear win settles on the fast path; a loss in every race settles on stock and only then is stored.
-# ``UNSLOTH_DIFFUSION_RACE_RECHECK=0`` restores the single race whose loss is final.
+# Host CPU load can lose a first-call race the exact fast path would win: a loss is re-timed at RACE_RECHECK_DELAYS,
+# with the fast path serving meanwhile; stock is stored only once every race loses.
 RACE_RECHECK_ENV = "UNSLOTH_DIFFUSION_RACE_RECHECK"
 RACE_RECHECK_DELAYS = (1.0, 4.0, 15.0)
 
@@ -638,12 +635,11 @@ def race_recheck_enabled() -> bool:
 
 
 class RaceRecheck:
-    """Keys whose exact fast path lost its first timed race, with the time the next race is due. Callers hold
-    their own lock around ``arm`` / ``lost_again`` / ``clear``; ``due`` is a lock-free read for the hot path."""
+    """Callers hold their own lock around ``arm`` / ``lost_again`` / ``clear``; ``due`` is a lock-free read."""
 
     def __init__(self, delays: tuple = RACE_RECHECK_DELAYS) -> None:
         self.delays = tuple(float(d) for d in delays)
-        self._pending: dict = {}  # key -> (due monotonic time, races so far, first race time)
+        self._pending: dict = {}
 
     def __bool__(self) -> bool:
         return bool(self._pending)
@@ -653,7 +649,6 @@ class RaceRecheck:
         key: Any,
         now: Optional[float] = None,
     ) -> bool:
-        """Start rechecking ``key``; False (nothing armed) when rechecks are off."""
         if not self.delays or not race_recheck_enabled():
             return False
         now = time.monotonic() if now is None else now
@@ -674,7 +669,6 @@ class RaceRecheck:
         return (time.monotonic() if now is None else now) >= got[0]
 
     def lost_again(self, key: Any) -> bool:
-        """Record another loss; True while more races remain, False once the loss is settled (key dropped)."""
         got = self._pending.get(key)
         if got is None:
             return False
@@ -693,9 +687,7 @@ class RaceRecheck:
 
 
 class CardStore:
-    """A module's on-device check verdicts, per CUDA card, in a lazily built ``Namespace`` keyed by the probe
-    fingerprint (card, driver, torch, CUDA, Triton, torchao, env) plus the digest of ``sources``. ``get`` is a miss
-    and ``put`` a skipped write on any error: a check is then run as if nothing were stored."""
+    """Any error in ``get`` is a miss and in ``put`` a skipped write: the check then runs as if nothing were stored."""
 
     def __init__(
         self,

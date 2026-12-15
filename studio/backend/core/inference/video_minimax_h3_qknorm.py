@@ -5,10 +5,7 @@
 
 ``fused`` reproduces torch's ``_fused_rms_norm`` row-kernel reduction order; ``rope`` keeps ``F.rms_norm`` and
 fuses only the rotation. ``UNSLOTH_H3_QK_ROPE_MODE=fused|rope`` forces one. Unchecked shapes / alignments and a
-first call during CUDA graph capture take the stock math. A passed form that loses its first race to the stock
-chain keeps running while the race is timed again over the next seconds; stock is final only after every race
-(``UNSLOTH_DIFFUSION_RACE_RECHECK=0``: the first race is final).
-
+first call during CUDA graph capture take the stock math.
 Rotation rounding: ``eager`` is diffusers' chain (each product and the sum rounded to the activation dtype);
 ``once`` is the MiniMax-H3 reference kernel's (the normed values and the rotation table in the activation dtype,
 the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and image denoisers take ``once``
@@ -50,9 +47,7 @@ _OP_ONCE = "unsloth_h3::qk_norm_rope_once"
 
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
-_RECHECK = (
-    RaceRecheck()
-)  # keys whose exact forms lost the first race to stock: raced again before stock is final
+_RECHECK = RaceRecheck()
 _BATCH_VERDICTS: dict = {}
 STATS = {"fused": 0, "rope": 0, "stock": 0, "once_fused": 0, "once_rope": 0, "once_stock": 0}
 # Bump when the check changes in a way the source digest does not see.
@@ -766,7 +761,6 @@ def _persisted_check(
         found = _check(device, dtype, dim, rot, rounding)
         if _CHECK_ERRORS[0] == errors and isinstance(found, dict):
             if _lost_exact(found) and race_recheck_enabled():
-                # one race under host load is not trusted: the passed forms run until verdict() times them again
                 return {**found, "order": _optimistic_order(found), "recheck": True}
             if _race_settled(found):
                 _STORE.put(index, slot, found)
@@ -774,14 +768,12 @@ def _persisted_check(
 
 
 def _lost_exact(found: Any) -> bool:
-    """A passed form with a finite time lost to the stock chain."""
     if not isinstance(found, dict):
         return False
     return _optimistic_order(found) != list(found.get("order") or [])
 
 
 def _optimistic_order(found: dict) -> list:
-    """The race order with stock left out: every passed form that timed, fused first unless rope clearly wins."""
     ms = found.get("ms")
     if not isinstance(ms, dict):
         return []
@@ -789,10 +781,7 @@ def _optimistic_order(found: dict) -> list:
 
 
 def _recheck(key: tuple, x: Any, found: dict) -> dict:
-    """Race a provisional (lost-once) verdict again once due, outside a CUDA graph capture. A clear win of a
-    passed form settles on the race order; a loss in every race settles on stock; either is then stored as usual."""
     import torch
-
     if not _RECHECK.due(key):
         return found
     with torch.cuda.device(x.device):
@@ -807,16 +796,14 @@ def _recheck(key: tuple, x: Any, found: dict) -> dict:
             try:
                 again = _check(x.device, dtype, dim, rot, rounding)
             except torch.OutOfMemoryError:
-                # the render must not die on an optional probe: the first race's order, never stored
+                # an optional re-probe must not fail the render: keep the first race's order, never stored
                 _RECHECK.clear(key)
                 again = {k: v for k, v in found.items() if k != "recheck"}
                 again["order"] = _pick_order(again, again["ms"])
                 _VERDICTS[key] = again
                 return again
             if _CHECK_ERRORS[0] != errors:
-                _RECHECK.clear(
-                    key
-                )  # as a failed cold check: this verdict for the process, never stored
+                _RECHECK.clear(key)
             elif _lost_exact(again) and _RECHECK.lost_again(key):
                 again = {**again, "order": _optimistic_order(again), "recheck": True}
             else:
@@ -832,8 +819,7 @@ def verdict(
     rot: int,
     rounding: str = ROUNDING_EAGER,
 ) -> Optional[dict]:
-    """``_check`` cached per (device, dtype, head dim, rotary dim, rounding); None while capturing a CUDA graph before
-    it ran."""
+    """``_check`` cached per (device, dtype, head dim, rotary dim, rounding); None while capturing a CUDA graph before it ran."""
     import torch
 
     index = x.device.index if x.device.index is not None else torch.cuda.current_device()
