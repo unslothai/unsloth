@@ -828,3 +828,143 @@ def test_cross_device_staging_dir_excluded_from_inventory_scans(move_env, monkey
         "real-model",
         "moving-llm",
     }
+
+
+def test_move_hf_repo_preserves_external_blob_when_peer_scan_incomplete(move_env, monkeypatch):
+    hf_cache = move_env["hf_cache"]
+    folder_b = move_env["folder_b"]
+
+    shared_dir = hf_cache / "shared"
+    shared_dir.mkdir()
+    shared_blob = shared_dir / "shared.safetensors"
+    shared_blob.write_bytes(b"shared-external-blob")
+
+    moving_repo, _ = _write_hf_repo(
+        hf_cache, "models--org--moving", external_blob_path = shared_blob
+    )
+    moving_snap = moving_repo / "snapshots" / "rev1"
+    peer_repo, _ = _write_hf_repo(hf_cache, "models--org--peer", external_blob_path = shared_blob)
+    peer_snapshots = peer_repo / "snapshots"
+    move_env["rows"].append(
+        _row(moving_snap, "hf_cache", model_id = "org/moving", load_id = str(moving_repo))
+    )
+
+    # 1. Incomplete os.walk on peer repo must preserve shared_blob rather than unlinking it.
+    real_walk = model_mover.os.walk
+
+    def walk_failing_peer(top, *args, onerror = None, **kwargs):
+        if Path(top) == peer_snapshots and onerror is not None:
+            onerror(PermissionError(errno.EACCES, "unreadable peer snapshot"))
+            return iter(())
+        return real_walk(top, *args, onerror = onerror, **kwargs)
+
+    monkeypatch.setattr(model_mover.os, "walk", walk_failing_peer)
+    res = asyncio.run(model_mover.move_local_model_response(str(moving_snap), str(folder_b)))
+    assert res.status == "moved"
+    assert shared_blob.is_file()
+    assert shared_blob.read_bytes() == b"shared-external-blob"
+
+    # 2. Direct unit checks on _collect_other_hub_inodes fail-closed behavior.
+    monkeypatch.setattr(model_mover.os, "walk", real_walk)
+    # Dangling symlink in peer still returns a set (ENOENT cannot reference a live blob).
+    dangling_peer_repo, _ = _write_hf_repo(hf_cache, "models--org--dangling-peer")
+    (dangling_peer_repo / "snapshots" / "rev1" / "broken.bin").symlink_to("does-not-exist")
+    assert isinstance(model_mover._collect_other_hub_inodes(moving_repo.resolve()), set)
+
+    # Non-ENOENT stat failure on a peer file returns None.
+    real_stat = model_mover.os.stat
+    target_peer_file = peer_snapshots / "rev1" / "model.safetensors"
+
+    def stat_denied(path, *args, **kwargs):
+        if Path(path) == target_peer_file:
+            raise PermissionError(errno.EACCES, "stat denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(model_mover.os, "stat", stat_denied)
+    assert model_mover._collect_other_hub_inodes(moving_repo.resolve()) is None
+
+    # Unreadable hub_dir.iterdir() returns None.
+    monkeypatch.setattr(model_mover.os, "stat", real_stat)
+    real_iterdir = Path.iterdir
+
+    def iterdir_denied(self):
+        if self == hf_cache:
+            raise PermissionError(errno.EACCES, "hub unreadable")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir_denied)
+    assert model_mover._collect_other_hub_inodes(moving_repo.resolve()) is None
+
+
+def test_move_same_device_dir_preflights_and_rolls_back_symlink_rewrites(move_env, monkeypatch):
+    from utils.paths.path_utils import MOVE_STAGING_PREFIX
+
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    sibling = folder_a / "sibling-rollback.bin"
+    sibling.write_bytes(b"external-payload")
+
+    def _make_dir(name: str) -> tuple[Path, str, str]:
+        src = folder_a / name
+        src.mkdir()
+        (src / "weights.bin").write_bytes(b"internal-payload")
+        abs_target = str((src / "weights.bin").resolve())
+        rel_target = "../sibling-rollback.bin"
+        (src / "internal_abs.bin").symlink_to(abs_target)
+        (src / "external_rel.bin").symlink_to(rel_target)
+        move_env["rows"].append(_row(src, "custom"))
+        return src, abs_target, rel_target
+
+    real_symlink = os.symlink
+
+    # Case A: Preflight refuses same-device move with leave_symlink=False when symlinks are denied.
+    src_preflight, abs_a, rel_a = _make_dir("preflight-same-dir")
+
+    def deny_all_symlinks(*_args, **_kwargs):
+        raise OSError(errno.EPERM, "symlink denied")
+
+    monkeypatch.setattr(model_mover.os, "symlink", deny_all_symlinks)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            model_mover.move_local_model_response(
+                str(src_preflight), str(folder_b), leave_symlink = False
+            )
+        )
+    assert exc.value.status_code == 400
+    assert src_preflight.is_dir()
+    assert not (folder_b / "preflight-same-dir").exists()
+    assert os.readlink(src_preflight / "internal_abs.bin") == abs_a
+    assert os.readlink(src_preflight / "external_rel.bin") == rel_a
+    assert not any(p.name.startswith(MOVE_STAGING_PREFIX) for p in folder_b.iterdir())
+
+    # Case B: Mid-rewrite symlink failure rolls back prior rewrites AND the directory rename.
+    monkeypatch.setattr(model_mover.os, "symlink", real_symlink)
+    src_rollback, abs_b, rel_b = _make_dir("rollback-same-dir")
+    link_calls = 0
+
+    def fail_second_rewrite_link(target, dst, *args, **kwargs):
+        nonlocal link_calls
+        dst_name = Path(dst).name
+        if dst_name.startswith(f"{MOVE_STAGING_PREFIX}link-"):
+            link_calls += 1
+            if link_calls == 2:
+                raise OSError(errno.EPERM, "denied mid-rewrite")
+        return real_symlink(target, dst, *args, **kwargs)
+
+    monkeypatch.setattr(model_mover.os, "symlink", fail_second_rewrite_link)
+    with pytest.raises(HTTPException) as exc2:
+        asyncio.run(
+            model_mover.move_local_model_response(
+                str(src_rollback), str(folder_b), leave_symlink = False
+            )
+        )
+    assert exc2.value.status_code == 400
+    assert src_rollback.is_dir()
+    assert not (folder_b / "rollback-same-dir").exists()
+    assert os.readlink(src_rollback / "internal_abs.bin") == abs_b
+    assert os.readlink(src_rollback / "external_rel.bin") == rel_b
+    assert (src_rollback / "internal_abs.bin").read_bytes() == b"internal-payload"
+    assert (src_rollback / "external_rel.bin").read_bytes() == b"external-payload"
+    assert not any(p.name.startswith(MOVE_STAGING_PREFIX) for p in src_rollback.iterdir())
+    assert not any(p.name.startswith(MOVE_STAGING_PREFIX) for p in folder_b.iterdir())
