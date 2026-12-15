@@ -2557,6 +2557,36 @@ def test_article_listing_without_main_uses_the_document():
         assert f"Plan {i} feature and price detail." in out
 
 
+def test_two_post_thread_without_main_keeps_the_question():
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message'><p>{question}</p></article>"
+        f"<article class='message'><p>{answer}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "How do I pass a GPU through" in out
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert "Forum software footer" not in out
+
+
+def test_two_post_thread_without_main_keeps_the_shorter_reply():
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors on boot. " * 10
+    reply = "Back up the VMs first, then replace the failed disk and let the array rebuild."
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message message--first' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{reply}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "My RAID1 array is degraded" in out
+    assert out.index("My RAID1 array is degraded") < out.index("Back up the VMs first")
+    assert "Forum software footer" not in out
+
+
 def test_post_body_outside_article_beats_author_bio_card():
     post = "Main post body paragraph with the actual story. " * 30
     bio = "Author bio describing the writer and their work. " * 6
