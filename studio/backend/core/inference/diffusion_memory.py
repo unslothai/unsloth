@@ -6290,6 +6290,31 @@ def _resident_device_copy(src: Any, device: Any) -> Any:
     return src.to(device)
 
 
+def _resident_cast_copy(
+    src: Any, device: Any, want: Any, staging: list, targets: dict, module: Any
+) -> Any:
+    """Device copy of host ``src`` at dtype ``want`` (same width): through one staging buffer sized for the largest
+    target, so the stored-dtype transients share one allocation the caller frees whole."""
+    import torch
+
+    if type(src) not in (torch.Tensor, torch.nn.Parameter) or not src.is_contiguous():
+        return _resident_device_copy(src, device).to(want)
+    buf = staging[0]
+    if buf is None or buf.dtype != src.dtype or buf.numel() < src.numel():
+        staging[0] = None
+        largest = max(
+            [t.numel() for t in module.parameters() if id(t) in targets and t.dtype == src.dtype]
+            + [src.numel()]
+        )
+        buf = staging[0] = torch.empty(largest, dtype = src.dtype, device = device)
+    view = buf[: src.numel()].view(src.shape)
+    host = src.detach()
+    if host.device.type == "cpu" and _resident_copy_staged() and not host.is_pinned():
+        host = host.clone()
+    view.copy_(host)
+    return view.to(want)
+
+
 def _undo_partial_resident_move(
     module: Any, undo: list, arena: list, is_torchao: Callable[[Any], bool], go: Any, go_compat: Any
 ) -> None:
@@ -6398,6 +6423,15 @@ def _keep_groups_resident(
             pass
         # Tied groups stay together: a streamed partner's offload repoints the shared tensor.
         tied = _tied_group_closures(ordered, _tensors)
+        from .diffusion_manual_cast import resident_cast_targets
+
+        # same-width manual cast (bf16 stored, fp16 compute): the resident copy holds the compute dtype, the host copy
+        # stays as stored, so the forward skips its per-call cast while resident
+        cast_to = resident_cast_targets(module) if onload.type != "cpu" else {}
+        cast_bytes = 0
+        # one stored-dtype staging buffer for every cast copy, freed whole after: per-tensor staging left a ~100 MiB
+        # split block among live weights that the cache could not return (FLUX.3 Klein on a T4)
+        staging: list = [None]
         done: set = set()
         for group in ordered:
             if getattr(group, "offload_to_disk_path", None):
@@ -6463,7 +6497,13 @@ def _keep_groups_resident(
                     for t in members_tensors:
                         if id(t) in placed or _placed_on(t, onload.type, is_torchao):
                             continue
-                        moved = _resident_device_copy(cpu.get(t, t), onload)
+                        src = cpu.get(t, t)
+                        want = cast_to.get(id(t))
+                        if want is not None and src.dtype != want:
+                            moved = _resident_cast_copy(src, onload, want, staging, cast_to, module)
+                            cast_bytes += moved.numel() * moved.element_size()
+                        else:
+                            moved = _resident_device_copy(src, onload)
                         if is_torchao(t):
                             go_compat.swap(
                                 t, moved, go
@@ -6495,12 +6535,17 @@ def _keep_groups_resident(
                 member._unsloth_tied_groups = [g for g in closure if g is not member]
             left -= need
             kept += need
+        staging[0] = None
         state["streamed"] = _streamed_group_count(ordered)
         if kept:
             _bump_placement_epoch()
         if kept and onload.type == "cuda":
             from .diffusion_cuda_graph import synchronize_outside_capture
             synchronize_outside_capture(onload)
+            if cast_bytes:
+                # the stored-dtype staging copies left a cached block as large as the biggest weight: return it
+                from .diffusion_cuda_graph import release_cached_outside_capture
+                release_cached_outside_capture()
         if logger is not None and kept:
             logger.info(
                 "diffusion.memory: %s keeps %d MiB resident (%d of %d offload groups); the rest streams",
@@ -6508,6 +6553,13 @@ def _keep_groups_resident(
                 kept >> 20,
                 sum(1 for g in ordered if getattr(g, "_unsloth_resident", False)),
                 len(ordered),
+            )
+        if logger is not None and cast_bytes:
+            logger.info(
+                "diffusion.manual_cast: %s converts %d MiB of resident weights to the compute dtype once "
+                "(UNSLOTH_STUDIO_MANUAL_CAST_RESIDENT=0 casts per call)",
+                type(module).__name__,
+                cast_bytes >> 20,
             )
         return kept >> 20
     except Exception as exc:  # noqa: BLE001 - streaming every group is the safe state
@@ -8569,6 +8621,9 @@ def apply_memory_plan(
         modules = list(components.values()) if isinstance(components, dict) else []
         with fast_upload(modules, placement, logger = logger):
             pipe.to(placement)
+    from .diffusion_manual_cast import convert_resident_pipe_
+
+    convert_resident_pipe_(pipe, logger = logger)
     return policy, tiling_engaged
 
 

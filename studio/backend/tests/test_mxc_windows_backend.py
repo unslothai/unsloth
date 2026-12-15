@@ -469,6 +469,35 @@ def _policy_plan(workdir, mode = "auto"):
     )
 
 
+def _workload_env(request):
+    return dict(entry.split("=", 1) for entry in request["config"]["process"]["env"])
+
+
+def test_localappdata_prefers_host_profile_so_appcontainer_temp_exists(monkeypatch, tmp_path):
+    """AppContainer rewrites TEMP under launch LOCALAPPDATA; that root must be the real profile (#23646)."""
+    from core.inference import mxc_policy
+
+    host = tmp_path / "host-local"
+    host.mkdir()
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(host))
+    monkeypatch.setattr(mxc_policy.sys, "platform", "win32")
+    request = mxc_policy.build_launch_request(_policy_plan(workdir))
+    assert _workload_env(request)["LOCALAPPDATA"] == os.path.realpath(host)
+
+
+def test_localappdata_falls_back_to_workdir_when_host_profile_missing(monkeypatch, tmp_path):
+    from core.inference import mxc_policy
+
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.delenv("LOCALAPPDATA", raising = False)
+    monkeypatch.setattr(mxc_policy.sys, "platform", "win32")
+    request = mxc_policy.build_launch_request(_policy_plan(workdir))
+    assert _workload_env(request)["LOCALAPPDATA"] == str(workdir)
+
+
 def test_workdir_hard_links_within_it_are_allowed(monkeypatch, tmp_path):
     # uv and pip hard-link from caches, so nlink > 1 must not be refused.
     from core.inference import mxc_policy

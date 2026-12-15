@@ -18689,6 +18689,9 @@ class VideoBackend:
                 # LTX-2 takes frame_rate (shapes audio length); others fix their rate, fps only at export
                 if "frame_rate" in call_params:
                     kwargs["frame_rate"] = float(out_fps)
+                    if fam.name == "ltx-2" and frames == 1:
+                        from .video_ltx2 import ltx2_audio_timing
+                        i2v_swap.enter_context(ltx2_audio_timing(pipe, kwargs, call_params))
                 if fam.name in COSMOS3_FAMILIES and "fps" in call_params:
                     kwargs["fps"] = float(out_fps)
                 for key, value in getattr(fam, "call_kwargs", ()) or ():
@@ -18987,6 +18990,7 @@ class VideoBackend:
                         stack.enter_context(_decode_phase(pipe, _on_decode))
                         # NaN / inf pixels are refused at the decode, before a clamp or PIL / uint8 cast hides them.
                         stack.enter_context(finite_video_decode(pipe))
+                        row_cancelled = None
                         if riders:
                             from .video_batch import (
                                 eager_render,
@@ -18995,8 +18999,19 @@ class VideoBackend:
                                 per_row_first_frame,
                             )
 
+                            # A clip stopped mid-denoise is discarded at its save: its row skips the decode.
+                            def _batch_row_cancelled(i: int) -> bool:
+                                if i == 0:
+                                    return getattr(cancel, "leader", cancel).is_set()
+                                return i <= len(riders) and riders[i - 1].cancel.is_set()
+
+                            row_cancelled = _batch_row_cancelled
                             # Outermost: each clip decodes alone, through every layer above.
-                            stack.enter_context(per_row_decode(pipe, lambda: batch_rows))
+                            stack.enter_context(
+                                per_row_decode(
+                                    pipe, lambda: batch_rows, row_cancelled = row_cancelled
+                                )
+                            )
                             stack.enter_context(
                                 eager_render(
                                     pipe,
@@ -19021,7 +19036,11 @@ class VideoBackend:
                                 )
                             )
                         # The decoded clip becomes uint8 on the GPU, bit-identical to the np / pil export (video_frames).
-                        stack.enter_context(uint8_video_frames(pipe))
+                        stack.enter_context(
+                            uint8_video_frames(pipe)
+                            if row_cancelled is None
+                            else uint8_video_frames(pipe, row_cancelled = row_cancelled)
+                        )
                         if stream_session is not None:
                             stack.enter_context(stream_session.hooks())
                         stack.enter_context(_completed_step_poller(_pump))

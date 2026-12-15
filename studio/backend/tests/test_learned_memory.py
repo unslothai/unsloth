@@ -364,7 +364,7 @@ def test_memory_budget_uses_serving_window_after_routing(db, monkeypatch, hosted
             assert "personal.long_fact" in parsed[-1][0]
         raise Captured()
 
-    async def proxy(payload, *args):
+    async def proxy(payload, *args, **kwargs):
         capture(payload)
 
     monkeypatch.setattr(inf, "_proxy_to_external_provider", proxy)
@@ -388,10 +388,6 @@ def test_memory_budget_uses_serving_window_after_routing(db, monkeypatch, hosted
     [
         ("openrouter", None, 131072),
         ("openai", 8192, 8192),
-        ("vllm", None, 4096),
-        ("ollama", 131072, 4096),
-        ("lemonade", None, 4096),
-        ("unsloth_studio", 131072, 4096),
     ],
 )
 def test_connection_memory_is_sized_without_a_request_window(
@@ -413,7 +409,7 @@ def test_connection_memory_is_sized_without_a_request_window(
     class Captured(Exception):
         pass
 
-    async def proxy(payload, *args):
+    async def proxy(payload, *args, **kwargs):
         first = payload.messages[0]
         raise Captured(first.content if first.role == "system" else "")
 
@@ -434,12 +430,225 @@ def test_connection_memory_is_sized_without_a_request_window(
     assert str(sent.value) == expected["text"]
     from routes.chat_history import get_memory_context
 
-    preview = get_memory_context("chat", None, provider_type, None, "vendor/new-model", "t")
+    preview = asyncio.run(
+        get_memory_context(request, "chat", None, provider_type, None, "vendor/new-model", "t")
+    )
     assert preview["text"] == expected["text"] and preview["omitted"] == expected["omitted"]
     if provider_type == "openrouter":
         assert expected["omitted"] == 0 and str(sent.value).count("personal.fact_") == 10
     else:
         assert expected["omitted"] > 0
+
+
+_LLAMA_CPP = {
+    "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 32768}}]}
+}
+_LLAMA_CPP_4K = {
+    "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 4096}}]}
+}
+_LLAMA_CPP_8K = {
+    "/v1/models": {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 8192}}]}
+}
+_VLLM = {"/v1/models": {"data": [{"id": "m", "owned_by": "vllm", "max_model_len": 32768}]}}
+_LM_STUDIO = {
+    "/v1/models": {"data": [{"id": "m", "owned_by": "organization_owner"}]},
+    "/api/v1/models": {
+        "models": [{"loaded_instances": [{"id": "m", "config": {"context_length": 32768}}]}]
+    },
+}
+_OLLAMA = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 32768}]}}
+_OLLAMA_8K = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 8192}]}}
+_SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
+
+
+@pytest.mark.parametrize(
+    "provider_type, routes, auto_compact, expected_window, threshold, catalogue",
+    [
+        ("llama_cpp", _LLAMA_CPP, False, 32768, None, None),
+        ("llama_cpp", _LLAMA_CPP, True, 24576, None, None),
+        ("llama_cpp", _LLAMA_CPP_8K, True, 6144, None, None),
+        ("llama_cpp", _LLAMA_CPP_8K, True, 8192, 8192, None),
+        ("llama_cpp", _LLAMA_CPP_4K, True, 24576, 24576, 32768),
+        ("vllm", _VLLM, False, 32768, None, None),
+        ("custom", _LM_STUDIO, False, 32768, None, None),
+        ("ollama", _OLLAMA, True, 24576, None, None),
+        ("ollama", _OLLAMA_8K, True, 6144, 98304, 131072),
+        ("llama_cpp", _SILENT, False, 4096, None, None),
+        ("custom", _SILENT, False, 4096, None, None),
+        ("unsloth_studio", _SILENT, False, 4096, None, None),
+    ],
+)
+def test_self_hosted_connection_memory_follows_the_served_window(
+    db, monkeypatch, provider_type, routes, auto_compact, expected_window, threshold, catalogue
+):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from starlette.requests import Request
+    from auth import authentication
+    from core.inference import external_provider
+    from routes import inference as inf
+    from routes import providers
+    from routes.chat_history import get_memory_context
+
+    revision = 0
+    for i in range(6):
+        revision = memory.update(
+            None, f"fact_{i}", f"Saved detail number {i} about the user", revision
+        )
+    monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda _: False)
+    monkeypatch.setattr(external_provider, "_served_windows", {})
+    monkeypatch.setattr(external_provider, "_listed_windows", {})
+    monkeypatch.setattr(external_provider, "_ollama_last_windows", {})
+    sent = []
+
+    class Server(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _reply(
+            self,
+            status,
+            body,
+            content_type = "application/json",
+        ):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path in routes:
+                self._reply(200, json.dumps(routes[path]).encode())
+            else:
+                self._reply(404, b"{}")
+
+        def do_POST(self):
+            sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self._reply(
+                200,
+                b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+                b"data: [DONE]\n\n",
+                "text/event-stream",
+            )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    monkeypatch.setattr(
+        providers.providers_db,
+        "get_provider",
+        lambda _id: dict(
+            id = "conn", provider_type = provider_type, base_url = base_url, is_enabled = True
+        ),
+    )
+    payload = ChatCompletionRequest(
+        model = "m",
+        thread_id = "chat",
+        stream = True,
+        provider_type = provider_type,
+        provider_base_url = base_url,
+        messages = [{"role": "user", "content": "What do you remember about me?"}],
+        **({"context_overflow": "truncate_oldest"} if auto_compact else {}),
+        **({"compaction_threshold": threshold} if threshold else {}),
+        **({"context_window": catalogue} if catalogue else {}),
+    )
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "headers": [],
+            "query_string": b"",
+            "client": ("127.0.0.1", 1),
+        },
+        receive,
+    )
+
+    async def chat():
+        response = await inf.produce_openai_chat_completions(
+            payload, request, "t", cancel_on_disconnect = False
+        )
+        async for _ in response.body_iterator:
+            pass
+
+    expected = memory.context("chat", expected_window)
+    try:
+        asyncio.run(chat())
+        system = sent[-1]["messages"][0]
+        assert system["role"] == "system" and expected["text"] in system["content"]
+        assert (expected["omitted"] > 0) == (expected_window < 8192)
+        assert system["content"].count("personal.fact_") == 6 - expected["omitted"]
+        preview = asyncio.run(
+            get_memory_context(
+                request,
+                "chat",
+                threshold,
+                provider_type,
+                "conn",
+                "m",
+                "t",
+                75 if auto_compact else None,
+                catalogue,
+            )
+        )
+        assert preview["text"] == expected["text"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_memory_preview_reads_the_connection_and_key_under_one_guard(monkeypatch):
+    from routes import inference as inf
+    from routes import providers
+
+    store = {"conn": dict(id = "conn", provider_type = "llama_cpp", base_url = "http://old/v1")}
+    keys = {"conn": "old-key"}
+    seen = {}
+
+    class Client:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        async def served_context_window(self, model):
+            return 8192
+
+    monkeypatch.setattr(providers.providers_db, "get_provider", lambda _id: dict(store[_id]))
+    monkeypatch.setattr(providers.credential_secrets, "get_provider_api_key", keys.get)
+    monkeypatch.setattr(providers, "ExternalProviderClient", Client)
+    monkeypatch.setattr(inf, "_request_may_use_saved_provider_key", lambda _request: True)
+
+    async def run():
+        guard = providers.provider_config_guard("conn")
+        async with guard:
+            preview = asyncio.create_task(providers.chat_served_window("conn", "m", "chat", None))
+            while not guard._waiters:
+                await asyncio.sleep(0)
+            store["conn"]["base_url"] = "http://new/v1"
+            keys["conn"] = "new-key"
+        return await preview
+
+    assert asyncio.run(run()) == 8192
+    assert (seen["base_url"], seen["api_key"]) == ("http://new/v1", "new-key")
+
+
+def test_memory_preview_skips_the_window_read_when_memory_is_off(db, monkeypatch):
+    from routes import providers
+    from routes.chat_history import get_memory_context
+
+    async def served_window(*args):
+        raise AssertionError("window read with memory off")
+
+    monkeypatch.setattr(providers, "chat_served_window", served_window)
+    db[0]["memory_disabled:chat"] = True
+    preview = asyncio.run(get_memory_context(None, "chat", None, "llama_cpp", "conn", "m", "t", 75))
+    assert preview["status"] == "thread_disabled"
 
 
 def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db):
