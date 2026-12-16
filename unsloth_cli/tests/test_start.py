@@ -3877,6 +3877,45 @@ def test_opencode_inline_config_omits_permission_without_yolo(fake_studio):
     assert "permission" not in inline
 
 
+@pytest.mark.parametrize("first, second", [(":UD-IQ4_XS", ""), ("", ":UD-IQ4_XS")])
+def test_opencode_keeps_one_model_id_however_the_quant_was_named(
+    fake_studio, monkeypatch, first, second
+):
+    repo, quant = "unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ4_XS"
+    fake_studio.state["models"] = [{"id": repo, "quant": quant, "context_length": 131072}]
+    inner = start._http_json
+
+    def http_json(
+        method,
+        url,
+        token,
+        payload = None,
+        timeout = 30,
+        error = None,
+    ):
+        if url.split("?")[0].endswith("/api/inference/status"):
+            return {"is_gguf": True, "active_model": repo, "gguf_variant": quant}
+        if url.endswith("/api/inference/load"):
+            return {"status": "already_loaded", "model": repo, "display_name": repo}
+        return inner(method, url, token, payload, timeout, error)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    ids = []
+    for spelling in (first, second):
+        argv = ["opencode", "--no-launch", "--model", f"{repo}{spelling}"]
+        result = CliRunner().invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+        ids.append(_opencode_inline_config(result.output)["model"])
+    assert ids == [f"{start._OPENCODE_PROVIDER}/{repo}:{quant}"] * 2
+
+
+def test_opencode_provider_still_lists_the_bare_id_older_sessions_saved():
+    repo = "unsloth/Qwen4-35B-A3B-GGUF"
+    pinned = {"id": f"{repo}:UD-IQ4_XS", "quant": "UD-IQ4_XS"}
+    assert set(start._opencode_provider(BASE, "sk-test", pinned)["models"]) == {pinned["id"], repo}
+    assert set(start._opencode_provider(BASE, "sk-test", {"id": repo})["models"]) == {repo}
+
+
 def test_https_loopback_never_auto_serves(fake_studio, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_URL", "https://127.0.0.1:8443")
     monkeypatch.setattr(start, "find_studio_server", lambda: None)

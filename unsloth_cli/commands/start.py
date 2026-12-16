@@ -6163,6 +6163,9 @@ def _connect(
         )
         if load.gguf_variant:
             entry = _pin_served_quant(base, key, entry, load.gguf_variant)
+        elif entry.get("quant"):
+            # Same id as a launch that named the quant, so a resumed session still finds it.
+            entry = _pin_loaded_quant(entry, _loaded_models(base, key), entry["quant"], True)
         status = _inference_status(base, key, entry["id"]) if model else {}
         # A GGUF can be active while the resolved entry is another resident model.
         if status.get("memory_warning") and _status_is_for(
@@ -7016,11 +7019,16 @@ def _opencode_provider(
         if "temperature" in request_body:
             model_entry["temperature"] = True
         provider_options["body"] = request_body
+    models = {model["id"]: model_entry}
+    quant = model.get("quant")
+    if quant and model["id"].endswith(f":{quant}"):
+        # Sessions saved before the quant was pinned still name the bare repo id.
+        models.setdefault(model["id"].removesuffix(f":{quant}"), model_entry)
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "Unsloth Studio",
         "options": provider_options,
-        "models": {model["id"]: model_entry},
+        "models": models,
     }
 
 
