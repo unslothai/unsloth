@@ -186,7 +186,8 @@ def test_other_system_column_names_reach_alpaca_rows(name):
 def test_chatml_to_alpaca_keeps_a_system_prompt_column():
     column, convo = _chatml([("user", "q"), ("assistant", "a")])
 
-    rows = convert_chatml_to_alpaca(Dataset.from_list([{"system_prompt": "Answer in French", column: convo}]))
+    rows = convert_chatml_to_alpaca(
+        Dataset.from_list([{"system_prompt": "Answer in French", column: convo}])
+    )
 
     assert "Answer in French" in f"{rows[0]['instruction']} {rows[0]['input']}"
-
