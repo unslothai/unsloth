@@ -198,7 +198,6 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   library: "Browse and search your files",
   webSearch: "Find real-time news, info and sources",
   tools: "Run code and call tools",
-  images: "Generate and edit images",
   createImage: "Visualize anything",
   deepResearch: "Get a detailed, cited report",
   chatWithFiles: "Ask questions about your docs",
@@ -224,7 +223,6 @@ export function plusOffText(label: string): string {
 const SEARCH_LABELS: Record<string, string> = {
   ...PLUS_ITEM_LABELS,
   uploadAudio: "Upload audio",
-  images: "Images",
   characters: "Chat with a character",
   assistants: "Assistant chat",
   permissions: "Tool permissions",
@@ -236,7 +234,6 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   library: "attach saved generated",
   webSearch: "internet browse google online",
   tools: "code python terminal run execute",
-  images: "picture image generate draw art",
   createImage: "picture image generate draw art visualize mcp",
   deepResearch: "research report sources",
   chatWithFiles: "rag documents pdf knowledge",

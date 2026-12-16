@@ -58,6 +58,7 @@ const LEGACY_ROW = {
   reasoningEffort: "low",
   toolsEnabled: true,
   codeToolsEnabled: false,
+  // Retired key, kept on purpose: rows saved before Create image went global still carry it.
   imageToolsEnabled: false,
   webFetchToolsEnabled: true,
   deepResearchEnabled: false,

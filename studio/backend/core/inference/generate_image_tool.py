@@ -41,6 +41,12 @@ _DESCRIPTION = (
 )
 # Kept while the opt-in swap is off, so the tool prompt every other chat sees is unchanged.
 _NO_SWAP_NOTE = " It never loads or unloads a model."
+# Create image is on for this turn (it names a generator): the user wants images, but the tool is
+# not forced, so a plain question still gets a plain answer.
+_CREATE_IMAGE_NOTE = (
+    " The user turned on Create image: call this whenever their message asks for, describes"
+    " or changes an image, and answer anything else in text."
+)
 
 # Even a no-limit chat gets a ceiling, so a stuck render cannot hold the turn forever.
 _MAX_WAIT_S = 900.0
@@ -322,11 +328,13 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
-    from core.inference.chat_media_swap import swap_enabled
+    from core.inference.chat_media_swap import request_image_model, swap_enabled
 
     description = _DESCRIPTION.format(width = default_w, height = default_h)
     if not swap_enabled():
         description += _NO_SWAP_NOTE
+    if request_image_model.get():
+        description += _CREATE_IMAGE_NOTE
     hint = status.get("prompt_hint")
     if hint:
         description += " " + str(hint)
