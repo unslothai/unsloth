@@ -2910,8 +2910,7 @@ def _packed_inpaint_mask_only(pipe: Any, call: dict):
     import diffusers
     import torch
 
-    # The skipped posterior draw follows the initial noise. No later draw
-    # reads these request-local generators under deterministic Euler.
+    # Deterministic Euler reads no generator after the initial noise, so skipping the posterior draw is safe.
     stock = getattr(diffusers, type(pipe).__name__, None)
     if (
         diffusers.__version__ not in ("0.41.0", "0.42.1")
@@ -20199,7 +20198,6 @@ class DiffusionBackend:
                         cross_forward_render(pipe, enabled = "callback_on_step_end" in chunk_kwargs),
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
-                        # One source, several seeds: each row samples the source posterior with its own generator.
                         edit_row_seeds(pipe, chunk_kwargs),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler

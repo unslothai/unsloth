@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One source image, several seeds: every row's pre-denoise inputs must equal that seed's solo render."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -49,7 +47,6 @@ def _pipe(name):
 
 @torch.no_grad()
 def _prepare(pipe, name, seeds, encodes):
-    """Pre-denoise tensors of one call plus every generator's final state, in the stock call order."""
     from PIL import Image
 
     from core.inference.diffusion_step_noise import edit_row_seeds
@@ -68,7 +65,7 @@ def _prepare(pipe, name, seeds, encodes):
         t = pipe.scheduler.timesteps[:1].repeat(n)
         out = pipe.prepare_latents(image, t, n, 16, size, size, torch.float32, "cpu", generator)
         if name.startswith("Flux"):
-            out = out[:-1]  # spatial ids carry no batch rows
+            out = out[:-1]
         elif not isinstance(out, tuple):
             out = (out,)
         if "Inpaint" in name:
@@ -95,14 +92,13 @@ def test_each_row_replays_its_solo_seed(monkeypatch, name):
     monkeypatch.delenv("UNSLOTH_EDIT_ROW_SEEDS", raising = False)
     seeds = [41, 42, 43, 42]
     batch = _prepare(pipe, name, seeds, encodes)
-    # Still one encode per source; no extra VAE forward for the extra rows.
     assert encodes == ([1, 1] if "Inpaint" in name else [1])
     for row, seed in enumerate(seeds):
         solo = _prepare(pipe, name, [seed], encodes)
         for got, want in zip(batch, solo):
             assert torch.equal(got[row : row + 1], want), (name, row, seed)
     for got in batch:
-        assert torch.equal(got[1], got[3])  # duplicate seeds give the same row
+        assert torch.equal(got[1], got[3])
 
     monkeypatch.setenv("UNSLOTH_EDIT_ROW_SEEDS", "0")
     legacy = _prepare(pipe, name, seeds, encodes)
@@ -120,17 +116,14 @@ def test_bypasses_other_calls(monkeypatch):
     gens = [torch.Generator().manual_seed(s) for s in (1, 2)]
     image = Image.new("RGB", (32, 32))
     calls = [
-        dict(image = image, generator = gens[0], num_images_per_prompt = 1),  # one seed
-        dict(image = image, generator = gens, num_images_per_prompt = 1),  # prompt list, not one source
-        dict(image = [image, image], generator = gens, num_images_per_prompt = 2),  # several sources
-        dict(
-            image = torch.zeros(1, 3, 32, 32), generator = gens, num_images_per_prompt = 2
-        ),  # latents / tensors
+        dict(image = image, generator = gens[0], num_images_per_prompt = 1),
+        dict(image = image, generator = gens, num_images_per_prompt = 1),
+        dict(image = [image, image], generator = gens, num_images_per_prompt = 2),
+        dict(image = torch.zeros(1, 3, 32, 32), generator = gens, num_images_per_prompt = 2),
     ]
     for call in calls:
         with edit_row_seeds(pipe, call):
             assert "encode" not in vars(pipe.vae)
-    # A pipeline that replaced the stock preparation is left alone.
     custom = type(
         "QwenImageImg2ImgPipeline", (type(pipe),), {"prepare_latents": lambda self, *a, **k: None}
     )

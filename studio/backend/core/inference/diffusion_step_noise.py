@@ -74,8 +74,7 @@ def seeded_scheduler_step(pipe: Any, generator: Any) -> Iterator[None]:
                 pass
 
 
-# Stock edit pipelines that encode one source (and the inpaint masked source) once, sample its posterior with
-# generator[0] and repeat that row: every later seed loses its own source draw and starts its noise one draw early.
+# Stock pipes sample one source posterior from generator[0] and repeat it: later seeds lose their own draw.
 _EDIT_ROW_SEED_PIPES = frozenset(
     {
         "QwenImageImg2ImgPipeline",
@@ -121,10 +120,7 @@ def _stock_edit_pipe(pipe: Any) -> bool:
 
 @contextmanager
 def edit_row_seeds(pipe: Any, call: dict) -> Iterator[None]:
-    """Give each output row of a one-source edit its own posterior draw, so every seed in a batch matches its solo render.
-
-    The VAE still encodes each source once; only the posterior sample is taken once per generator, in solo order.
-    """
+    """Give each row of a one-source edit its own posterior draw, so every seed matches its solo render."""
     generators = call.get("generator")
     if (
         not isinstance(generators, list)
