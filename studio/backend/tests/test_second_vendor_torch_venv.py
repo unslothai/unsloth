@@ -332,6 +332,7 @@ def _install(
             "run_install_cmd() { shift; [ \"$1 $2\" = 'uv venv' ] || return 1; "
             f'eval "_d=\\${{$#}}"; mkdir -p "$_d/bin"; ln -s "{wrapper}" "$_d/bin/python"; }}',
             f"run_install_cmd_retry() {{ return {pip_rc}; }}",
+            '_run_uv_venv() { _l="$1"; shift; run_install_cmd "$_l" uv venv "$@"; }',
             _fn("_install_second_vendor_torch"),
             '_install_second_vendor_torch /main/bin/python https://download.pytorch.org/whl/cu128; echo "RC=$?"',
         ]

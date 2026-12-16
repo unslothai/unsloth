@@ -8448,7 +8448,7 @@ _install_second_vendor_torch() {  # main venv python, main index URL
         return 0
     fi
     _svt_py="$_svt_dir/bin/python"
-    if ! _run_uv_guarded "create second venv ($_svt_vendor)" venv --python "$1" "$_svt_dir" \
+    if ! _run_uv_venv "create second venv ($_svt_vendor)" --python "$1" "$_svt_dir" \
        || ! : > "$_svt_dir/.unsloth-second-torch-owned" \
        || ! run_install_cmd_retry "install PyTorch ($_svt_vendor, second venv)" uv pip install --python "$_svt_py" \
             "$_svt_torch" "$_svt_tv" "$_svt_ta" --default-index "$_svt_index"; then
