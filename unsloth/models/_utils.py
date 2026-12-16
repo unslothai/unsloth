@@ -6773,6 +6773,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_fp16_amp_init_scale(self)
+    _unsloth_fp16_skip_watch(self)
     _unsloth_attach_accelerator_scaler(self, model)
     # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
     _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
@@ -6961,6 +6962,70 @@ def _unsloth_fp16_amp_init_scale(trainer):
     # The value is used as given on every rank, DDP included.
     scaler._init_scale = value
     return value
+
+
+# float16 AMP: warn once the GradScaler has skipped this many optimizer steps in a row.
+_FP16_SKIP_WARN_AFTER = 3
+
+
+def _unsloth_fp16_skip_watch(trainer):
+    """float16 AMP skips an optimizer step whenever the scaled gradients hold an inf / NaN, and only says so through a
+    `nan` grad norm. Wraps the GradScaler's update() to warn once after a run of skipped steps, since a short run
+    (Qwen4 on a T4 at the default 2**16 scale skips its first 4 steps) can otherwise end with no weight changed."""
+    accelerator = getattr(trainer, "accelerator", None)
+    scaler = getattr(accelerator, "scaler", None)
+    if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
+        return None
+    if not callable(getattr(scaler, "update", None)) or not callable(getattr(scaler, "get_scale", None)):
+        return None
+    try:
+        scaler._unsloth_fp16_skip_watch = True
+    except Exception:
+        return None
+    if not getattr(scaler, "_enabled", True):
+        return None
+    original_update = scaler.update
+    state = {"run": 0, "warned": False, "warned_low": False}
+
+    def update(new_scale = None):
+        # Before the first scale() _scale is unset and get_scale() returns the init scale: no step to judge.
+        before = scaler.get_scale() if getattr(scaler, "_scale", None) is not None else None
+        out = original_update(new_scale)
+        if new_scale is not None or before is None:
+            return out
+        try:
+            after = scaler.get_scale()
+        except Exception:
+            return out
+        # update() lowers the scale only after a step it skipped (found inf / NaN), and otherwise keeps or grows it.
+        if after < before:
+            state["run"] += 1
+        else:
+            state["run"] = 0
+            return out
+        run = state["run"]
+        if run >= _FP16_SKIP_WARN_AFTER and not state["warned"]:
+            state["warned"] = True
+            logger.warning(
+                f"Unsloth: float16 loss scaling skipped the last {run} optimizer steps (inf / NaN gradients at "
+                f"loss scale {before:g}), so those steps changed no weights. The scale halves after each skip "
+                "and training resumes once it fits. To start lower, set UNSLOTH_FP16_INIT_SCALE (e.g. 8192 or "
+                "1024) before importing Unsloth, or train in bfloat16 on a GPU that supports it."
+            )
+        if run >= _FP16_SKIP_WARN_AFTER and after <= 1.0 and not state["warned_low"]:
+            state["warned_low"] = True
+            logger.warning(
+                f"Unsloth: float16 gradients are still inf / NaN at loss scale {before:g} after {run} skipped "
+                "steps in a row. This is not a loss scale overflow: the forward or backward produces non-finite "
+                "values, so no weights are being updated."
+            )
+        return out
+
+    try:
+        scaler.update = update
+    except Exception:
+        return None
+    return scaler
 
 
 def _unsloth_attach_accelerator_scaler(trainer, model):
