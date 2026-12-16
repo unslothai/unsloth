@@ -6568,9 +6568,7 @@ def patch_trainer_max_steps_none():
 
 
 def _modules_with_baked_eos(model):
-    """Submodules that copied config.eos_token_id into their own state at construction (Qwen4's n-gram PLE embedding
-    and LongCat-Lite-Sparse's n-gram embedding start a new n-gram segment after the pretrained EOS): changing the
-    config later cannot reach them."""
+    """n-gram embedding modules that copied config.eos_token_id at construction; later config edits can't reach them."""
     found = []
     try:
         modules = model.modules()
@@ -6590,11 +6588,8 @@ def _modules_with_baked_eos(model):
 
 
 def patch_align_special_tokens_baked_eos():
-    # Trainer.train() aligns config.eos_token_id with the tokenizer's (transformers >= 5). A model whose modules baked
-    # the pretrained EOS in at construction (Qwen4 n-gram embeddings) keeps using that EOS in memory, but the saved
-    # config would carry the tokenizer's: the reloaded model then hashes n-grams differently from the one that
-    # trained. Keep the config EOS such a model was built with; the generation config still gains the tokenizer's
-    # EOS, so generation stops on it as before.
+    # Keep the baked config EOS: a saved tokenizer EOS would reload n-grams differently.
+    # The generation config keeps the tokenizer's EOS: only config objects are restored here.
     if importlib.util.find_spec("transformers") is None:
         return
     try:

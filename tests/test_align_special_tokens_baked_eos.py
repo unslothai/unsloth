@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainer.train() aligns config.eos_token_id with the tokenizer (transformers >= 5). A model whose submodules baked
-the pretrained EOS in at construction (Qwen4's n-gram PLE embedding) must keep that config EOS, else the saved
-config reloads into a model that segments n-grams differently from the one that trained. Models without such a
-module keep the stock alignment."""
-
 from __future__ import annotations
 
 import json
@@ -97,5 +92,4 @@ def test_baked_eos_survives_trainer_alignment(tmp_path):
     assert out["baked"]["config_eos"] == 2, out
     assert 4 in out["baked"]["generation_eos"], out
     assert out["named"]["config_eos"] == 2, out
-    # Stock alignment untouched elsewhere.
     assert out["plain"]["config_eos"] == 4, out
