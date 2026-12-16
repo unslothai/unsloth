@@ -15099,7 +15099,7 @@ def test_h3_reference_audio_bounds_pauses_and_ignores_tick_rounding(monkeypatch)
     from core.inference.video_minimax_h3 import decode_h3_reference_audio
 
     monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
-    # Packet size not divisible by the Matroska tick. No gaps in the original samples.
+    # Packet size not divisible by the Matroska tick.
     continuous = _h3_pcm_with_pause(0, packet_samples = 3217)
     assert decode_h3_reference_audio(continuous)[0].shape == (20 * 3217, 1)
     assert decode_h3_reference_audio(_h3_pcm_with_pause(13 * 32000))[0].shape == (480000, 1)

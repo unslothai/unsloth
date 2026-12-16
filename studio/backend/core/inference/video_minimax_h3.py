@@ -447,8 +447,7 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
-    # A subpixel centre strip can round both margins to half the edge. Keep the
-    # smallest nonempty symmetric crop instead of resizing an empty image to black.
+    # Margins that meet would crop to nothing (resized to black): keep the central pair.
     if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
         "UNSLOTH_H3_NONEMPTY_CROP", "1"
     ) != "0":
@@ -1328,8 +1327,7 @@ def _decode_audio_stream(
     end_sample = math.floor(trim[1] * sample_rate + 1e-6) if trim else untrimmed_end_sample
     chunks = []
     source_total = 0
-    # Standalone audio and untrimmed replacements start at their first sample.
-    # Keep pauses between packets, without adding leading silence or sizing from metadata.
+    # Untrimmed: keep pauses between packets as silence, never leading silence.
     keep_gaps = (
         trim is None
         and untrimmed_duration_seconds is None
@@ -1360,7 +1358,7 @@ def _decode_audio_stream(
                 f"MiniMax-H3 reference audio runs up to {H3_REF_VIDEO_MAX_SECONDS:g} seconds; "
                 f"this one is longer. Trim it first."
             )
-        if gap:  # Only allocate after the duration check, even for a huge timestamp jump.
+        if gap:  # After the duration check: a huge timestamp jump must not allocate.
             chunks.append(np.zeros((gap, channels), dtype = "float32"))
         take_start = max(block_start, start_sample)
         take_end = min(block_end, end_sample) if end_sample is not None else block_end
