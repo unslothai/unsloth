@@ -11934,8 +11934,7 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
-        # A qualified live Linear (e.g. mlp.shared_experts.down_proj) is
-        # already a v5 target. PEFT also maps its suffix to the routed stack.
+        # PEFT also maps a qualified live Linear's suffix to the routed stack; keep those out of the conversion.
         pinned = set()
         if (
             preserve_parameter_targets

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A qualified dense / shared-expert Linear target (mlp.shared_experts.down_proj) must not also put LoRA on the
-routed expert stack. The GPU route keeps dotted targets out of PEFT's MoE conversion; the CPU route installs only
-the preserve_parameter_targets wrapper (unsloth/_cpu_init.py) and has to match it."""
+"""Qualified Linear targets must not also put LoRA on the routed expert stack, on either route."""
 
 import importlib.util
 from pathlib import Path
@@ -113,7 +111,6 @@ def _targets(model):
             {"model.layers.1.mlp.shared_experts.down_proj"},
         ),
         (["model.layers.0.mlp.down_proj"], {"model.layers.0.mlp.down_proj"}),
-        # The shared gate is its own Linear: no fused gate_up_proj pairing applies to it.
         (["mlp.shared_experts.gate_proj"], {"model.layers.1.mlp.shared_experts.gate_proj"}),
     ],
 )
