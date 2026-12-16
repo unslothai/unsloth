@@ -72,16 +72,18 @@ PROFILES = {
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
     "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
-    "x4": {"width": 4},
+    "x4": {"width": 4, "prebuilt": True},
     # The same card with f16 pinned: the KV cache cannot step, so the 0.75 fallback keeps the context.
-    "x4_kv_f16": {"width": 4, "kv": "f16"},
+    "x4_kv_f16": {"width": 4, "prebuilt": True, "kv": "f16"},
+    # The same card where q8_0 does not decode near f16 (no #501 build): the weak-link KV step stays off.
+    "x4_cudastep_off": {"width": 4, "prebuilt": True, "env": {"UNSLOTH_QWEN4_KV_CUDA_STEP": "off"}},
     # The same card with VRAM another process holds: at 182 MiB f16 and q8_0 tie at the slot floor and only q8_0
     # holds the weak-link share; from 192 MiB neither does and the 0.75 fallback plans as before.
-    "x4_used182": {"width": 4, "vram_used_mib": 182},
-    "x4_used256": {"width": 4, "vram_used_mib": 256},
-    "x4_used512": {"width": 4, "vram_used_mib": 512},
+    "x4_used182": {"width": 4, "prebuilt": True, "vram_used_mib": 182},
+    "x4_used256": {"width": 4, "prebuilt": True, "vram_used_mib": 256},
+    "x4_used512": {"width": 4, "prebuilt": True, "vram_used_mib": 512},
     # Four chosen slots: f16 reaches the 131,072 slot floor, where the KV pick stops before walking q8_0.
-    "x4_np4_used1792": {"width": 4, "n_parallel": 4, "vram_used_mib": 1792},
+    "x4_np4_used1792": {"width": 4, "prebuilt": True, "n_parallel": 4, "vram_used_mib": 1792},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
@@ -187,6 +189,7 @@ def cells(full = None):
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_kv_f16")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_cudastep_off")
     for used in (182, 256, 512):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, f"x4_used{used}")
     add("cuda-linux", "qwen4_35b_a3b_q8kxl", 40, 3, 64, "x4_np4_used1792")
@@ -765,6 +768,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
+    if prof.get("prebuilt"):
+        # A managed unslothai CUDA prebuilt that carries #501 (q8_0 KV decodes near f16); the rest have no marker.
+        import utils.llama_cpp_freshness as _fresh
+        _fresh.read_install_marker = lambda _binary = None: {
+            "binary_repo": "unslothai/llama.cpp",
+            "binary_release_tag": "b13171-mix-b01aa90",
+            "backend": "cuda",
+            "supported_sms": [75, 80, 86, 89, 90, 100, 120],
+        }
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))

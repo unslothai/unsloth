@@ -36586,6 +36586,18 @@ class LlamaCppBackend:
                                                     if (cache_type_kv or "f16") == "f16"
                                                     and "q8_0" in _KV_STEP_TYPES
                                                     and _kv_can_step()
+                                                    # Only where q8_0 decodes near f16 (#501), as for the floor step below.
+                                                    and (
+                                                        planned_kv_unified
+                                                        or max(
+                                                            n_parallel,
+                                                            _extra_args_n_parallel(extra_args) or 1,
+                                                        )
+                                                        <= 1
+                                                    )
+                                                    and self._cuda_quant_kv_decodes_near_f16(
+                                                        binary, gpu_ids = [g[0] for g in ranked]
+                                                    )
                                                     else None
                                                 )
                                                 _cache_cap_of = functools.partial(
@@ -36942,6 +36954,14 @@ class LlamaCppBackend:
                                 _kv_step_chosen is None
                                 and "q8_0" in _kv_step_types
                                 and _weak_link_met.get("f16") is False
+                                # #501 covers one KV stream only, as for _kv_step_cuda_q8.
+                                and (
+                                    planned_kv_unified
+                                    or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
+                                )
+                                and self._cuda_quant_kv_decodes_near_f16(
+                                    binary, gpu_ids = [g[0] for g in gpus]
+                                )
                             ):
                                 _f16_reach = dict(_kv_step_reaches).get("f16", 0)
                                 # The pick stops at f16 once f16 reaches the f16-enough context, before walking q8_0.
