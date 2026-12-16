@@ -327,8 +327,7 @@ def _drop_cpu_offload_kwargs(kwargs, where):
 
 
 def _cpu_skip_checkpointing(model, layers):
-    """get_peft_model(checkpoint_skip_layers = K | "max") as on GPU: K evenly spaced decoder layers ("max" = all) keep
-    their activations instead of recomputing them. 0 / "auto" leave the CPU trainer's own RAM based choice."""
+    """K evenly spaced layers ("max" = all) skip checkpointing as on GPU; 0 / "auto" keep the CPU trainer's RAM choice."""
     if not layers or layers == "auto":
         return []
     from transformers.modeling_layers import GradientCheckpointingLayer
