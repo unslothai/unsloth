@@ -81,6 +81,9 @@ def _sft_config_args(trainer, tmp_path, monkeypatch, **extra):
         def train(self, **kwargs):
             pass
 
+    muon = types.ModuleType("unsloth.optimizers.muon")
+    muon.build_training_args = lambda args_cls, **kwargs: args_cls(**kwargs)
+    monkeypatch.setitem(sys.modules, "unsloth.optimizers.muon", muon)
     monkeypatch.setattr(tmod, "SFTConfig", _FakeSFTConfig, raising = False)
     monkeypatch.setattr(tmod, "SFTTrainer", _FakeSFTTrainer, raising = False)
     monkeypatch.setattr(tmod, "resolve_output_dir", lambda p: tmp_path, raising = True)
