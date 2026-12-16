@@ -502,7 +502,7 @@
 
 /* Standard light only: a hairline over a softened drop shadow and a faint halo. */
 :root:not([data-palette], .dark) {
-	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.028), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
+	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.03), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
 }
 
 /* SF Pro can't be bundled; Inter stays as the fallback. */
@@ -4062,7 +4062,7 @@ html[data-chat-font] .aui-root {
 	   at fractional zoom. !important beats the every-dropdown shadow. */
 	html:not(.dark) .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		border-width: 0 !important;
-		box-shadow: 0 0 0 1px rgb(0 0 0 / 0.075) !important;
+		box-shadow: 0 0 0 1px rgb(0 0 0 / 0.03) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		background-color: var(--plus-bg);
