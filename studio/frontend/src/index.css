@@ -4107,7 +4107,7 @@ html[data-chat-font] .aui-root {
 		font-weight: 400;
 		color: color-mix(in oklab, var(--foreground) 49%, transparent);
 	}
-	/* Passes the panel fill down to its sticky heading's `background-color: inherit`. */
+	/* Feeds the sticky heading's `background-color: inherit`. */
 	.unsloth-plus-menu.composer-plus-menu .plus-menu-group {
 		background-color: inherit;
 	}
@@ -5582,7 +5582,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
 	margin-top: 0;
 	padding-top: calc(3px * var(--ui-space-scale, 1));
-	/* Keeps arrow-key rows clear of the pinned heading and the fade (plus the 8px bleed). */
 	scroll-padding-block: calc(34px * var(--ui-space-scale, 1)) calc(52px * var(--ui-space-scale, 1));
 	background-color: inherit;
 	mask-image: none;
@@ -5594,14 +5593,13 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	z-index: 2;
 	height: 0;
 }
-/* Always drawn, so it can fade in and out. */
 .composer-plus-menu .plus-menu-dock::before {
 	content: "";
 	position: absolute;
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
 	height: calc(44px * var(--ui-space-scale, 1));
-	/* Eased stops: a linear ramp reads as a band with a hard top edge. */
+	/* Eased: a linear ramp reads as a hard band. */
 	background: linear-gradient(
 		to bottom,
 		transparent 0,
@@ -5669,7 +5667,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	border-inline: 4px 6px solid transparent;
-	/* The inline borders subtract only from the horizontal radii: 4px is left on each side. */
 	border-radius: 8px 10px 10px 8px / 4px;
 	background: rgb(99 99 99 / calc(0.4 * var(--contrast-wash-gain, 1))) padding-box;
 }
@@ -8316,7 +8313,7 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
     margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
   }
-  /* --plus-push: how far the next heading is into the band; lifts label and clip together. */
+  /* --plus-push: the next heading's climb into the band. */
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
     clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
   }

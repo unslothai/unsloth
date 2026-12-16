@@ -169,14 +169,12 @@ export function PlusSubContent({
   );
 }
 
-/** Bounds its sticky heading, so the next heading pushes it out. */
 export function PlusMenuGroup({ children }: { children: ReactNode }) {
   return (
     <DropdownMenuGroup className="plus-menu-group">{children}</DropdownMenuGroup>
   );
 }
 
-// Layout effect: closed before an empty panel paints.
 export function usePlusCloseOnNoResults(noResults: boolean, close: () => void) {
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -573,7 +571,6 @@ export function usePlusMenuSearch(
           } else next ??= heading;
         }
         content.toggleAttribute("data-plus-sections", sticky);
-        // Glass draws the pinned label itself, so it needs the push sticky gives natively.
         let push = 0;
         if (pinned && next) {
           const band =
@@ -589,7 +586,7 @@ export function usePlusMenuSearch(
         }
       };
       update();
-      // The viewport bleeds past the foot, so scrollIntoView can scroll the panel; for WebKit without `overflow: clip`.
+      // WebKit without `overflow: clip`: the viewport bleeds past the foot.
       const pin = () => {
         if (content.scrollTop) content.scrollTop = 0;
       };
@@ -694,7 +691,7 @@ export function usePlusMenuPlacement(
       window.removeEventListener("resize", update);
     };
   }, [anchorRef, side, open]);
-  // Kept while closed: the exit animation would otherwise run at the default side and width.
+  // Kept while closed, or the exit animation runs at the default side and width.
   return placement;
 }
 
