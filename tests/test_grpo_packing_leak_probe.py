@@ -114,7 +114,33 @@ def _packed_doc2(model, first, second):
     return out[0, len(first) :]
 
 
-def test_opt_packed_documents_see_each_other():
+def _position_ids_blind(model):
+    import sys
+    packing = sys.modules["unsloth.utils.packing"]
+    return any(packing._blind_mask_builder_calls(type(m)) for m in model.modules())
+
+
+def _blind_opt_mask(monkeypatch):
+    # Transformers <= 5.18 OPT builds its causal mask without position_ids, so packed documents
+    # see each other; later releases (5.27) pass them. Drop them to keep a leaking model.
+    from transformers.models.opt import modeling_opt
+
+    original = getattr(modeling_opt, "create_causal_mask", None)
+    if original is None:  # 4.x: _update_causal_mask, which never reads position_ids
+        return
+
+    def create_causal_mask(
+        *args,
+        position_ids = None,
+        **kwargs,
+    ):
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modeling_opt, "create_causal_mask", create_causal_mask)
+
+
+def test_opt_packed_documents_see_each_other(monkeypatch):
+    _blind_opt_mask(monkeypatch)
     model = _tiny("opt").eval()
     g = torch.Generator().manual_seed(1)
     a, b, doc = (torch.randint(10, 256, (8,), generator = g) for _ in range(3))
@@ -132,6 +158,7 @@ def _no_mask_hook(monkeypatch):
 
 def test_leaking_model_has_packing_refused(monkeypatch):
     _no_mask_hook(monkeypatch)
+    _blind_opt_mask(monkeypatch)
     model = _tiny("opt").train()
     _namespace()[HELPER](_trainer(), model)
     assert model.__dict__.get("_unsloth_seq_packing_nograd_ok") is False
@@ -198,6 +225,14 @@ def test_hooked_mask_keeps_packing_on(model_type):
             reason = f"{model_type} is refused statically by the legacy causal mask check (transformers 4.x)"
         )
     namespace = _namespace()
+    if not _position_ids_blind(model):
+        # Later transformers (5.27) pass position_ids to this model's mask builders: nothing to hook.
+        assert packing.install_packed_mask_position_ids(model) == 0
+        assert namespace[PROBE](_trainer(), model) is False
+        namespace[HELPER](_trainer(), model)
+        assert not any(flag in model.__dict__ for flag in FLAGS)
+        assert model.training
+        return
     assert namespace[PROBE](_trainer(), model) is True
     namespace[HELPER](_trainer(), model)
     assert packing.install_packed_mask_position_ids(model) >= 1

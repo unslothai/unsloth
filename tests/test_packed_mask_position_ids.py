@@ -120,8 +120,11 @@ def test_mask_hook_only_on_blind_forwards():
     afmoe = _tiny("afmoe")
     if _blocked(afmoe):
         pytest.skip("afmoe is refused packing here")
-    assert packing_module.install_packed_mask_position_ids(afmoe) == 1
-    assert packing_module.install_packed_mask_position_ids(afmoe) == 1
+    # Later transformers (5.27) pass position_ids to AFMoE's mask builders; older ones need the hook.
+    blind = any(packing_module._blind_mask_builder_calls(type(m)) for m in afmoe.modules())
+    expected = 1 if blind else 0
+    assert packing_module.install_packed_mask_position_ids(afmoe) == expected
+    assert packing_module.install_packed_mask_position_ids(afmoe) == expected
 
 
 def test_hook_leaves_unpacked_and_cached_forwards_unchanged():
