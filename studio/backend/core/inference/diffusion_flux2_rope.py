@@ -67,6 +67,8 @@ def _kernel() -> Optional[Callable]:
         import triton.language as tl
     except Exception:  # noqa: BLE001
         return None
+    if not callable(getattr(triton, "jit", None)):
+        return None
 
     # enable_fp_fusion=False is not enough: packed f32x2 mul.rn/add.rn contract to FFMA on sm_120 (Triton 3.5/3.6).
     @triton.jit

@@ -6787,7 +6787,13 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     method = str(quant.get("quant_method") or "").lower()
     if method == "fp8":
         nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
-        packed = str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES
+        # DeepSeek-V4's config.json names expert_dtype next to quantization_config, not inside it.
+        experts = (
+            quant.get("expert_dtype")
+            or getattr(config, "expert_dtype", None)
+            or getattr(getattr(config, "text_config", None), "expert_dtype", None)
+        )
+        packed = str(experts or "").lower() in _PACKED_EXPERT_DTYPES
         if quant.get("weight_block_size") and not (nf4_off or packed):
             return None if quant.get("dequantize") else "fp8_block"
         # dequantize: transformers expands it to 16 bit, and 4-bit is dropped.

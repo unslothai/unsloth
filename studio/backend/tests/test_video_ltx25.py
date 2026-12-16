@@ -593,6 +593,163 @@ def test_last_frame_is_refused_and_canvas_follows_the_image():
     assert first is None and (w, h) == (1280, 704) and mode == "t2va"
 
 
+def _ltx25_first_frame_at(
+    size,
+    width,
+    height,
+    seed = 0,
+):
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    rng = np.random.default_rng(seed)
+    source = Image.fromarray(rng.integers(0, 256, (size[1], size[0], 3), dtype = np.uint8))
+    buf = io.BytesIO()
+    source.save(buf, format = "PNG")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    first, _, w, h, _ = VideoBackend._resolve_keyframes(
+        fam, None, base64.b64encode(buf.getvalue()).decode(), None, width, height
+    )
+    assert (w, h) == (width, height)
+    return source, first
+
+
+def _ltx25_preprocess(first, width, height, monkeypatch):
+    import numpy as np
+    import torch
+
+    from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
+
+    ensure_ltx2_pipelines_importable()
+    from diffusers.pipelines.ltx2.pipeline_ltx2_condition import LTX2VideoCondition
+
+    names = "scheduler vae audio_vae text_encoder tokenizer connectors transformer vocoder"
+    pipe = SimpleNamespace(components = dict.fromkeys(names.split()), video_processor = None)
+    runner = v25.condition_pipe(pipe)
+    runner.vae = SimpleNamespace(dtype = torch.float32)
+    largest = []
+    interpolate = torch.nn.functional.interpolate
+
+    def bounded(
+        x,
+        size = None,
+        **kwargs,
+    ):
+        need = x.shape[0] * x.shape[1] * int(np.prod(size)) * x.element_size()
+        largest.append(need)
+        assert need <= 1 << 30, f"cover resize asks for {need / 2**30:.2f} GiB"
+        return interpolate(x, size = size, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "interpolate", bounded)
+    c = LTX2VideoCondition(frames = first, index = 0, strength = 1.0, crf = v25.LTX25_IMAGE_CRF)
+    frames, *_ = runner.preprocess_conditions([c], height, width, 121, device = "cpu")
+    return frames[0], max(largest)
+
+
+@pytest.mark.parametrize(
+    "size, canvas",
+    [
+        ((2048, 1), (1280, 704)),
+        ((4096, 3), (1280, 704)),
+        ((1, 2048), (704, 1280)),
+        ((2048, 1), (1792, 448)),
+    ],
+)
+def test_ltx25_explicit_size_strip_start_image_survives_the_crf(monkeypatch, size, canvas):
+    pytest.importorskip("av")
+    pytest.importorskip("diffusers")
+    import torch
+
+    _, first = _ltx25_first_frame_at(size, *canvas)
+    frame, _ = _ltx25_preprocess(first, *canvas, monkeypatch)
+    assert min(first.size) >= 2 and max(first.size) == v25.LTX25_FIRST_FRAME_LONG_EDGE
+    assert frame.shape == (1, 3, 1, canvas[1], canvas[0]) and torch.isfinite(frame).all()
+
+
+@pytest.mark.parametrize(
+    "size, canvas", [((2, 1536), (1792, 448)), ((1536, 2), (448, 1792)), ((6, 1536), (1280, 704))]
+)
+def test_ltx25_explicit_size_thin_start_image_cover_is_bounded(monkeypatch, size, canvas):
+    pytest.importorskip("av")
+    pytest.importorskip("diffusers")
+    import torch
+
+    _, first = _ltx25_first_frame_at(size, *canvas)
+    frame, largest = _ltx25_preprocess(first, *canvas, monkeypatch)
+    assert largest <= 64 << 20
+    assert frame.shape == (1, 3, 1, canvas[1], canvas[0]) and torch.isfinite(frame).all()
+
+
+_LTX25_CANVASES = [(1280, 704), (704, 1280), (960, 512), (768, 512), (1792, 448), (448, 1792)]
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        (1920, 1080),
+        (1080, 1920),
+        (300, 100),
+        (2048, 512),
+        (512, 2048),
+        (4096, 1024),
+        (1024, 4096),
+        (1536, 864),
+        (640, 640),
+        (4096, 128),
+        (128, 4096),
+        (4096, 48),
+        (48, 4096),
+        (1536, 16),
+        (16, 1536),
+    ],
+)
+def test_ltx25_start_image_unchanged_whenever_it_already_worked(size):
+    import math
+
+    from PIL import Image
+
+    def fit(w, h):
+        scale = v25.LTX25_FIRST_FRAME_LONG_EDGE / max(w, h)
+        return max(1, round(w * scale)), max(1, round(h * scale))
+
+    kept = 0
+    for canvas in _LTX25_CANVASES:
+        source, first = _ltx25_first_frame_at(size, *canvas)
+        expected = source if fit(*size) == size else source.resize(fit(*size), Image.LANCZOS)
+        w, h = (
+            expected.size[0] // 2 * 2,
+            expected.size[1] // 2 * 2,
+        )
+        scale = max(canvas[1] / max(h, 1), canvas[0] / max(w, 1))
+        if not w or not h or math.ceil(w * scale) * math.ceil(h * scale) * 12 > 1 << 30:
+            continue
+        kept += 1
+        assert first.size == expected.size and first.tobytes() == expected.tobytes(), (size, canvas)
+    assert kept, size
+
+
+def test_ltx25_cover_bound_borderline_cases():
+    bound = v25.LTX25_COVER_MAX_BYTES
+    assert v25.ltx25_cover_bytes((1536, 1), 1280, 704) is None
+    assert (
+        v25.ltx25_cover_bytes((1536, 10), 1280, 704)
+        <= bound
+        < v25.ltx25_cover_bytes((1536, 8), 1280, 704)
+    )
+    from PIL import Image
+
+    below = Image.new("RGB", (1536, 10))
+    assert v25.prepare_ltx25_first_frame(below, 1280, 704) is below
+    above = v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8)), 1280, 704)
+    assert above.size == (1536, 819)
+    assert v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8))).size == (1536, 8)
+
+
 # ── base-pack file selection ─────────────────────────────────────────────────
 
 # The real Lightricks/LTX-2.5-Diffusers listing (model_info, readable without accepting the gate).
@@ -1126,7 +1283,34 @@ def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
     torch.testing.assert_close(nxt[:, :2], expected)
     assert not torch.allclose(nxt[:, 2:], sample[:, 2:] + (0.725 - 0.85) * out[:, 2:])
     clone = copy.deepcopy(sched)
-    assert clone.noise_generator is gen and clone.keep_tokens == (2, 6)
+    assert clone.noise_generator is gen and sched.keep_tokens == (2, 6)
+    assert clone.keep_tokens is None
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    video = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    # 960x704, 33 frames, 1 fps: half-size stage one and 25 audio latents/s both give 825 tokens.
+    keep = (15 * 11, 15 * 11 * 5)
+    video.keep_tokens = [keep, None] if per_row else keep
+    video.noise_generator = torch.Generator().manual_seed(7)
+    audio = copy.deepcopy(video)
+    control = v25.make_ancestral_scheduler(FlowMatchEulerDiscreteScheduler())
+    control.noise_generator = torch.Generator().manual_seed(7)
+    sample = torch.zeros(2 if per_row else 1, 825, 4)
+    for sched in (audio, control):
+        sched.set_timesteps(sigmas = [1.0, 0.99375], device = "cpu")
+
+    def step(sched):
+        return sched.step(sample, sched.timesteps[0], sample, return_dict = False)[0]
+
+    assert torch.equal(step(audio), step(control))
+    assert torch.equal(video.noise_generator.get_state(), control.noise_generator.get_state())
+    assert video.keep_tokens == ([keep, None] if per_row else keep)
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):
@@ -1154,6 +1338,9 @@ class _FakePipe:
 
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
+    audio_sampling_rate = 16000
+    audio_hop_length = 160
+    audio_vae_temporal_compression_ratio = 4
 
     def __init__(self, scheduler):
         self.scheduler = scheduler
@@ -1181,6 +1368,7 @@ class _FakePipe:
         audio_guidance_scale = None,
         generator = None,
         frame_rate = None,
+        motion_speed = 1.0,
     ):
         import torch
 
@@ -1197,6 +1385,8 @@ class _FakePipe:
                 keep = getattr(self.scheduler, "keep_tokens", None),
                 stg = stg_scale,
                 audio_cfg = audio_guidance_scale,
+                frame_rate = frame_rate,
+                motion_speed = motion_speed,
             )
         )
         if callback_on_step_end is not None:
@@ -1238,6 +1428,91 @@ def _kwargs():
         guidance_scale = 1.0,
         frame_rate = 24.0,
     )
+
+
+@pytest.mark.parametrize("frames, fps", [(1, 49), (1, 50), (1, 60), (1, 120), (9, 120), (121, 24)])
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_keeps_audio_and_video_timing(monkeypatch, frames, fps, dev):
+    from core.inference.video_families import validate_video_request_shape
+
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    validate_video_request_shape(fam, 1280, 704, frames, fps)
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert kwargs["frame_rate"] == fps and "motion_speed" not in kwargs
+    assert len(pipe.calls) == (1 if dev else 2)
+    for call in pipe.calls:
+        rate = call["frame_rate"]
+        assert rate / call["motion_speed"] == pytest.approx(fps)
+        assert round(frames / rate * 25) == max(1, round(frames / fps * 25))
+        if round(frames / fps * 25):
+            assert rate == fps and call["motion_speed"] == 1.0
+
+
+class _PreMotionSpeedPipe(_FakePipe):
+    def __call__(
+        self,
+        width,
+        height,
+        num_frames,
+        frame_rate,
+        output_type = None,
+        callback_on_step_end = None,
+        **kwargs,
+    ):
+        rate = (
+            self.audio_sampling_rate
+            / self.audio_hop_length
+            / self.audio_vae_temporal_compression_ratio
+        )
+        out = super().__call__(
+            width = width,
+            height = height,
+            output_type = output_type,
+            frame_rate = frame_rate,
+            callback_on_step_end = callback_on_step_end,
+            **kwargs,
+        )
+        self.calls[-1]["audio_tokens"] = round(num_frames / frame_rate * rate)
+        return out
+
+
+@pytest.mark.parametrize("dev, two_stage", [(False, True), (False, False), (True, False)])
+def test_one_frame_before_motion_speed(monkeypatch, dev, two_stage):
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1" if two_stage else "0")
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+    for frames, fps, tokens in [(1, 50, 1), (1, 120, 1), (1, 49, 1), (9, 120, 2), (121, 24, 126)]:
+        pipe.calls.clear()
+        kwargs = dict(_kwargs(), num_frames = frames, frame_rate = float(fps))
+        v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+        assert pipe.audio_hop_length == 160
+        assert [(c["frame_rate"], c["audio_tokens"]) for c in pipe.calls] == [(fps, tokens)] * (
+            2 if two_stage else 1
+        )
+
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert pipe.calls[-1]["audio_tokens"] == 0
+
+
+def test_one_frame_hop_restored_after_interruption(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _PreMotionSpeedPipe(SimpleNamespace())
+
+    def stop(*args):
+        assert pipe.audio_hop_length != 160
+        raise RuntimeError("interrupted")
+
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    with pytest.raises(RuntimeError, match = "interrupted"):
+        v25.render(pipe, kwargs, dev = False, upsampler = _Upsampler(), on_step = stop)
+    assert pipe.audio_hop_length == 160
 
 
 def test_two_stage_t2v_follows_the_reference_recipe():
@@ -3676,3 +3951,15 @@ def test_te_whole_move_success_path_order_is_unchanged(monkeypatch):
     embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox", "b"], 6)
     assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
     assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+
+
+@pytest.mark.parametrize("dev", [False, True])
+def test_one_frame_audio_switch_off_keeps_the_request_rate(monkeypatch, dev):
+    monkeypatch.setenv("UNSLOTH_LTX25_MIN_AUDIO", "0")
+    monkeypatch.setenv(v25.TWO_STAGE_ENV, "1")
+    pipe = _FakePipe(SimpleNamespace())
+    kwargs = dict(_kwargs(), num_frames = 1, frame_rate = 60.0)
+    v25.render(pipe, kwargs, dev = dev, upsampler = _Upsampler())
+    assert [(c["frame_rate"], c["motion_speed"]) for c in pipe.calls] == [(60.0, 1.0)] * (
+        1 if dev else 2
+    )

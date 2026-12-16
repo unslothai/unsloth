@@ -461,7 +461,8 @@ def run_keystroke_search(page) -> None:
     rows_js = """() => [...document.querySelectorAll('[data-settings-label]')]
         .map(r => r.dataset.settingsLabel)"""
     box = page.locator(f"{PANEL} input")
-    toggle = page.locator(f"{PANEL} button[aria-pressed]")
+    # The search-by-keystroke toggle; the category chips beside it are aria-pressed buttons too.
+    toggle = page.locator(f"{PANEL} button[aria-pressed]:not([data-shortcut-category])")
     click_forced(toggle, timeout = 15000)
     until(page, "el => el?.getAttribute('aria-pressed') === 'true'", arg = toggle.element_handle())
     # bindingFromEvent drops Meta chords off macOS, so a hardcoded Meta records nothing on Linux.
@@ -536,11 +537,13 @@ def run_keystroke_search(page) -> None:
 
 def run_shortcut_recorder(page) -> None:
     """Selecting a chord records the next one ahead of the shortcut it names and of the dialog's
-    own Escape; the row's switch and Backspace turn the action off without losing the dialog."""
+    own Escape; Cancel ends recording, the trash removes the chords and "+" records a new one."""
     open_dialog(page, "keyboard-shortcuts")
     settle_panel(page)
     row = page.locator(f'{PANEL} [data-settings-label="New chat"]')
-    chord = row.locator('button[aria-label^="Change shortcut"]').first
+    pencil = row.locator('button[aria-label^="Change shortcut"]').first
+    trash = row.locator('button[aria-label^="Remove shortcut"]')
+    plus = row.locator('button[aria-label^="Add shortcut"]')
     box = row.locator("input")
     stored_js = "() => localStorage.getItem('unsloth_keyboard_shortcuts')"
     # Same platform read as run_keystroke_search: Meta records nothing off macOS.
@@ -550,7 +553,7 @@ def run_shortcut_recorder(page) -> None:
     mod = "Meta" if mac else "Control"
     state: dict = {"mod": mod}
 
-    click_forced(chord, timeout = 15000)
+    click_forced(pencil, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     state["placeholder"] = box.get_attribute("placeholder")
     # A dialog gone here means the press reached Radix before the recorder.
@@ -561,38 +564,43 @@ def run_shortcut_recorder(page) -> None:
         "recording": box.count(),
     }
 
-    click_forced(chord, timeout = 15000)
+    click_forced(pencil, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     page.keyboard.press(f"{mod}+Shift+KeyY")
     until(page, f"() => ({stored_js})()?.includes('Mod+Shift+KeyY')")
-    state["recorded"] = {"stored": page.evaluate(stored_js), "shown": chord.inner_text()}
+    state["recorded"] = {"stored": page.evaluate(stored_js), "shown": row.inner_text()}
 
-    switch = row.locator('button[role="switch"]')
-    click_forced(switch, timeout = 15000)
-    until(page, f"() => ({stored_js})()?.includes('\"disabled\":true')")
-    state["switched_off"] = {
-        "checked": switch.get_attribute("aria-checked"),
+    click_forced(pencil, timeout = 15000)
+    box.wait_for(state = "visible", timeout = 5000)
+    click_forced(row.get_by_role("button", name = "Cancel"), timeout = 15000)
+    box.wait_for(state = "detached", timeout = 5000)
+    state["cancelled"] = {"recording": box.count(), "stored": page.evaluate(stored_js)}
+
+    click_forced(trash, timeout = 15000)
+    plus.wait_for(state = "visible", timeout = 5000)
+    state["removed"] = {
         "stored": page.evaluate(stored_js),
+        "pencils": pencil.count(),
+        "trash": trash.count(),
     }
 
-    click_forced(chord, timeout = 15000)
+    click_forced(plus, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     # Hold the box before the key: Backspace closes the recorder in the same render (#14896), so
     # resolving the locator afterwards waits 30 s for an input that is already gone.
     recorder = box.element_handle()
     page.keyboard.press("Backspace")
     until(page, "el => el && !el.isConnected", arg = recorder)
-    state["cleared"] = {"shown": chord.inner_text(), "stored": page.evaluate(stored_js)}
+    state["cleared"] = {"pencils": pencil.count(), "stored": page.evaluate(stored_js)}
 
-    click_forced(page.get_by_role("button", name = "Restore defaults"), timeout = 15000)
+    reset_all = page.get_by_role("button", name = "Reset all to defaults")
+    click_forced(reset_all, timeout = 15000)
     until(page, f"() => ({stored_js})() === null")
-    state["reset"] = {
-        "stored": page.evaluate(stored_js),
-        "checked": switch.get_attribute("aria-checked"),
-    }
+    reset_all.wait_for(state = "detached", timeout = 5000)
+    state["reset"] = {"stored": page.evaluate(stored_js), "pencils": pencil.count()}
     report["shortcut_recorder"] = state
 
-    if state["placeholder"] != "Press key sequence":
+    if state["placeholder"] != "Press shortcut":
         fail(f"shortcut recorder: no recorder box ({state['placeholder']})")
     if state["after_escape"]["dialog"] != 1:
         fail("shortcut recorder: Escape closed the dialog instead of cancelling")
@@ -602,11 +610,13 @@ def run_shortcut_recorder(page) -> None:
         fail(f"shortcut recorder: the chord was not stored ({state['recorded']})")
     if "Y" not in state["recorded"]["shown"]:
         fail(f"shortcut recorder: the row does not show the chord ({state['recorded']})")
-    if state["switched_off"]["checked"] != "false":
-        fail(f"shortcut recorder: the switch did not turn off ({state['switched_off']})")
-    if state["cleared"]["shown"].strip() != "none":
-        fail(f"shortcut recorder: Backspace did not clear the chord ({state['cleared']})")
-    if state["reset"]["stored"] is not None or state["reset"]["checked"] != "true":
+    if state["cancelled"]["recording"] != 0:
+        fail(f"shortcut recorder: Cancel left the recorder open ({state['cancelled']})")
+    if '"primary":null' not in (state["removed"]["stored"] or "") or state["removed"]["pencils"]:
+        fail(f"shortcut recorder: the trash did not remove the chords ({state['removed']})")
+    if state["cleared"]["pencils"]:
+        fail(f"shortcut recorder: Backspace on + recorded a chord ({state['cleared']})")
+    if state["reset"]["stored"] is not None or state["reset"]["pencils"] != 1:
         fail(f"shortcut recorder: Reset all left overrides ({state['reset']})")
     page.evaluate("() => window.__settingsSmoke.close()")
     report["steps"].append("shortcut-recorder")

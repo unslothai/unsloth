@@ -701,6 +701,8 @@ export interface CachedGgufRepo {
 
 export interface CachedRepoCapabilities {
   can_chat?: boolean;
+  /** Only precision folders are cached: a load must name one. */
+  requires_variant?: boolean;
 }
 
 export async function getGgufDownloadProgress(

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
@@ -49,8 +52,12 @@ export async function startCharacterChat(
       ),
     ]),
   );
+  // The selected model's levels: the server only knows what it has loaded, not a connection.
+  const runtime = useChatRuntimeStore.getState();
+  const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
   const created = await charactersApi.createCharacterChat({
     characterIds,
+    reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
     personaId: persona.id,
     userName: persona.name,
     projectId: options.projectId ?? null,
@@ -200,8 +207,8 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from.
-      description: applyNameMacros(character.description, "{{user}}", "{{char}}"),
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from (<CHAR> included).
+      description: applyNameMacros(character.description.replace(/<CHAR>/gi, "{{char}}"), "{{user}}", "{{char}}"),
     });
     if (!sameSession()) return;
     const store = useCharactersStore.getState();

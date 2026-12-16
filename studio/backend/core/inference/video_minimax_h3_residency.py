@@ -202,20 +202,19 @@ def release_host_copy(group: Any, logger: Any = None) -> int:
     return nbytes
 
 
-def _host_copy_of(tensor: Any) -> Any:
-    """Host copy of a device ``tensor`` in the layout ``_pin_host_tensor`` gives (pinned where CUDA is up)."""
+def _host_copy_of(tensor: Any, pin: bool = True) -> Any:
     import torch
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
     if is_traceable_wrapper_subclass(tensor):
         names, ctx = tensor.__tensor_flatten__()
-        inner = {name: _host_copy_of(getattr(tensor, name)) for name in names}
+        inner = {name: _host_copy_of(getattr(tensor, name), pin) for name in names}
         return type(tensor).__tensor_unflatten__(inner, ctx, tensor.size(), tensor.stride())
     data = tensor.detach()
     if type(data) is torch.nn.Parameter:
         data = data.data
     host = data.to("cpu", copy = True)
-    if not torch.cuda.is_available():
+    if not pin or not torch.cuda.is_available():
         return host
     return _pin_host_tensor(host)
 
@@ -260,11 +259,14 @@ def rebuild_host_copy(
                 )
     if torch.cuda.is_available():
         torch.cuda.current_stream().synchronize()
+    from .host_pinning import host_pinning_allowed
+
+    pin = host_pinning_allowed(getattr(group, "onload_device", None))
     host = {}
     with torch.no_grad():
         for t in _group_tensors(group):
             source = t if _is_wrapper(t) else t.data
-            host[t] = _host_copy_of(source)
+            host[t] = _host_copy_of(source, pin)
     group.cpu_param_dict = host
     setattr(group, _RELEASED_ATTR, 0)
     return need
@@ -376,7 +378,12 @@ def compact_host_slabs(
     re-pointed like the arena's own pin), so the slab returns to the OS. Returns bytes of slabs freed (estimated).
     ``report["deferred"]``: eligible slabs left for a later call because their copies did not fit the host reserve."""
     from .diffusion_pinned_arena import _repoint
+    from .host_pinning import host_pinning_allowed
 
+    if not all(host_pinning_allowed(getattr(g, "onload_device", None)) for g in groups):
+        if report is not None:
+            report["deferred"] = 0
+        return 0
     priced = h3_compact_priced_enabled()
     live: dict = {}
     sizes: dict = {}

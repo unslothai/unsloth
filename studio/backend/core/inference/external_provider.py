@@ -20,6 +20,7 @@ import uuid
 import weakref
 import wave
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -1223,8 +1224,58 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
+# 504 is left out: it arrives after a full server-side deadline, so resending multiplies the wait.
+_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503})
+_GEMINI_RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+_GEMINI_RETRY_AFTER_MAX_S = 10.0
+
+
+def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[float]:
+    """Seconds before resending, or None to surface the error (a longer Retry-After included)."""
+    if response.status_code not in _GEMINI_RETRY_STATUSES or attempt >= len(_GEMINI_RETRY_DELAYS_S):
+        return None
+    raw = response.headers.get("Retry-After", "").strip()
+    try:
+        requested = float(raw)
+    except ValueError:
+        try:
+            requested = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError, IndexError):
+            requested = math.nan  # Absent or malformed.
+    if math.isfinite(requested):
+        return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
+    return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
+
+
 @contextlib.asynccontextmanager
 async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend transient failures (503 "high demand") on the status alone, before any reply byte is read."""
+    attempt = 0
+    while True:
+        gen_config = body.get("generationConfig") or {}
+        if model_lc in _gemini_penalty_refused and "presencePenalty" in gen_config:
+            retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+            body = {**body, "generationConfig": retry_config}
+        async with _gemini_stream_post_once(http, url, body, model_lc, **kwargs) as response:
+            delay = _gemini_retry_delay(response, attempt)
+            if delay is None:
+                yield response
+                return
+        attempt += 1
+        logger.warning(
+            "Gemini returned %d for %s; retry %d in %.1fs",
+            response.status_code,
+            model_lc,
+            attempt,
+            delay,
+        )
+        await asyncio.sleep(delay)
+
+
+@contextlib.asynccontextmanager
+async def _gemini_stream_post_once(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
 ):
     """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
@@ -1297,13 +1348,31 @@ def _slim_openrouter_models(payload: Any) -> list[dict[str, Any]]:
     return models
 
 
+# Per loop: a pool's connections are bound to the loop that opened them.
+_owner_public_clients: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _owner_public_client() -> httpx.AsyncClient:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+    with _managed_clients_lock:
+        client = _owner_public_clients.get(loop)
+        if client is None:
+            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            _owner_public_clients[loop] = client
+        return client
+
+
 def _client() -> httpx.AsyncClient:
     """The shared client for the owner; a screening client of its own for each managed account."""
     from utils.account_context import current_account_id, is_owner_context
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
     if is_owner_context():
-        return _http_client
+        from core.inference.providers import public_only_egress
+        return _owner_public_client() if public_only_egress() else _http_client
     # Read per call, so a flip takes effect without a restart.
     allowed = get_managed_private_provider_urls_allowed()
     account_id = current_account_id()

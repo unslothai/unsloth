@@ -296,6 +296,8 @@ async fn exchange_desktop_secret(
         .map_err(|e| AuthError::Failed(format!("Desktop auth failed: {}", e)))
 }
 
+const PROVISION_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 async fn provision_desktop_auth() -> Result<(), String> {
     let bin = crate::process::resolve_backend_binary()?;
     let mut cmd = crate::process::build_managed_cli_command_tokio(
@@ -323,9 +325,14 @@ async fn provision_desktop_auth() -> Result<(), String> {
         cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
     }
 
-    let child = crate::process::with_studio_runtime_launch_guard(|| {
-        cmd.spawn().map_err(|error| error.to_string())
+    // Right after a repair or update another spawn can hold the gate for a moment; failing then
+    // showed "Something went wrong" until the user pressed Retry.
+    let child = crate::process::retry_while_runtime_gate_busy(PROVISION_GATE_WAIT, || {
+        crate::process::with_studio_runtime_launch_guard(|| {
+            cmd.spawn().map_err(|error| error.to_string())
+        })
     })
+    .await
     .map_err(|e| format!("Desktop auth provisioning failed: {}", e))?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
         .await
