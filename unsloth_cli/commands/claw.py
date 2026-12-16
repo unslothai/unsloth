@@ -192,33 +192,21 @@ def _bot_username(api_base: str, token: str) -> str:
     return str(username)
 
 
+def _pairing():
+    """The pairing checks the Claw window uses too (standard library only)."""
+    ensure_studio_backend_path(seed_cache_env = False)
+    from core.claw.channels import telegram_pairing
+
+    return telegram_pairing
+
+
 def _new_pairing_code() -> str:
-    return f"{secrets.randbelow(1_000_000):06d}"
+    return _pairing().new_pairing_code()
 
 
 def _pairing_attempt(update: dict, code: str, bot_username: str) -> Optional[bool]:
     """True for the right code in a private chat, False for a wrong guess, else None."""
-    message = update.get("message") if isinstance(update, dict) else None
-    if not isinstance(message, dict):
-        return None
-    chat = message.get("chat") or {}
-    sender = message.get("from") or {}
-    if (
-        chat.get("type") != "private"
-        or sender.get("is_bot")
-        or not isinstance(sender.get("id"), int)
-    ):
-        return None
-    parts = str(message.get("text") or "").split()
-    if len(parts) != 2:
-        return None
-    command, _, mention = parts[0].partition("@")
-    if command.lower() not in ("/pair", "/start"):
-        return None
-    if mention and mention.lower() != bot_username.lower():
-        return None
-    # As bytes: compare_digest raises TypeError on a non-ASCII str ("/start café" from anyone).
-    return secrets.compare_digest(parts[1].encode(), code.encode())
+    return _pairing().pairing_attempt(update, code, bot_username)
 
 
 def _acknowledge(api_base: str, token: str, offset: Optional[int]) -> None:
@@ -472,8 +460,9 @@ def _refuse_while_running() -> None:
     status = _remote_status(base) if base else None
     if status and status.get("running"):
         _fail(
-            f"The claw is running in Unsloth Studio at {base}. Stop it first (Ctrl+C in its "
-            "`unsloth claw` terminal), then run this again."
+            f"The claw is running in Unsloth Studio at {base}. Pair from the Claw window, or "
+            "stop the claw first (Stop in the Claw window, or Ctrl+C in its `unsloth claw` "
+            "terminal), then run this again."
         )
 
 
@@ -709,13 +698,18 @@ def _format_event(event: dict, verbose: bool) -> Optional[str]:
             line = f"{stamp}  job {slug}: {event.get('outcome') or _clip(text, verbose)}"
         message = event.get("message")
         return f"{line}\n{message}" if verbose and message else line
+    if not text:
+        # Window bookkeeping (queue, live runs, settings): nothing to print.
+        return None
     if kind == "notice":
         return f"{stamp}  [notice] {_clip(text, verbose)}"
     if kind == "error":
         return f"{stamp}  error: {_clip(text, verbose)}"
     if kind == "status":
         return f"{stamp}  status: {_clip(text, verbose)}"
-    return f"{stamp}  {kind}: {_clip(text, verbose)}"
+    if kind == "ignored":
+        return f"{stamp}  ignored: {_clip(text, verbose)}"
+    return None
 
 
 def _iter_sse(response):
@@ -1091,11 +1085,26 @@ def _run_claw(
         raise
     bot = started.get("bot_username") or (config.get("telegram") or {}).get("bot_username") or ""
     # The backend's answer: claw.json can grant full access without the flag.
-    access = "full access" if started.get("full_access", full_access) else "sandboxed tools"
+    full = started.get("access") == "full" or started.get("full_access", full_access)
+    access = "full access" if full else "sandboxed tools"
+    stats = _Stats()
+    if started.get("attached"):
+        # Started from the Claw window: this terminal follows it and leaves it running.
+        typer.echo(
+            f"The claw runs in Unsloth Studio at {base} (@{bot}, {access}), started from the "
+            "Claw window. Following it; Ctrl+C stops following."
+        )
+        try:
+            reason = _follow_events(studio, lease_id, verbose, stats, server, since_ms)
+        except KeyboardInterrupt:
+            typer.echo("")
+            typer.echo("The claw keeps running in Unsloth Studio.")
+            raise typer.Exit(code = 0)
+        typer.echo(reason, err = True)
+        raise typer.Exit(code = 1)
     typer.echo(
         f"Claw running as @{bot} in Unsloth Studio at {base} ({access}). Press Ctrl+C to stop."
     )
-    stats = _Stats()
     try:
         reason = _follow_events(studio, lease_id, verbose, stats, server, since_ms)
     except KeyboardInterrupt:

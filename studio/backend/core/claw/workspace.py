@@ -442,6 +442,8 @@ def ensure_project() -> dict:
                 "instructions": "",
                 "mcpServerIds": None,
                 "archived": False,
+                # Studio's own: kept out of Projects, the chat sidebar and chat search.
+                "system": "claw",
                 "createdAt": now,
                 "updatedAt": now,
             }

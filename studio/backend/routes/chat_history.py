@@ -99,6 +99,7 @@ from storage.studio_db import (
     migrate_chat_pins,
     PRESET_EDITED_KEYS,
     sync_chat_messages,
+    thread_system_project,
     update_chat_project,
     update_chat_thread,
     upsert_chat_project,
@@ -223,6 +224,8 @@ class ChatThread(BaseModel):
     sleepUntil: Optional[SqliteInt] = None
     sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
+    # Server-set: Studio's own feature whose project holds this chat ("claw"), shown elsewhere.
+    systemProject: Optional[str] = None
 
     @field_serializer("settings")
     def _only_the_keys_the_snapshot_stored(
@@ -882,6 +885,7 @@ def list_threads(
         pair_id = pair_id,
         project_id = project_id,
         include_archived = include_archived,
+        include_system = False,
     )
     return ChatThreadListResponse(
         threads = [thread_from_row(t) for t in threads],
@@ -995,7 +999,16 @@ def get_thread(thread_id: str, current_subject: str = Depends(get_current_subjec
     thread = get_chat_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    return thread_from_row(thread)
+    system = thread_system_project(thread_id) if thread.get("projectId") else None
+    return thread_from_row({**thread, "systemProject": system})
+
+
+def _refuse_system_thread(thread_id: str) -> None:
+    """The claw is the only writer of its conversations: a tab's message write would race it."""
+    if thread_system_project(thread_id):
+        raise HTTPException(
+            status_code = 409, detail = "The claw writes this conversation; use the Claw window."
+        )
 
 
 @router.patch("/threads/{thread_id}", response_model = ChatThread)
@@ -2249,6 +2262,7 @@ def save_thread_message(
         raise HTTPException(status_code = 400, detail = "Message id mismatch")
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     try:
         with chat_revision_probe(thread_id) as probe:
             saved = upsert_chat_message(
@@ -2394,6 +2408,7 @@ def replace_thread_messages(
         )
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     messages = [message.model_dump() for message in payload.messages]
     try:
         with chat_revision_probe(thread_id) as probe:
@@ -2670,6 +2685,7 @@ def rewind_thread_files(
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    _refuse_system_thread(thread_id)
     if not payload.dry_run and thread_id in active_generations.active_thread_ids(
         account_access.account_scope()
     ):

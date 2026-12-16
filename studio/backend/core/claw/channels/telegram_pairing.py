@@ -58,7 +58,7 @@ class PairingSession:
         self.bot_username = bot_username
         self.code = new_pairing_code()
         self.expires_at = int((time.time() + PAIR_TTL_S) * 1000)
-        self.state = "waiting"  # waiting | paired | expired | failed | cancelled
+        self.state = "waiting"  # waiting | saving | paired | expired | failed | cancelled
         self.error: Optional[str] = None
         self.owner_user_id: Optional[int] = None
         self.owner_chat_id: Optional[int] = None
@@ -66,7 +66,7 @@ class PairingSession:
 
     def view(self) -> dict[str, Any]:
         view: dict[str, Any] = {"state": self.state, "expires_at": self.expires_at}
-        if self.state == "waiting":
+        if self.state in ("waiting", "saving"):
             view["code"] = self.code
             view["deep_link"] = f"https://t.me/{self.bot_username}?start={self.code}"
             view["bot_username"] = self.bot_username
@@ -114,7 +114,8 @@ class PairingSession:
                         message = update["message"]
                         self.owner_user_id = int(message["from"]["id"])
                         self.owner_chat_id = int(message["chat"]["id"])
-                        self.state = "paired"
+                        # "paired" once the owner is saved (on_done).
+                        self.state = "saving"
                         break
                     if verdict is False:
                         wrong += 1
@@ -130,7 +131,7 @@ class PairingSession:
                     await client.get_updates(offset, timeout = 0)
                 except Exception:
                     pass
-            if self.state == "paired":
+            if self.state == "saving":
                 try:
                     await client.send_plain(self.owner_chat_id, PAIRED_GREETING)
                 except Exception:

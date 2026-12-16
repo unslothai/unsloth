@@ -526,6 +526,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    # A project Studio keeps for a feature of its own ("claw"): never listed with the user's.
+    if "system" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN system TEXT")
     # The user's folder, never deleted; only root_path (Studio's own) is removed on project delete.
     if "working_folder" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
@@ -2544,6 +2547,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
+        "system": data.get("system") or None,
     }
 
 
@@ -3098,14 +3102,21 @@ def get_chat_history_revisions(thread_ids: list[str]) -> tuple[int, dict[str, in
     )
 
 
+# Projects Studio keeps for its own features; their chats stay out of the user's lists.
+_SYSTEM_PROJECT_IDS_SQL = "(SELECT id FROM chat_projects WHERE system IS NOT NULL)"
+
+
 def list_chat_threads(
     model_type: str | None = None,
     pair_id: str | None = None,
     project_id: str | None = None,
     include_archived: bool = True,
+    include_system: bool = True,
 ) -> list[dict]:
     clauses = []
     values: list[object] = []
+    if not include_system and project_id is None:
+        clauses.append(f"COALESCE(project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}")
     if model_type is not None:
         clauses.append("model_type = ?")
         values.append(model_type)
@@ -3198,6 +3209,7 @@ def list_chat_sidebar_rows(
     if exclude_ids:
         filters.append("rows.row_id NOT IN (SELECT value FROM json_each(?))")
         filter_values.append(json.dumps(exclude_ids))
+    filters.append(f"COALESCE(rows.project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}")
     if project_id is not None:
         filters.append("rows.project_id = ?")
         filter_values.append(project_id)
@@ -3872,12 +3884,14 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at,
+                 system)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
                 root_path = COALESCE(chat_projects.root_path, excluded.root_path),
+                system = COALESCE(chat_projects.system, excluded.system),
                 archived = excluded.archived,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at
@@ -3891,6 +3905,7 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
+                project.get("system") or None,
             ),
         )
         if working_folder is not None:
@@ -4083,6 +4098,20 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     return get_chat_project(id)
 
 
+def thread_system_project(thread_id: str) -> Optional[str]:
+    """The system ("claw") of the project a thread belongs to, or None for a user's chat."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT p.system FROM chat_threads t JOIN chat_projects p ON p.id = t.project_id"
+            " WHERE t.id = ?",
+            (thread_id,),
+        ).fetchone()
+        return (row["system"] or None) if row is not None else None
+    finally:
+        conn.close()
+
+
 def get_chat_project(id: str) -> Optional[dict]:
     conn = get_connection()
     try:
@@ -4104,11 +4133,15 @@ def list_chat_project_root_paths() -> list[str]:
         conn.close()
 
 
-def list_chat_projects(include_archived: bool = False) -> list[dict]:
-    """Projects with `lastActivityAt`: their own last edit or newest unarchived chat, whichever is later."""
+def list_chat_projects(include_archived: bool = False, include_system: bool = False) -> list[dict]:
+    """Projects with `lastActivityAt`: their own last edit or newest unarchived chat, whichever is
+    later. Studio's own projects (the claw's) only with include_system."""
     conn = get_connection()
     try:
-        where = "" if include_archived else "WHERE p.archived = 0"
+        clauses = [] if include_archived else ["p.archived = 0"]
+        if not include_system:
+            clauses.append("p.system IS NULL")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
             f"""
             SELECT p.*,

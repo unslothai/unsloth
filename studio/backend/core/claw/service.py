@@ -53,6 +53,28 @@ def get_service(app: Any = None) -> "ClawService":
     return _service
 
 
+async def autostart(app: Any, delay_s: float = 3.0) -> None:
+    """At Studio's start: run the claw if it was left enabled. A failure is kept as the claw's
+    last error; Studio starts anyway."""
+    from utils.account_context import OWNER_USERNAME
+
+    try:
+        config = await asyncio.to_thread(claw_config.load_config)
+    except ValueError as exc:
+        logger.warning("claw: not started: %s", exc)
+        return
+    if not config.get("enabled"):
+        return
+    await asyncio.sleep(delay_s)
+    service = get_service(app)
+    subject = await asyncio.to_thread(store.get_state, OWNER_STATE_KEY)
+    try:
+        await service.start(owner_subject = str(subject or OWNER_USERNAME))
+    except Exception as exc:
+        service.last_error = str(exc)[:400]
+        logger.exception("claw: could not start at Studio's start")
+
+
 class ClawConflict(Exception):
     pass
 
@@ -86,6 +108,11 @@ class ClawService:
         self.hosts = BrowserHosts(self)
         self.studio = StudioChannel(self)
         self.telegram = None
+        # Off while a pairing session reads the bot's updates (Telegram allows one reader).
+        self.telegram_paused = False
+        # The last turn info per thread, for browser questions that name their thread.
+        self._turns: dict[str, TurnInfo] = {}
+        self._full_access_flag = False
         self._home_lock = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._tasks: list[asyncio.Task] = []
@@ -149,6 +176,8 @@ class ClawService:
         """The bot token when Telegram should run: a token, a paired owner, Telegram on."""
         token = claw_config.load_token()
         telegram = self.config.get("telegram") or {}
+        if self.telegram_paused:
+            return None
         if token and claw_config.is_paired(self.config) and telegram.get("enabled", True):
             return token
         return None
@@ -184,6 +213,72 @@ class ClawService:
         if self.lane.wake is not None:
             self.lane.wake.set()
         self.emit("status", channels = self.channels_view())
+
+    async def reload_telegram_config(self) -> None:
+        """The token or pairing changed on disk (the Claw window, or a pairing just done)."""
+        if self.running:
+            try:
+                self.config["telegram"] = claw_config.load_config()["telegram"]
+            except ValueError:
+                pass
+            await self.refresh_telegram()
+        else:
+            self.emit("status", channels = self.channels_view())
+
+    async def pause_telegram(self) -> None:
+        self.telegram_paused = True
+        await self.refresh_telegram()
+
+    async def pairing_done(self, session: Any) -> None:
+        """A pairing session ended: save the owner it found, and let the claw read the bot again."""
+        if session.state == "saving":
+
+            def save() -> None:
+                on_disk = claw_config.load_config(apply_env = False)
+                on_disk.setdefault("telegram", {}).update(
+                    {
+                        "owner_user_id": session.owner_user_id,
+                        "owner_chat_id": session.owner_chat_id,
+                        "bot_username": session.bot_username,
+                    }
+                )
+                claw_config.save_config(on_disk)
+
+            try:
+                await asyncio.to_thread(save)
+                session.state = "paired"
+            except Exception as exc:
+                session.state, session.error = "failed", f"Could not save the pairing: {exc}"
+        self.telegram_paused = False
+        self.emit("pairing", **session.view())
+        await self.reload_telegram_config()
+
+    async def apply_settings(self, patch: dict) -> None:
+        """Settings saved from the window take effect between attempts of a running claw."""
+        if not self.running:
+            self.emit("settings")
+            return
+        try:
+            fresh = claw_config.load_config()
+        except ValueError:
+            return
+        model = self.config.get("model") if "model" not in patch else fresh.get("model")
+        self.config = {**fresh, "model": model}
+        self.full_access = self._full_access_flag or fresh.get("access") == "full"
+        if "heartbeat" in patch or "timezone" in patch:
+            await asyncio.to_thread(self.runner.sync_heartbeat)
+            if self.runner.wake is not None:
+                self.runner.wake.set()
+        if "telegram" in patch:
+            await self.refresh_telegram()
+        self.emit("settings")
+
+    def turn_info_for(self, thread_id: Optional[str]) -> Optional[TurnInfo]:
+        if thread_id and thread_id in self._turns:
+            return self._turns[thread_id]
+        if self.lane.turn_active and self.lane.thread_id in self._turns:
+            return self._turns[self.lane.thread_id]
+        return None
 
     # Lifecycle
 
@@ -234,6 +329,7 @@ class ClawService:
                     self.config["model"] = model
                 self.owner_subject = owner_subject
                 self.account = current_account()
+                self._full_access_flag = bool(full_access)
                 self.full_access = bool(full_access) or config.get("access") == "full"
                 await asyncio.to_thread(self._prepare)
             except BaseException:
@@ -561,6 +657,9 @@ class ClawService:
             refuse = self.refuses(kind),
             user_text = "\n".join(str(item.get("text") or "") for item in queued),
         )
+        self._turns[thread_id] = turn
+        if len(self._turns) > 50:
+            self._turns.pop(next(iter(self._turns)))
 
         def on_event(event: dict) -> None:
             if mirror is not None:
@@ -773,7 +872,8 @@ class ClawService:
             else None,
             "claw_home": str(claw_config.claw_home()),
         }
-        # Kept for `unsloth claw status`.
+        # Kept for `unsloth claw` and its status command.
+        view["full_access"] = view["access"] == "full"
         view["paired"] = view["channels"]["telegram"]["paired"]
         view["bot_username"] = view["channels"]["telegram"]["bot_username"]
         view["owner_user_id"] = view["channels"]["telegram"]["owner_user_id"]

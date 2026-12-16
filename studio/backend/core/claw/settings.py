@@ -104,9 +104,25 @@ def apply_patch(config: dict, patch: dict) -> dict:
             for name in fields:
                 if name in patch[section]:
                     raise ValueError(f"{section}.{name} is set by pairing")
+    _known_keys(patch, ClawSettings)
     merged = _merge(config, patch)
     validated = ClawSettings.model_validate(_known(merged)).model_dump()
     return _merge(merged, validated)
+
+
+def _known_keys(
+    patch: dict,
+    model: type[BaseModel],
+    where: str = "",
+) -> None:
+    """A patch names only settings that exist."""
+    for key, value in patch.items():
+        field = model.model_fields.get(key)
+        if field is None:
+            raise ValueError(f"Unknown setting: {where}{key}")
+        sub = field.annotation
+        if isinstance(value, dict) and isinstance(sub, type) and issubclass(sub, BaseModel):
+            _known_keys(value, sub, f"{where}{key}.")
 
 
 def _known(data: dict) -> dict:

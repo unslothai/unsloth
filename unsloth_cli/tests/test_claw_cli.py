@@ -721,7 +721,7 @@ def test_setup_refuses_while_the_claw_is_running(home, studio, telegram):
         input = TOKEN + "\n",
     )
     assert result.exit_code == 1
-    assert "Stop it first" in result.output
+    assert "stop the claw first" in result.output
     assert "getMe" not in telegram.calls
 
 
