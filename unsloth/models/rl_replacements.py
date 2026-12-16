@@ -7787,9 +7787,7 @@ def _unsloth_grpo_head_hooked(model):
             _unpadded = getattr(_holder, "unpadded_vocab_size", None)
             if type(_unpadded) is int and 0 < _unpadded < weight.shape[0]:
                 return True
-    # QAT fake quant, torchao Float8 / NVFP4 / MX Linears, Int8TrainingLinear and torchao tensor subclass weights
-    # quantize inside forward(); the hidden-states scorers read lm_head.weight and would skip that. A plain
-    # nn.Linear head with a plain weight skips the scan. Reads sys.modules only: torchao is never imported here.
+    # Quantization runs in forward(), which hidden-states scorers skip. Reads sys.modules only: never import torchao.
     if not (type(head) is torch.nn.Linear and type(weight) in (torch.Tensor, torch.nn.Parameter)):
         _sys = __import__("sys")
         _quant_classes = []

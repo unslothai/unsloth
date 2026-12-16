@@ -377,15 +377,11 @@ def test_helper_is_self_contained_for_the_generated_trainer():
 
 
 class _RoundWeight(torch.nn.Module):
-    """Stand-in weight fake quantizer: rounds onto a coarse grid, as QAT's int4 / int8 fake quant does."""
-
     def forward(self, w):
         return (w * 4).round() / 4
 
 
 class _FakeQuantizedHead(torch.nn.Linear):
-    """torchao's FakeQuantizedLinear shape: the weight fake quantizer runs inside forward(), not on .weight."""
-
     def __init__(self, linear):
         super().__init__(linear.in_features, linear.out_features, bias = False)
         self.weight = linear.weight
@@ -413,14 +409,13 @@ def test_fake_quantized_head_scores_its_own_forward():
         hidden = model.embed(input_ids)
         expected = torch.log_softmax(model.lm_head(hidden).float(), dim = -1)
         bypassed = torch.log_softmax((hidden @ model.lm_head.weight.t()).float(), dim = -1)
-    assert (expected - bypassed).abs().max() > 1e-2  # the bypass is measurably wrong
+    assert (expected - bypassed).abs().max() > 1e-2
     scored = function(trainer, input_ids)
     torch.testing.assert_close(scored, expected)
     assert model.hidden_state_calls == 0
 
 
 def test_wrapped_fake_quantized_head_falls_back():
-    """A modules_to_save style wrapper holds the quantized Linear as a child."""
     model = _TinyLM()
     wrapper = torch.nn.Module()
     wrapper.original_module = _FakeQuantizedHead(model.lm_head)
@@ -430,7 +425,6 @@ def test_wrapped_fake_quantized_head_falls_back():
 
 
 def test_torchao_head_classes_and_weights_fall_back(monkeypatch):
-    """Float8Linear / NVFP4 / MX fake quant Linears and TorchAOBaseTensor weights, found through sys.modules only."""
     import sys
     import types
 
