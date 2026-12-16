@@ -195,7 +195,12 @@ from .diffusion_hidream import (
     HIDREAM_LLAMA_REPO,
     hidream_te4_kwargs,
 )
-from .diffusion_krea2 import KREA2_FAMILY_NAME, krea2_hub_patterns, load_krea2_pipeline
+from .diffusion_krea2 import (
+    KREA2_COMPONENT_FOLDERS,
+    KREA2_FAMILY_NAME,
+    krea2_hub_patterns,
+    load_krea2_pipeline,
+)
 from .diffusion_families import (
     ANIMA_TURBO_KEY,
     MINIMAX_H3_IMAGE_FAMILY_NAME,
@@ -8456,6 +8461,7 @@ class DiffusionBackend:
             fetch_repos: dict[str, str] = {}
             planned_sizes: dict[str, dict[str, int]] = {}
             planned_keys: dict[str, dict[str, str]] = {}
+            planned_revisions: dict[str, str] = {}
             # The pipeline listing's gated answer per repo, so the base access check below skips a repeat model_info.
             listed_gated: dict[str, Any] = {}
             expected, base_files = self._estimate_download_bytes(
@@ -8493,6 +8499,7 @@ class DiffusionBackend:
                 fetch_repos_out = fetch_repos,
                 file_sizes_out = planned_sizes,
                 file_keys_out = planned_keys,
+                revisions_out = planned_revisions,
                 gated_out = listed_gated,
             )
             if (
@@ -8727,19 +8734,29 @@ class DiffusionBackend:
 
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
-                kwargs["_base_local_dir"] = (
-                    self._prefetch_files(
-                        kwargs["repo_id"],
-                        kwargs.get("gguf_filename"),
-                        base,
-                        base_files,
-                        kwargs.get("hf_token"),
-                        cancel_event = cancel_event,
-                        fetch_base = fetch_base,
-                        local_files_only = offline,
-                    )
-                    or base_snapshot
+                staged = self._prefetch_files(
+                    kwargs["repo_id"],
+                    kwargs.get("gguf_filename"),
+                    base,
+                    base_files,
+                    kwargs.get("hf_token"),
+                    cancel_event = cancel_event,
+                    fetch_base = fetch_base,
+                    local_files_only = offline,
                 )
+                kwargs["_base_local_dir"] = staged or base_snapshot
+                # Only a single-root prefetch can vouch for all the files. The access check
+                # may return just the directory of a cached manifest.
+                if (
+                    not offline
+                    and kind == "pipeline"
+                    and getattr(fam, "name", None) == KREA2_FAMILY_NAME
+                    and staged
+                    and (Path(staged) / "text_encoder" / "config.json").is_file()
+                    and Path(staged).name == planned_revisions.get(fetch_base)
+                    and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                ):
+                    kwargs["_krea_staged_dir"] = staged
                 self.load_pipeline(**kwargs)
 
             try:
@@ -11617,6 +11634,7 @@ class DiffusionBackend:
         allow_oversized_load: bool = False,
         _load_token: Optional[int] = None,
         _base_local_dir: Optional[str] = None,
+        _krea_staged_dir: Optional[str] = None,
         # Only when True may the dense-quant fallback materialise transformer/ shards; default for direct calls.
         _transformer_prefetched: bool = True,
         # Repo the background prefetch staged companions from; direct calls re-derive it below.
@@ -13155,9 +13173,8 @@ class DiffusionBackend:
                                     )
                                     self._raise_if_load_cancelled(_load_token)
                                 _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
-                                # Offline, staging may resolve the base in the import-time cache root after a
-                                # Settings cache change (one root only, else None); Krea assembles from that
-                                # snapshot then. Online it still resolves its components by repository id.
+                                # Keep the online dense fallback by repo id. For Krea the actual components
+                                # are checked below, once the hosted encoder and denoiser are known.
                                 component_dir = _base_local_dir
                                 if fam.name == KREA2_FAMILY_NAME and not local_files_only:
                                     component_dir = None
@@ -13174,7 +13191,7 @@ class DiffusionBackend:
                                         local_files_only = local_files_only,
                                         dense_source = component_dir
                                         or (fetch_base if local_files_only else None),
-                                        config_source = component_dir,
+                                        config_source = component_dir or _krea_staged_dir,
                                         dense_twins = _twins_ok,
                                     )
                                 )
@@ -13489,6 +13506,18 @@ class DiffusionBackend:
                                     # krea's transformers-5.x configs break the 4.x line: assemble per component from
                                     # pipe_kwargs (pre-cast TE, seeded denoiser or None = dense shards).
                                     try:
+                                        # A fresh, complete snapshot avoids a second download into the new
+                                        # cache after a Settings change. Older or partial copies still use the Hub.
+                                        if (
+                                            _krea_staged_dir
+                                            and local_pipeline_components_are_complete(
+                                                _krea_staged_dir,
+                                                "model_index.json",
+                                                fixed_component_folders = KREA2_COMPONENT_FOLDERS,
+                                                excluded_components = tuple(pipe_kwargs),
+                                            )
+                                        ):
+                                            component_dir = _krea_staged_dir
                                         # fp32 on an fp16-only card would widen the DiT to 51 GB in host RAM.
                                         small_host = self._small_host_decision(
                                             component_dir or fetch_base,
