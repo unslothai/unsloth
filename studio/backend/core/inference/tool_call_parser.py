@@ -258,7 +258,7 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
         start = head.end() if head else 0
         if _HAND_BACK.search(masked[start:]):
             return False
-        # "If so" answers the question before it: a hand-back only when that question asks the user.
+        # "If so" is a hand-back only when the question before it asks the user.
         if _IF_SO.match(masked[start:]):
             asked = masked[:start].rstrip()
             if asked.endswith(("?", "？")):
