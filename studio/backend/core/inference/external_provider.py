@@ -57,7 +57,7 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp", "unsloth_studio"})
-# A custom server identified as one of these takes that server's fields (SGLang also documents both flags).
+# SGLang also documents both continuation flags.
 _SERVED_AS_KINDS = frozenset({"vllm", "llama_cpp", "sglang"})
 
 # Custom may reject include_usage, so it is left out (request_usage opts in).
@@ -2079,8 +2079,7 @@ class ExternalProviderClient:
         ):
             await self.served_engine(model)
         served_kind = self._served_as or self.provider_type
-        # Both set: servers reject continuing while a generation prompt is asked for. Strict
-        # endpoints 400 on unknown fields, so only servers that document both get them.
+        # Continuing rejects a requested generation prompt; strict endpoints 400 on unknown fields.
         _continue_body = (
             {"continue_final_message": True, "add_generation_prompt": False}
             if continue_final_message
@@ -8099,7 +8098,7 @@ class ExternalProviderClient:
         }
 
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
-        """(engine, chat template) of a custom server, cached for a minute; also notes a llama-server, vLLM or SGLang."""
+        """(engine, chat template) of a custom server, cached for a minute; sets self._engine and self._served_as."""
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
         from core.inference.engine_specs import SERVER_ENGINES, identify
@@ -8125,7 +8124,6 @@ class ExternalProviderClient:
             )
             return response.json() if response.status_code == 200 else None
 
-        # Concurrent, so the extra /models read adds no latency over the sequential probes it replaced.
         results = await asyncio.gather(
             *(probe(path, url) for path, url in urls.items()), return_exceptions = True
         )
