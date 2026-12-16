@@ -4,6 +4,7 @@
 import ast
 import importlib.util
 import string
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ def _load():
     path = ROOT / "unsloth" / "utils" / "nonfinite_debug.py"
     spec = importlib.util.spec_from_file_location("_unsloth_nonfinite_debug", path)
     module = importlib.util.module_from_spec(spec)
+    # Registered: torch 2.6 Dynamo re-imports a traced hook's module by name.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
