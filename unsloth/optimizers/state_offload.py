@@ -498,7 +498,6 @@ def _nbytes(tensor):
 
 
 def _pinned_size(nbytes):
-    # Respect explicit allocator settings too, even when Zoo did not install the threshold.
     if nbytes <= 0:
         return 0
     try:

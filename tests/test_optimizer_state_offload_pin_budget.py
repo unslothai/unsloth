@@ -263,8 +263,6 @@ def test_tiled_ranges_leave_no_pin_records_and_release_everything():
 
 
 def _fake_zoo(monkeypatch, auto):
-    # Stands in for unsloth_zoo.gradient_checkpointing: a 4 MiB pinned rounding threshold that is either set by
-    # the user at launch (auto = False) or installed by Unsloth Zoo on the first request (auto = True).
     import sys
     import types
 
@@ -295,8 +293,7 @@ def _fake_zoo(monkeypatch, auto):
 
 @pytest.mark.parametrize("auto, n, cap_mib", [(False, 2, 11), (True, 1, 6)])
 def test_budget_charges_the_allocator_rounding_policy_in_effect(monkeypatch, auto, n, cap_mib):
-    # 5 MiB moments pin 5 MiB blocks above a 4 MiB rounding threshold, not 8 MiB ones. A user-set threshold
-    # must be honoured, and Unsloth Zoo's own threshold must be requested before the first budget decision.
+    # Zoo's 4 MiB threshold must be requested before the first budget decision (else 5 MiB rounds to 8).
     module = _module()
     _fake_zoo(monkeypatch, auto)
     fake = _FakePin()
