@@ -406,7 +406,7 @@ test("+ menu search also matches each row's label in the UI language, in both co
 test("the Glass + menu's copied heading follows the panel and fits its one-line clip", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
   assert.match(parts, /new MutationObserver\(update\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
-  assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
+  assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) \{\s*pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /className="plus-menu-section"\s*style=\{\{ position: "static" \}\}/);
   const css = readSrc("index.css");
   const start = css.indexOf("html[data-glass][data-glass-menus] .composer-plus-menu[data-slot],");
@@ -415,4 +415,21 @@ test("the Glass + menu's copied heading follows the panel and fits its one-line 
   assert.ok(!/:has\([^)]*\)\s*[>+~ ]/.test(block), "a :has() before a combinator restyles the whole thread");
   assert.match(block, /&\[data-plus-sections\] > \[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar-track/);
   assert.match(block, /& \.plus-menu-section,\s*&\[data-plus-heading\]::after \{[^}]*white-space: nowrap;/);
+  // The arriving heading pushes the copied label up, and the clip lifts with it so that heading shows in place.
+  assert.match(parts, /content\.style\.setProperty\("--plus-push", `\$\{push\}px`\);/);
+  assert.match(block, /clip-path: inset\(max\(0px, calc\([^;]*- var\(--plus-push, 0px\)\)\) 0 0\);/);
+  assert.match(block, /translate: 0 calc\(-1 \* var\(--plus-push, 0px\)\);/);
+});
+
+test("the + menu keeps its side and width while closing, and the panel itself never scrolls", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.doesNotMatch(parts, /return open \? placement : null;/, "a null placement mid-close flashes the panel below at 420px");
+  assert.match(parts, /if \(content\.scrollTop\) content\.scrollTop = 0;/);
+  const css = readSrc("index.css");
+  assert.match(css, /\.unsloth-plus-menu\.composer-plus-menu\[data-slot\] \{\s*position: relative;[^}]*overflow: clip;/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /usePlusCloseOnNoResults\(noResults, \(\) => setPlusMenuOpen\(false\)\);/, file);
+    assert.match(src, /<PlusMenuGroup key=\{group\.heading/, file);
+  }
 });
