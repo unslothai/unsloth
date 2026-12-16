@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import re
 import secrets
 import selectors
 import socket
@@ -71,6 +72,11 @@ def _content_part(part):
     raise ValueError("Antigravity sent unsupported content. Use text or an inline image.")
 
 
+def _native_call_id(call_id):
+    # Keep Kimi's functions.NAME:IDX even when the reasoning cache has expired.
+    return re.sub(r"^call_[0-9a-f]{24}:", "", call_id, count = 1)
+
+
 def _chat_request(
     body,
     model,
@@ -118,7 +124,7 @@ def _chat_request(
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": call_id,
+                        "tool_call_id": _native_call_id(call_id),
                         "content": json.dumps(result["response"], ensure_ascii = False),
                     }
                 )
@@ -139,6 +145,8 @@ def _chat_request(
             thought = "".join(thoughts)
             if not thought and reasoning:
                 thought = next(filter(None, (reasoning.get(c["id"]) for c in calls)), "")
+            for call in calls:
+                call["id"] = _native_call_id(call["id"])
             if role == "assistant" and thought:
                 message["reasoning_content"] = thought
             messages.append(message)
@@ -225,6 +233,8 @@ def _gemini_stream(lines, remember = None):
                 yield _candidate([{"text": text}])
             for call in delta.get("tool_calls", []):
                 slot = calls.setdefault(call["index"], {"name": "", "arguments": ""})
+                if call.get("id"):
+                    slot["id"] = call["id"]
                 fn = call.get("function", {})
                 slot["name"] += fn.get("name") or ""
                 slot["arguments"] += fn.get("arguments") or ""
@@ -234,11 +244,14 @@ def _gemini_stream(lines, remember = None):
     parts = []
     if finish in ("stop", "tool_calls"):
         for _, call in sorted(calls.items()):
+            # The client ID must stay unique even when the backend reuses an ID.
+            client_id = f"call_{secrets.token_hex(12)}"
+            if call.get("id"):
+                client_id += ":" + call["id"]
             function = {
                 "name": call["name"],
                 "args": json.loads(call["arguments"] or "{}"),
-                # Upstream IDs can repeat across replies and overwrite cached reasoning.
-                "id": f"call_{secrets.token_hex(12)}",
+                "id": client_id,
             }
             parts.append({"functionCall": function})
         if parts and thoughts and remember:

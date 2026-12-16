@@ -365,7 +365,7 @@ def test_midstream_failure_does_not_emit_success_after_partial_text():
         next(frames)
 
 
-@pytest.mark.parametrize("upstream_id", ["call_0", None])
+@pytest.mark.parametrize("upstream_id", ["call_0", "functions.read_file:0", None])
 def test_endpoint_replays_reasoning_for_tool_calls_when_agy_drops_thoughts(upstream_id):
     received = []
 
@@ -402,8 +402,10 @@ def test_endpoint_replays_reasoning_for_tool_calls_when_agy_drops_thoughts(upstr
             base = f"http://127.0.0.1:{backend.server_port}"
             with antigravity_endpoint(base, "backend-key", "local-model", {}) as (url, token):
                 contents = [{"role": "user", "parts": [{"text": "read both files"}]}]
+                client_ids = []
                 for _ in range(2):
                     call = post(url, token, contents)
+                    client_ids.append(call["id"])
                     result = {"name": "read_file", "id": call["id"], "response": {"output": "x"}}
                     contents.append({"role": "model", "parts": [{"functionCall": call}]})
                     contents.append({"role": "user", "parts": [{"functionResponse": result}]})
@@ -417,7 +419,10 @@ def test_endpoint_replays_reasoning_for_tool_calls_when_agy_drops_thoughts(upstr
     assert second["reasoning_content"] == "Check the file 2."
     assert first["tool_calls"][0]["id"] == first_result["tool_call_id"]
     assert second["tool_calls"][0]["id"] == second_result["tool_call_id"]
-    assert first_result["tool_call_id"] != second_result["tool_call_id"]
+    assert client_ids[0] != client_ids[1]
+    assert [first_result["tool_call_id"], second_result["tool_call_id"]] == (
+        [upstream_id] * 2 if upstream_id else client_ids
+    )
 
 
 def test_chat_request_keeps_echoed_thought_parts_as_reasoning():
