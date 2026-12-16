@@ -278,10 +278,11 @@ class TelegramClient:
         self,
         offset: Optional[int],
         timeout: int = 50,
+        allowed_updates: tuple[str, ...] = ("message",),
     ) -> list[dict]:
         params: dict[str, Any] = {
             "timeout": timeout,
-            "allowed_updates": ["message"],
+            "allowed_updates": list(allowed_updates),
         }
         if offset is not None:
             params["offset"] = offset
@@ -305,6 +306,65 @@ class TelegramClient:
             sent = await self.send_plain(chat_id, plain_from_html(chunk))
             return sent[-1]
         return int(result["message_id"])
+
+    async def send_with_buttons(
+        self, chat_id: int, html: str, buttons: list[list[tuple[str, str]]]
+    ) -> int:
+        """One HTML message with an inline keyboard: rows of (label, callback data); returns its
+        message id. Text Telegram cannot parse as HTML goes out plain, with the same buttons."""
+        markup = {
+            "inline_keyboard": [
+                [{"text": label, "callback_data": data} for label, data in row] for row in buttons
+            ]
+        }
+        params: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": html,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+            "reply_markup": markup,
+        }
+        try:
+            result = await self.call("sendMessage", params)
+        except TelegramError as exc:
+            if not exc.is_parse_error:
+                raise
+            params.pop("parse_mode")
+            params["text"] = plain_from_html(html)
+            result = await self.call("sendMessage", params)
+        return int(result["message_id"])
+
+    async def edit_message_text(self, chat_id: int, message_id: int, html: str) -> None:
+        """Replace a message's text and remove its inline keyboard. Best effort: an edit Telegram
+        refuses (the message is gone, or already says this) is logged, not raised."""
+        try:
+            await self.call(
+                "editMessageText",
+                {
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "text": html,
+                    "parse_mode": "HTML",
+                    "link_preview_options": {"is_disabled": True},
+                    "reply_markup": {"inline_keyboard": []},
+                },
+            )
+        except TelegramError as exc:
+            logger.info("claw.telegram.edit_failed: %s", exc.description)
+
+    async def answer_callback_query(
+        self,
+        callback_id: str,
+        text: str = "",
+    ) -> None:
+        """Acknowledge a button press, which stops the button's spinner; text shows as a short
+        notice (Telegram takes up to 200 characters). Best effort."""
+        try:
+            await self.call(
+                "answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:200]}
+            )
+        except TelegramError as exc:
+            logger.info("claw.telegram.callback_answer_failed: %s", exc.description)
 
     async def send_plain(self, chat_id: int, text: str) -> list[int]:
         sent: list[int] = []

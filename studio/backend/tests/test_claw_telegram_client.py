@@ -485,3 +485,73 @@ def test_download_refuses_files_over_20_mb(fake, tmp_path):
 )
 def test_safe_filename(name, fallback, expected):
     assert safe_filename(name, fallback) == expected
+
+
+def test_buttons_go_out_and_a_press_comes_back_as_a_callback_query(fake):
+    async def body(client):
+        sent = await client.send_with_buttons(
+            OWNER_ID,
+            "Approve <code>rm -rf out</code>?",
+            [[("Allow", "ap:k1:a"), ("Deny", "ap:k1:d")]],
+        )
+        fake.press(sent, "ap:k1:a")
+        fake.inject_text("plain message")
+        only_messages = await client.get_updates(None, timeout = 1)
+        both = await client.get_updates(
+            None, timeout = 1, allowed_updates = ("message", "callback_query")
+        )
+        return sent, only_messages, both
+
+    sent, only_messages, both = run(_with_client(fake, body))
+    message = fake.sent[-1]
+    assert message["message_id"] == sent and message["parse_mode"] == "HTML"
+    assert message["reply_markup"] == {
+        "inline_keyboard": [
+            [
+                {"text": "Allow", "callback_data": "ap:k1:a"},
+                {"text": "Deny", "callback_data": "ap:k1:d"},
+            ]
+        ]
+    }
+    assert [list(u)[0:1] for u in only_messages] == [["message"]]
+    query = next(u["callback_query"] for u in both if "callback_query" in u)
+    assert query["data"] == "ap:k1:a" and query["from"]["id"] == OWNER_ID
+    assert query["message"]["message_id"] == sent
+
+
+def test_buttons_with_unparsable_html_go_out_plain(fake):
+    async def body(client):
+        return await client.send_with_buttons(OWNER_ID, "a <b>b", [[("Deny", "ap:k1:d")]])
+
+    run(_with_client(fake, body))
+    message = fake.sent[-1]
+    assert message["parse_mode"] is None and message["text"] == "a b"
+    assert message["reply_markup"]["inline_keyboard"][0][0]["text"] == "Deny"
+
+
+def test_edit_removes_the_keyboard_and_answers_are_best_effort(fake):
+    async def body(client):
+        sent = await client.send_with_buttons(OWNER_ID, "Approve?", [[("Allow", "ap:k:a")]])
+        await client.edit_message_text(OWNER_ID, sent, "Allowed in Studio")
+        await client.edit_message_text(OWNER_ID, sent, "")  # refused by Telegram, not raised
+        await client.answer_callback_query("cb1", "x" * 300)
+        return sent
+
+    sent = run(_with_client(fake, body))
+    edit = next(m for m in fake.sent if m["method"] == "editMessageText")
+    assert edit["edited_message_id"] == sent and edit["text"] == "Allowed in Studio"
+    assert edit["reply_markup"] == {"inline_keyboard": []}
+    answer = next(m for m in fake.sent if m["method"] == "answerCallbackQuery")
+    assert answer["callback_query_id"] == "cb1" and len(answer["text"]) == 200
+
+
+def test_a_polling_conflict_is_a_409(fake):
+    fake.conflict = True
+
+    async def body(client):
+        with pytest.raises(TelegramError) as raised:
+            await client.get_updates(None, timeout = 1)
+        return raised.value
+
+    error = run(_with_client(fake, body))
+    assert error.code == 409 and "Conflict" in error.description

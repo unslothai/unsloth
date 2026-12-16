@@ -5,12 +5,14 @@
 
 It speaks the subset of the Bot API the channel uses (getMe, getUpdates long polling, sendMessage,
 sendPhoto, sendDocument, sendAnimation, sendVideo, sendChatAction, getFile and file downloads,
-deleteWebhook) at `/bot<token>/<method>` and `/file/bot<token>/<path>`, plus a test control surface
+deleteWebhook, inline keyboards with answerCallbackQuery and editMessageText) at `/bot<token>/<method>` and `/file/bot<token>/<path>`, plus a test control surface
 under `/_test/`:
 
 - POST /_test/text      {"text", "from_id"?, "chat_id"?, "reply_to"?}  -> queue an inbound message
 - POST /_test/document  {"path", "file_name"?, "caption"?, "mime_type"?} -> queue an inbound file
 - POST /_test/photo     {"path", "caption"?}                           -> queue an inbound photo
+- POST /_test/press     {"message_id", "data", "from_id"?}             -> press an inline button
+- POST /_test/conflict  {"on": bool}                                   -> getUpdates answers 409
 - GET  /_test/sent?after=<seq>                                         -> bot output since seq
 - GET  /_test/stats                                                    -> counters
 
@@ -66,6 +68,8 @@ class FakeTelegram:
         self.sent: list[dict] = []
         self.calls: dict[str, int] = {}
         self.fail_next: dict[str, int] = {}
+        # getUpdates answers 409, as Telegram does while another program polls the same bot.
+        self.conflict = False
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
@@ -149,6 +153,29 @@ class FakeTelegram:
             fields["media_group_id"] = media_group
         return self._push({"message": self._message(from_id, None, **fields)})
 
+    def press(
+        self,
+        message_id: int,
+        data: str,
+        from_id: int = OWNER_ID,
+        chat_id: Optional[int] = None,
+    ) -> dict:
+        """The owner (or someone else) presses an inline button under a bot message."""
+        sender = self._message(from_id, None)["from"]
+        chat = chat_id or from_id
+        query = {
+            "id": f"cb{next(self._file_id)}",
+            "from": sender,
+            "chat_instance": str(chat),
+            "message": {
+                "message_id": int(message_id),
+                "chat": {"id": chat, "type": "private" if chat > 0 else "group"},
+                "date": int(time.time()),
+            },
+            "data": data,
+        }
+        return self._push({"callback_query": query})
+
     def sent_after(self, seq: int) -> list[dict]:
         with self._lock:
             return [m for m in self.sent if m["seq"] > seq]
@@ -181,6 +208,9 @@ class FakeTelegram:
                 "text": params.get("text"),
                 "caption": params.get("caption"),
                 "parse_mode": params.get("parse_mode"),
+                "reply_markup": _json_param(params.get("reply_markup")),
+                "edited_message_id": _int(params.get("message_id")),
+                "callback_query_id": params.get("callback_query_id"),
                 "files": files,
                 "time": time.time(),
             }
@@ -219,14 +249,38 @@ class FakeTelegram:
                 self._record(method, params, {})
             return 200, {"ok": True, "result": True}
         if method == "getUpdates":
+            if self.conflict:
+                return 409, {
+                    "ok": False,
+                    "error_code": 409,
+                    "description": "Conflict: terminated by other getUpdates request; make sure "
+                    "that only one bot instance is running",
+                }
             offset = _int(params.get("offset")) or 0
             timeout = min(float(params.get("timeout") or 0), 30.0)
+            allowed = _json_param(params.get("allowed_updates")) or ["message"]
             deadline = time.time() + timeout
+
+            def wanted() -> list[dict]:
+                return [u for u in self._updates if any(kind in u for kind in allowed)]
+
             with self._lock:
                 self._updates = [u for u in self._updates if u["update_id"] >= offset]
-                while not self._updates and time.time() < deadline:
+                while not wanted() and time.time() < deadline:
                     self._lock.wait(min(deadline - time.time(), 1.0))
-                return 200, {"ok": True, "result": list(self._updates)}
+                return 200, {"ok": True, "result": wanted()}
+        if method == "answerCallbackQuery":
+            self._record(method, params, {})
+            return 200, {"ok": True, "result": True}
+        if method == "editMessageText":
+            if not (params.get("text") or "").strip():
+                return 400, {
+                    "ok": False,
+                    "error_code": 400,
+                    "description": "Bad Request: message text is empty",
+                }
+            self._record(method, params, {})
+            return 200, {"ok": True, "result": True}
         if method == "getFile":
             fid = params.get("file_id")
             if fid not in self._files:
@@ -404,6 +458,15 @@ class FakeTelegram:
                         params.get("caption", ""),
                         int(params.get("from_id") or OWNER_ID),
                     )
+                elif op == "press":
+                    u = fake.press(
+                        int(params["message_id"]),
+                        params["data"],
+                        int(params.get("from_id") or OWNER_ID),
+                    )
+                elif op == "conflict":
+                    fake.conflict = bool(params.get("on"))
+                    return self._send(200, {"ok": True})
                 elif op == "sent":
                     return self._send(200, {"sent": fake.sent_after(int(params.get("after") or 0))})
                 elif op == "stats":
@@ -487,6 +550,16 @@ def _html_error(text: str) -> Optional[str]:
     if stack:
         return f'can\'t find end tag corresponding to start tag "{stack[-1]}"'
     return None
+
+
+def _json_param(value: Any) -> Any:
+    """A Bot API object parameter: JSON in a JSON body, a JSON string in a form."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
 
 
 def _int(v: Any) -> Optional[int]:
