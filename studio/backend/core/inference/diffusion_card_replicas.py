@@ -521,8 +521,8 @@ def request_errors_enabled() -> bool:
 
 
 def _typed_request_error(name: str):
-    """The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
-    Imported lazily by their written-out names (the name comes from the replica worker's reply)."""
+    # The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
+    # Written-out imports, not importlib: scripts/lint_risky_loaders.py flags dynamic imports.
     if name == "ImageActivationShortfallError":
         from .diffusion_memory import ImageActivationShortfallError
         return ImageActivationShortfallError
