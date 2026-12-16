@@ -146,7 +146,23 @@ function pinSkillsSwitch(): void {
   );
 }
 
-export async function setSkillEnabled(
+// Sends wait on these, or a mention picked just before sending could go out still disabled.
+const enabling = new Set<Promise<SkillRecord>>();
+
+export function setSkillEnabled(
+  name: string,
+  enabled: boolean,
+): Promise<SkillRecord> {
+  const run = putSkillEnabled(name, enabled);
+  enabling.add(run);
+  void run.then(
+    () => enabling.delete(run),
+    () => enabling.delete(run),
+  );
+  return run;
+}
+
+async function putSkillEnabled(
   name: string,
   enabled: boolean,
 ): Promise<SkillRecord> {
@@ -287,6 +303,7 @@ export async function settleSkillsForText(text: string): Promise<void> {
   const deadline = new Promise<void>((resolve) =>
     setTimeout(resolve, SETTLE_TIMEOUT_MS),
   );
+  if (enabling.size > 0) await Promise.race([Promise.allSettled([...enabling]), deadline]);
   if (pending) await Promise.race([pending.catch(() => undefined), deadline]);
   // Usable entries only: an invalid, shadowed or disabled one may have been fixed since.
   const known = new Set(
