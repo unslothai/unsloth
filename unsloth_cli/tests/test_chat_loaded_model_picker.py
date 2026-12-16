@@ -246,7 +246,9 @@ def test_picker_does_not_replace_a_pending_load(studio):
 
 
 def test_native_gguf_attaches_without_loading_its_display_label(studio, monkeypatch):
-    studio["status"].update(model_identifier = None, active_model = "native.gguf")
+    studio["status"].update(
+        model_identifier = None, active_model = "native.gguf", native_load_id = "load-A"
+    )
     monkeypatch.setattr(
         chatmod, "resolve_model_config", lambda *a, **k: pytest.fail("label is not a path")
     )
@@ -259,10 +261,52 @@ def test_native_gguf_attaches_without_loading_its_display_label(studio, monkeypa
 
 
 def test_switch_from_native_gguf_rechecks_the_label(studio):
-    studio["status"].update(model_identifier = None, active_model = "native.gguf")
+    studio["status"].update(
+        model_identifier = None, active_model = "native.gguf", native_load_id = "load-A"
+    )
     result = _chat("2\ny\n/exit\n")
     assert result.exit_code == 0, result.output
     assert "Switching" in result.output
     assert studio["loads"][0]["model_path"] == GEMMA
-    assert studio["loads"][0]["expected_resident"] == ["native.gguf", "Q4_K_M"]
+    assert studio["loads"][0]["expected_resident"] == ["load-A", "Q4_K_M"]
     assert "require_idle" not in studio["loads"][0]
+
+
+def test_native_picker_rejects_another_file_with_the_same_label_and_quant(studio, monkeypatch):
+    studio["status"].update(
+        model_identifier = None, active_model = "native.gguf", native_load_id = "load-B"
+    )
+    monkeypatch.setattr(
+        chatmod, "studio_chat_status", lambda: {**studio["status"], "native_load_id": "load-A"}
+    )
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 1
+    assert "Studio changed" in result.output
+    assert not studio["loads"]
+
+
+def test_a_warm_hub_gguf_does_not_require_local_hub_access(studio, monkeypatch):
+    monkeypatch.setattr(
+        chatmod, "resolve_model_config", lambda *a, **k: pytest.fail("unexpected Hub lookup")
+    )
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert studio["loads"][0]["model_path"] == LOADED
+    assert studio["loads"][0]["gguf_variant"] == "Q4_K_M"
+
+
+def test_native_session_rechecks_the_file_before_each_turn(studio, monkeypatch):
+    studio["status"].update(
+        model_identifier = None, active_model = "native.gguf", native_load_id = "load-A"
+    )
+    original = inference.HttpChatBackend.stream
+
+    def replaced(backend, *args, **kwargs):
+        studio["status"]["native_load_id"] = "load-B"
+        return original(backend, *args, **kwargs)
+
+    monkeypatch.setattr(inference.HttpChatBackend, "stream", replaced)
+    result = _chat("\nHi\n/exit\n")
+    assert "loaded model changed" in result.output
+    assert "chat" not in studio
+    assert not studio["loads"]

@@ -2685,6 +2685,9 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
     active_model: Optional[str] = Field(
         None, description = "Currently active model display identifier"
     )
+    native_load_id: Optional[str] = Field(
+        None, description = "Opaque identity of a native GGUF load whose path cannot be published."
+    )
     model_identifier: Optional[str] = Field(
         None,
         description = "Loadable identifier for the active model.",

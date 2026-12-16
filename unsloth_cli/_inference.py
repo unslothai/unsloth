@@ -1265,6 +1265,13 @@ def chat_resident(status: Optional[dict]) -> Optional[str]:
     )
 
 
+def chat_resident_key(status: dict) -> Optional[tuple[str, Optional[str]]]:
+    if not chat_resident(status):
+        return None
+    key = status.get("model_identifier") or status.get("native_load_id")
+    return (key, status.get("gguf_variant")) if key else None
+
+
 class HttpChatBackend:
     """Chat against a running Unsloth server over its OpenAI-compatible API.
 
@@ -1388,7 +1395,7 @@ class HttpChatBackend:
             if (
                 current.get("load_in_flight")
                 or current.get("loading")
-                or (chat_resident(current), current.get("gguf_variant")) != expected_resident
+                or chat_resident_key(current) != expected_resident
             ):
                 typer.echo(
                     "Studio changed while the picker was open. Run unsloth chat again.", err = True
@@ -1445,7 +1452,7 @@ class HttpChatBackend:
             status.get("loading")
             or status.get("load_in_flight")
             or status.get("model_identifier")
-            or (chat_resident(status), status.get("gguf_variant")) != expected
+            or chat_resident_key(status) != expected
         ):
             return None
         return status

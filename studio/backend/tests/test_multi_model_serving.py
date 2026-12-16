@@ -2465,3 +2465,21 @@ def test_picker_rejects_a_now_hidden_resident(backends, monkeypatch):
         asyncio.run(inf.load_model_gated(request, None, "bob"))
     assert exc.value.status_code == 409
     load.assert_not_awaited()
+
+
+def test_native_picker_rechecks_the_load_id_under_the_gate(backends, monkeypatch):
+    async def current(subject):
+        return InferenceStatusResponse(
+            active_model = "native.gguf", native_load_id = "load-B", is_gguf = True, gguf_variant = "Q4_K_M"
+        )
+
+    monkeypatch.setattr(inf, "get_status", current)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/B", expected_resident = ("load-A", "Q4_K_M"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_not_awaited()
+    request.expected_resident = ("load-B", "Q4_K_M")
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"

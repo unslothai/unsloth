@@ -13,6 +13,7 @@ import typer
 from unsloth_cli._inference import (
     SpeculativeType,
     chat_resident,
+    chat_resident_key,
     collect_stream,
     configure_quiet_logging,
     connect_studio_server,
@@ -371,6 +372,7 @@ def chat(
 
     picker_guard = {}
     attach_native = False
+    warm_gguf = False
     if model is None:
         if is_mlx_distributed:
             if should_print:
@@ -388,12 +390,13 @@ def chat(
         model = _pick_model(console, studio_status)
         # Even if Studio only appeared while the picker was open, never replace an unseen model.
         resident = chat_resident(status)
-        picker_guard = (
-            {"expected_resident": (resident, status.get("gguf_variant"))}
-            if resident
-            else {"require_idle": True}
-        )
-        attach_native = bool(resident and model == resident and not status.get("model_identifier"))
+        key = chat_resident_key(status)
+        if resident and not key:
+            err.print("Studio cannot identify this native model. Update Studio or unload it first.")
+            raise typer.Exit(code = 1)
+        picker_guard = {"expected_resident": key} if key else {"require_idle": True}
+        warm_gguf = bool(resident and model == resident and status.get("is_gguf"))
+        attach_native = warm_gguf and not status.get("model_identifier")
         if attach_native:
             picker_guard["attach_native"] = True
     from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
@@ -407,8 +410,11 @@ def chat(
 
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
     npu_path = None if attach_native else npu_model_path(model)
-    if attach_native:
-        model_config = SimpleNamespace(display_name = model, is_gguf = True, is_lora = False)
+    if warm_gguf:
+        # Studio can serve a gated GGUF even when the CLI cannot read its Hub metadata.
+        model_config = SimpleNamespace(
+            display_name = model, is_gguf = True, is_lora = False, unresolved = True
+        )
     elif npu_path:
         if image_generator:
             raise typer.BadParameter(image_swap_requirement)
