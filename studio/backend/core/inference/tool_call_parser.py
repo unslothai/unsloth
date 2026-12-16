@@ -223,7 +223,7 @@ _HAND_BACK = re.compile(
     r"|\b(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\b(?:\W*\Z|[^.!?\n]{0,60}?\b(?:(?:until|till)\s+you\b|(?:for|on)\s+"
     + _YOUR_INPUT
     + r"))"
-    r"|\bhear\s+(?:back\s+)?from\s+you\b|\bwait(?:ing)?\s+to\s+hear\b"
+    r"|\bhear\s+(?:back\s+)?from\s+you\b|\bwait(?:ing)?\s+to\s+hear(?:\s+back)?\W*\Z"
     r"|\bi['’]ll\s+wait(?:\s+here)?\W*\Z"
     r"|^\W*(?:approve|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
     r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"

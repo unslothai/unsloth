@@ -3490,6 +3490,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits once you've reviewed them.",
             "I'll apply the edits. Once you pick which ones to keep, I'll update the file.",
             "I'll apply the edits. If you'd like me to, I'll start now.",
+            "I'll apply the edits. I'll wait to hear back.",
             "I'll apply the edits. Want me to apply them? If so, I'll start.",
             "I'll apply the edits. Should I? If yes, I'll proceed.",
             "I'll apply the edits. I won't touch anything until you confirm.",
@@ -3545,6 +3546,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll read the logs. They will let me know what failed, and then I'll fix it.",
             "I'll inspect the code path that runs when you pick a file.",
             "I'll search the docs now. If you'd like a summary afterwards, I'll provide one too.",
+            "I'll query the API and wait to hear back from the server before reporting the result.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
