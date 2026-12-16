@@ -778,6 +778,7 @@ def test_decode_usable_cache_counts_whole_fixed_segments_and_free_expandable_blo
     import core.inference.diffusion_cuda_graph as cg
 
     G = 1 << 30
+    P = 20 << 20  # one expandable-segment page
     segments = [
         {"device": 0, "segment_pool_id": (0, 0), "total_size": 4 * G, "active_size": 3 * G},
         {"device": 0, "segment_pool_id": (0, 0), "total_size": G, "active_size": 0},
@@ -787,20 +788,98 @@ def test_decode_usable_cache_counts_whole_fixed_segments_and_free_expandable_blo
             "device": 0,
             "segment_pool_id": (0, 0),
             "is_expandable": True,
-            "total_size": 6 * G,
-            "active_size": 3 * G,
+            "total_size": 300 * P,
+            "active_size": 150 * P,
             "blocks": [
-                {"size": 2 * G, "state": "inactive"},
-                {"size": 3 * G, "state": "active_allocated"},
-                {"size": G, "state": "inactive"},
+                {"size": 100 * P, "state": "inactive"},
+                {"size": 150 * P, "state": "active_allocated"},
+                {"size": 50 * P, "state": "inactive"},
             ],
         },
     ]
     monkeypatch.setattr(cg, "_allocator_segments", lambda: segments)
-    assert dm._decode_usable_cache_bytes(0) == G + 3 * G
+    assert dm._decode_usable_cache_bytes(0) == G + 150 * P
 
     def _broken():
         raise RuntimeError("no snapshot")
 
     monkeypatch.setattr(cg, "_allocator_segments", _broken)
     assert dm._decode_usable_cache_bytes(0) is None
+
+
+def _expandable_layout(fragmented):
+    """3900 MiB driver free, 800 MiB live and 3200 MiB inactive in one expandable segment at 0x10000000, either as
+    one free run or as 200 x (4 MiB live + 16 MiB free) so no 20 MiB page is wholly free."""
+    M = 1 << 20
+    if fragmented:
+        sizes = [(s, n) for _ in range(200) for s, n in (("active_allocated", 4), ("inactive", 16))]
+    else:
+        sizes = [("active_allocated", 800), ("inactive", 3200)]
+    blocks, addr = [], 0x10000000
+    for state, n in sizes:
+        blocks.append({"address": addr, "size": n * M, "state": state})
+        addr += n * M
+    return [
+        {
+            "device": 0,
+            "address": 0x10000000,
+            "segment_pool_id": (0, 0),
+            "segment_type": "large",
+            "is_expandable": True,
+            "total_size": 4000 * M,
+            "active_size": 800 * M,
+            "blocks": blocks,
+        }
+    ]
+
+
+@pytest.mark.parametrize("fragmented", [False, True])
+def test_decode_release_credits_only_releasable_expandable_pages(monkeypatch, fragmented):
+    """Expandable segments unmap whole 20 MiB pages only: 3200 MiB of inactive blocks, each sharing its page with a
+    live 4 MiB block, free nothing, so the decode must stream the lend instead of OOMing and retrying."""
+    import core.inference.diffusion_cuda_graph as cg
+
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: _expandable_layout(fragmented))
+    calls = []
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda pipe, need, logger = None, reason = "", device = None, **kw: calls.append(need)
+        or (lambda: None),
+    )
+    pipe = types.SimpleNamespace(_unsloth_decode_lend = (4040, 5900, 1024 * 1024, False))
+    monkeypatch.setitem(
+        sys.modules, "torch", _SplitGuardTorch(free_mib = 3900, reserved_mib = 4000, allocated_mib = 800)
+    )
+    dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
+    need = 6785 + dm._DECODE_SLACK_MIB
+    if fragmented:
+        # only the largest 16 MiB hole can back an allocation in place
+        assert dm._decode_usable_cache_bytes(0) == 16 << 20
+        assert calls == [need - 3900 - 16]
+    else:
+        # one free run: the whole 3200 MiB counts, as before
+        assert dm._decode_usable_cache_bytes(0) == 3200 << 20
+        assert need < 3900 + 3200 and calls == []
+
+
+def test_expandable_partial_pages_at_block_edges_do_not_count(monkeypatch):
+    """A free block not on a page boundary keeps its partly live edge pages mapped; only the largest block counts whole."""
+    import core.inference.diffusion_cuda_graph as cg
+
+    M = 1 << 20
+    seg = {
+        "device": 0,
+        "address": 0,
+        "segment_pool_id": (0, 0),
+        "is_expandable": True,
+        "blocks": [
+            {"address": 0, "size": 10 * M, "state": "active_allocated"},
+            {"address": 10 * M, "size": 50 * M, "state": "inactive"},  # whole pages 20-60: 40 MiB
+            {"address": 60 * M, "size": 5 * M, "state": "active_allocated"},
+            {"address": 65 * M, "size": 100 * M, "state": "inactive"},  # largest: counts in full
+            {"address": 165 * M, "size": 5 * M, "state": "active_allocated"},
+        ],
+    }
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: [seg])
+    assert dm._decode_usable_cache_bytes(0) == (40 + 100) * M

@@ -7240,9 +7240,35 @@ def decode_need_mib(
     return int(math.ceil(float(decode_mib) * scale * _MEASURED_PEAK_MARGIN))
 
 
+# Physical page an expandable segment maps and unmaps (PyTorch kLargeBuffer / kSmallBuffer).
+_EXPANDABLE_PAGE_BYTES = {"large": 20 << 20, "small": 2 << 20}
+
+
+def _expandable_releasable_bytes(seg: dict) -> int:
+    """Free bytes of one expandable segment the OOM retry can hand back: only whole pages under inactive blocks
+    (a page with any live byte stays mapped), except the largest inactive block counts in full since it can back
+    an allocation of its size in place."""
+    page = _EXPANDABLE_PAGE_BYTES.get(str(seg.get("segment_type") or "large"), 20 << 20)
+    base = seg.get("address")
+    offset = 0
+    pages = largest = largest_pages = 0
+    for block in seg.get("blocks", ()):
+        size = int(block.get("size", 0))
+        addr = block.get("address")
+        start = int(addr) - int(base) if addr is not None and base is not None else offset
+        offset = start + size
+        if block.get("state") != "inactive" or size <= 0:
+            continue
+        whole = max(0, (start + size) // page - (start + page - 1) // page) * page
+        pages += whole
+        if size > largest:
+            largest, largest_pages = size, whole
+    return pages - largest_pages + largest
+
+
 def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
-    """Default-pool cache one large allocation can use after the OOM retry: whole free fixed segments plus free
-    expandable blocks; a partly used fixed segment's split blocks cannot back it. None if unreadable."""
+    """Default-pool cache one large allocation can use after the OOM retry: whole free fixed segments plus the whole
+    free pages of expandable segments; a partly used fixed segment's split blocks cannot back it. None if unreadable."""
     try:
         from .diffusion_cuda_graph import _allocator_segments
 
@@ -7253,11 +7279,7 @@ def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
             if tuple(seg.get("segment_pool_id") or (0, 0)) != (0, 0):
                 continue
             if seg.get("is_expandable"):
-                usable += sum(
-                    int(b.get("size", 0))
-                    for b in seg.get("blocks", ())
-                    if b.get("state") == "inactive"
-                )
+                usable += _expandable_releasable_bytes(seg)
             elif int(seg.get("active_size", 1)) == 0:
                 usable += int(seg.get("total_size", 0))
         return usable
