@@ -6676,6 +6676,33 @@ def _forward_takes_use_cache(model) -> bool:
     return takes
 
 
+def _install_bucket_dataloader_hook(Trainer):
+    """Block CUDA graph length buckets: the train dataloader's collator pads each padded micro batch
+    to a bucket length while graphs may engage (_block_compile.install_bucket_collator). Only the
+    train dataloader holds the wrapper; trainer.data_collator is restored for eval and type checks."""
+    original = Trainer.get_train_dataloader
+    if getattr(original, "_unsloth_buckets", False):
+        return
+
+    @functools.wraps(original)
+    def get_train_dataloader(self, *args, **kwargs):
+        import sys
+
+        block_compile = sys.modules.get("unsloth.models._block_compile")
+        collator = getattr(self, "data_collator", None)
+        if block_compile is None or not hasattr(block_compile, "install_bucket_collator"):
+            return original(self, *args, **kwargs)
+        if not block_compile.install_bucket_collator(self):
+            return original(self, *args, **kwargs)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.data_collator = collator
+
+    get_train_dataloader._unsloth_buckets = True
+    Trainer.get_train_dataloader = get_train_dataloader
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -7537,6 +7564,7 @@ def patch_gradient_accumulation_fix(Trainer):
                     Trainer.compute_loss = compute_loss
                 Trainer._old_compute_loss = Trainer.compute_loss
                 Trainer.compute_loss = _unsloth_pre_compute_loss
+                _install_bucket_dataloader_hook(Trainer)
     else:
         logger.warning_once(
             "Unsloth: We fixed a gradient accumulation bug, "
@@ -13201,25 +13229,7 @@ def _training_reserve_bytes(
     return reserve, seq_len
 
 
-from .._gc_kwargs import _skip_aware_flag
-
-
-def _gc_keep_layers_env():
-    """UNSLOTH_GC_KEEP_LAYERS: K, max, auto or 0 (off); None when unset (the default applies)."""
-    value = os.environ.get("UNSLOTH_GC_KEEP_LAYERS", "").strip().lower()
-    if value == "":
-        return None
-    if value == "0":
-        return 0
-    if value in ("auto", "max"):
-        return value
-    try:
-        return max(0, int(value))
-    except ValueError:
-        logger.warning(
-            f"Unsloth: UNSLOTH_GC_KEEP_LAYERS = {value!r} is not K, max or auto; ignored."
-        )
-        return 0
+from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
 
 
 def _gc_keep_max_bytes(device = None):

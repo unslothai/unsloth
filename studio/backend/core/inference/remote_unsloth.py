@@ -40,6 +40,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "rag_scope",
         "use_adapter",
         "image_generator",
+        "create_image_server",
         "run_tools_locally",
     }
 )

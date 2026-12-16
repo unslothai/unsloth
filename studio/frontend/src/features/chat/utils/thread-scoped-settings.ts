@@ -44,7 +44,6 @@ export interface ThreadScopedSettings
   reasoningEffort?: ReasoningEffort;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
-  imageToolsEnabled?: boolean;
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   mcpEnabledForChat?: boolean;
@@ -99,7 +98,6 @@ const THREAD_SCOPED_BOOLEAN_KEYS = [
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "mcpEnabledForChat",

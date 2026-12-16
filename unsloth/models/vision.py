@@ -25,65 +25,17 @@ except:
     from transformers import AutoModelForVision2Seq
 
 
-# Keys that describe the model's rotary layout, not the scaling: a caller's override keeps them.
-_ROPE_LAYOUT_KEYS = ("rope_theta", "partial_rotary_factor", "mrope_section", "mrope_interleaved")
-
-
 def _apply_user_rope_scaling(config, rope_scaling):
     """Put the caller's rope_scaling (e.g. YaRN) on the text config before the model is built.
     Returns the dict applied (flat), or None for a per-layer-type layout."""
     from ..import_fixes import assign_rope_scaling
-    from .llama import _rope_scaling_as_dict, _user_rope_scaling
+    from ._rope_scaling import _caller_rope_parameters
 
     target = config.get_text_config() if hasattr(config, "get_text_config") else config
-    scaling = dict(_rope_scaling_as_dict(rope_scaling))
-    nested = bool(scaling) and all(isinstance(v, dict) for v in scaling.values())
-    current = getattr(target, "rope_parameters", None)
-    # transformers v5 keys rope_parameters by layer type on mixed-attention models (Gemma 3).
-    per_layer_type = (
-        isinstance(current, dict)
-        and current
-        and "rope_type" not in current
-        and all(isinstance(v, dict) for v in current.values())
-    )
+    applied, per_layer_type = _caller_rope_parameters(target, rope_scaling)
     if per_layer_type:
-        if not nested and "full_attention" in current:
-            # As transformers' Gemma 3 config does: a flat override applies to full attention only.
-            scaling = {"full_attention": scaling}
-        elif not nested or not set(scaling) <= set(current):
-            raise ValueError(
-                "Unsloth: this model keeps one RoPE setting per layer type "
-                f"({sorted(current)}); pass rope_scaling as a dict keyed by those layer types."
-            )
-        # Map legacy "type": this branch bypasses transformers' normalisation; Gemma 3 reads "rope_type".
-        scaling = {
-            k: (
-                {"rope_type": v["type"], **v}
-                if isinstance(v, dict) and "rope_type" not in v and "type" in v
-                else v
-            )
-            for k, v in scaling.items()
-        }
-        # Gemma 3's rotary init indexes rope_parameters[layer_type]["rope_theta"]: keep each base.
-        target.rope_parameters = {
-            k: (
-                {**{key: v[key] for key in _ROPE_LAYOUT_KEYS if key in v}, **scaling[k]}
-                if k in scaling
-                else dict(v)
-            )
-            for k, v in current.items()
-        }
+        target.rope_parameters = applied
         return None
-    if nested:
-        raise ValueError(
-            "Unsloth: rope_scaling keyed by layer type was given, but this model has one RoPE "
-            "setting for every layer; pass a single dict such as {'rope_type': 'yarn', 'factor': 4.0}."
-        )
-    existing = _rope_scaling_as_dict(
-        getattr(target, "rope_parameters", None) or getattr(target, "rope_scaling", None) or {}
-    )
-    layout = {key: existing[key] for key in _ROPE_LAYOUT_KEYS if key in existing}
-    applied = {**layout, **_user_rope_scaling(target, scaling)}
     assign_rope_scaling(target, applied)
     return dict(applied)
 
@@ -6876,7 +6828,8 @@ class FastBaseModel:
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,  # not used anymore
         use_rslora = False,
         modules_to_save = None,
@@ -6914,7 +6867,8 @@ class FastBaseModel:
             # checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS apply to full finetuning too.
             skip_checkpointing(model, checkpoint_skip_layers)
             return model
-        transformers_set_seed(random_state)
+        if random_state is not None:
+            transformers_set_seed(random_state)
         warn_low_rank_lora_alpha(r, lora_alpha, use_rslora)
 
         # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.

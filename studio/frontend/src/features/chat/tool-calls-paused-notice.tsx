@@ -10,6 +10,7 @@ import { useT } from "@/i18n";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { useEnabledMcpServersStore } from "./stores/mcp-servers-dialog-store";
+import { useCreateImageStore } from "./stores/create-image-store";
 
 export function ToolCallsPausedNotice({
   checkpoints = [],
@@ -25,8 +26,17 @@ export function ToolCallsPausedNotice({
           )
         : selectedToolsRunInStudio({ ...s, enabledMcpServers })),
   );
+  // A hosted image model still renders through its own image_generation.
+  const createImageOn = useCreateImageStore((s) => s.enabled);
+  const createImageBlocked = useChatRuntimeStore(
+    (s) =>
+      paused &&
+      createImageOn &&
+      !s.supportsBuiltinImageGeneration &&
+      selectedToolsRunInStudio({ ...s, enabledMcpServers, toolsEnabled: true }),
+  );
   const anyToolOn = useChatRuntimeStore(
-    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || s.mcpEnabledForChat,
+    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || s.mcpEnabledForChat || createImageOn,
   );
   useEffect(() => {
     if (!anyToolOn) return;
@@ -43,10 +53,13 @@ export function ToolCallsPausedNotice({
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [anyToolOn]);
-  return toolsOn ? <RemoteToolsPausedNotice /> : null;
+  if (!(paused && (toolsOn || createImageBlocked))) {
+    return null;
+  }
+  return <RemoteToolsPausedNotice createImage={createImageBlocked} />;
 }
 
-export function RemoteToolsPausedNotice(): ReactElement | null {
+export function RemoteToolsPausedNotice({ createImage = false }: { createImage?: boolean }): ReactElement | null {
   const paused = usePlatformStore((s) => s.toolCallsPaused);
   const isOwner = useIsAccountOwner();
   const t = useT();
@@ -58,6 +71,7 @@ export function RemoteToolsPausedNotice(): ReactElement | null {
       className="mb-2 rounded-lg bg-amber-500/10 px-3 py-2 text-pretty text-xs leading-relaxed text-amber-900 dark:text-amber-200"
     >
       {t("settings.remoteLan.toolsPaused")}{" "}
+      {createImage ? <>{t("settings.remoteLan.imagePaused")}{" "}</> : null}
       {isOwner && (
         <button
           type="button"

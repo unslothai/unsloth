@@ -115,7 +115,7 @@ from core.inference.engram_tables import (
     engram_tables,
     find_engram_table,
 )
-from core.inference.model_ids import hf_cache_repo_id
+from core.inference.model_ids import hf_cache_repo_id, is_qwen3_instruct_2507
 from core.inference.lookup_tables import (
     HOST_FORCED_TABLE_ARCHS as _HOST_FORCED_TABLE_ARCHS,
     HOST_FORCED_TABLE_MARKER as _HOST_FORCED_TABLE_MARKER,
@@ -200,6 +200,7 @@ from core.inference.llama_server_args import (
     resolve_reasoning_budget_message_with_env,
     resolve_reasoning_budget_with_env,
     split_policy_starves_devices,
+    merge_chat_template_kwargs_argv,
     strip_context_only,
     strip_shadowing_flags,
     strip_split_mode_only,
@@ -3922,8 +3923,8 @@ def detect_reasoning_flags(
             flags["supports_reasoning"] = True
             _log(f"{prefix}model supports reasoning (DeepSeek thinking)")
 
-    # Hardcoded <think> or reasoning_content means thinking is always on.
-    if not flags["supports_reasoning"]:
+    # Instruct-2507 only uses think tags for assistant history.
+    if not flags["supports_reasoning"] and not is_qwen3_instruct_2507(model_identifier):
         if ("<think>" in tpl and "</think>" in tpl) or "reasoning_content" in tpl:
             flags["supports_reasoning"] = True
             flags["reasoning_always_on"] = True
@@ -5183,6 +5184,51 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
     if total_mib and 0 < total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
         return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
+
+
+def _windows_cuda_fit_extra_mib(
+    total_mib: int,
+    device_free_mib: int,
+    reserved_delta_mib: float,
+    extra_args: Optional[Iterable[str]],
+    pending_mib: float = 0,
+) -> float:
+    """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    if (
+        total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB
+        # Even a fully free CUDA view cannot raise the existing margin.
+        or not 0 < device_free_mib < total_mib - reserved_delta_mib
+        or _placement_is_fitter_proof(extra_args, env = os.environ)
+        or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+        or _user_fit_disabled(extra_args)
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or _extra_args_device(extra_args, {"--device", "-dev", "--rpc"})
+        or os.environ.get("LLAMA_ARG_DEVICE")
+        or os.environ.get("LLAMA_ARG_RPC")
+    ):
+        return 0.0
+    try:
+        from utils.hardware import nvidia
+
+        # The child sees the fitter's free memory without pinning a context here.
+        free = nvidia.get_cuda_free_mib()
+    except Exception as exc:  # An unavailable probe must not prevent loading.
+        logger.debug("Windows CUDA free memory probe failed: %s", exc)
+        return 0.0
+    if (
+        not isinstance(free, list)
+        or len(free) != 1
+        or type(free[0]) is not int
+        or not 0 < free[0] <= total_mib
+    ):
+        return 0.0
+    # Leave llama.cpp's default 1024 MiB free in the device-wide view. The
+    # Windows floor or a lower VRAM slider may already cover part of the gap.
+    gap = free[0] - device_free_mib - reserved_delta_mib
+    # At extreme pressure the full gap would ask for more than CUDA has free.
+    # Preserve existing reservations and leave at least the floor for placement.
+    margin = _LLAMA_FIT_TARGET_DEFAULT_MIB + reserved_delta_mib + pending_mib
+    return max(0.0, min(gap, free[0] - margin - _VRAM_FLOOR_RESERVE_MIB))
 
 
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
@@ -9777,6 +9823,13 @@ _MOE_UB_CACHE_ROOM_ENV = "UNSLOTH_MOE_UB_CACHE_ROOM"
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
+# Skip 1536 for spilled Qwen4 UD-Q4_K_XL on a 10 GB PCIe 3 x16 card: 8K prefill 1417 tok/s at 1024 vs 930 at 1536.
+# Cards with 11 GiB+ free and UD-IQ3_XXS (measured faster at 1536) keep 1536.
+_QWEN4_10GB_UBATCH_ENV = "UNSLOTH_QWEN4_10GB_UBATCH"
+_QWEN4_10GB_UBATCH_QUANT = "ud-q4_k_xl"
+_QWEN4_10GB_UBATCH_SKIP = 1536
+_QWEN4_10GB_UBATCH_MAX_FREE_MIB = 11264
+_QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 
 
 def _moe_spill_batch_ubatch(
@@ -9988,6 +10041,115 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+# Spilled Qwen4 MTP prompts on 12 / 16 GB CUDA cards: free room for layer-major prompt groups; ubatch boundaries and
+# output unchanged (#23906). On 16 GB this replaces the pair-batch rule below, which stands down on these variables
+# (both together are slower) and stays the fallback for builds without the markers or with this rule off.
+_QWEN4_PAIR_RESERVE_ENV = "UNSLOTH_QWEN4_PAIR_RESERVE"
+_QWEN4_PAIR_RESERVE_SET = {
+    "LLAMA_MTP_DRAFT_HEAD_VIEW": "1",
+    "LLAMA_MOE_LAYER_MAJOR_PARTIAL": "1",
+    "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224",
+}
+# libllama must read every variable set, the routed union and the #705 growth floor.
+_QWEN4_PAIR_RESERVE_MARKERS = (
+    "LLAMA_MOE_LAYER_MAJOR_UNION",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+)
+_QWEN4_SPILL_PREFILL_CLASSES = (
+    {
+        "switches": ("UNSLOTH_QWEN4_12GB_PAIR_RESERVE",),
+        "vram_mib": (11776, 12288),
+        # Measured on the RTX 5070 (SM 12.0) only; 4070 / 3060 12 GB (SM 8.9 / 8.6) were not timed.
+        "sm": frozenset({120}),
+        "ubatch": 1536,
+        "batch": 2048,
+        "models": ("35b-a3b-ud-q4_k_xl",),
+        "env": _QWEN4_PAIR_RESERVE_SET,
+        "markers": _QWEN4_PAIR_RESERVE_MARKERS,
+    },
+    {
+        # The 16 GB pair-batch gate (_LM_PAIR_VRAM_MIB, -ub 1024, effective -b 2048, any Qwen4, any SM).
+        "switches": (),
+        "vram_mib": (16000, 16896),
+        "sm": None,
+        "ubatch": 1024,
+        "batch": 2048,
+        "models": None,
+        "env": _QWEN4_PAIR_RESERVE_SET,
+        "markers": _QWEN4_PAIR_RESERVE_MARKERS,
+    },
+)
+
+
+def _qwen4_spill_prefill_class(total_mib: Optional[float]) -> Optional[dict]:
+    """The _QWEN4_SPILL_PREFILL_CLASSES entry whose VRAM range holds ``total_mib``, or None."""
+    for entry in _QWEN4_SPILL_PREFILL_CLASSES:
+        if entry["vram_mib"][0] <= (total_mib or 0) <= entry["vram_mib"][1]:
+            return entry
+    return None
+
+
+def _qwen4_spill_prefill_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    extra_args: Optional[Sequence[str]] = None,
+    *,
+    qwen4: bool,
+    model_path: Optional[str],
+    studio_moe_cache: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    gpu_sm: Optional[int],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+    platform: Optional[str] = None,
+) -> Optional[dict]:
+    """``env`` plus the VRAM class's env set for Studio's spilled Qwen4 MTP plan on one 12 or 16 GB CUDA card, or None.
+    ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in host RAM)."""
+    entry = _qwen4_spill_prefill_class(total_mib)
+    name = os.path.basename(model_path or "").lower()
+    if (
+        entry is None
+        or (entry["sm"] is not None and gpu_sm not in entry["sm"])
+        or not qwen4
+        or (entry["models"] is not None and not any(tag in name for tag in entry["models"]))
+        or not studio_moe_cache
+        or not (platform or sys.platform).startswith("linux")
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or any(
+            _moe_switch(sw, switch_env) == "off"
+            for sw in (_QWEN4_PAIR_RESERVE_ENV, *entry["switches"])
+        )
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or any(
+            (k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG")
+            or k.startswith("LLAMA_MTP_")
+            for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_set_any_flag(extra_args, (*_BATCH_FLAGS, *_UBATCH_FLAGS))
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        spec = _last_flag_value(cmd, frozenset({"--spec-type"})) or ""
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
+    except ValueError:
+        return None
+    if not moe or moe.strip() == "0" or not any("mtp" in t for t in spec.lower().split(",")):
+        return None
+    if n_ubatch != entry["ubatch"] or max(n_batch, n_ubatch) != entry["batch"]:
+        return None
+    if not all(
+        _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, key) for key in (*entry["env"], *entry["markers"])
+    ):
+        return None
+    return {**env, **entry["env"]}
+
+
 # CUDA offloads host-weight ops from 32 rows; 33-47-row chunks re-upload routed experts every layer.
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
@@ -10055,6 +10217,155 @@ def _qwen4_iq3_pass_env(
     ):
         return None
     return {**env, _FIT_FEWER_PASSES_ENV: "1"}
+
+
+# Layer-major MoE (unslothai/llama.cpp#651) uploads each spilled expert once per group of ubatches. Groups are tuned
+# for Gemma-4 on 12-16 GB CUDA cards only: an 8-ubatch group lost 4-8% prompt speed on Qwen4-35B-A3B (16 GB).
+_MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
+_LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
+_LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
+_LM_LIB_DEFAULT_BATCH = 4096
+_LM_GROUP_TOKENS = 8192
+_LM_GROUP_MAX_UBATCHES = 10
+_LM_GROUP_VRAM_MIB = (11776, 16896)
+_LM_GROUP_HOST_SPARE_MIB = 4096
+# -ub 2048 groups: pp8k +8% on a 16 GB RTX 5060 Ti, but flat at 12 GB and pp16k -3 to -9% on a 15 GB T4.
+_LM_WIDE_UBATCH = 2048
+_LM_WIDE_UBATCH_MIN_MIB = 16000
+
+
+def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
+    """Group batch near _LM_GROUP_TOKENS in whole -b multiples, or None if not above the library default."""
+    if n_batch <= 0 or n_ubatch <= 0 or n_ctx <= 0 or n_batch % n_ubatch:
+        return None
+    want = -(-_LM_GROUP_TOKENS // n_batch) * n_batch
+    while want > n_batch and want // n_ubatch > _LM_GROUP_MAX_UBATCHES:
+        want -= n_batch
+    want = min(want, n_ctx - n_ctx % n_batch)
+    default = min(_LM_LIB_DEFAULT_BATCH, n_ctx)
+    default -= default % n_batch
+    return want if want > max(default, n_batch) else None
+
+
+def _moe_layer_major_batch_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    *,
+    family: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    available_mib: Optional[int],
+    model_mib: Optional[float],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    if (
+        not family
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or not _LM_GROUP_VRAM_MIB[0] <= (total_mib or 0) <= _LM_GROUP_VRAM_MIB[1]
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH", "LLAMA_ARG_CTX_SIZE"))
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        n_ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or 2048)
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+    except ValueError:
+        return None
+    if not moe or moe.strip() == "0":
+        return None
+    n_batch = max(n_batch, n_ubatch)  # llama.cpp raises -b to -ub
+    if n_ubatch >= _LM_WIDE_UBATCH and (total_mib or 0) < _LM_WIDE_UBATCH_MIN_MIB:
+        return None
+    batch = _lm_group_batch(n_batch, n_ubatch, n_ctx)
+    if batch is None:
+        return None
+    # Host cost: an f16 attention mask (n_ctx x n_ubatch) per extra group member.
+    default = max(n_batch, min(_LM_LIB_DEFAULT_BATCH, n_ctx) // n_batch * n_batch)
+    extra_mib = (batch - default) * n_ctx * 2 / (1 << 20)
+    if (
+        available_mib is None
+        or model_mib is None
+        or available_mib < model_mib + extra_mib + _LM_GROUP_HOST_SPARE_MIB
+    ):
+        return None
+    if not (
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_UNION_ENV)
+    ):
+        return None
+    return {**env, _LM_BATCH_ENV: str(batch)}
+
+
+# common_fit_apply_lm_batch raises n_batch to 4096 under a MoE cache. On a 16 GB CUDA card with Qwen4-35B-A3B
+# UD-Q4_K_XL, the MTP drafter and -ub 1024, the larger batch leaves no room for a layer-major group, so every prompt
+# runs one ubatch at a time ("546 MiB free, a group of 2 without staging needs 552 MiB"). Capping the batch at
+# 2 x -ub keeps n_batch at 2048, the ubatch boundaries do not move (greedy text identical), and pairs form on every
+# batch. RTX 4060 Ti 16 GB: pp8k +23.8%, pp32k +31.3%, 16K TTFT -21.5%. Only this plan was measured.
+# The Gemma-4 group rule above (_moe_layer_major_batch_env) runs first and keeps its own value: this rule is Qwen4
+# only and stands down on any LLAMA_MOE_LAYER_MAJOR_* already in the launch env, UNSLOTH_MOE_GROUPS=0 included.
+_LM_PAIR_BATCH_ENV = "UNSLOTH_MOE_LM_PAIR_BATCH"
+_LM_PAIR_UBATCH = 1024
+_LM_PAIR_VRAM_MIB = (16000, 16896)
+
+
+def _moe_lm_pair_batch_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    extra_args: Optional[Sequence[str]] = None,
+    *,
+    qwen4: bool,
+    studio_moe_cache: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+    platform: Optional[str] = None,
+) -> Optional[dict]:
+    """``env`` plus LLAMA_MOE_LAYER_MAJOR_BATCH = 2 x -ub for Studio's spilled Qwen4 MTP plan on one 16 GB CUDA
+    card, or None. ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in host RAM)."""
+    if (
+        not qwen4
+        or not studio_moe_cache
+        or not (platform or sys.platform).startswith("linux")
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not _LM_PAIR_VRAM_MIB[0] <= (total_mib or 0) <= _LM_PAIR_VRAM_MIB[1]
+        or _moe_switch(_LM_PAIR_BATCH_ENV, switch_env) == "off"
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_set_any_flag(extra_args, (*_BATCH_FLAGS, *_UBATCH_FLAGS))
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        spec = _last_flag_value(cmd, frozenset({"--spec-type"})) or ""
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
+    except ValueError:
+        return None
+    if not moe or moe.strip() == "0" or not any("mtp" in t for t in spec.lower().split(",")):
+        return None
+    batch = 2 * n_ubatch
+    if n_ubatch != _LM_PAIR_UBATCH or max(n_batch, n_ubatch) != batch:
+        return None
+    if not (
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_UNION_ENV)
+    ):
+        return None
+    return {**env, _LM_BATCH_ENV: str(batch)}
 
 
 def _moe_short_cpu_env(
@@ -10515,6 +10826,7 @@ _KV_RESIDENT_MAX_SHARE = 0.3
 _KV_RESIDENT_USER_ENVS = ("LLAMA_ARG_KV_RESIDENT", "LLAMA_KV_RESIDENT")
 
 
+# "0": no 48K Auto context with a resident KV window for Qwen4 on 12 GB CUDA cards; Auto keeps the stock fit.
 _QWEN4_WINDOW_CTX_ENV = "UNSLOTH_QWEN4_WINDOW_CTX"
 _QWEN4_WINDOW_CTX = 49152
 _QWEN4_WINDOW_HOST_BYTES = _QWEN4_WINDOW_CTX * 10 * 2 * 2 * 256 * 2
@@ -10621,8 +10933,11 @@ def _kv_resident_flags(
 
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
 # beta/gate, #665 HC post-norm and #681 HC up-pre; MTP2 adds #663 GDN pending rows and #673 conv replay.
-# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201).
+# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201). UD-IQ3_XXS matches the same target
+# graph (80 / 30 / 30 / 77 / 30 rows) and gets the five measured switches on MTP2 only: no #681, no #673.
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
+_QWEN4_VK_IQ3_ENV = "UNSLOTH_QWEN4_VK_IQ3"
+_QWEN4_VK_QUANTS = {"qwen4-35b-a3b-ud-q4_k_xl": "q4", "qwen4-35b-a3b-ud-iq3_xxs": "iq3"}
 _QWEN4_VK_CONV_REPLAY_ENV = "UNSLOTH_QWEN4_VK_CONV_REPLAY"
 _QWEN4_VK_HC_UP_PRE_ENV = "UNSLOTH_QWEN4_VK_HC_UP_PRE"
 _VK_QWEN4_FUSION_ENVS = (
@@ -10636,6 +10951,12 @@ _VK_CONV_REPLAY_ENV = "GGML_VK_CONV_REPLAY"
 _VK_HC_UP_PRE_ENV = "GGML_VK_HC_UP_PRE"
 
 
+def _qwen4_vk_quant(model_path: Optional[str]) -> Optional[str]:
+    """``"q4"`` or ``"iq3"`` for a Qwen4-35B-A3B GGUF the Vulkan pins cover, else None."""
+    name = os.path.basename(model_path or "").lower()
+    return next((quant for tag, quant in _QWEN4_VK_QUANTS.items() if tag in name), None)
+
+
 def _vk_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10643,13 +10964,16 @@ def _vk_pin_env(
     lib_dir: Path,
     devices: Sequence[dict],
     switch_env: Optional[Mapping[str, str]] = None,
+    iq3: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
     inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the base switches gets none of them."""
+    build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
+    measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
     name = str((devices[0].get("name") if len(devices) == 1 else "") or "").upper()
     if (
         _moe_switch(_QWEN4_VK_FUSIONS_ENV, switch_env) == "off"
+        or (iq3 and _moe_switch(_QWEN4_VK_IQ3_ENV, switch_env) == "off")
         or len(devices) != 1
         or devices[0].get("index") != 0
         or not devices[0].get("type_known")
@@ -10674,7 +10998,8 @@ def _vk_pin_env(
         if _extra_args_spec_draft_n_max(cmd) != 2:
             return None
         keys += (_VK_GDN_PENDING_ENV,)
-    elif kinds and kinds != {"none"}:
+    elif iq3 or (kinds and kinds != {"none"}):
+        # IQ3 was measured with MTP2 only.
         return None
     # ggml dlopens libggml-vulkan.so by name; the libllama SONAME has shipped as both .so.0 and .so.1.
     checks = [(("libggml-vulkan.so",), key) for key in keys]
@@ -10685,6 +11010,8 @@ def _vk_pin_env(
         for globs, key in checks
     ):
         return None
+    if iq3:
+        return {**env, **dict.fromkeys(keys, "1")}
     if (
         _VK_GDN_PENDING_ENV in keys
         and _moe_switch(_QWEN4_VK_CONV_REPLAY_ENV, switch_env) != "off"
@@ -10972,6 +11299,7 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
+# ngram draft depth when the routed experts spill: an integer up to 64 overrides the default 8; off values disable it.
 _SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
 
 
@@ -13154,6 +13482,31 @@ class LlamaCppBackend:
             return None
         counts[(width, height)] = count - base
         return counts[(width, height)]
+
+    def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
+        def tokens(client, content) -> Optional[int]:
+            reply = client.post(
+                f"{self.base_url}/v1/chat/completions/input_tokens",
+                json = {"messages": [{"role": "user", "content": content}]},
+            )
+            count = reply.json().get("input_tokens") if reply.status_code == 200 else None
+            return count if type(count) is int else None
+
+        text = {"type": "text", "text": "audio"}
+        clip = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        try:
+            with httpx.Client(
+                timeout = 30,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            ) as client:
+                base = tokens(client, [text])
+                count = tokens(client, [text, clip]) if base is not None else None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("audio token count failed: %s", exc)
+            return None
+        return None if count is None or count <= base else count - base
 
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
@@ -17573,6 +17926,36 @@ class LlamaCppBackend:
         if min(links[i] for i in ids) <= _QWEN4_SPILL_WEAK_LINK_MAX_GBPS + 1e-6:
             return _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
         return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+
+    @classmethod
+    def _qwen4_10gb_keeps_ubatch_1024(
+        cls,
+        *,
+        architecture: Optional[str],
+        model_path: Optional[str],
+        detected_gpus,
+        gpu_indices,
+        tensor_parallel: bool,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        """Whether the spilled partial raise skips 1536; an unreadable link or card keeps 1536."""
+        if (
+            architecture != "qwen4exp"
+            or _QWEN4_10GB_UBATCH_QUANT not in os.path.basename(model_path or "").lower()
+            or tensor_parallel
+            or _moe_switch(_QWEN4_10GB_UBATCH_ENV, env) == "off"
+            or len(detected_gpus or ()) != 1
+            or len(gpu_indices or ()) > 1
+            or cls._GPU_IDS_ARE_PCI_INDICES is not True
+        ):
+            return False
+        idx, free = detected_gpus[0]
+        if gpu_indices and idx not in gpu_indices:
+            return False
+        if not 0 < (free or 0) < _QWEN4_10GB_UBATCH_MAX_FREE_MIB:
+            return False
+        link = cls._nvidia_host_links().get(idx)
+        return link is not None and link <= _QWEN4_10GB_UBATCH_MAX_LINK_GBPS + 1e-6
 
     @staticmethod
     def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
@@ -32499,6 +32882,7 @@ class LlamaCppBackend:
 
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
+            _windows_fit_probe: Optional[tuple[int, int, float]] = None
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -33777,6 +34161,8 @@ class LlamaCppBackend:
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
                     _gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
+                    # Snapshot before subtracting unallocated budgets from device-wide free.
+                    _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
@@ -34156,6 +34542,26 @@ class LlamaCppBackend:
                                 )
                             ):
                                 _fit_target_delta_by_idx = dict(_raised_by_idx)
+
+                        # CUDA ordinal 0 and the SMI row must describe the same single card.
+                        # A commit-capped row already has a separate correction below.
+                        if (
+                            gpu_memory_mode == "auto"
+                            and server_caps.get("supports_fit_target")
+                            and _single_gpu_row is not None
+                            and _single_gpu_row[0] == 0
+                            and self._GPU_IDS_ARE_PCI_INDICES is True
+                            and self._SMI_MIG_INDICES == frozenset()
+                            and 0 not in self._WINDOWS_COMMIT_FREE_MIB
+                            and len(self._SMI_UUID_ROWS) == 1
+                            and self._SMI_UUID_ROWS[0][0] == 0
+                            and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
+                        ):
+                            _windows_fit_probe = (
+                                _single_gpu_row[2],
+                                _single_gpu_row[1],
+                                _raised_by_idx[0],
+                            )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
@@ -38668,8 +39074,22 @@ class LlamaCppBackend:
                                 )
                             ):
                                 widths += (896,)
+                            _skip_10gb = self._qwen4_10gb_keeps_ubatch_1024(
+                                architecture = self._architecture,
+                                model_path = model_path,
+                                detected_gpus = _detected_gpus,
+                                gpu_indices = gpu_indices,
+                                tensor_parallel = tensor_parallel,
+                            )
                             for _ub in widths:
                                 if not _default_ub < _ub < _spill_n_ubatch:
+                                    continue
+                                if _skip_10gb and _ub == _QWEN4_10GB_UBATCH_SKIP:
+                                    logger.info(
+                                        "Qwen4 spill on a 10 GB PCIe 3 card: keeping --ubatch-size 1024 "
+                                        "over 1536 (%s=0 keeps 1536).",
+                                        _QWEN4_10GB_UBATCH_ENV,
+                                    )
                                     continue
                                 n_ubatch = _ub
                                 _effective_ubatch = _ubatch_for_slots(n_parallel)
@@ -41487,6 +41907,28 @@ class LlamaCppBackend:
                         _regrowth_mib,
                         _regrowth_of[1],
                     )
+                # Only the fitter sees CUDA's higher free figure. The planner already
+                # priced context, expert placement and host RAM against device-wide free.
+                # Sidecar launches reprice their own reserve at spawn, after this cap.
+                if (
+                    _placed_by_fitter
+                    and _windows_fit_probe is not None
+                    and not _sidecar_fit_reserve_eligible_mib
+                ):
+                    _extra_mib = _windows_cuda_fit_extra_mib(
+                        *_windows_fit_probe,
+                        extra_args,
+                        pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2]),
+                    )
+                    if _extra_mib:
+                        _fit_target_delta_mib += _extra_mib
+                        if _fit_target_delta_by_idx:
+                            _fit_target_delta_by_idx[0] += _extra_mib
+                        logger.info(
+                            "Windows CUDA: raising --fit-target by %.0f MiB to account for "
+                            "VRAM in use outside llama.cpp.",
+                            _extra_mib,
+                        )
                 _integrity_args = (
                     n_parallel,
                     use_fit,
@@ -42559,6 +43001,8 @@ class LlamaCppBackend:
                             _emit_extra_args, env = _child_spec_env(_emit_extra_args)
                         ),
                     )
+                    # One --chat-template-kwargs: llama.cpp warns on a repeat, even though it merges them.
+                    cmd, _emit_extra_args = merge_chat_template_kwargs_argv(cmd, _emit_extra_args)
                     cmd.extend(str(a) for a in _emit_extra_args)
                     logger.info(
                         f"Appending user extra args to llama-server: {list(_emit_extra_args)}"
@@ -44375,6 +44819,97 @@ class LlamaCppBackend:
                                 "(set %s=0 to keep the planned ubatch).",
                                 _QWEN4_IQ3_PASSES_ENV,
                             )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _small_env := _qwen4_spill_prefill_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    extra_args,
+                                    qwen4 = self._is_qwen4_model(model_path),
+                                    model_path = model_path,
+                                    studio_moe_cache = bool(getattr(self, "_moe_cache_flags", None)),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    gpu_sm = self._single_cuda_gpu_sm(_detected_gpus[0][0]),
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _small_env
+                            logger.info(
+                                "MoE expert cache: Qwen4 draft head view and layer-major prompt groups "
+                                "(set %s=0 to keep the library default).",
+                                _QWEN4_PAIR_RESERVE_ENV,
+                            )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _lm_env := _moe_layer_major_batch_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    family = _is_gemma_mtp_name(model_identifier, model_path),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    available_mib = self._available_system_memory_mib(),
+                                    model_mib = _gguf_set_bytes(Path(model_path)) / (1 << 20)
+                                    if model_path
+                                    else None,
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _lm_env
+                            logger.info(
+                                "MoE expert cache: layer-major prompt groups of up to %s tokens "
+                                "(set %s=0 to keep the library default).",
+                                _lm_env[_LM_BATCH_ENV],
+                                _MOE_GROUPS_ENV,
+                            )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _pair_env := _moe_lm_pair_batch_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    extra_args,
+                                    qwen4 = self._is_qwen4_model(model_path),
+                                    studio_moe_cache = bool(getattr(self, "_moe_cache_flags", None)),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _pair_env
+                            logger.info(
+                                "MoE expert cache: layer-major prompt pairs, batch %s "
+                                "(set %s=0 to keep the library default).",
+                                _pair_env[_LM_BATCH_ENV],
+                                _LM_PAIR_BATCH_ENV,
+                            )
                         _pin_gpu_ids = [
                             int(_idx)
                             for _idx in (
@@ -44441,6 +44976,7 @@ class LlamaCppBackend:
                                 _attempt_env,
                                 lib_dir = _llama_lib_dir(binary),
                                 devices = self._run_vulkan_probe(binary),
+                                iq3 = _qwen4_vk_quant(model_path) == "iq3",
                             )
                             if (
                                 sys.platform.startswith("linux")
@@ -44455,8 +44991,7 @@ class LlamaCppBackend:
                                 and self._architecture == "qwen4exp"
                                 and self._n_experts == 256
                                 and self._expert_used_count == 8
-                                and "qwen4-35b-a3b-ud-q4_k_xl"
-                                in os.path.basename(model_path or "").lower()
+                                and _qwen4_vk_quant(model_path) is not None
                                 and self._is_vulkan_backend(binary)
                             )
                             else None

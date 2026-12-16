@@ -31,6 +31,7 @@ from utils.download_speed_limit import (
     DownloadSpeedLimitUnavailableError,
     get_download_speed_limit_mbps,
 )
+from utils.hf_xet_fallback import xet_data_patience, xet_stall_window as _stall_window
 
 logger = logging.getLogger(__name__)
 
@@ -1130,22 +1131,6 @@ def _record_xet_success(logger) -> None:
         logger.debug("could not record Xet outcome: %s", exc)
 
 
-_XET_DATA_PATIENCE = 300.0
-
-
-def _stall_window() -> float:
-    import importlib
-
-    default = float(
-        getattr(importlib.import_module("utils.hf_xet_fallback"), "DEFAULT_STALL_TIMEOUT", 30.0)
-    )
-    try:
-        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or default)
-    except ValueError:
-        return default
-    return value if 0 < value < float("inf") else default
-
-
 class _WatchdogHandle:
     def __init__(self) -> None:
         self._inner = None
@@ -1188,8 +1173,7 @@ def _start_stall_watchdog(
     cache_dir = getattr(metadata, "hub_cache", None) if metadata is not None else None
     heartbeat = _worker_arg(proc, "--heartbeat")
     handle = _WatchdogHandle()
-    # A kill restarts the in-flight Xet file from byte zero, so once bytes flowed give hf_xet its own read timeout (300s; retries back off 3s, 9s, 27s, 81s) to ride out a network blip.
-    patience = max(_stall_window(), _XET_DATA_PATIENCE)
+    patience = xet_data_patience()
     last_beat = download_heartbeat.read(heartbeat) or 0
 
     def _last_data() -> "Optional[tuple[bool, float]]":
@@ -1255,6 +1239,7 @@ def _start_stall_watchdog(
                 cache_dir = cache_dir,
                 on_stall = _on_stall,
                 child_pid = proc.pid,
+                stall_timeout = _stall_window(),
                 # Scope the measurement to partials this worker holds open; otherwise the shared helper stays repo-wide, child_pid does nothing, and two concurrent same-transport GGUF variants of one repo reset each other's stall timer. The DATA clock only: before its first byte a variant is still covered by the repo-wide peer-progress check.
                 watch_new_partials_only = True,
                 # The shared 90s zero-byte default assumes a single-file download whose pre-byte phase is one HEAD; snapshot_download does a model_info lookup plus one HEAD per file (sequential over XET), which for an already-cached repo is the entire job with no byte written.

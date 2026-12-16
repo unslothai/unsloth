@@ -313,7 +313,6 @@ import { BypassPermissionsConfirmDialog } from "./bypass-permissions-menu-item";
 import { RootSandboxSetupDialog } from "./sandbox-setup-dialog";
 import {
   CHAT_CODE_TOOLS_ENABLED_KEY,
-  CHAT_IMAGE_TOOLS_ENABLED_KEY,
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
@@ -3594,10 +3593,6 @@ export function ChatPage({
       threadScopedOverride("codeToolsEnabled") ??
       rememberedModelPill("codeToolsEnabled", inferenceCheckpoint) ??
       loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
-    const storedImageToolsEnabled =
-      threadScopedOverride("imageToolsEnabled") ??
-      rememberedModelPill("imageToolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_IMAGE_TOOLS_ENABLED_KEY);
     const storedWebFetchToolsEnabled =
       threadScopedOverride("webFetchToolsEnabled") ??
       rememberedModelPill("webFetchToolsEnabled", inferenceCheckpoint) ??
@@ -3652,11 +3647,6 @@ export function ChatPage({
       supportsBuiltinWebFetch,
       toolsEnabled: nextToolsEnabled,
       codeToolsEnabled: canRunCode ? (storedCodeToolsEnabled ?? false) : false,
-      // Unsloth-tools models can render on the loaded image model; readiness gates the pill, not this.
-      imageToolsEnabled:
-        supportsBuiltinImageGeneration || supportsStudioToolsHere
-          ? (storedImageToolsEnabled ?? false)
-          : false,
       // Default Fetch off (Anthropic bills per fetch); deliberate opt-in.
       webFetchToolsEnabled: supportsBuiltinWebFetch
         ? (storedWebFetchToolsEnabled ?? false)
@@ -4513,9 +4503,6 @@ export function ChatPage({
         const storedCodeToolsEnabled =
           threadScopedOverride("codeToolsEnabled") ??
           loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
-        const storedImageToolsEnabled =
-          threadScopedOverride("imageToolsEnabled") ??
-          loadOptionalBool(CHAT_IMAGE_TOOLS_ENABLED_KEY);
         const storedWebFetchToolsEnabled =
           threadScopedOverride("webFetchToolsEnabled") ??
           loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
@@ -4574,10 +4561,6 @@ export function ChatPage({
           codeToolsEnabled: canRunCode
             ? (storedCodeToolsEnabled ?? false)
             : false,
-          imageToolsEnabled:
-            supportsBuiltinImageGeneration || supportsStudioToolsHere
-              ? (storedImageToolsEnabled ?? false)
-              : false,
           webFetchToolsEnabled: supportsBuiltinWebFetch
             ? (storedWebFetchToolsEnabled ?? false)
             : false,

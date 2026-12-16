@@ -357,15 +357,17 @@ def _fp8_to_nf4_armed(explicit_4bit, config):
     try:
         from .models.fp8_to_nf4 import (
             _PACKED_EXPERT_DTYPES,
+            _checkpoint_expert_dtype,
             fp8_block_quantization_config,
             fp8_to_nf4_unavailable_reason,
         )
         from .models.mistral_format import mistral_format_conversions_active
 
-        quant = fp8_block_quantization_config(config())
+        resolved = config()
+        quant = fp8_block_quantization_config(resolved)
         if quant is None or mistral_format_conversions_active():
             return False
-        if str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES:
+        if _checkpoint_expert_dtype(resolved, quant) in _PACKED_EXPERT_DTYPES:
             return False
         return fp8_to_nf4_unavailable_reason() is None
     except Exception as exc:

@@ -64,7 +64,7 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
-from .diffusion_step_noise import seeded_scheduler_step
+from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -133,7 +133,12 @@ from .diffusion_device import (
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
 )
-from .diffusion_cfg_batch import cfg_batch_status, end_cfg_batch_render, install_cfg_batch
+from .diffusion_cfg_batch import (
+    cfg_batch_status,
+    end_cfg_batch_render,
+    install_cfg_batch,
+    uninstall_cfg_batch,
+)
 from .diffusion_zimage_cfg_split import (
     install_zimage_cfg_split,
     split_aware_request_extra,
@@ -546,6 +551,7 @@ from .diffusion_mask import (
     blur_mask,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
+    klein_crop_inputs,
     mask_is_empty,
     overlay_with_mask,
     resolve_padding,
@@ -2891,6 +2897,74 @@ def _install_gguf_dim_restore(logger: Any) -> None:
             sfm.load_model_dict_into_meta = _restoring_loader
     except Exception as exc:  # noqa: BLE001 - loader-compat shim only, never fail the load
         logger.warning("diffusion.gguf: dim-restore shim not installed: %s", exc)
+
+
+@contextmanager
+def _packed_inpaint_mask_only(pipe: Any, call: dict):
+    """Qwen-Image and FLUX.1 blend with the original image latents and the packed mask."""
+    if (
+        type(pipe).__name__ not in ("QwenImageInpaintPipeline", "FluxInpaintPipeline")
+        or "prepare_mask_latents" in vars(pipe)
+        or "masked_image_latents" in (call.get("callback_on_step_end_tensor_inputs") or ())
+        or call.get("masked_image_latents") is not None
+        or os.environ.get("UNSLOTH_PACKED_INPAINT_MASK_ONLY", "1") == "0"
+    ):
+        yield
+        return
+
+    import diffusers
+    import torch
+
+    # Deterministic Euler reads no generator after the initial noise, so skipping the posterior draw is safe.
+    stock = getattr(diffusers, type(pipe).__name__, None)
+    if (
+        diffusers.__version__ not in ("0.41.0", "0.42.1")
+        or stock is None
+        or type(pipe) not in (stock, _no_recast_pipeline_class(stock))
+        or type(pipe.scheduler) is not diffusers.FlowMatchEulerDiscreteScheduler
+        or pipe.scheduler.config.stochastic_sampling
+    ):
+        yield
+        return
+
+    def mask_only(
+        mask,
+        masked_image,
+        batch_size,
+        num_channels_latents,
+        num_images_per_prompt,
+        height,
+        width,
+        dtype,
+        device,
+        generator,
+    ):
+        if mask.shape[0] != 1:
+            return stock.prepare_mask_latents(
+                pipe,
+                mask,
+                masked_image,
+                batch_size,
+                num_channels_latents,
+                num_images_per_prompt,
+                height,
+                width,
+                dtype,
+                device,
+                generator,
+            )
+        scale = 2 * pipe.vae_scale_factor
+        h, w = 2 * (int(height) // scale), 2 * (int(width) // scale)
+        mask = torch.nn.functional.interpolate(mask, size = (h, w), mode = "nearest")
+        rows = batch_size * num_images_per_prompt
+        mask = mask.to(device = device, dtype = dtype).repeat(rows, num_channels_latents, 1, 1)
+        return pipe._pack_latents(mask, rows, num_channels_latents, h, w), None
+
+    pipe.prepare_mask_latents = mask_only
+    try:
+        yield
+    finally:
+        del pipe.prepare_mask_latents
 
 
 def _family_model_class(diffusers: Any, name: str) -> Any:
@@ -7181,7 +7255,7 @@ class DiffusionBackend:
         repo_id: str,
         text_encoder_files: Optional[Sequence[str]],
         vae_file: Optional[str],
-    ) -> None:
+    ) -> list:
         """Header-only, so a bad pick is a 400 before eviction. Single-file / GGUF denoisers only."""
         from .diffusion_comfy_components import validate_component_specs
 
@@ -7198,7 +7272,7 @@ class DiffusionBackend:
                 f"separate text encoder / VAE files are not supported for '{fam.name}' yet; omit "
                 "text_encoder_files and vae_file (the base repo's encoder and VAE are used)."
             )
-        validate_component_specs(
+        return validate_component_specs(
             list(text_encoder_files or ()),
             vae_file,
             model_path = repo_id,
@@ -7519,15 +7593,56 @@ class DiffusionBackend:
             if kind in ("gguf", "single_file") and not whole_file
             else ()
         )
-        _assert_local_base_is_pipeline(
-            base_repo,
-            # FLUX.3 companions come from a Modular Diffusers base, and its loader reads only modular_model_index.json.
-            modular_only = is_flux3_family(fam) or is_anima_family(fam),
-            excluded_components = excluded,
-            config_only_model_components = whole_file,
-            # The FLUX.3 assembler reads each component from its own folder here, never from a spec's source repo.
-            fixed_component_folders = _fixed_component_folders(fam),
+        refs = (
+            self._validate_component_files(fam, kind, repo_id, text_encoder_files, vae_file)
+            if text_encoder_files or vae_file
+            else ()
         )
+        try:
+            _assert_local_base_is_pipeline(
+                base_repo,
+                # FLUX.3 and Anima load from a Modular Diffusers base, whose loader reads only modular_model_index.json.
+                modular_only = is_flux3_family(fam) or is_anima_family(fam),
+                excluded_components = excluded,
+                config_only_model_components = whole_file,
+                fixed_component_folders = _fixed_component_folders(fam),
+            )
+        except ValueError:
+            # A staged base keeps configs but omits weights supplied by separate files; retry with local headers only, never probe a Hub component during preflight.
+            if (
+                not refs
+                or not all(ref.local_path for ref in refs)
+                or _fixed_component_folders(fam) is not None
+                or os.environ.get("UNSLOTH_COMFY_LOCAL_BASE", "1") == "0"
+            ):
+                raise
+            from .diffusion_comfy_components import plan_component_overrides, verify_override_fit
+            from .diffusion_families import _json_dict
+
+            root = Path(base_repo.strip()).expanduser()
+            index = _json_dict(root / "model_index.json")
+            if not index:
+                raise
+            supplied = plan_component_overrides(
+                text_encoder_files = text_encoder_files or (),
+                vae_file = vae_file,
+                trusted_repo = lambda _repo: False,
+                model_path = repo_id,
+                model_index = index,
+                family = fam.name,
+            )
+            if not supplied:
+                raise
+            _assert_local_base_is_pipeline(
+                str(root), excluded_components = excluded + tuple(supplied.components)
+            )
+            # Excluding a slot also skipped its config. Require the actual class and a strict fit.
+            try:
+                verify_override_fit(
+                    supplied, base = str(root), local_files_only = True, family = fam.name
+                )
+            except (OSError, KeyError, TypeError) as exc:
+                raise ValueError(f"Invalid local component config in {root}: {exc}") from exc
         local_root = Path(repo_id).expanduser()
         # Path-shaped: "."/".." prefix, a backslash (never in "org/name"), or an absolute path.
         path_shaped = (
@@ -7575,8 +7690,6 @@ class DiffusionBackend:
                     f"'{repo_id}' is a single-file GGUF repo; load it with model_kind 'gguf' "
                     f"and a .gguf filename, not as a full pipeline."
                 )
-        if text_encoder_files or vae_file:
-            self._validate_component_files(fam, kind, repo_id, text_encoder_files, vae_file)
         if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME and kind != "gguf":
             from .diffusion_minimax_h3_image import h3_image_device_refusal
             refusal = h3_image_device_refusal(resolve_diffusion_device_target().device)
@@ -12986,6 +13099,12 @@ class DiffusionBackend:
                                     )
                                     self._raise_if_load_cancelled(_load_token)
                                 _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
+                                # Offline, staging may resolve the base in the import-time cache root after a
+                                # Settings cache change (one root only, else None); Krea assembles from that
+                                # snapshot then. Online it still resolves its components by repository id.
+                                component_dir = _base_local_dir
+                                if fam.name == KREA2_FAMILY_NAME and not local_files_only:
+                                    component_dir = None
                                 # A hosted pre-cast fp8 text encoder skips the dense TE download; the cast re-applies idempotently.
                                 pipe_kwargs.update(
                                     te_prequant_pipe_kwargs(
@@ -12997,19 +13116,9 @@ class DiffusionBackend:
                                         hf_token = hf_token,
                                         logger = logger,
                                         local_files_only = local_files_only,
-                                        # krea assembles from fetch_base below, never the staged dir
-                                        dense_source = (
-                                            None
-                                            if fam.name == KREA2_FAMILY_NAME
-                                            else _base_local_dir
-                                        )
+                                        dense_source = component_dir
                                         or (fetch_base if local_files_only else None),
-                                        # the config from the dir assembly reads, the id for checkpoint compatibility
-                                        config_source = (
-                                            None
-                                            if fam.name == KREA2_FAMILY_NAME
-                                            else _base_local_dir
-                                        ),
+                                        config_source = component_dir,
                                         dense_twins = _twins_ok,
                                     )
                                 )
@@ -13326,7 +13435,7 @@ class DiffusionBackend:
                                     try:
                                         # fp32 on an fp16-only card would widen the DiT to 51 GB in host RAM.
                                         small_host = self._small_host_decision(
-                                            fetch_base,
+                                            component_dir or fetch_base,
                                             pipe_kwargs,
                                             target,
                                             dtype,
@@ -13334,7 +13443,7 @@ class DiffusionBackend:
                                             dense_denoiser = small_host_dense,
                                             fetch = _per_component_small_host_fetch(
                                                 fetch_base,
-                                                None,
+                                                component_dir,
                                                 local_files_only,
                                                 hub_token,
                                                 skip = tuple(pipe_kwargs),
@@ -13342,7 +13451,7 @@ class DiffusionBackend:
                                             ),
                                         )
                                         pipe = load_krea2_pipeline(
-                                            fetch_base,
+                                            component_dir or fetch_base,
                                             dtype,
                                             hf_token = hf_token,
                                             check_cancelled = lambda: self._raise_if_load_cancelled(
@@ -19343,13 +19452,14 @@ class DiffusionBackend:
                         and "padding_mask_crop" not in call_params
                     ):
                         raise ValueError(ONLY_MASKED_UNSUPPORTED_MSG)
-                    if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
-                        # diffusers' crop box needs a nonzero pixel; with none this is a plain inpaint.
-                        inpaint_padding_applied = None
                     if mask_blur:
                         # After the snap/resize above, so the radius is in source-image pixels.
                         mask_pil = blur_mask(mask_pil, mask_blur)
                         mask_blur_applied = int(mask_blur)
+                    # A blur can round a small mark down to zero.
+                    if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
+                        inpaint_padding_applied = None
+                    if mask_blur:
                         # The pipeline binarizes the mask, so the blur only reaches the picture through this
                         # overlay. padding_mask_crop already overlays with the blurred mask.
                         if inpaint_padding_applied is None and init_pil is not None:
@@ -19432,6 +19542,10 @@ class DiffusionBackend:
                         kwargs["padding_mask_crop"] = inpaint_padding_applied
                         # FLUX.2 klein on diffusers < #15186 centre crops the render into the box.
                         fix_crop_overlay_scale(pipe)
+                        if fam.inpaint_pipeline_class == "Flux2KleinInpaintPipeline":
+                            kwargs["image"], kwargs["mask_image"] = klein_crop_inputs(
+                                init_pil, mask_pil, blurred = bool(mask_blur)
+                            )
                     if strength is not None and "strength" in call_params:
                         kwargs["strength"] = strength
                     if _hires_pass is not None and _hires_pass.latent_from is not None:
@@ -20124,10 +20238,14 @@ class DiffusionBackend:
                         cross_forward_render(pipe, enabled = "callback_on_step_end" in chunk_kwargs),
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
+                        edit_row_seeds(pipe, chunk_kwargs),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
-                        with batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)):
+                        with (
+                            _packed_inpaint_mask_only(pipe, chunk_kwargs),
+                            batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
+                        ):
                             return pipe(**chunk_kwargs).images
 
                 # Re-check an AUTO cache decision against the ACTUAL step count; explicit choices never toggle.
@@ -21550,6 +21668,8 @@ class DiffusionBackend:
             prebuild.cancel_all("image")
         compile_cache.restore(state.compile_cache_ctx, logger = logger)
         uninstall_cfg_parallel(state.pipe)
+        # The weak-key registry holds the denoiser through the router until GC collects the pipe.
+        uninstall_cfg_batch(state.pipe)
         uninstall_zimage_cfg_split(state.pipe)
         # Before clear_gpu_cache(), or the graph pool stays reserved for the life of the process.
         cuda_graph.uninstall_all(state.cuda_graphs)

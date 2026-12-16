@@ -137,7 +137,12 @@ from .diffusion_device import (
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
 )
-from .diffusion_cfg_batch import cfg_batch_status, end_cfg_batch_render, install_cfg_batch
+from .diffusion_cfg_batch import (
+    cfg_batch_status,
+    end_cfg_batch_render,
+    install_cfg_batch,
+    uninstall_cfg_batch,
+)
 from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
     end_cfg_render,
@@ -8042,8 +8047,16 @@ class VideoBackend:
 
             root = Path(repo_id).expanduser()
             index = "modular_model_index.json" if fam.modular_workflow else "model_index.json"
+            folders = None
+            if fam.name == "ltx-2.5" and root.is_dir():
+                from .video_ltx25 import ltx25_local_pipeline_folders
+                dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+                folders = ltx25_local_pipeline_folders(root, dev = dev)
             if root.exists() and not (
-                root.is_dir() and local_pipeline_components_are_complete(root, index)
+                root.is_dir()
+                and local_pipeline_components_are_complete(
+                    root, index, fixed_component_folders = folders
+                )
             ):
                 raise ValueError(
                     f"Local pipeline path is not a diffusers directory (no valid {index}): {repo_id}"
@@ -8111,7 +8124,18 @@ class VideoBackend:
             from .video_ltx25 import is_ltx25_single_file_base
             split_ltx25_base = is_ltx25_single_file_base(base_repo)
         if not split_ltx25_base:
-            _assert_local_base_is_pipeline(base_repo, excluded_components = excluded)
+            if fam.name == "ltx-2.5" and base_repo and Path(base_repo).expanduser().is_dir():
+                from .video_ltx25 import ltx25_local_pipeline_folders
+                dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+                _assert_local_base_is_pipeline(
+                    base_repo,
+                    excluded_components = excluded,
+                    fixed_component_folders = ltx25_local_pipeline_folders(
+                        Path(base_repo).expanduser(), dev = dev
+                    ),
+                )
+            else:
+                _assert_local_base_is_pipeline(base_repo, excluded_components = excluded)
         if kind in ("gguf", "single_file") and not gguf_filename:
             raise ValueError("A gguf/single_file load needs the checkpoint filename.")
         local_file = Path(repo_id).expanduser().is_file()
@@ -19618,7 +19642,7 @@ class VideoBackend:
             width, height = snap_video_size(fam, width or default_w, height or default_h)
         if first is not None:
             # Fitted to the canvas later, by LTX2ConditionPipeline after its CRF round trip, as the reference does.
-            first = prepare_ltx25_first_frame(first)
+            first = prepare_ltx25_first_frame(first, width, height)
         return first, None, width, height, h3_conditioning_mode(has_first = first is not None)
 
     @staticmethod
@@ -19689,6 +19713,7 @@ class VideoBackend:
                 width = width,
                 height = height,
                 policy = policy,
+                guard_aspect = engine == "diffusers",
             )
             for item in images
         )
@@ -20487,6 +20512,8 @@ class VideoBackend:
             _finish_native_writes(getattr(state, "pipe", None))
             _finish_resident_quant_write(getattr(state, "pipe", None))
             uninstall_cfg_parallel(getattr(state, "pipe", None))
+            # The weak-key registry holds the denoiser through the router until GC collects the pipe.
+            uninstall_cfg_batch(getattr(state, "pipe", None))
             # Before clear_gpu_cache(), or the graph pool stays reserved.
             diffusion_cuda_graph.uninstall_all(
                 getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or ()

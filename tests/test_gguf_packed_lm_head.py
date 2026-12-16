@@ -253,6 +253,33 @@ def test_standalone_trainable_tokens_on_the_head_merge(pair):
     torch.testing.assert_close(merged.lm_head.weight[:10], expected[:10])
 
 
+def test_standalone_trainable_tokens_on_the_head_export_the_trained_rows(
+    pair, tmp_path, monkeypatch
+):
+    # A standalone TrainableTokensLayer's base_layer is the untrained head; the export once wrote those rows.
+    peft = pytest.importorskip("peft")
+    from transformers import AutoModelForCausalLM
+
+    dense, packed = pair
+    rows = [10, 11]
+    expected = dense.lm_head.weight.detach().clone()
+    model = peft.get_peft_model(
+        packed, peft.TrainableTokensConfig(target_modules = ["lm_head"], token_indices = rows)
+    )
+    assert _fill_trainable_token_deltas(model, 0.5) == 1
+    ids = torch.tensor([[1, 2, 3, 10, 11]])
+    with torch.no_grad():
+        live = model(input_ids = ids).logits
+    out, tensors = _merged_export(model, tmp_path, monkeypatch)
+    torch.testing.assert_close(
+        tensors["lm_head.weight"][rows], torch.full_like(expected[rows], 0.5)
+    )
+    torch.testing.assert_close(tensors["lm_head.weight"][:10], expected[:10])
+    reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.float32).eval()
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded(input_ids = ids).logits, live, rtol = 1e-5, atol = 1e-5)
+
+
 def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_path, monkeypatch):
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
