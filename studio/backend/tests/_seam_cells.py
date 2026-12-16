@@ -1,17 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The seam matrix cells: tiny random-weight VAEs per family, the split-decode routes Studio installs on them, and the
-device branches each route has (CPU, MPS, ROCm, CUDA), forced on CPU tensors by ``_seam_harness``.
-
-Each family's VAE keeps its real config's structure (class, compression ratio, block / stage counts, attention,
-padding mode, causal flags, stock tile geometry) with the widths shrunk, fp32 weights from a fixed seed. Real configs
-read: SDXL / Z-Image / FLUX.1 (AutoencoderKL), FLUX.2 klein (AutoencoderKLFlux2), Qwen-Image / Krea-2
-(AutoencoderKLQwenImage), Qwen-Image-2.1, HunyuanImage-2.1, Wan2.2-TI2V-5B, LTX-2 / LTX-2.5, HunyuanVideo-1.5,
-MiniMax-H3 (image and video).
-
-A cell is ``run_cell(cell, mp) -> Result``; ``mp`` is a pytest MonkeyPatch the cell's forcing lives in.
-"""
+"""Seam matrix cells: tiny random-weight VAEs per family (each real config's structure, shrunk widths), the split-decode
+routes Studio installs on them, and their device branches forced on CPU tensors by ``_seam_harness``."""
 
 from __future__ import annotations
 
@@ -50,7 +41,7 @@ class _Skip(Exception):
 
 
 def _random_norms(vae: Any) -> Any:
-    """Random GroupNorm / RMS affines: per-tile statistics then differ from the map's, as with real weights."""
+    """Random GroupNorm affines, so per-tile statistics differ from the whole map's, as with real weights."""
     g = torch.Generator().manual_seed(7)
     with torch.no_grad():
         for m in vae.modules():
@@ -60,11 +51,7 @@ def _random_norms(vae: Any) -> Any:
     return vae
 
 
-# --- families -------------------------------------------------------------------------------------------------------
-
-
 def kl_flux1(sample_size: int = 64):
-    """FLUX.1 / Z-Image / HiDream / Lumina-2: AutoencoderKL, 16 latent channels, no quant convs, 4 stages, 8x."""
     torch.manual_seed(0)
     return _random_norms(
         _cls("AutoencoderKL")(
@@ -84,7 +71,6 @@ def kl_flux1(sample_size: int = 64):
 
 
 def kl_sdxl(sample_size: int = 64):
-    """SDXL / SD: AutoencoderKL with quant convs, 4 latent channels, 8x."""
     torch.manual_seed(0)
     return _random_norms(
         _cls("AutoencoderKL")(
@@ -102,7 +88,6 @@ def kl_sdxl(sample_size: int = 64):
 
 
 def flux2(sample_size: int = 64):
-    """FLUX.2 / Klein / FLUX.3 image: AutoencoderKLFlux2, 32 latent channels, quant convs, 8x."""
     torch.manual_seed(0)
     return _random_norms(
         _cls("AutoencoderKLFlux2")(
@@ -120,7 +105,6 @@ def flux2(sample_size: int = 64):
 
 
 def qwen_image():
-    """Qwen-Image / Qwen-Image-Edit / Krea-2: AutoencoderKLQwenImage (Wan 2.1 lineage), 8x, stock 32 / 8 latents."""
     torch.manual_seed(0)
     return _cls("AutoencoderKLQwenImage")(
         base_dim = 8,
@@ -135,7 +119,6 @@ def qwen_image():
 
 
 def qwen_image21():
-    """Qwen-Image-2.1: AutoencoderKLQwenImage21, 16x, stock 16 / 4 latents."""
     torch.manual_seed(0)
     return _cls("AutoencoderKLQwenImage21")(
         base_dim = 8,
@@ -153,7 +136,6 @@ def qwen_image21():
 
 
 def hunyuan_image():
-    """HunyuanImage-2.1: AutoencoderKLHunyuanImage, 32x, stock 12 / 3 latents."""
     torch.manual_seed(0)
     return _cls("AutoencoderKLHunyuanImage")(
         in_channels = 3,
@@ -188,7 +170,6 @@ def image_latent(
     w: int,
     seed: int = 1,
 ) -> torch.Tensor:
-    """A latent with a spatial trend (so per-tile statistics differ from the whole map's) plus noise."""
     g = torch.Generator().manual_seed(seed)
     c = _latent_channels(vae)
     ramp = torch.linspace(-1.5, 1.5, h).view(h, 1) + torch.linspace(-1, 1, w).view(1, w)
@@ -198,13 +179,10 @@ def image_latent(
     return z
 
 
-# --- branches -------------------------------------------------------------------------------------------------------
-
-
 @dataclass(frozen = True)
 class Branch:
     name: str
-    device: Optional[str] = None  # None: plain CPU tensors
+    device: Optional[str] = None
     fault: Optional[str] = None
     dtype: torch.dtype = torch.float32
     rocm: Optional[str] = None
@@ -260,7 +238,7 @@ class Cell:
     branch: str
     size: tuple
     fast: bool = False
-    env: tuple = ()  # extra (name, value) env for the cell
+    env: tuple = ()
 
     @property
     def id(self) -> str:
@@ -300,22 +278,14 @@ def _branch(b: Branch, mp: Any):
     if b.device == "cuda":
         from core.inference import diffusion_vae_fused as fused
 
-        # the Triton kernels need a real card: the CUDA branch's routing and torch math run, the kernels do not
+        # Triton kernels need a real card: the CUDA branch runs routing and torch math, not the kernels.
         mp.setattr(fused, "runtime_ok", lambda: False)
     with H.fake_device(b.device, mp, fault = b.fault, rocm = b.rocm, capability = b.capability) as log:
         yield log
 
 
-# --- image routes ---------------------------------------------------------------------------------------------------
-
-# Tolerances, as a fraction of the reference's max |pixel|:
-# exact routes (whole-map strips, rows, frame cache, per-tap, chunked attention): the same-dtype untiled rounding x 4
-# plus 1e-5; overlap-blend tile routes: the measured line / max error of main's tiles on these VAEs with a 2x margin.
 EXACT_ABS = 1e-5
-# Seam bound of an overlap-blend tile route, worst row / column mean |err| as a fraction of max |ref|: the image wide
-# tiles on the Qwen-Image VAEs measure 0.0017 to 0.0024 here (stock tiles 0.02 to 0.09). Decoders with GroupNorm
-# normalise each tile over itself (a colour shift no tiling removes; Studio decodes them whole-map where it fits), so
-# their tiles are held to half the stock tiles' line error instead.
+# Overlap-blend tiles: line-error bound as a fraction of max |ref| (the Qwen-Image wide tiles measure 0.0017 to 0.0024).
 TILE_LINE_TOL = 0.004
 
 
@@ -323,24 +293,20 @@ def _group_norm(vae: Any) -> bool:
     return any(isinstance(m, torch.nn.GroupNorm) for m in vae.decoder.modules())
 
 
-# A GroupNorm decoder normalises each tile with that tile's own statistics, so no tiling reaches the whole-map decode:
-# Studio's wide tiles measure 0.40 to 0.56 of the stock tiles' line error on these families, a reverted tile fix 1.0.
+# GroupNorm decoders normalise each tile over itself: wide tiles measure 0.40-0.56 of stock's line error (reverted: 1.0).
 GROUP_NORM_TILE_RATIO = 0.7
-# Without GroupNorm a tile can match the whole map away from its edges: an absolute bound, and at most half of stock.
 LOCAL_TILE_RATIO = 0.5
 
 
 def _tile_line_tol(stock: Any, stock_line: float, local_bound: float) -> float:
-    """The line error a seam-free tiled decode may show, given the stock tiles' line error on the same latent."""
     if _group_norm(stock):
         return GROUP_NORM_TILE_RATIO * stock_line
     return min(local_bound, LOCAL_TILE_RATIO * stock_line)
 
 
 def local(vae: Any) -> Any:
-    """Zero every attention block's output projection (the block becomes its residual): a decoder with a finite
-    receptive field, so a tile decode CAN match the whole map away from its edges and a seam is the tiling's fault.
-    Global attention differs per tile by design; the whole-map routes keep it."""
+    """Zero the attention output projections (blocks become residual): a finite receptive field, so a tile decode
+    can match the whole map away from its edges, and a seam is the tiling's fault."""
     with torch.no_grad():
         for m in vae.modules():
             name = type(m).__name__
@@ -365,7 +331,7 @@ def _install_image(vae: Any, route: str, mp: Any) -> None:
         mp.delenv(strips.FULL_MAP_ENV, raising = False)
         mp.delenv(vt.MAX_TILE_ENV, raising = False)
     elif route == "wide_tiles":
-        # the low-memory tiers' tiles: whole-map strips off, the floor tile (a card with no room to grow them)
+        # low-memory tiers: whole-map strips off, and the floor tile (no room to grow tiles)
         mp.setenv(strips.FULL_MAP_ENV, "0")
         mp.setattr(vt, "decode_tile_budget", lambda vae, z: 0)
     vt.install(vae)
@@ -402,7 +368,6 @@ def run_image(cell: Cell, mp: Any) -> Result:
     if strip_elems:
         mp.setattr(strips, "STRIP_ELEMS", int(strip_elems))
     if cell.route == "full_map_strips":
-        # a host / device reading with room for the whole map (CPU and MPS read the host; CUDA the card)
         mp.setattr(
             vt,
             "_host_free_mib",
@@ -440,11 +405,7 @@ def _image_route_taken(vae: Any) -> str:
     return "stock" if d.get("_unsloth_wide_tiles") else "stock (not installed)"
 
 
-# --- image routes that do not tile -------------------------------------------------------------------------------
-
-
 def run_rows(cell: Cell, mp: Any) -> Result:
-    """diffusion_vae_rows: a multi-image Qwen-Image decode one image (or ``chunk``) at a time equals the batched one."""
     from core.inference import diffusion_vae_rows as R
 
     b = BRANCHES[cell.branch]
@@ -468,7 +429,6 @@ def run_rows(cell: Cell, mp: Any) -> Result:
 
 
 def run_frame_cache(cell: Cell, mp: Any) -> Result:
-    """diffusion_vae_frame_cache: the single-frame decode with no feat cache is bitwise the stock decode."""
     from core.inference import diffusion_vae_frame_cache as FC
 
     b = BRANCHES[cell.branch]
@@ -544,15 +504,13 @@ def _h3_image_vae():
                 p.copy_(torch.randn(p.shape, generator = g) * 0.5)
             elif name.endswith("bias"):
                 p.copy_(torch.randn(p.shape, generator = g) * 0.1)
-    # 4x with 16 px tiles and >= 4 px overlaps (the released 256 / 64 px grid, shrunk with the ratio)
+    # 4x decoder: 16 px tiles, 4 px overlaps (the released 256 / 64 px grid, shrunk by the ratio)
     vae.tile_sample_min_height = vae.tile_sample_min_width = 16
     vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 4
     return vae
 
 
 def run_h3_canvas(cell: Cell, mp: Any) -> Result:
-    """diffusion_vae_canvas (H3-Image): the composited canvas, one tile or a tile batch per call, equals the
-    overlap-add of the raw tiles (fp64 oracle) everywhere, the four-tile corners included."""
     from core.inference import diffusion_vae_canvas as C
 
     b = BRANCHES[cell.branch]
@@ -596,11 +554,7 @@ def run_h3_canvas(cell: Cell, mp: Any) -> Result:
     )
 
 
-# --- video families ---------------------------------------------------------------------------------------------------
-
-
 def wan21():
-    """Wan2.1 / Wan2.2-A14B: AutoencoderKLWan, 8x, causal 3D, no patchify (stock 256 / 192 px tiles: 32 / 24 latents)."""
     torch.manual_seed(0)
     return _cls("AutoencoderKLWan")(
         base_dim = 8, z_dim = 4, dim_mult = [1, 2, 4, 4], num_res_blocks = 1, attn_scales = [],
@@ -609,8 +563,6 @@ def wan21():
 
 
 def wan22_5b():
-    """Wan2.2-TI2V-5B (and Cosmos3, same VAE geometry): AutoencoderKLWan, 16x with a 2x2 patchify, residual
-    up/down blocks (stock 256 / 192 px tiles: 16 / 12 latents, a 4-latent blend)."""
     torch.manual_seed(0)
     return _cls("AutoencoderKLWan")(
         base_dim = 8, decoder_base_dim = 16, z_dim = 8, dim_mult = [1, 2, 4, 4], num_res_blocks = 1, attn_scales = [],
@@ -620,7 +572,6 @@ def wan22_5b():
 
 
 def ltx2():
-    """LTX-2: AutoencoderKLLTX2Video, 32x spatial / 8x temporal, 3 decoder stages, non-causal reflect-padded decoder."""
     torch.manual_seed(0)
     return _cls("AutoencoderKLLTX2Video")(
         in_channels = 3, out_channels = 3, latent_channels = 8, block_out_channels = (8, 8, 8, 8),
@@ -631,8 +582,6 @@ def ltx2():
 
 
 def hv15():
-    """HunyuanVideo-1.5: AutoencoderKLHunyuanVideo15, 16x spatial / 4x temporal (stock 256 px tiles = 16 latents,
-    a 4-latent blend)."""
     torch.manual_seed(0)
     return _random_norms(
         _cls("AutoencoderKLHunyuanVideo15")(
@@ -670,14 +619,11 @@ def _vdecode(vae: Any, z: Any) -> Any:
         return vae.decode(z, return_dict = False)[0]
 
 
-# Worst row / column mean |err| as a fraction of max |ref|: the image wide tiles' bound (Qwen-Image, measured 0.0017 to
-# 0.0024 here), LTX-2's own wide tiles measured 0.0048 at the 16-latent floor (2x margin; it must also halve stock's).
+# LTX-2's wide tiles measure 0.0048 at the 16-latent floor: bound 0.01, and it must also halve stock's line error.
 VIDEO_LINE_TOL = {"ltx2": 0.01}
 
 
 def run_video_tiles(cell: Cell, mp: Any) -> Result:
-    """The tiled video decode Studio runs (video.py enables tiling on every video load; LTX-2 gets wide tiles, the rest
-    keep diffusers' stock tiles): line / seam error vs the untiled decode of a finite-receptive-field copy."""
     from core.inference import video_ltx2_vae_tiles as LT
     from core.inference import video_vae_untiled as U
 
@@ -695,7 +641,7 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
     mp.delenv(LT.WIDE_TILES_ENV, raising = False)
     mp.delenv(U.UNTILED_ENV, raising = False)
     route = "stock tiles"
-    try:  # Wan / Cosmos3 / HV1.5 seam-free tiles, where this tree has them (video.py installs them after LTX-2's)
+    try:  # seam-free tiles (Wan / Cosmos3 / HV1.5) where this tree has them; video.py installs them after LTX-2's
         from core.inference import video_vae_seamfree_tiles as VW
     except ImportError:
         VW = None
@@ -713,7 +659,6 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
     if tile is not None:
         route += f" {tile[0]}x{tile[1]}"
     note = f"baseline {base:.3g}, ref max {scale:.3g}"
-    # the stock tiles of the same latent: what a decode without Studio's tiles gives
     stock = build().to(b.dtype)
     stock.enable_tiling()
     stock_line = H.line_error(_vdecode(stock, z.to(b.dtype)).float(), ref)
@@ -726,8 +671,7 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
 
 
 def run_mps_pertap(cell: Cell, mp: Any) -> Result:
-    """video_vae_mps_pertap: Conv3d as per-tap Conv2d on MPS (every call below torch 2.14), with the temporal
-    chunking forced to split, equals the stock decode."""
+    """Conv3d as per-tap Conv2d on MPS (every call below torch 2.14), chunking forced to split: equals the stock decode."""
     from core.inference import video_vae_mps_pertap as P
 
     b = BRANCHES[cell.branch]
@@ -756,7 +700,6 @@ def run_mps_pertap(cell: Cell, mp: Any) -> Result:
 
 
 def run_rocm_pertap(cell: Cell, mp: Any) -> Result:
-    """video_vae_rocm_pertap (Windows ROCm): decoder Conv3d as per-tap Conv2d, every call (size gate at 0)."""
     import sys
 
     from core.inference import video_vae_rocm_pertap as P
@@ -789,7 +732,6 @@ def run_rocm_pertap(cell: Cell, mp: Any) -> Result:
 
 
 def run_hv15_mask(cell: Cell, mp: Any) -> Result:
-    """video_hv15_vae: the vectorised causal mask decodes as the stock loop does."""
     import types as _types
 
     from core.inference import video_hv15_vae as HV
@@ -809,8 +751,7 @@ def run_hv15_mask(cell: Cell, mp: Any) -> Result:
 
 
 def run_wan_multigpu(cell: Cell, mp: Any) -> Result:
-    """video_vae_multigpu: the Wan tiled decode with its spatial tiles split across two devices (both CPU here) is
-    bitwise the stock tiled decode."""
+    """Wan tiled decode with spatial tiles split across two devices (both CPU here): bitwise the stock tiled decode."""
     from core.inference import video_vae_multigpu as vm
     from core.inference.diffusion_multigpu import build_replica
 
@@ -851,8 +792,6 @@ def run_cell(cell: Cell, mp: Any) -> Result:
         return Result(None, skipped = str(exc))
 
 
-# --- the matrix -------------------------------------------------------------------------------------------------------
-
 STRIPS_FORCED = (
     1 << 12
 )  # elements per strip: every stage of the tiny decoders runs in several strips
@@ -866,7 +805,6 @@ _TILE_BRANCHES = ("cpu", "cpu_bf16", "mps_bf16", "rocm_bf16", "cuda_sm89_bf16")
 def matrix() -> list:
     cells = []
     add = cells.append
-    # whole-map row strips (KL family): many strips, an odd size, an extreme aspect
     for fam in KL_FAMILIES:
         for br in _KL_BRANCHES:
             for size in (
@@ -889,11 +827,9 @@ def matrix() -> list:
                         or (fam == "flux2_klein" and size[0] == 40 and br == "mps_fp16_writefault"),
                     )
                 )
-    # wide tiles (every image VAE): just over one tile, odd, extreme aspect
     for fam in IMAGE_FAMILIES:
         # HunyuanImage-2.1 in bf16 takes about an hour per cell on a CPU without native bf16: fp32 only
         for br in _TILE_BRANCHES if fam != "hunyuan_image21" else ("cpu",):
-            # the forced device branches decode the same tiles as cpu_bf16 (identical numbers): one size each
             for size in (
                 ((40, 56), (33, 71), (24, 100)) if br in ("cpu", "cpu_bf16") else ((40, 56),)
             ):
@@ -922,7 +858,6 @@ def matrix() -> list:
         for size in ((6, 9), (10, 5), (3, 12)):
             add(Cell("h3_image", "h3_canvas", br, size, fast = br == "cpu" and size == (6, 9)))
         add(Cell("h3_image", "h3_canvas", br, (6, 9, 3), fast = br == "cuda_sm89_bf16"))
-    # video: LTX-2 wide tiles per accumulation path, then the stock tiles every other video VAE keeps
     for br, size in (
         ("cpu", (2, 22, 38)), ("cpu", (2, 22, 38, "fp32accum")), ("cpu_bf16", (2, 40, 38)),
         ("cpu_bf16", (2, 40, 38, "bands")), ("cpu_bf16", (3, 18, 60)), ("mps_bf16", (2, 40, 38)),
@@ -930,8 +865,7 @@ def matrix() -> list:
     ):  # fmt: skip
         add(Cell("ltx2", "video_tiles", br, size, fast = br == "cpu" and len(size) == 3))
     for fam in ("wan21_a14b", "wan22_5b_cosmos3", "hv15"):
-        # MPS: Wan2.1 alone (the 5B's bf16 decode, and HV1.5's stock bf16 tiles on the forced MPS branch, run for over
-        # an hour on a CPU runner; HV1.5's MPS branch is covered by its per-tap and causal-mask cells)
+        # MPS for Wan2.1 only: the 5B's bf16 decode and HV1.5's stock bf16 tiles on MPS each take over an hour on CPU.
         for br in ("cpu", "mps_bf16") if fam == "wan21_a14b" else ("cpu",):
             add(
                 Cell(
@@ -971,7 +905,7 @@ def matrix() -> list:
 FAST = [c for c in matrix() if c.fast]
 
 
-# The route a cell must have taken (a silent fallback to another decode proves nothing about the route under test).
+# The route a cell must have taken: a silent fallback to another decode proves nothing.
 ENGAGED = {
     "full_map_strips": ("full_map_strips", "stock_whole_forward"),
     "wide_tiles": ("wide_tiles",),
@@ -992,7 +926,6 @@ def engaged(cell: Cell, result: Result) -> bool:
 
 
 def run_report(cells: list, out_dir: str) -> int:
-    """Run ``cells`` (each in its own MonkeyPatch), print one line per cell, write results.json and table.md."""
     import json
     import pytest
 

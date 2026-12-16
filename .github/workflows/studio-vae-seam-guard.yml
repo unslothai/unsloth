@@ -100,8 +100,6 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
 
-      # Every split-decode route x device branch (CPU, and MPS / ROCm / CUDA forced on CPU tensors) on tiny VAEs: parity
-      # with the whole-map decode, seam lines, unwritten bands. The fast cells on every PR; the slow ones in seam-matrix-full.
       - name: VAE seam matrix (fast)
         working-directory: studio/backend
         run: python -m pytest tests/test_vae_seam_matrix.py -q -rxXs --tb=short --timeout=900 -o addopts= -m 'not slow'
@@ -155,8 +153,7 @@ jobs:
           python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
 
-  # The slow seam matrix cells (about 200 tiny-VAE decodes, over an hour on two cores) on main and on demand, split
-  # over parallel jobs.
+  # Slow cells (about 200 tiny-VAE decodes, over an hour on two cores), sharded over six jobs.
   seam-matrix-full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04

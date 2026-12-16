@@ -1,25 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU harness for the VAE split-decode seam matrix (test_vae_seam_matrix.py).
-
-Three tools, all on CPU tensors:
-
-- ``fake_device("mps" | "cuda")``: tensors and parameters report that device (``t.device``, ``t.is_mps``,
-  ``t.is_cuda``), factories and ``.to()`` calls naming it land on the CPU, and the backend's memory / capability
-  queries answer. Every ``device.type == "mps"`` style predicate in Studio then takes its device branch while the data
-  stays on the CPU, so a branch no hosted runner has is still executed by CI.
-- ``mps_fault``: a model of the Metal defect behind unsloth#23730 (diagnosed in #23744): a dtype-converting read of,
-  or a dtype-converting ``copy_`` into, a row band that is not contiguous in the default layout and does not start at
-  storage offset 0 (``narrow(2, a, n)`` of a channels-last map, ``a > 0``) ignores the storage offset. Same-dtype
-  copies and dense tensors are exact, as on the real device. ``"read"`` is the torch 2.10 / 2.11 behaviour,
-  ``"write"`` the torch 2.14 one.
-- ``poison_empty``: ``torch.empty`` and friends return NaN-filled float buffers, so a band or tile a decode never
-  writes shows up as non-finite output instead of whatever the allocator happened to hold.
-
-``check`` compares a split decode with the whole-map reference: parity within a tolerance, a seam score (a row or
-column of the error map that stands out of the median row or column), and coverage (every output pixel finite).
-"""
+"""CPU harness for the VAE seam matrix. ``fake_device`` makes CPU tensors report MPS / CUDA, so every device branch
+runs in CI. Its ``fault`` models the Metal band-conversion defect (unsloth#23730); ``poison`` NaN-fills ``torch.empty``
+buffers so unwritten bands show up."""
 
 from __future__ import annotations
 
@@ -37,8 +21,6 @@ _PLAIN = torch.device("cpu")
 
 
 class _FakeDeviceTensor(torch.Tensor):
-    """CPU data reporting another device type; the subclass survives every op (``__torch_function__`` rewraps)."""
-
     FAKE: torch.device = _PLAIN
 
     @classmethod
@@ -73,8 +55,6 @@ _FAKE_CLASSES = {"mps": FakeMPSTensor, "cuda": FakeCUDATensor}
 
 
 def plain(t: Any) -> Any:
-    """A fake-device tensor (or a tree of them) as plain CPU tensors."""
-
     def one(x):
         if isinstance(x, _FakeDeviceTensor):
             return x.as_subclass(torch.Tensor)
@@ -84,8 +64,7 @@ def plain(t: Any) -> Any:
 
 
 def _band_view(t: torch.Tensor) -> bool:
-    """A view the Metal conversion defect hits (#23744): a band of a channels-last map (channels innermost) that does
-    not start at storage offset 0. Dense default-layout tensors and offset-0 bands are exact on the real device."""
+    """A channels-last band (channels innermost) not at storage offset 0: the view the Metal defect (#23744) hits."""
     try:
         return (
             t.dim() >= 4
@@ -229,7 +208,6 @@ _EMPTIES = {
 
 
 def to_fake(module_or_tensor: Any, kind: str) -> Any:
-    """Move a module's parameters / buffers (or a tensor) onto the fake ``kind`` device, in place for a module."""
     cls = _FAKE_CLASSES[kind]
     if isinstance(module_or_tensor, torch.nn.Module):
         prev = torch.__future__.get_overwrite_module_params_on_conversion()
@@ -298,8 +276,6 @@ def fake_device(
     capability: tuple = (8, 9),
     rocm: Optional[str] = None,
 ) -> Iterator[FaultLog]:
-    """Run the body with tensors on the fake ``kind`` device (None: plain CPU), the MPS conversion ``fault`` model and
-    NaN-poisoned empty buffers. ``mp`` is a pytest MonkeyPatch for the backend queries."""
     if kind == "mps":
         _mps_patches(mp, free_mib)
     elif kind == "cuda":
@@ -309,24 +285,18 @@ def fake_device(
         yield log
 
 
-# --- checks -------------------------------------------------------------------------------------------------------
-
-
 def _err_map(out: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
-    """(H, W) mean |out - ref| over every leading dim (batch, channel, frame)."""
     d = (plain(out).float() - plain(ref).float()).abs()
     return d.reshape(-1, d.shape[-2], d.shape[-1]).mean(0)
 
 
 def line_error(out: torch.Tensor, ref: torch.Tensor) -> float:
-    """Worst full-width row / full-height column mean |out - ref|: what a seam line looks like."""
     d = _err_map(out, ref)
     return max(float(d.mean(1).max()), float(d.mean(0).max()))
 
 
 def seam_score(out: torch.Tensor, ref: torch.Tensor, floor: float) -> float:
-    """How far the worst row or column of the error map stands out of the median row / column; 0 when its error is
-    under ``floor`` (no visible line, whatever the ratio)."""
+    """Worst row / column peak over (median + ``floor``); profiles under 4 lines or peaking at or under ``floor`` are skipped."""
     d = _err_map(out, ref)
     worst = 0.0
     for prof in (d.mean(1), d.mean(0)):
@@ -366,8 +336,7 @@ def check(
     line_tol: Optional[float] = None,
     seam_k: float = 8.0,
 ) -> Verdict:
-    """Parity (max |out - ref| <= tol), seam (worst row / column error <= line_tol and no row / column standing out
-    ``seam_k`` x over the median, above ``line_tol``), coverage (every pixel finite)."""
+    """Parity within ``tol``, no row / column above ``line_tol`` or ``seam_k`` x over the median, every pixel finite."""
     out, ref = plain(out), plain(ref)
     why = []
     if tuple(out.shape) != tuple(ref.shape):

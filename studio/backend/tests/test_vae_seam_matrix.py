@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every VAE split-decode route x every device branch, on CPU: seam / strip corruption caught without a GPU.
-
-Tiny random-weight VAEs of each family (``_seam_cells``) decode through the routes Studio installs (whole-map row strips,
-wide tiles, row-chunked batches, the single-frame cache, chunked attention, the H3 canvas, LTX-2 wide tiles, the video
-stock tiles, per-tap Conv3d on MPS / Windows ROCm, the HV1.5 causal mask, the two-card Wan split). The MPS, ROCm and
-CUDA branches run on CPU tensors that report that device (``_seam_harness.fake_device``); the MPS cells also run under a
-model of the Metal dtype-conversion defect of unsloth#23730. Each cell checks parity with the whole-map decode, a seam
-line score, coverage (NaN-poisoned buffers), and that the route under test actually ran.
-
-The cells marked ``fast`` run in every backend CI shard (about a minute on two cores); the rest are ``slow``.
-``python tests/_seam_cells.py --out DIR`` runs the whole matrix and writes a table.
-"""
+"""VAE split-decode routes x device branches on CPU (``_seam_cells``); ``fast`` cells run on every PR, the rest are ``slow``."""
 
 from __future__ import annotations
 
@@ -39,18 +28,16 @@ def _has(module: str, attr: str = "") -> bool:
     return not attr or hasattr(mod, attr)
 
 
-# Live bugs: each cell is expected to fail until its fix is in the tree (strict, so a fix must flip it). Keyed on the
-# fix's presence, so the matrix stays green whichever lands first.
-_MPS_FIXED = _has("diffusion_vae_strips", "_put")  # unsloth#23753's band helpers
+# Live bugs: strict xfail until the fix is in the tree; keyed on its presence, so either landing order stays green.
+_MPS_FIXED = _has("diffusion_vae_strips", "_put")
 _VIDEO_FIXED = _has("video_vae_seamfree_tiles")
 KNOWN_BAD = {
-    # unsloth#23730: the Metal band conversion defect hits the whole-map strips (fixed by #23753)
     ("full_map_strips", br): "unsloth#23730 (MPS strip corruption), fixed by #23753"
     for br in ("mps_bf16_readfault", "mps_bf16_writefault", "mps_fp16_writefault")
     if not _MPS_FIXED
 }
 KNOWN_BAD_FAMILY = {
-    # diffusers' stock video tiles (256 px tiles, 64 px blends): the seams the Qwen-Image VAEs had before #12696 / #12736
+    # diffusers' stock video tiles seam, as the Qwen-Image VAEs had before #12696 / #12736.
     (
         "video_tiles",
         fam,
@@ -85,7 +72,6 @@ def _clean_env(monkeypatch):
 
 
 def _shard(cells):
-    """``SEAM_SHARD=i/n`` keeps every n-th cell from the i-th (CI splits the slow matrix over parallel jobs)."""
     import os
 
     spec = os.environ.get("SEAM_SHARD", "").strip()
@@ -126,7 +112,7 @@ def test_fake_device_reports_the_device_and_keeps_cpu_data(monkeypatch):
         y = conv(x)
         e = torch.empty(2, device = y.device)
         assert y.device.type == "mps" and y.is_mps and conv.weight.device.type == "mps"
-        assert e.device.type == "mps" and bool(torch.isnan(e).all())  # poisoned
+        assert e.device.type == "mps" and bool(torch.isnan(e).all())
     assert torch.equal(
         H.plain(y), torch.nn.functional.conv2d(H.plain(x), H.plain(conv.weight), H.plain(conv.bias))
     )
