@@ -307,6 +307,62 @@ def test_only_an_installed_build_without_its_interpreter_is_reinstalled(
         assert result is None
 
 
+# uv 0.13.5's message when python.exe is there but exits nonzero, e.g. with Lib\encodings gone.
+QUERY_FAILED = (
+    "error: Failed to inspect Python interpreter from managed installations\n"
+    f"  cause: Querying Python at `{X64}\\python.exe` failed with exit status exit code: 1"
+)
+
+
+# A Windows fixture would need a real python.exe, so the interpreters here are POSIX scripts.
+@pytest.mark.skipif(os.name == "nt", reason = "fake python.exe interpreters are shell scripts")
+@needs_pwsh
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize(
+    "find_error, builds, reinstalled",
+    [
+        # python.exe is there but cannot start: reinstall it, leave the one that starts.
+        (QUERY_FAILED, {INCOMPLETE: 1, "cpython-3.13.12-windows-x86_64-none": 0}, [INCOMPLETE]),
+        (
+            QUERY_FAILED,
+            {INCOMPLETE: None, "cpython-3.13.12-windows-x86_64-none": 1},
+            ["cpython-3.13.12-windows-x86_64-none", INCOMPLETE],
+        ),
+        (QUERY_FAILED, {INCOMPLETE: 0}, []),  # every build starts: nothing to repair
+        (
+            MISSING_EXE,
+            {INCOMPLETE: None, "cpython-3.13.12-windows-x86_64-none": 1},
+            [INCOMPLETE],
+        ),  # only a failed query starts builds
+        (POLICY, {INCOMPLETE: 1}, []),  # policy blocks go to the signed runtime
+    ],
+)
+def test_an_installed_build_whose_interpreter_cannot_start_is_reinstalled(
+    shell, tmp_path, find_error, builds, reinstalled
+):
+    store = tmp_path / "store"
+    # A build maps to its python.exe exit code, or None for no python.exe.
+    for name, code in builds.items():
+        (store / name).mkdir(parents = True)
+        if code is not None:
+            exe = store / name / "python.exe"
+            exe.write_text(f"#!/bin/sh\nexit {code}\n", encoding = "utf-8")
+            exe.chmod(0o755)
+    result, calls, _ = _resolve(
+        shell,
+        tmp_path,
+        facts = {X64: "3.13.12 win-amd64 0"},
+        find_error = find_error,
+        store = store,
+        env = {"FAKE_UV_FIXED_BY": reinstalled[-1] if reinstalled else ""},
+    )
+    reinstalls = [c for c in calls if "--reinstall" in c]
+    assert reinstalls == [
+        f"python install --reinstall --no-bin --no-registry {k}" for k in reinstalled
+    ]
+    assert (result is not None) == bool(reinstalled)
+
+
 @needs_pwsh
 @pytest.mark.parametrize("shell", POWERSHELLS)
 @pytest.mark.parametrize("fails", [INCOMPLETE, ""])

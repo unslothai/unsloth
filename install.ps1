@@ -7073,7 +7073,7 @@ exit 0
             }) -eq 0
             # Asked even when the install failed: a runtime installed earlier serves an offline machine.
             $find = Invoke-PythonSelectionProbe -Executable $script:UvExe -Arguments @('python', 'find', '--system', '--managed-python', $key)
-            # uv counts a build without python.exe as installed. Reinstall each one: a minor-version --reinstall replaces every patch.
+            # uv counts a build as installed when python.exe is gone or cannot start. Reinstall each one: a minor-version --reinstall replaces every patch.
             if ($installed -and -not $find.Success -and -not $find.Blocked) {
                 $store = ""
                 try { $store = "$(& $script:UvExe python dir 2>$null | Select-Object -Last 1)".Trim() } catch {}
@@ -7084,14 +7084,18 @@ exit 0
                     $store = Join-Path $base $store
                 }
                 $pattern = if ($version -match '^\d+\.\d+$') { "cpython-$version.*-windows-$uvArch-none" } else { $key }
+                # uv ran an interpreter and it failed (damaged stdlib or DLL), so also start each build's python.exe.
+                $queryFailed = "$($find.Diagnostic)" -match 'Querying Python at'
                 $broken = @(if ($store -and (Test-Path -LiteralPath $store -PathType Container)) {
                     Get-ChildItem -LiteralPath $store -Directory -ErrorAction SilentlyContinue | Where-Object {
                         # uv runs the interpreter from install\ when a build has one.
                         $exeDir = Join-Path $_.FullName 'install'
                         if (-not (Test-Path -LiteralPath $exeDir -PathType Container)) { $exeDir = $_.FullName }
+                        $exe = Join-Path $exeDir 'python.exe'
                         # +freethreaded and +debug builds name their interpreter differently.
-                        $_.Name -like $pattern -and $_.Name -notlike '*+*' -and
-                        -not (Test-Path -LiteralPath (Join-Path $exeDir 'python.exe') -PathType Leaf)
+                        $_.Name -like $pattern -and $_.Name -notlike '*+*' -and (
+                            -not (Test-Path -LiteralPath $exe -PathType Leaf) -or
+                            ($queryFailed -and -not ($start = Invoke-PythonSelectionProbe -Executable $exe -Arguments @('-S', '-I', '-c', 'pass')).Success -and -not $start.Blocked))
                     } | ForEach-Object { $_.Name }
                 })
                 # One build per call: uv refuses a whole batch over one it cannot resolve.
