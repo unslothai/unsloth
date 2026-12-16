@@ -6174,6 +6174,7 @@ export const tr = {
       assistantTitle: "Asistan Sohbeti",
       empty: "Henüz karakter yok.",
       import: "Kart içe aktar",
+      new: "Yeni",
       group: "Grup sohbeti için birkaç karakter seçin",
       startGroup: "Grup sohbeti başlat ({count})",
       add: "Bu sohbete ekle",

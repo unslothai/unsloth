@@ -6222,6 +6222,7 @@ export const nl = {
       assistantTitle: "Assistentchat",
       empty: "Nog geen personages.",
       import: "Kaarten importeren",
+      new: "Nieuw",
       group: "Kies er meerdere voor een groepschat",
       startGroup: "Groepschat starten ({count})",
       add: "Aan deze chat toevoegen",

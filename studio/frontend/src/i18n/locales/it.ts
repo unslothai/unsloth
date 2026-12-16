@@ -5907,6 +5907,7 @@ export const it = {
       assistantTitle: "Chat con assistenti",
       empty: "Ancora nessun personaggio.",
       import: "Importa schede",
+      new: "Nuovo",
       group: "Scegline diversi per una chat di gruppo",
       startGroup: "Avvia chat di gruppo ({count})",
       add: "Aggiungi a questa chat",

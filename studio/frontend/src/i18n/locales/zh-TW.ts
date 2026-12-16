@@ -5887,6 +5887,7 @@ export const zhTW = {
       assistantTitle: "助理聊天",
       empty: "還沒有角色。",
       import: "匯入角色卡",
+      new: "新增",
       group: "選取多個角色進行群組聊天",
       startGroup: "開始群組聊天（{count}）",
       add: "加入這個聊天",

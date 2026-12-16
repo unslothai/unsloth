@@ -5718,6 +5718,7 @@ export const zhCN = {
       assistantTitle: "助手聊天",
       empty: "暂无角色。",
       import: "导入角色卡",
+      new: "新增",
       group: "选择多个角色进行群聊",
       startGroup: "开始群聊（{count}）",
       add: "添加到此聊天",

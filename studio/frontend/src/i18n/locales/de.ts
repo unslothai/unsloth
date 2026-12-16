@@ -5915,6 +5915,7 @@ export const de = {
       assistantTitle: "Assistenten-Chat",
       empty: "Noch keine Charaktere.",
       import: "Karten importieren",
+      new: "Neu",
       group: "Mehrere für einen Gruppenchat auswählen",
       startGroup: "Gruppenchat starten ({count})",
       add: "Zu diesem Chat hinzufügen",
