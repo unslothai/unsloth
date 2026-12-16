@@ -48,6 +48,8 @@ export function mapRunConfigToOverride(
         ? "loftq"
         : config.use_dora
           ? "dora"
-          : "lora",
+          : config.use_pissa
+            ? "pissa"
+            : "lora",
   };
 }

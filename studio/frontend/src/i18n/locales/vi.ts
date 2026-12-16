@@ -5303,6 +5303,11 @@ export const vi = {
       trainWithLora: "Huấn luyện bằng LoRA",
       stableRank: "LoRA ổn định theo rank",
       memoryEfficient: "LoRA khởi tạo bằng SVD",
+      pissaInit: "LoRA từ các vectơ kỳ dị lớn nhất",
+      pissaNeeds16bit: "Cần LoRA (16-bit)",
+      loraPlusRatio: "Tỷ lệ LoRA+",
+      loraPlusRatioTooltip:
+        "Các ma trận LoRA B được huấn luyện với tốc độ học nhân với tỷ lệ này (LoRA+). 16 là lựa chọn của bài báo LoRA+. Để trống để tắt LoRA+.",
       weightDecomposed: "LoRA có hệ số nhân",
       notSupportedAppleSilicon: "Không được hỗ trợ trên Apple Silicon",
       doraNeedsVisionLayersOff: "Tắt huấn luyện lớp thị giác để dùng DoRA",
@@ -5443,6 +5448,8 @@ export const vi = {
           "Hãy cung cấp khóa truy cập S3 hoặc bật vai trò IAM.",
         modelRequired: "Hãy chọn mô hình gốc trước.",
         learningRatePositive: "Hãy nhập tốc độ học lớn hơn 0.",
+        loraPlusRatioRange:
+          "Nhập tỷ lệ LoRA+ lớn hơn 0 và tối đa 1024, hoặc để trống.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
         cptLoraTargetRequired:

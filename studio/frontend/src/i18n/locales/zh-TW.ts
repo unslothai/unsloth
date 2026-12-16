@@ -5029,6 +5029,11 @@ export const zhTW = {
       trainWithLora: "使用 LoRA 訓練",
       stableRank: "秩穩定 LoRA",
       memoryEfficient: "SVD 初始化 LoRA",
+      pissaInit: "由最大奇異向量初始化的 LoRA",
+      pissaNeeds16bit: "需要 LoRA（16 位元）",
+      loraPlusRatio: "LoRA+ 比率",
+      loraPlusRatioTooltip:
+        "LoRA B 矩陣以學習率乘以此比率進行訓練（LoRA+）。16 是 LoRA+ 論文的選擇。留空即關閉 LoRA+。",
       weightDecomposed: "含乘數的 LoRA",
       notSupportedAppleSilicon: "不支援 Apple Silicon",
       doraNeedsVisionLayersOff: "關閉視覺層訓練才能使用 DoRA",
@@ -5162,6 +5167,8 @@ export const zhTW = {
         s3CredentialsRequired: "請提供 S3 存取金鑰，或啟用 IAM 角色。",
         modelRequired: "請先選取基礎模型。",
         learningRatePositive: "請輸入大於零的學習率。",
+        loraPlusRatioRange:
+          "請輸入大於 0 且不超過 1024 的 LoRA+ 比率，或留空。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
         cptLoraTargetRequired:
           "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",

@@ -5019,6 +5019,11 @@ export const ptBR = {
       trainWithLora: "Treinar com LoRA",
       stableRank: "LoRA com rank estabilizado",
       memoryEfficient: "LoRA inicializado com SVD",
+      pissaInit: "LoRA a partir dos principais vetores singulares",
+      pissaNeeds16bit: "Requer LoRA (16 bits)",
+      loraPlusRatio: "Proporção do LoRA+",
+      loraPlusRatioTooltip:
+        "As matrizes LoRA B treinam com a taxa de aprendizado multiplicada por esta proporção (LoRA+). 16 é a escolha do artigo do LoRA+. Deixe vazio para desativar o LoRA+.",
       weightDecomposed: "LoRA com multiplicadores",
       notSupportedAppleSilicon: "Não compatível com Apple Silicon",
       doraNeedsVisionLayersOff: "Desative o treinamento das camadas de visão para usar DoRA",
@@ -5171,6 +5176,8 @@ export const ptBR = {
           "Forneça as chaves de acesso do S3 ou ative a função do IAM.",
         modelRequired: "Selecione primeiro um modelo base.",
         learningRatePositive: "Insira uma taxa de aprendizado maior que zero.",
+        loraPlusRatioRange:
+          "Informe uma proporção do LoRA+ maior que 0 e no máximo 1024, ou deixe vazio.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
         cptLoraTargetRequired:

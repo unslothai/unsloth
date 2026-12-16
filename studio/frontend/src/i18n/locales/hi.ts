@@ -5005,6 +5005,11 @@ export const hi = {
       trainWithLora: "LoRA के साथ ट्रेन करें",
       stableRank: "Rank-स्थिरीकृत LoRA",
       memoryEfficient: "SVD से आरंभ किया गया LoRA",
+      pissaInit: "शीर्ष सिंगुलर वेक्टरों से LoRA",
+      pissaNeeds16bit: "LoRA (16-बिट) आवश्यक",
+      loraPlusRatio: "LoRA+ अनुपात",
+      loraPlusRatioTooltip:
+        "LoRA B मैट्रिक्स लर्निंग रेट को इस अनुपात से गुणा करके ट्रेन होते हैं (LoRA+)। 16 LoRA+ पेपर का चुनाव है। LoRA+ बंद करने के लिए खाली छोड़ें।",
       weightDecomposed: "गुणकों वाला LoRA",
       notSupportedAppleSilicon: "Apple Silicon पर समर्थित नहीं",
       doraNeedsVisionLayersOff: "DoRA उपयोग करने के लिए विज़न लेयर्स ट्रेनिंग बंद करें",
@@ -5155,6 +5160,8 @@ export const hi = {
         s3CredentialsRequired: "S3 एक्सेस कुंजियाँ दें या IAM रोल सक्षम करें।",
         modelRequired: "पहले बेस मॉडल चुनें।",
         learningRatePositive: "शून्य से अधिक लर्निंग रेट दर्ज करें।",
+        loraPlusRatioRange:
+          "0 से बड़ा और अधिकतम 1024 LoRA+ अनुपात दर्ज करें, या इसे खाली छोड़ें।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
         cptLoraTargetRequired:

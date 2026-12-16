@@ -5303,6 +5303,11 @@ export const id = {
       trainWithLora: "Latih dengan LoRA",
       stableRank: "LoRA dengan rank terstabilkan",
       memoryEfficient: "LoRA dengan inisialisasi SVD",
+      pissaInit: "LoRA dari vektor singular teratas",
+      pissaNeeds16bit: "Memerlukan LoRA (16-bit)",
+      loraPlusRatio: "Rasio LoRA+",
+      loraPlusRatioTooltip:
+        "Matriks LoRA B dilatih dengan learning rate dikali rasio ini (LoRA+). 16 adalah pilihan makalah LoRA+. Biarkan kosong untuk mematikan LoRA+.",
       weightDecomposed: "LoRA dengan pengali",
       notSupportedAppleSilicon: "Tidak didukung di Apple Silicon",
       doraNeedsVisionLayersOff:
@@ -5448,6 +5453,8 @@ export const id = {
         modelRequired: "Pilih model dasar terlebih dahulu.",
         learningRatePositive:
           "Masukkan laju pembelajaran yang lebih besar dari nol.",
+        loraPlusRatioRange:
+          "Masukkan rasio LoRA+ lebih dari 0 dan paling banyak 1024, atau biarkan kosong.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
         cptLoraTargetRequired:

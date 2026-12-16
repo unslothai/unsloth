@@ -1084,8 +1084,8 @@ def _gguf_training_preflight(
         refused.append("image or audio datasets")
     if request.is_embedding or request.is_decision:
         refused.append("embedding or decision training")
-    if request.use_dora or request.use_loftq:
-        refused.append("DoRA or LoftQ")
+    if request.use_dora or request.use_loftq or request.use_pissa:
+        refused.append("DoRA, LoftQ or PiSSA")
     if request.drafter is not None and request.drafter.enabled:
         refused.append("drafter training")
     if refused:
@@ -1476,6 +1476,16 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
             status_code = 400,
             detail = "LoftQ is not supported for MLX training yet.",
         )
+    if request.use_pissa:
+        raise HTTPException(
+            status_code = 400,
+            detail = "PiSSA is not supported for MLX training yet.",
+        )
+    if request.loraplus_lr_ratio is not None:
+        raise HTTPException(
+            status_code = 400,
+            detail = "LoRA+ (loraplus_lr_ratio) is not supported for MLX training yet.",
+        )
 
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1524,6 +1534,28 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     if entry.get("supported", True):
         return None
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    if request.use_pissa:
+        if request.is_embedding:
+            raise HTTPException(
+                status_code = 400,
+                detail = "PiSSA is not available for embedding model training. Choose LoRA, rsLoRA or DoRA.",
+            )
+        if training_kwargs.get("load_in_4bit"):
+            raise HTTPException(
+                status_code = 400,
+                detail = "PiSSA rewrites the base weights into a residual, so it needs a 16-bit model and "
+                "cannot train on a 4-bit (QLoRA) load. Set load_in_4bit to false (LoRA 16-bit), or "
+                "choose another LoRA variant.",
+            )
+    if request.loraplus_lr_ratio is not None and (request.is_embedding or request.is_decision):
+        raise HTTPException(
+            status_code = 400,
+            detail = "LoRA+ (loraplus_lr_ratio) applies to text, vision and audio LoRA training; "
+            "embedding and decision models train without it. Leave loraplus_lr_ratio unset.",
+        )
 
 
 def _validate_gguf_int8_base(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1615,10 +1647,10 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
                 status_code = 400,
                 detail = "Clef repos hold one checkpoint, so model_subfolder must be left out.",
             )
-        if request.use_dora or request.use_loftq:
+        if request.use_dora or request.use_loftq or request.use_pissa:
             raise HTTPException(
                 status_code = 400,
-                detail = "Decision models train with plain LoRA, so DoRA and LoftQ are not "
+                detail = "Decision models train with plain LoRA, so DoRA, LoftQ and PiSSA are not "
                 "available for them.",
             )
         if llm:
@@ -1658,10 +1690,10 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
             status_code = 400,
             detail = f"Invalid checkpoint subfolder {subfolder!r} for {request.model_name}.",
         )
-    if request.use_dora or request.use_loftq:
+    if request.use_dora or request.use_loftq or request.use_pissa:
         raise HTTPException(
             status_code = 400,
-            detail = "Decision models train with plain LoRA, so DoRA and LoftQ are not "
+            detail = "Decision models train with plain LoRA, so DoRA, LoftQ and PiSSA are not "
             "available for them.",
         )
     request.load_in_4bit = False
@@ -1711,6 +1743,8 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "use_rslora",
     "use_loftq",
     "use_dora",
+    "use_pissa",
+    "loraplus_lr_ratio",
     "finetune_vision_layers",
     "finetune_language_layers",
     "finetune_attention_modules",
@@ -2729,6 +2763,8 @@ async def _admit_training_request(
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
+        "use_pissa": request.use_pissa,
+        "loraplus_lr_ratio": request.loraplus_lr_ratio,
         "train_on_completions": request.train_on_completions,
         "finetune_vision_layers": request.finetune_vision_layers,
         "finetune_language_layers": request.finetune_language_layers,
@@ -2822,6 +2858,7 @@ async def _admit_training_request(
         await _plan_parallel_training(request, training_kwargs, hf_token)
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
+    _validate_lora_init_and_loraplus(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
     if refusal is not None:
         raise HTTPException(status_code = 400, detail = refusal)

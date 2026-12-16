@@ -5060,6 +5060,11 @@ export const he = {
       trainWithLora: "אמן באמצעות LoRA",
       stableRank: "LoRA עם ייצוב דרגה",
       memoryEfficient: "LoRA עם אתחול SVD",
+      pissaInit: "LoRA מהווקטורים הסינגולריים המובילים",
+      pissaNeeds16bit: "דורש LoRA (16 ביט)",
+      loraPlusRatio: "יחס LoRA+",
+      loraPlusRatioTooltip:
+        "מטריצות LoRA B מתאמנות בקצב הלמידה כפול היחס הזה (LoRA+). 16 הוא הבחירה של מאמר LoRA+. השאירו ריק כדי לכבות את LoRA+.",
       weightDecomposed: "LoRA עם מכפילים",
       notSupportedAppleSilicon: "אינו נתמך ב-Apple Silicon",
       doraNeedsVisionLayersOff: "כבה את אימון שכבות הראייה כדי להשתמש ב-DoRA",
@@ -5194,6 +5199,8 @@ export const he = {
         s3CredentialsRequired: "ספק מפתחות גישה ל-S3 או הפעל תפקיד IAM.",
         modelRequired: "בחר תחילה מודל בסיס.",
         learningRatePositive: "הזן קצב למידה הגדול מאפס.",
+        loraPlusRatioRange:
+          "הזינו יחס LoRA+ גדול מ-0 ועד 1024, או השאירו ריק.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
         cptLoraTargetRequired:
