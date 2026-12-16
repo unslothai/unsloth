@@ -971,11 +971,32 @@ def test_the_not_fused_list_matches_upstream():
     named = {k: v for k, v in pairs.items() if "moe" in k.lower() or "mixtral" in k.lower()}
     if not named:
         pytest.skip("upstream map shape changed")
-    not_fused = {k for k, v in named.items() if v not in ("mixtral", "qwen2_moe")}
+    families = _fused_families(src)
+    not_fused = {k for k, v in named.items() if v not in families}
     assert not_fused == set(F._PEFT_MOE_NAMED_NOT_FUSED), (
         f"upstream MoE-named non-fused types moved: "
         f"{not_fused ^ set(F._PEFT_MOE_NAMED_NOT_FUSED)}"
     )
+
+
+def _fused_families(src):
+    """mixtral, qwen2_moe and every base pattern upstream builds as a copy of one of them.
+
+    transformers (main, December 2026) maps glm_moe_dsa and Dots3NoteTextModel to deepseek_v32,
+    built as `mapping["deepseek_v32"] = mapping["qwen2_moe"].copy()` plus its indexer: still a
+    fused qwen2_moe conversion, one alias level further down."""
+    import re
+
+    families = {"mixtral", "qwen2_moe"}
+    derived = re.findall(r'mapping\["([\w.]+)"\]\s*=\s*mapping\["([\w.]+)"\]\.copy\(\)', src)
+    grew = True
+    while grew:
+        grew = False
+        for child, parent in derived:
+            if parent in families and child not in families:
+                families.add(child)
+                grew = True
+    return families
 
 
 def _fetch_conversion_mapping_source():
@@ -1008,7 +1029,8 @@ def test_the_fused_snapshot_matches_upstream():
     import re
 
     pairs = dict(re.findall(r'"([\w.]+)":\s*"([\w.]+)"', src))
-    fused = {k for k, v in pairs.items() if v in ("mixtral", "qwen2_moe")}
+    families = _fused_families(src)
+    fused = {k for k, v in pairs.items() if v in families}
     if not fused:
         pytest.skip("upstream map shape changed")
     missing = fused - set(F._PEFT_MOE_CONVERSION_PATTERNS)
