@@ -386,22 +386,20 @@ class _NaNGradLeaf(torch.nn.Module):
         return _NaNGrad.apply(x)
 
 
+@pytest.mark.parametrize("backend", ["eager", "aot_eager"])
 @pytest.mark.parametrize("fullgraph", [True, False])
-def test_backward_nonfinite_inside_compiled_region_is_named(fullgraph):
+def test_backward_nonfinite_inside_compiled_region_reports_upstream(fullgraph, backend):
     torch._dynamo.reset()
     block = torch.nn.Sequential(
         torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()),
         _NaNGradLeaf(),
         torch.nn.Linear(8, 2),
     )
-    model = torch.nn.Sequential(torch.nn.Linear(8, 8), block).train()
+    model = torch.nn.Sequential(
+        torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), block
+    ).train()
     tracker = nfd.NonFiniteTracker(model)
-    block.forward = torch.compile(block.forward, backend = "eager", fullgraph = fullgraph)
+    block.forward = torch.compile(block.forward, backend = backend, fullgraph = fullgraph)
     model(torch.randn(3, 8)).sum().backward()
-    assert tracker.resolve(step = 1) == {
-        "phase": "backward",
-        "step": 1,
-        "module": "1.0",
-        "leaf": None,
-    }
+    assert tracker.resolve(step = 1) == {"phase": "backward", "step": 1, "module": "0", "leaf": None}
     torch._dynamo.reset()
