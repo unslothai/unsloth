@@ -647,7 +647,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     check["long"]["ok"] = False
     assert install() == 0 and not raced
     check["long"]["ok"] = True
-    assert install() == 0 and not installed  # lost to the incumbent
+    assert install() == 0 and not installed
     assert install() == 0 and len(raced) == 1  # the loss is cached per card
     A._GFX1151_VIDEO_RACES.clear()
     times["int8"] = 60.0
@@ -658,12 +658,10 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     assert all(m.processor._attention_backend == old._attention_backend for m, old in saved.items())
     assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
     assert A.install_int8_exact_start(model, _Pipe(), 2) == 50
-    assert A.run_gfx1151_video_probe(model) is None  # Linux raced at load: nothing pending
+    assert A.run_gfx1151_video_probe(model) is None
 
 
 def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, install, installed):
-    """The Windows opt-in never races and never probes during load: the long check and the INT8
-    probe (finite, bit-identical on a second call) run once at the first render's denoise entry."""
     import logging
 
     log = logging.getLogger(__name__)
@@ -677,7 +675,6 @@ def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, in
     monkeypatch.setattr(I8, "int8_attention", int8_attention)
 
     def load():
-        # a fresh load: the stock processors again
         for m, old in saved.items():
             m.set_processor(old)
         count = install()
@@ -685,26 +682,25 @@ def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, in
             assert A.install_int8_exact_start(model, _Pipe(), 2) == count
         return count
 
-    assert load() == 0 and all(m.processor is old for m, old in saved.items())  # all or none
+    assert load() == 0 and all(m.processor is old for m, old in saved.items())
     attempts = [
-        (False, []),  # the long check fails
-        (True, [float("nan")]),  # nonfinite
-        (True, [1.0, 2.0]),  # nonrepeatable
+        (False, []),
+        (True, [float("nan")]),
+        (True, [1.0, 2.0]),
     ]
     for long_ok, values in attempts:
         check["long"]["ok"] = long_ok
         outputs[:] = values
         verdicts.clear(), probes.clear()
-        assert load() == 50 and not verdicts and not probes  # nothing runs during load
+        assert load() == 50 and not verdicts and not probes
         assert I8.int8_attention_count(model) == 50
         assert A.run_gfx1151_video_probe(model, log) is False
         assert len(verdicts) == 1 and len(probes) == len(values)
         assert I8.int8_attention_count(model) == 0 and A.int8_exact_start_count(model) == 0
         assert A._EXACT_HOOK_ATTR not in model.__dict__
-        # the stock processors come back, as after a failed exact start
         assert all(m.processor is old for m, old in saved.items())
         assert A._GFX1151_STOCK_ATTR not in model.__dict__
-        assert A.run_gfx1151_video_probe(model, log) is None  # one shot
+        assert A.run_gfx1151_video_probe(model, log) is None
         assert load() == 0 and len(probes) == len(values)  # the failure is cached per card
         A._GFX1151_VIDEO_RACES.clear()
     check["long"]["ok"] = True
@@ -712,14 +708,13 @@ def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, in
     verdicts.clear(), probes.clear()
     assert load() == 50 and not verdicts and not probes
     assert installed[-1][0] == list(saved) and installed[-1][1][1] == 15000
-    assert A._GFX1151_STOCK_ATTR in model.__dict__  # kept for the pending probe
+    assert A._GFX1151_STOCK_ATTR in model.__dict__
     assert A.run_gfx1151_video_probe(model, log) is True and len(probes) == 2
     assert A._GFX1151_STOCK_ATTR not in model.__dict__
     assert I8.int8_attention_count(model) == 50 and A.int8_exact_start_count(model) == 50
     assert all(m.processor._unsloth_gfx1151_video for m in saved)
     assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
     assert A.run_gfx1151_video_probe(model, log) is None
-    # a reload on the same card reuses the passed probe: the in-process verdict, no new probe
     assert load() == 50 and len(probes) == 2 and A.run_gfx1151_video_probe(model, log) is None
 
 
@@ -865,8 +860,6 @@ def test_the_h3_load_uses_the_loader_step():
 
 
 def test_generate_runs_the_deferred_gfx1151_probe_before_the_first_int8_step():
-    """The Windows opt-in's probe runs at denoise entry (and, without a progress bar, at the first
-    step tick, still inside the 16-bit exact start), never during load."""
     tree = ast.parse((BACKEND_DIR / "core" / "inference" / "video.py").read_text(encoding = "utf-8"))
     funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 

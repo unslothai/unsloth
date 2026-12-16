@@ -18901,7 +18901,6 @@ class VideoBackend:
                         self._gen.update(phase = "denoise")
 
                 def _gfx1151_video_probe() -> None:
-                    # Windows gfx1151 opt-in: the INT8 attention probe deferred from load, host side.
                     if fam.name != "minimax-h3":
                         return
                     try:
@@ -18938,7 +18937,7 @@ class VideoBackend:
 
                 def _tick(enqueued: int) -> None:
                     """Mark submitted steps with a CUDA/MPS event; skip while another thread captures (events unsafe then)."""
-                    # a pipeline without a progress bar: still before the first INT8 (post exact start) step
+                    # no progress bar: still before the first INT8 step (after the exact start)
                     _gfx1151_video_probe()
                     _enter_denoise()
                     with _hold_off_cuda_graph_capture() as clear:

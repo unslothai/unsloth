@@ -557,9 +557,8 @@ def install_strided_attention(
 # Use a ragged length so timing includes the last partial key tile.
 _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
-# Windows has its own SDPA and Triton builds: the race runs there only when opted in.
+# Windows has its own SDPA and Triton builds, so its race stays opt-in.
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
-# the denoiser attribute holding the opt-in's pending probe (card key, device, dtype) until the first render
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 _GFX1151_VIDEO_RACES: dict = {}
 
@@ -581,7 +580,6 @@ _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
 def install_gfx1151_video_auto(
     transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
 ) -> int:
-    """Race only the resident, hosted H3 video blocks. Leave the refiner alone."""
     import sys
     import torch
 
@@ -626,8 +624,7 @@ def install_gfx1151_video_auto(
         flash = "flash" in backends
         native = None if None in backends else "native"
         key = (index, flash, native) + _video_race_layout(index)
-        # Windows opt-in: the accuracy check and the INT8 probe run at the first render's denoise
-        # entry (run_gfx1151_video_probe), not at load. A failure there takes INT8 off for the load.
+        # Windows defers the check to the first render, so INT8 is installed unverified until then.
         deferred = windows and key not in _GFX1151_VIDEO_RACES
         if deferred:
             check = {"ok": True, "impl": "triton", "deferred": "to the first render"}
@@ -636,7 +633,6 @@ def install_gfx1151_video_auto(
                 check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
                 if not check.get("ok") or not (check.get("long") or {}).get("ok"):
                     return 0
-                # One race per card, incumbent and kernel layout per process: a reload reuses it
                 if key not in _GFX1151_VIDEO_RACES:
                     q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
                     arms = {
@@ -674,7 +670,7 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
-        # finish_h3_int8_auto (or the deferred Windows probe) puts these back if INT8 is then taken off
+        # finish_h3_int8_auto or the deferred probe restores these if INT8 is taken off
         transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
         if deferred:
             transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)
@@ -690,12 +686,7 @@ def install_gfx1151_video_auto(
 
 
 def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:
-    """The Windows opt-in's INT8 check, deferred from load: run once, host side, before the first
-    render's denoise. ``None`` when nothing is pending; ``False`` takes INT8 and its exact start off.
-
-    In the served model INT8 beats native by only ~15% per call on Windows, so a timed race flips on
-    noise: the opt-in only requires the long Triton check and a finite output that is bit-identical
-    on a second call. The result is cached per card like the Linux race."""
+    """Run the deferred Windows INT8 check once. Untimed: a race flips on noise at INT8's ~15% margin."""
     import torch
 
     state = getattr(transformer, "__dict__", None)
@@ -998,7 +989,7 @@ def finish_h3_int8_auto(
             raise RuntimeError("no INT8 attention processor took it")
         reason = f"{_i8.resolved_entry(policy, status_pipe)[2]}, the first {int(steps)} denoise steps on 16-bit attention"
         state = getattr(transformer, "__dict__", {})
-        # A pending Windows probe may still take INT8 off at the first render: keep the stock processors for it.
+        # keep the stock processors while a Windows probe is pending: it may take INT8 off
         if GFX1151_WIN_PROBE_ATTR not in state:
             state.pop(_GFX1151_STOCK_ATTR, None)
         return modules, reason
