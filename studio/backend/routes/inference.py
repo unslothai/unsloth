@@ -32771,8 +32771,8 @@ def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) 
     return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
 
 
-def _recall_room(
-    context_length: int,
+def _recall_budgets(
+    context_length: Optional[int],
     max_tokens: Optional[int],
     fitted_tokens: int,
     sent_tokens: int,
@@ -32780,20 +32780,31 @@ def _recall_room(
     *,
     keep_sent: bool,
     reply_returns: bool,
-) -> int:
-    """Sent blocks stay all epoch: past the reserve, new passages leave the growth headroom."""
+) -> dict[str, int]:
+    """Price a new passage alongside sent blocks and, separately, in their place."""
     from core.inference.context_window import prompt_budget, retrieval_budget
     from core.inference.llama_cpp import _effective_headroom_ratio
     from core.rag import config as rag_config
 
-    prompt_tokens = (keep_sent and sent_tokens) or fitted_tokens
-    room = retrieval_budget(context_length, max_tokens, prompt_tokens, reply_returns = reply_returns)
+    if not context_length:
+        return {}
+    full_room = retrieval_budget(
+        context_length, max_tokens, fitted_tokens, reply_returns = reply_returns
+    )
     if not keep_sent:
-        return room
-    headroom = int(prompt_budget(context_length, max_tokens) * _effective_headroom_ratio(ratio))
+        return {"recall_budget_tokens": full_room}
+    prompt_tokens = sent_tokens or fitted_tokens
+    target = prompt_budget(context_length, max_tokens)
+    room = min(full_room, max(0, target - prompt_tokens))
+    headroom = int(target * _effective_headroom_ratio(ratio))
     reserve = max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
     floor = _fresh_recall_floor() if sent_tokens else 0
-    return min(room, max(floor, reserve - (prompt_tokens - fitted_tokens), room - headroom))
+    return {
+        "recall_budget_tokens": min(
+            room, max(floor, reserve - (prompt_tokens - fitted_tokens), room - headroom)
+        ),
+        "replacement_budget_tokens": full_room,
+    }
 
 
 def _fit_external_context(
@@ -32965,7 +32976,7 @@ def _fit_external_context(
             style = "inline",
             force_recall = not recall_offered or bool(truncation.get("checkpoint_started", True)),
             recall_done = not truncation.get("fits", True),
-            recall_budget_tokens = _recall_room(
+            **_recall_budgets(
                 context_length,
                 max_tokens,
                 truncation.get("prompt_tokens_after") or 0,
@@ -33287,18 +33298,14 @@ async def _finish_external_compaction(
             style = "inline",
             force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
-            recall_budget_tokens = (
-                _recall_room(
-                    room_for,
-                    max_tokens,
-                    truncation["prompt_tokens_after"],
-                    sent_tokens,
-                    _request_compaction_headroom_ratio(payload),
-                    keep_sent = keep_sent,
-                    reply_returns = tool_loop,
-                )
-                if room_for
-                else 0
+            **_recall_budgets(
+                room_for,
+                max_tokens,
+                truncation["prompt_tokens_after"],
+                sent_tokens,
+                _request_compaction_headroom_ratio(payload),
+                keep_sent = keep_sent,
+                reply_returns = tool_loop,
             ),
             count_tokens = count,
             keep_sent = keep_sent,

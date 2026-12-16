@@ -2413,6 +2413,7 @@ def _archive_and_recall(
     background: bool = False,
     query_messages: Optional[list[dict]] = None,
     keep_sent: bool = False,
+    replacement_budget_tokens: Optional[int] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
@@ -2504,12 +2505,16 @@ def _archive_and_recall(
                     )
                 elif force_recall and keep_sent:
                     found = lookup(room)
-                    # A manual checkpoint cannot advance to clear a full recall cap.
-                    if found is None and earlier and room < budget:
+                    # A fixed boundary can run out of prompt room before hitting the recall cap.
+                    if found is None and earlier:
                         pinned_cost = sum(blocks[keys[index]]["cost"] for index in pinned)
-                        found = lookup(min(budget, _kept_recall_cap() - pinned_cost))
-                        if found is not None:
-                            earlier = []
+                        retry = min(
+                            replacement_budget_tokens or budget, _kept_recall_cap() - pinned_cost
+                        )
+                        if retry > room:
+                            found = lookup(retry)
+                            if found is not None:
+                                earlier = []
                 elif force_recall:
                     # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)

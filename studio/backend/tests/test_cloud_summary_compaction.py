@@ -1321,6 +1321,37 @@ def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
     assert summaries
 
 
+def test_a_saved_summary_reclaims_prompt_room_for_fresh_recall(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    from core.inference.context_window import estimate_messages_tokens_conservative
+
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-replace"
+    chat = _recall_chat(thread)
+    options = dict(thread_id = thread, max_tool_calls_per_message = 0)
+    _, [_], [first] = _bodies(
+        _SummarisingHandler, messages = chat, compact_context = True, context_window = 64_000, **options
+    )
+    assert "<recalled_conversation>" in first["messages"][-1]["content"]
+    follow_up = [
+        {"role": "assistant", "content": "Let me check."},
+        {"role": "user", "content": "Which number is on the cardiology report?"},
+    ]
+    # The saved summary and its old recall still fit, but a second passage cannot fit beside it.
+    tokens = estimate_messages_tokens_conservative([*first["messages"], *follow_up])
+    _, summaries, [sent] = _bodies(
+        _SummarisingHandler,
+        messages = [*chat, *follow_up],
+        context_window = tokens + 256 + 20,
+        max_tokens = 256,
+        **options,
+    )
+    assert not summaries
+    assert "055 794 3321" in sent["messages"][-1]["content"]
+    assert estimate_messages_tokens_conservative(sent["messages"]) <= tokens + 20
+
+
 def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
