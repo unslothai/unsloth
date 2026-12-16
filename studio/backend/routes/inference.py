@@ -36541,6 +36541,32 @@ async def _collect_chat_completion(lines, model: str):
     return JSONResponse(body)
 
 
+@asynccontextmanager
+async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
+    if expected is None:
+        yield
+        return
+    from core.inference.llama_keepwarm import inference_lifecycle_gate
+
+    # Load and unload check the active registry under this gate. Bridge the interval
+    # until the producer registers its own stream, using the same cancellation event.
+    with ExitStack() as stack:
+        async with inference_lifecycle_gate():
+            backend = get_llama_cpp_backend()
+            if (
+                not backend.is_loaded
+                or not getattr(backend, "_native_grant_backed", False)
+                or getattr(backend, "_native_load_id", None) != expected
+            ):
+                raise HTTPException(
+                    status_code = 409, detail = "The loaded model changed. Run unsloth chat again."
+                )
+            event = _chat_cancel_event(request)
+            request.state.generation_cancel_event = event
+            stack.enter_context(active_generations.ActiveGeneration(event))
+        yield
+
+
 @router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
 async def openai_chat_completions(
@@ -36572,13 +36598,14 @@ async def openai_chat_completions(
         )
     stream_id = _reserve_resumable_stream(request, collect, current_subject)
     try:
-        response = await produce_openai_chat_completions(
-            payload,
-            request,
-            current_subject,
-            cancel_on_disconnect = stream_id is None,
-            stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
-        )
+        async with _pin_native_chat_turn(request, payload.expected_native_load_id):
+            response = await produce_openai_chat_completions(
+                payload,
+                request,
+                current_subject,
+                cancel_on_disconnect = stream_id is None,
+                stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
+            )
     except BaseException:
         resumable_streams.release(stream_id)
         raise

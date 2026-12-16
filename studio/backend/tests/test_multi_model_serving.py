@@ -2483,3 +2483,32 @@ def test_native_picker_rechecks_the_load_id_under_the_gate(backends, monkeypatch
     load.assert_not_awaited()
     request.expected_resident = ("load-B", "Q4_K_M")
     assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+
+
+def test_native_turn_admission_pins_the_selected_load(backends, monkeypatch):
+    from fastapi import Request
+    from models.inference import ChatCompletionRequest
+
+    primary, _ = backends
+    primary._native_grant_backed = True
+    primary._native_load_id = "load-B"
+    request = Request({"type": "http", "path": "/v1/chat/completions", "headers": []})
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "Hi"}], stream = True, expected_native_load_id = "load-A"
+    )
+    seen = []
+
+    async def produce(*args, **kwargs):
+        seen.append(active_generations.count())
+        return "reply"
+
+    monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
+    before = active_generations.count()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
+    assert exc.value.status_code == 409
+    assert not seen
+    primary._native_load_id = "load-A"
+    assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) == "reply"
+    assert seen == [before + 1]
+    assert active_generations.count() == before

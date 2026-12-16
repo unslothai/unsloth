@@ -107,10 +107,10 @@ def studio(monkeypatch):
     server.server_close()
 
 
-def _chat(answers):
+def _chat(answers, *args):
     cli = typer.Typer()
     cli.command()(chatmod.chat)
-    return CliRunner().invoke(cli, [], input = answers, catch_exceptions = False)
+    return CliRunner().invoke(cli, list(args), input = answers, catch_exceptions = False)
 
 
 def test_enter_keeps_the_model_studio_has_loaded(studio):
@@ -256,6 +256,7 @@ def test_native_gguf_attaches_without_loading_its_display_label(studio, monkeypa
     assert result.exit_code == 0, result.output
     assert "hello" in result.output
     assert "model" not in studio["chat"]
+    assert studio["chat"]["expected_native_load_id"] == "load-A"
     assert "native.gguf" in result.output
     assert not studio["loads"]
 
@@ -310,3 +311,32 @@ def test_native_session_rechecks_the_file_before_each_turn(studio, monkeypatch):
     assert "loaded model changed" in result.output
     assert "chat" not in studio
     assert not studio["loads"]
+
+
+@pytest.mark.parametrize("option", [("--context-length", "8192"), ("--speculative-type", "off")])
+def test_native_attach_refuses_load_overrides(studio, option):
+    studio["status"].update(
+        model_identifier = None, active_model = "native.gguf", native_load_id = "load-A"
+    )
+    result = _chat("\n/exit\n", *option)
+    assert result.exit_code != 0
+    assert "load options" in result.output
+    assert not studio["loads"]
+
+
+def test_speech_recognition_is_not_the_chat_default_but_switching_still_asks(studio):
+    whisper = "openai/whisper-large-v3"
+    studio["status"].update(
+        model_identifier = whisper,
+        active_model = whisper,
+        is_gguf = False,
+        is_audio = True,
+        audio_type = "whisper",
+        gguf_variant = None,
+    )
+    result = _chat("\ny\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Loaded in Unsloth" not in result.output
+    assert "Switching" in result.output
+    assert studio["loads"][0]["expected_resident"] == [whisper, None]
+    assert studio["loads"][0]["model_path"] == GEMMA

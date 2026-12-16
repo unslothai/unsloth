@@ -1549,7 +1549,11 @@ class HttpChatBackend:
             msgs = [{"role": "system", "content": system_prompt}, *msgs]
         body = {
             # Omitting model uses the primary slot without asking Studio to resolve a display label.
-            **({} if self._native_resident else {"model": self._model_id}),
+            **(
+                {"expected_native_load_id": self._native_resident[0]}
+                if self._native_resident
+                else {"model": self._model_id}
+            ),
             "messages": msgs,
             "stream": True,
             "enable_thinking": enable_thinking,

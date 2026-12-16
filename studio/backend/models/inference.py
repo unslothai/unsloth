@@ -3237,6 +3237,9 @@ class ChatCompletionRequest(BaseModel):
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
     _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
+    expected_native_load_id: Optional[str] = Field(
+        None, exclude = True, description = "Require this native GGUF to still be loaded at admission."
+    )
     model: str = Field(
         "default",
         description = "Model identifier (informational; the active model is used)",

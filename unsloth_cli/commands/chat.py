@@ -193,7 +193,7 @@ def _resident_targets(loaded: str, quant: str) -> set[str]:
 
 def _pick_model(console, status: Optional[dict] = None) -> str:
     ensure_studio_backend_path()
-    from unsloth_cli._model_catalog import ModelEntry, list_chat_models
+    from unsloth_cli._model_catalog import NON_CHAT_TASKS, ModelEntry, list_chat_models
     from unsloth_cli._model_picker import pick_model_entry
 
     status = status or {}
@@ -205,7 +205,17 @@ def _pick_model(console, status: Optional[dict] = None) -> str:
     current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
     targets = _resident_targets(loaded, quant)
     alternatives = [row for row in list_chat_models() if row.model not in targets]
-    entry = pick_model_entry(console, entries = [current, *alternatives])
+    # An audio-only resident still needs confirmation and a guard when switching away.
+    if not (
+        status.get("is_audio")
+        or status.get("is_diffusion")
+        or status.get("audio_type") == "whisper"
+        or status.get("task") in NON_CHAT_TASKS
+        or status.get("can_chat") is False
+        or (status.get("capabilities") or {}).get("can_chat") is False
+    ):
+        alternatives.insert(0, current)
+    entry = pick_model_entry(console, entries = alternatives)
     if entry is current or status.get("multi_model_mode") not in (None, "off"):
         return entry.model
     console.print(f"Switching the Unsloth server from {name} to {entry.name}.", markup = False)
@@ -398,6 +408,23 @@ def chat(
         warm_gguf = bool(resident and model == resident and status.get("is_gguf"))
         attach_native = warm_gguf and not status.get("model_identifier")
         if attach_native:
+            # A native file lease cannot be replayed by the CLI to reload different settings.
+            if any(
+                ctx.get_parameter_source(option).name == "COMMANDLINE"
+                for option in (
+                    "max_seq_length",
+                    "load_in_4bit",
+                    "tensor_parallel",
+                    "speculative_type",
+                    "spec_draft_n_max",
+                    "llama_extra_args",
+                    "trust_remote_code",
+                )
+            ):
+                err.print(
+                    "A native Studio model cannot accept load options. Pass its path explicitly."
+                )
+                raise typer.Exit(code = 1)
             picker_guard["attach_native"] = True
     from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
 
