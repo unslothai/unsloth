@@ -1368,6 +1368,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     repos = {m: m.__dict__.get("_kernel_repo", forwards) for m, _, _ in forwards}
     try:
         output = original(model, *args, **kwargs)
+        restored = set()
         if default is model:
             # A train() / eval() mode switch only swaps the Hub kernels. Its kernelize also drops (fallback) or
             # rebinds every instance forward set since the load (Ulysses context parallel exchanges, ...), which
@@ -1379,6 +1380,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
                 ):
                     continue
                 m.__dict__[name] = forward
+                restored.add(id(forward))
                 if repos[m] is forwards:
                     m.__dict__.pop("_kernel_repo", None)
                 else:
@@ -1390,9 +1392,10 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
             for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
             if getattr(forward, "__self__", None) is m
         ]
+        # A restored override stays on its kernelized layer but is not one of its Hub kernels.
         _HUB_KERNEL_FORWARDS[model] = (
             weakref.WeakKeyDictionary({m: m.__dict__["_kernel_repo"] for m, _ in bound}),
-            {forward.__func__ for _, forward in bound},
+            {forward.__func__ for _, forward in bound if id(forward) not in restored},
         )
         return output
     except Exception as error:

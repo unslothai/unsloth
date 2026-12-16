@@ -479,3 +479,5 @@ def test_mode_switch_keeps_an_instance_forward_set_after_the_load(patched):
     # The Hub kernel the switch rebound is not an override: it stays the switch's.
     assert model.norm._old_forward is not hub_kernel and model.norm._old_forward() == "kernel"
     assert vars(model.norm)["_kernel_repo"] == "kernels-community/rmsnorm"
+    # Not recorded as the layer's Hub kernel either, so later switches keep it too.
+    assert model.train(False).train(True) is model and vars(model.norm)["forward"] is wrapper
