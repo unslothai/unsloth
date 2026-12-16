@@ -438,13 +438,13 @@ def hf_upstream_siblings(repo_id: str) -> Optional[list]:
     except OfflineModeIsEnabled:
         return []
     except Exception as e:
-        from httpx import TransportError
-
-        from core.inference.hub_reachability import connection_failed
+        from core.inference.hub_reachability import connection_failed, httpx_modules
 
         logger.debug("Hugging Face hashes for the update check of %s unavailable: %s", repo_id, e)
         found = None
-        unreachable = isinstance(e, TransportError) or connection_failed(e)
+        unreachable = connection_failed(e) or any(
+            isinstance(e, httpx.TransportError) for httpx in httpx_modules()
+        )
     now = time.monotonic()
     with _VARIANT_HASH_LOCK:
         if unreachable:

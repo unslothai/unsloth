@@ -133,7 +133,7 @@ def test_a_row_loaded_by_snapshot_path_keeps_its_denoiser_less_snapshot_partial(
     import ast
     from pathlib import Path
 
-    tree = ast.parse((Path(__file__).resolve().parents[1] / module).read_text())
+    tree = ast.parse((Path(__file__).resolve().parents[1] / module).read_text(encoding = "utf-8"))
     conditions = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.BoolOp)]
     assert any(guard in condition for condition in conditions)
 

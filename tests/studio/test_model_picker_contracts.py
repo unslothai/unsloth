@@ -1733,8 +1733,11 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
             'if (source !== "hub"'
         ), f"{rel}: a non-hub pick returns without invalidating an in-flight hub plan"
         # The guard may release the pick first (dropReleasedPick, #18420); it must still return true.
+        # Images folds the check into superseded(), which must still compare the pick sequence.
+        helper = re.search(r"const superseded = \(\) =>([^;]*);", text)
+        assert helper is None or "pick !== pickSeq.current || !owns()" in helper.group(1), rel
         guards = re.findall(
-            r"if \((?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2} "
+            r"if \((?:superseded\(\)\)|(?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2}) "
             r"(?:\{\s*pickToast\.dismiss\(pickToastId\);\s*(?:\w+\([^;{}]*\);\s*)*)?return (\w+);",
             text,
         )
@@ -1744,7 +1747,7 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
         ), f"{rel}: a superseded pick reports failure, so its rollback fires at the newer pick's label"
         tail = text[text.rindex("} catch") :]
         assert re.search(
-            r"if \((?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2} "
+            r"if \((?:superseded\(\)\)|(?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2}) "
             r"(?:\{\s*pickToast\.dismiss\(pickToastId\);\s*(?:\w+\([^;{}]*\);\s*)*)?return true;.*?return handleLoadRef",
             tail,
             re.S,

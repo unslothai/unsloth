@@ -1107,7 +1107,14 @@ def resolve_unsloth_device_map(
 
     # Free, not total: this process's context and anything else resident make total an overcommit. Guarded, because a card can still refuse mid-probe.
     try:
-        max_memory = {index: torch.cuda.mem_get_info(index)[0] for index in probe}
+        from ._utils import capped_cuda_free_bytes as _free_bytes
+    except Exception:  # this function executed on its own (source-exec test harnesses)
+
+        def _free_bytes(index):
+            return torch.cuda.mem_get_info(index)[0]
+
+    try:
+        max_memory = {index: _free_bytes(index) for index in probe}
     except Exception as error:
         return _fallback(f"free memory could not be read ({error})")
 
@@ -2728,12 +2735,20 @@ def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
 
 def _drop_fp8_dequantize_conversions(model):
     """Drop reverse FP8 conversions that would save unmarked FP8 weights as a 16-bit checkpoint."""
-    conversions = getattr(model, "_weight_conversions", None)
-    if not conversions:
-        return 0
     try:
         from transformers.integrations.finegrained_fp8 import Fp8Dequantize
+        import transformers.core_model_loading  # noqa: F401  (5.x conversion loader)
     except Exception:
+        return 0
+    state = getattr(model, "__dict__", {})
+    if "_weight_conversions" not in state and state.get("is_quantized") is False:
+        # Newer transformers (5.27) `remove_quantization_config` deletes the conversions with the config
+        # of a dequantizing load; from_pretrained otherwise always sets them. The weights are 16bit:
+        # mark them so the loader neither restores the fp8 config nor stamps bnb over them.
+        model._unsloth_fp8_dequantized = True
+        return 0
+    conversions = getattr(model, "_weight_conversions", None)
+    if not conversions:
         return 0
 
     def _targets(conversion):

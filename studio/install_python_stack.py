@@ -11186,6 +11186,32 @@ def _triton_kernels_step() -> None:
     )
 
 
+ZIGLANG_SPEC = "ziglang>=0.13.0"
+USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+
+
+def _host_has_c_compiler() -> bool:
+    return bool(
+        (os.environ.get("CC") or "").strip()
+        or shutil.which("gcc")
+        or shutil.which("clang")
+        or shutil.which("cc")
+    )
+
+
+def _ensure_user_c_compiler() -> None:
+    if not IS_LINUX or _host_has_c_compiler():
+        return
+    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
+        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+        return
+    if _installed_distribution_version("ziglang"):
+        return
+    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
+    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
+        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
+
+
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
 
 # Diffusers main needs 3.11+ (huggingface/diffusers 15030); 3.10 keeps 0.41.0, 3.9 0.36.0.
@@ -12248,6 +12274,8 @@ def install_python_stack() -> int:
     # 5. Triton kernels (no-deps, from source); not on Windows/macOS or without git. Warn only.
     if not IS_WINDOWS and not IS_MACOS:
         _triton_kernels_step()
+        if not NO_TORCH:
+            _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")

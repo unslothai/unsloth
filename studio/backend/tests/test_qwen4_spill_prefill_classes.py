@@ -324,7 +324,7 @@ def test_never_stacks_with_the_gemma_rule(lib):
 
 
 def test_spawn_site_gates_and_order():
-    src = Path(lc.__file__).read_text()
+    src = Path(lc.__file__).read_text(encoding = "utf-8")
     small = src.index("_small_env := _qwen4_spill_prefill_env(")
     gemma = src.index("_lm_env := _moe_layer_major_batch_env(")
     pair = src.index("_pair_env := _moe_lm_pair_batch_env(")

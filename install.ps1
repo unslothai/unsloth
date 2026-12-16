@@ -4765,12 +4765,19 @@ function Install-UnslothStudio {
         return $code
     }
 
-    # uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+    # uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+    # unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+    # count: a cache clean cannot fix an unwritable site-packages.
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
-        $names = @(foreach ($m in [regex]::Matches("$Output", '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): The wheel is invalid')) {
-            $n = $m.Groups[1].Value.ToLowerInvariant()
-            if (-not $Cleaned.ContainsKey($n) -and $Cleaned.Count -lt 50) { $Cleaned[$n] = $true; $n }
+        $patterns = @(
+            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
+        )
+        $names = @(foreach ($pattern in $patterns) {
+            foreach ($m in [regex]::Matches("$Output", $pattern)) {
+                $n = $m.Groups[1].Value.ToLowerInvariant()
+                if (-not $Cleaned.ContainsKey($n) -and $Cleaned.Count -lt 50) { $Cleaned[$n] = $true; $n }
+            }
         })
         if (-not $names) { return $false }
         substep "clearing damaged uv cache entries for $($names -join ', ')..." "Yellow"

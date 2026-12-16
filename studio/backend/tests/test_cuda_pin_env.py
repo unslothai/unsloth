@@ -899,3 +899,22 @@ def test_cpu_pool_needs_plain_cuda(backend):
 
 def test_cpu_pool_needs_one_device():
     assert _pin(SHARE_CMD, cpu_share = True, single = False) is None
+
+
+@pytest.mark.parametrize(
+    "platform, expected",
+    [("linux", POOL), ("win32", None), ("cygwin", None), ("darwin", None)],
+)
+def test_cpu_pool_is_linux_only(monkeypatch, platform, expected):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    assert _pin(SHARE_CMD, cpu_share = True) == expected
+    assert _pin(SHARE_CMD, qwen4 = True, cpu_share = True) == ({**QWEN4, **POOL} if expected else QWEN4)
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("value", ["0", "1", ""])
+def test_user_cpu_pool_passes_through_on_every_os(monkeypatch, platform, value):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    env = {"LLAMA_MOE_CPU_POOL": value}
+    assert _pin(SHARE_CMD, env, cpu_share = True) is None
+    assert env == {"LLAMA_MOE_CPU_POOL": value}

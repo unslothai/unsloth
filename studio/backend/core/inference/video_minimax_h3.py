@@ -447,6 +447,12 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
+    # Margins that meet would crop to nothing (resized to black): keep the central pair.
+    if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
+        "UNSLOTH_H3_NONEMPTY_CROP", "1"
+    ) != "0":
+        left = min(left, (source_w - 1) // 2)
+        top = min(top, (source_h - 1) // 2)
     # Cropped first: a resize box would let LANCZOS read pixels beyond the crop.
     return image.crop((left, top, source_w - left, source_h - top)).resize(target, Image.LANCZOS)
 
@@ -1321,11 +1327,30 @@ def _decode_audio_stream(
     end_sample = math.floor(trim[1] * sample_rate + 1e-6) if trim else untrimmed_end_sample
     chunks = []
     source_total = 0
+    # Untrimmed: keep pauses between packets as silence, never leading silence.
+    keep_gaps = (
+        trim is None
+        and untrimmed_duration_seconds is None
+        and os.environ.get("UNSLOTH_H3_AUDIO_GAPS", "1") != "0"
+    )
+    previous_end = None
+    tick = max(1, math.ceil(float(stream.time_base or 0) * sample_rate)) if keep_gaps else 0
 
     def _take(resampled: Any) -> bool:
-        nonlocal source_total
+        nonlocal source_total, previous_end
         block = resampled.to_ndarray().reshape(-1, channels)
-        block_start = source_total
+        gap = 0
+        if keep_gaps:
+            timestamp = _frame_timestamp_seconds(resampled)
+            if timestamp is None:
+                previous_end = None
+            else:
+                position = round(timestamp * sample_rate)
+                # Adjacent stamps can round in opposite directions by half a source tick each.
+                if previous_end is not None and position - previous_end > tick:
+                    gap = position - previous_end
+                previous_end = position + block.shape[0]
+        block_start = source_total + gap
         block_end = block_start + block.shape[0]
         source_total = block_end
         if trim is None and untrimmed_duration_seconds is None and source_total > max_samples:
@@ -1333,6 +1358,8 @@ def _decode_audio_stream(
                 f"MiniMax-H3 reference audio runs up to {H3_REF_VIDEO_MAX_SECONDS:g} seconds; "
                 f"this one is longer. Trim it first."
             )
+        if gap:  # After the duration check: a huge timestamp jump must not allocate.
+            chunks.append(np.zeros((gap, channels), dtype = "float32"))
         take_start = max(block_start, start_sample)
         take_end = min(block_end, end_sample) if end_sample is not None else block_end
         if take_start < take_end:

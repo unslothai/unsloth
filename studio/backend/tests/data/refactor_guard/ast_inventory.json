@@ -1157,9 +1157,11 @@
       "_OUTER_ENVELOPE_CLOSED_PATS[1]": "'<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>(?:(?!<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>).)*</function>' flags=48",
       "_OUTER_ENVELOPE_CLOSED_PATS[2]": "'<\\\\|tool_call>.*?<tool_call\\\\|>' flags=48",
       "_OUTER_ENVELOPE_OPEN_RE": "'<tool_call>|<function(?:=|\\\\s+name=\")|<\\\\|tool_call>|<\\\\|python_tag\\\\|>(?=\\\\s*(?:\\\\{|[A-Za-z_][\\\\w.]*\\\\())' flags=32",
+      "_PLAIN_ARGS_AMBIGUOUS": "'(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)' flags=32",
       "_QUOTED": "'\\\\\"[^\\\\\"\\\\n]*\\\\\"|“[^”\\\\n]*”|`[^`\\\\n]*`|(?<!\\\\w)\\'(?:[^\\'\\\\n]|(?<=\\\\w)\\'(?=\\\\w))*\\'(?!\\\\w)' flags=32",
       "_SECOND_KEY_RE": "'\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:' flags=32",
       "_SENTENCE_END": "'[.!?。！？\\\\n]' flags=32",
+      "_STREAM_FUNCTION_MARKER": "'<function(?=\\\\W)' flags=32",
       "_TC_END_TAG_RE": "'</(?:tool_call|function)>' flags=32",
       "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
       "_TC_FUNC_START_RE": "'<function(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>\\\\s*' flags=32",
@@ -1196,6 +1198,7 @@
       "re.compile('\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:')": 1,
       "re.compile('\"name\"\\\\s*:\\\\s*\"([^\"]+)\"')": 1,
       "re.compile('(?:^|[{,\\\\[])\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:\\\\s*<\\\\|\"\\\\|>')": 1,
+      "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)')": 1,
       "re.compile('(?i)\\\\W*if\\\\s+(?:so|yes)\\\\b')": 1,
       "re.compile('(?i)\\\\b(?:search|look(?:ing)?\\\\s+up|google|query|browse|check)\\\\b')": 1,
       "re.compile('(?i)\\\\blet me know\\\\s+(?:if|whether|when|once|how)\\\\b.{0,40}?\\\\b(?:(?:like|want|prefer)\\\\s+me\\\\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\\\\b(?!-)|\\\\b(?:please|kindly)\\\\s+(?:confirm|approve)\\\\b|^\\\\W*confirm\\\\s*(?:[.!,:]|\\\\Z|(?:and|if|when|to\\\\s+(?:proceed|continue|go ahead))\\\\b)|\\\\b(?:once|when|if|after|until|as soon as)\\\\s+you(?:[\\'’]ve|\\\\s+have)?\\\\s+(?:confirm|approve|agree|say so|say yes|say go|okay|ok|green-?light|sign off|are ready|[\\'’]re ready|give\\\\s+(?:me\\\\s+)?(?:the\\\\s+|your\\\\s+|a\\\\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\\\\b|\\\\b(?:once|when|if|after|until|as soon as)\\\\s+you(?:[\\'’]ve|\\\\s+have)?\\\\s+(?:reply|respond|answer|decide|choose|pick|tell me|let me know|review(?:ed)?|had\\\\s+a\\\\s+(?:look|chance))\\\\b(?:(?:\\\\s+(?:it|them|this|that|these|those))?\\\\s*(?:[.!,;:)]|\\\\Z)|[^.!?\\\\n]{0,60}?,\\\\s*(?:i[\\'’]ll|i\\\\s+will)\\\\b)|(?:^\\\\W*|\\\\b(?:please|just|simply|kindly|you(?:\\\\s+can|\\\\s+could)?)\\\\s+)(?:reply|respond|answer|type|say)\\\\s+(?:with\\\\s+)?[\\\\\"\\'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\\\\b|\\\\bsay the word\\\\b|\\\\bready when you are\\\\b|\\\\bwait(?:ing)?\\\\s+(?:(?:for|on)\\\\s+you\\\\b|(?:until|till)\\\\s+you\\\\b|(?:for|on)\\\\s+' + _YOUR_INPUT + \")|(?:^\\\\W*|(?:[,;:—–]|\\\\s-)\\\\s*|\\\\b(?:please|just|simply|kindly|you(?:\\\\s+can|\\\\s+could)?)\\\\s+)(?:let me know|tell me)\\\\b(?!\\\\s+(?:if|whether)\\\\b)[^.!?\\\\n]{0,60}?\\\\b(?:and|then)\\\\s+(?:i['’]ll|i\\\\s+will)\\\\b|^\\\\W*if\\\\s+(?:you(?:['’]d|\\\\s+would)?\\\\s+(?:like|want|prefer)(?:\\\\s+me\\\\s+to|(?=\\\\s*,))|you(?:['’]re|\\\\s+are)\\\\s+(?:ok(?:ay)?|happy|fine|good)|(?:that|this|these|those)\\\\s+(?:works\\\\s+for\\\\s+you|looks?\\\\s+(?:good|right|ok(?:ay)?|fine)\\\\s+to\\\\s+you|sounds?\\\\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\\\\s+is|['’]s)\\\\s+(?:ok(?:ay)?|fine)\\\\s+(?:with|for|by)\\\\s+you)\\\\b(?=[^.!?\\\\n]{0,60}?\\\\b(?:i['’]ll|i\\\\s+will)\\\\b(?!\\\\s+also\\\\b))|\\\\b(?:i['’]ll|i\\\\s+will)\\\\b(?!\\\\s+also\\\\b)(?:(?!\\\\b(?:i['’]ll|i\\\\s+will|also)\\\\b)[^.!?\\\\n]){0,120}?\\\\bif\\\\s+you(?:['’]d|\\\\s+would)?\\\\s+(?:like|want|prefer)(?:\\\\s+me\\\\s+to)?\\\\W*\\\\Z|\\\\b(?:i['’]ll|i\\\\s+will|i['’]m|i\\\\s+am)\\\\s+(?:hold(?:ing)?\\\\s+off|stand(?:ing)?\\\\s+by)\\\\W*\\\\Z|\\\\b(?:hold(?:ing)?\\\\s+off|stand(?:ing)?\\\\s+by)\\\\b(?:[^.!?\\\\n]{0,60}?\\\\b(?:(?:until|till)\\\\s+you\\\\b|(?:for|on)\\\\s+\" + _YOUR_INPUT + '))|\\\\bhear\\\\s+(?:back\\\\s+)?from\\\\s+you\\\\b|(?:^\\\\W*|\\\\bi[\\'’]ll\\\\s+|\\\\bi\\\\s+will\\\\s+)wait\\\\s+to\\\\s+hear(?:\\\\s+back)?\\\\W*\\\\Z|\\\\b(?:(?:i[\\'’]ll|i\\\\s+will)\\\\s+wait|(?:i[\\'’]m|i\\\\s+am)\\\\s+waiting)(?:\\\\s+here)?\\\\W*\\\\Z|^[^\\\\w\\\\\"\\'“‘`]*(?:approve(?:\\\\s+(?:it|them|this|these|those))?,?\\\\s+(?:and|then)\\\\s+(?:i[\\'’]ll|i\\\\s+will)|give\\\\s+me\\\\s+(?:the\\\\s+|a\\\\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\\\\b|\\\\b(?:need|require|get|await|awaiting|wait(?:ing)?\\\\s+for|without|until|after|pending|on)\\\\s+your\\\\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)(?=\\\\s*(?:[.!,;:)]|\\\\Z|before\\\\b|first\\\\b|to\\\\b|and\\\\b))|\\\\b(?:would you like|do you want)\\\\s+me\\\\s+to\\\\b|^\\\\W*(?:want me to|shall i|should i)\\\\b')": 1,
@@ -1221,6 +1224,7 @@
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>(?:(?!<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>).)*</function>', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>.*$', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>')": 1,
+      "re.compile('<function(?=\\\\W)')": 1,
       "re.compile('<function\\\\s+name=\"')": 1,
       "re.compile('<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">')": 1,
       "re.compile('<tool_call>(?:(?!<tool_call>).)*</tool_call>', re.DOTALL)": 1,
@@ -1739,6 +1743,15 @@
       "_PARAM_CLOSE_TAGS": {
         "kind": "assign"
       },
+      "_PLAIN_ARGS_AMBIGUOUS": {
+        "kind": "assign"
+      },
+      "_PLAIN_ARGS_OTHER": {
+        "kind": "assign"
+      },
+      "_PLAIN_ARGS_OVERLAP": {
+        "kind": "assign"
+      },
       "_QUOTED": {
         "kind": "assign"
       },
@@ -1758,6 +1771,15 @@
         "kind": "assign"
       },
       "_SIGN_OFF": {
+        "kind": "assign"
+      },
+      "_STREAM_FUNCTION_MARKER": {
+        "kind": "assign"
+      },
+      "_STREAM_PLAIN_ARGS": {
+        "kind": "assign"
+      },
+      "_STREAM_SCAN_FAST": {
         "kind": "assign"
       },
       "_STRIP_SENTINELS": {
@@ -2204,6 +2226,16 @@
         "decorators": [],
         "kind": "def",
         "signature": "body: str"
+      },
+      "_stream_function_pos": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, start: int"
+      },
+      "_stream_plain_args_until": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "checked: int, text: str"
       },
       "_strictly_inside": {
         "decorators": [],

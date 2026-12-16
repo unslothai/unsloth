@@ -6,6 +6,7 @@ __all__ = [
     "DecisionTrainer",
 ]
 
+from .._lora_init_seed import seed_default_lora_init
 import contextlib
 import copy
 import dataclasses
@@ -1656,6 +1657,7 @@ class FastDecisionModel:
         return model, tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 64,

@@ -420,7 +420,10 @@ def prepare_mistral_format_checkpoint(
             pass
     digest = hashlib.sha256(
         json.dumps(
-            [os.path.realpath(source_dir), config, weight_map, source_files], sort_keys = True
+            # "linked": the view links its shards; older views list absolute paths, which
+            # transformers >= 5.27 refuses, so they must not be reused.
+            ["linked", os.path.realpath(source_dir), config, weight_map, source_files],
+            sort_keys = True,
         ).encode()
     ).hexdigest()[:16]
     safe_name = re.sub(r"[\\/:]+", "--", str(model_name).strip("/\\"))[-80:]
@@ -435,9 +438,13 @@ def prepare_mistral_format_checkpoint(
     tmp = lambda name: os.path.join(view, name + suffix)
     with open(tmp("config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2)
+    # transformers >= 5.27 refuses index shard names that are absolute or leave the model dir, so
+    # link each shard into the view under its relative name; an absolute path is the fallback for a
+    # filesystem with neither symlinks nor hard links (older transformers still read it).
+    view_names = {shard: _link_shard_into_view(view, shard, shard_paths[shard]) for shard in shards}
     with open(tmp("model.safetensors.index.json"), "w", encoding = "utf-8") as f:
         json.dump(
-            {"metadata": {}, "weight_map": {k: shard_paths[v] for k, v in weight_map.items()}},
+            {"metadata": {}, "weight_map": {k: view_names[v] for k, v in weight_map.items()}},
             f,
         )
     for name in ("config.json", "model.safetensors.index.json"):
@@ -458,6 +465,55 @@ def prepare_mistral_format_checkpoint(
         json.dump({"source": str(model_name), "revision": revision}, f)
     os.replace(tmp(_VIEW_MARKER), marker)
     return view
+
+
+def _link_shard_into_view(view, shard, source):
+    """Expose `source` inside `view` as `shard` (relative); return the name the index should list."""
+    name = os.path.normpath(str(shard)).replace(os.sep, "/")
+    target = os.path.join(view, *name.split("/"))
+    # The caller already refuses absolute or parent-relative shard names; check again here, as this
+    # function removes whatever sits at `target`.
+    root = os.path.abspath(view)
+    if (
+        os.path.isabs(name)
+        or os.path.splitdrive(name)[0]
+        or name.split("/")[0] in ("", ".", "..")
+        or os.path.commonpath([root, os.path.abspath(target)]) != root
+    ):
+        raise ValueError(f"Unsloth: shard name {shard!r} leaves the checkpoint view")
+    # A relative symlink resolves against the view, not the CWD (relative cache_dir).
+    source = os.path.abspath(source)
+    try:
+        # samefile also matches the hard-link fallback, which realpath equality never does.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(target), exist_ok = True)
+    link = f"{target}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    # os.replace swaps a stale entry atomically: ranks building one view never see the shard missing.
+    for make, link_source in ((os.symlink, source), (os.link, os.path.realpath(source))):
+        try:
+            make(link_source, link)
+            os.replace(link, target)
+        except OSError:
+            pass
+        else:
+            # rename(2) onto a hard link of the same file is a no-op that leaves `link` behind.
+            if os.path.lexists(link):
+                os.remove(link)
+            return name
+        try:
+            os.remove(link)
+        except OSError:
+            pass
+    try:
+        # Another rank may hold the target open (Windows refuses the replace) after linking it.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
+    return source
 
 
 def _bytes_to_unicode():

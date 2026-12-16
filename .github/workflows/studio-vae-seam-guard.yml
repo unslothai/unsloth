@@ -26,6 +26,7 @@ on:
       - 'studio/backend/tests/test_diffusion_tp2.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
+      - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
       - 'studio/backend/tests/test_vae_seam_matrix.py'
       - 'studio/backend/tests/_seam_cells.py'
       - 'studio/backend/tests/_seam_harness.py'
@@ -51,6 +52,7 @@ on:
       - 'studio/backend/tests/test_diffusion_tp2.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
+      - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
       - 'studio/backend/tests/test_vae_seam_matrix.py'
       - 'studio/backend/tests/_seam_cells.py'
       - 'studio/backend/tests/_seam_harness.py'
@@ -103,6 +105,10 @@ jobs:
       - name: VAE seam matrix (fast)
         working-directory: studio/backend
         run: python -m pytest tests/test_vae_seam_matrix.py -q -rxXs --tb=short --timeout=900 -o addopts= -m 'not slow'
+
+      - name: Video VAE tiles have no seam lines
+        working-directory: studio/backend
+        run: python -m pytest tests/test_video_vae_seamfree_tiles.py -q -rxXs --tb=short --timeout=900
 
       - name: Digest-gated fast paths match the pinned diffusers
         working-directory: studio/backend
