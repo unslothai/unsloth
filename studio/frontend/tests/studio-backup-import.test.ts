@@ -207,11 +207,19 @@ function backup() {
       instructions: "Be brief",
       rootPath: "/old/machine/Research-p1",
       sandboxPath: "/old/machine/Research-p1/sandbox",
+      memoryMode: "off",
       archived: false,
       createdAt: 900,
       updatedAt: 950,
     },
-    { id: "p2", name: "Unused", archived: false, createdAt: 1, updatedAt: 1 },
+    {
+      id: "p2",
+      name: "Unused",
+      memoryMode: "project_only",
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    },
   ];
   const threads: ThreadRecord[] = [
     {
@@ -277,10 +285,16 @@ test("a Studio backup restores one chat per thread, with titles, branches, archi
   assert.equal(recipe.projectId, null);
 
   assert.deepEqual(
-    projects.map(({ id, name, instructions, rootPath }) => ({ id, name, instructions, rootPath })),
+    projects.map(({ id, name, instructions, rootPath, memoryMode }) => ({
+      id,
+      name,
+      instructions,
+      rootPath,
+      memoryMode,
+    })),
     [
-      { id: "p1", name: "Research", instructions: "", rootPath: undefined },
-      { id: "p2", name: "Unused", instructions: "", rootPath: undefined },
+      { id: "p1", name: "Research", instructions: "", rootPath: undefined, memoryMode: "off" },
+      { id: "p2", name: "Unused", instructions: "", rootPath: undefined, memoryMode: "project_only" },
     ],
   );
 

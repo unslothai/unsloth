@@ -28,11 +28,17 @@ def db(tmp_path, monkeypatch):
     )
     threads = {"chat": {"projectId": None}, "project-chat": {"projectId": "p"}}
     monkeypatch.setattr(memory.studio_db, "get_chat_thread", lambda key: threads.get(key))
+    modes = {"p": "default"}
+    monkeypatch.setattr(
+        memory.studio_db,
+        "get_chat_project",
+        lambda key: {"id": key, "memoryMode": modes[key]} if key in modes else None,
+    )
     conn = connect()
     conn.execute("INSERT INTO chat_projects(id) VALUES ('p')")
     conn.commit()
     conn.close()
-    return settings, connect
+    return settings, connect, modes
 
 
 def _write(
@@ -672,6 +678,58 @@ def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db)
     assert "stack" not in memory.read()["entries"]
 
 
+def test_project_only_memory_keeps_personal_facts_out_both_ways(db):
+    db[2]["p"] = "project_only"
+    memory.update(None, "editor", "You prefer Neovim.", 0)
+    memory.update("p", "stack", "This project uses Kotlin.", 0)
+    assert "Neovim" in memory.context("chat", 16384)["text"]
+    block = memory.context("project-chat", 16384)
+    assert block["status"] == "enabled"
+    assert "Kotlin" in block["text"] and "Neovim" not in block["text"]
+    function = memory.offer("project-chat")[0]["function"]
+    assert function["parameters"]["properties"]["scope"]["enum"] == ["project"]
+    assert "project-only" in function["description"]
+    assert "personal" not in function["parameters"]["properties"]["scope"]["description"]
+    assert memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Helix."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.read()["entries"]["editor"]["value"] == "You prefer Neovim."
+    assert memory.execute(
+        {"scope": "project", "key": "editor", "value": "You prefer Helix here."}, "project-chat"
+    ).startswith("Memory updated:")
+    # Switched to default mid-reply: the reply read no personal memory, so it cannot write it.
+    db[2]["p"] = "default"
+    assert memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Helix."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.read()["entries"]["editor"]["value"] == "You prefer Neovim."
+    # And the reverse: a reply that started in default cannot write personal once project-only.
+    memory.context("project-chat", 16384)
+    db[2]["p"] = "project_only"
+    assert memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Helix."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.read()["entries"]["editor"]["value"] == "You prefer Neovim."
+
+
+def test_project_memory_off_drops_memory_and_the_tool_for_its_chats_only(db):
+    memory.update(None, "editor", "You prefer Neovim.", 0)
+    memory.update("p", "stack", "This project uses Kotlin.", 0)
+    memory.offer("project-chat")
+    db[2]["p"] = "off"
+    assert memory.execute(
+        {"scope": "project", "key": "stack", "value": "This project uses Go."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.context("project-chat", 16384) == dict(
+        text = "", omitted = 0, status = "project_disabled", facts = [], saved_here = []
+    )
+    assert memory.offer("project-chat") == []
+    assert memory.read("p")["entries"]["stack"]["value"] == "This project uses Kotlin."
+    assert "Neovim" in memory.context("chat", 16384)["text"]
+    db[2]["p"] = "default"
+    assert "Kotlin" in memory.context("project-chat", 16384)["text"]
+
+
 @pytest.mark.parametrize("enable_tools", [None, False])
 def test_memory_only_chat_falls_through_without_a_managed_tool_parser(
     db, monkeypatch, enable_tools
@@ -790,3 +848,17 @@ def test_explicit_memory_scope_takes_priority(db):
     description = memory.offer("project-chat")[0]["function"]["description"]
     assert "If the user names a scope" in description
     assert "are personal, even in a project chat" in description
+
+
+def test_settings_report_the_project_memory_mode_of_a_chat_or_project(db):
+    from routes.settings import get_learned_memory
+
+    db[2]["p"] = "off"
+    db[2]["q"] = "project_only"
+    assert get_learned_memory(None, "project-chat", "u")["project_mode"] == "off"
+    assert get_learned_memory("p", None, "u")["project_mode"] == "off"
+    assert get_learned_memory("q", None, "u")["project_mode"] == "project_only"
+    assert get_learned_memory(None, "chat", "u")["project_mode"] == "default"
+    # The chat's own project, not the one whose memories Settings is showing.
+    assert get_learned_memory("q", "project-chat", "u")["project_mode"] == "off"
+    assert get_learned_memory("q", "chat", "u")["project_mode"] == "default"
