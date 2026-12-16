@@ -319,7 +319,7 @@ test("closing before pairing keeps the saved Think mode and its sampling togethe
     before.think(true);
     await before.drain();
     assert.equal(threadRows.rows.get(threadId)?.reasoningEnabled, true);
-    assert.equal(threadRows.rows.get(threadId)?.temperature, 0.6);
+    assert.equal(threadRows.rows.get(threadId)?.temperature, 1.0);
     assert.equal(threadRows.rows.get(threadId)?.topP, 0.95);
   });
 
@@ -373,7 +373,7 @@ test("choosing Default in a chat ends its earlier slider edits", async (t) => {
   await w.drain();
   w.think(true);
   await w.drain();
-  assert.equal(w.state().params.temperature, 0.6);
+  assert.equal(w.state().params.temperature, 1.0);
   assert.equal(w.state().params.topK, 30);
 });
 

@@ -15,8 +15,8 @@ export type QwenThinkingParams = {
 
 // Boundary-anchored so "Qwen3.80" or "Qwen3.8B" do not match.
 const PRESENCE_BUMP_QWEN = /(?:^|[^a-z0-9])qwen3\.(?:5|6|8)(?:$|[^a-z0-9])/;
-const QWEN_NO_THINKING_PRESENCE = /(?:^|[^a-z0-9])qwen3\.(?:8|6[-_]27b|5[-_]397b-a17b)(?:$|[^a-z0-9])/;
-const QWEN35_397B = /(?:^|[^a-z0-9])qwen3\.5[-_]397b-a17b(?:$|[^a-z0-9])/;
+const QWEN_NO_THINKING_PRESENCE = /(?:^|[^a-z0-9])qwen3\.(?:8|6[-_:\/]27b|5[-_:\/]397b(?:[-_]a17b)?)(?:$|[^a-z0-9])/;
+const QWEN35_397B = /(?:^|[^a-z0-9])qwen3\.5[-_:\/]397b(?:[-_]a17b)?(?:$|[^a-z0-9])/;
 
 const OLLAMA_MANIFEST_REF_PREFIX = "ollama-manifest:";
 
@@ -51,7 +51,7 @@ export function resolveQwenThinkingParams(
   thinkingOn: boolean,
   variant?: string | null,
 ): QwenThinkingParams | null {
-  const normalized = bareModelId(checkpoint).toLowerCase();
+  const normalized = bareModelId(checkpoint).toLowerCase().replace(/\\/g, "/");
   if (/(?:^|[^a-z0-9])qwen4(?:$|[^a-z0-9])/.test(normalized)) {
     const lowBit = /(?:^|[-_./\\:\s])(?:ud-)?(?:iq1_s|iq1_m|iq2_xxs)(?:$|[-_.\s])/i;
     const smallQuant = lowBit.test(variant ?? "") || lowBit.test(normalized);

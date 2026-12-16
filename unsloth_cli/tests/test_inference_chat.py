@@ -421,6 +421,8 @@ def _qwen_sampling(monkeypatch, kind, fake, enable_thinking, **explicit):
     return {field: call[field] for field in _QWEN_THINKING_ON}
 
 
+_QWEN35_THINKING_ON = {**_QWEN_THINKING_ON, "temperature": 1.0}
+
 _QWEN_REASONING_BACKENDS = [
     ("gguf", "unsloth/Qwen3-4B-GGUF", "unsloth/Qwen3.5-4B-GGUF", {"supports_reasoning": True}),
     ("unsloth", "unsloth/Qwen3-4B", "unsloth/Qwen3.5-4B", {"template": _QWEN3_TEMPLATE}),
@@ -433,7 +435,7 @@ _QWEN_REASONING_BACKENDS = [
     [
         ("qwen3", False, _QWEN_THINKING_OFF),
         ("qwen3", True, _QWEN_THINKING_ON),
-        ("qwen35", True, _QWEN_THINKING_ON),
+        ("qwen35", True, _QWEN35_THINKING_ON),
         ("qwen35", False, _QWEN_THINKING_OFF),
     ],
 )
@@ -466,7 +468,7 @@ def test_chatbackend_explicit_temperature_keeps_the_rest_of_the_thinking_table(
 )
 def test_chatbackend_always_on_reasoning_samples_as_thinking(monkeypatch, kind, model_id, flags):
     fake = _qwen_backend(kind, model_id, **flags)
-    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN_THINKING_ON
+    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN35_THINKING_ON
 
 
 @pytest.mark.parametrize(
@@ -488,7 +490,7 @@ def test_chatbackend_always_on_reasoning_samples_as_thinking(monkeypatch, kind, 
 )
 def test_chatbackend_effort_only_reasoning_samples_as_thinking(monkeypatch, kind, model_id, flags):
     fake = _qwen_backend(kind, model_id, **flags)
-    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN_THINKING_ON
+    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN35_THINKING_ON
 
 
 @pytest.mark.parametrize("enable_thinking", [False, True])
@@ -527,7 +529,7 @@ def test_chatbackend_without_reasoning_keeps_the_model_recommendation(monkeypatc
 )
 def test_chatbackend_reads_reasoning_from_the_selected_named_template(monkeypatch, template):
     fake = _qwen_backend("unsloth", "unsloth/Qwen3.5-4B", template = template)
-    assert _qwen_sampling(monkeypatch, "unsloth", fake, True) == _QWEN_THINKING_ON
+    assert _qwen_sampling(monkeypatch, "unsloth", fake, True) == _QWEN35_THINKING_ON
 
 
 @pytest.mark.parametrize(

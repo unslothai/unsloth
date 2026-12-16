@@ -133,6 +133,10 @@ def test_qwen38_reuses_qwen36_sampling_defaults():
     "model_id, thinking, expected",
     [
         ("unsloth/Qwen3.5-4B-GGUF", True, (1.0, 0.95, 1.5)),
+        ("qwen3.5:397b", True, (0.6, 0.95, 0.0)),
+        ("qwen3.6:27b", True, (1.0, 0.95, 0.0)),
+        ("ollama-manifest:%2Flibrary%2Fqwen3.6%2F27b", True, (1.0, 0.95, 0.0)),
+        ("qwen3.6:27b", False, (0.7, 0.8, 1.5)),
         ("unsloth/Qwen3.5-397B-A17B-GGUF", True, (0.6, 0.95, 0.0)),
         ("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", True, (1.0, 0.95, 1.5)),
         ("unsloth/Qwen3.6-27B-MTP-GGUF", True, (1.0, 0.95, 0.0)),

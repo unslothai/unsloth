@@ -197,13 +197,17 @@ _QWEN3_THINKING_SAMPLING = {
 }
 _QWEN_PRESENCE_BUMP_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.(?:5|6|8)(?:$|[^a-z0-9])")
 _QWEN_NO_THINKING_PRESENCE_RE = re.compile(
-    r"(?:^|[^a-z0-9])qwen3\.(?:8|6[-_]27b|5[-_]397b-a17b)(?:$|[^a-z0-9])"
+    r"(?:^|[^a-z0-9])qwen3\.(?:8|6[-_:/]27b|5[-_:/]397b(?:[-_]a17b)?)(?:$|[^a-z0-9])"
 )
-_QWEN35_397B_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.5[-_]397b-a17b(?:$|[^a-z0-9])")
+_QWEN35_397B_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.5[-_:/]397b(?:[-_]a17b)?(?:$|[^a-z0-9])")
 
 
 def _qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
-    name = model_id.lower()
+    if model_id.startswith("ollama-manifest:"):
+        from urllib.parse import unquote
+
+        model_id = unquote(model_id.split(":", 1)[1])
+    name = model_id.lower().replace("\\", "/")
     if not thinking or not _QWEN_PRESENCE_BUMP_RE.search(name):
         return _QWEN3_THINKING_SAMPLING[thinking]
     return {

@@ -104,3 +104,17 @@ test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
     }
   }
 });
+
+test("Ollama tags and manifest paths keep the model-specific thinking defaults", () => {
+  for (const [tag, id] of [
+    ["qwen3.6:27b", "Qwen3.6-27B"],
+    ["qwen3.5:397b", "Qwen3.5-397B-A17B"],
+  ]) {
+    const path = "/models/manifests/library/" + tag.replace(":", "/");
+    for (const name of [tag, "ollama-manifest:" + encodeURIComponent(path)]) {
+      for (const think of [true, false]) {
+        assert.deepEqual(resolveQwenThinkingParams(name, think), resolveQwenThinkingParams(id, think));
+      }
+    }
+  }
+});
