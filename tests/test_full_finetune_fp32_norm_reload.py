@@ -146,3 +146,74 @@ def test_full_finetune_reload_is_exact(tmp_path):
             name,
             (p.detach().cpu() - saved).abs().max().item(),
         )
+
+
+def test_restore_matches_composite_model_saved_keys(tmp_path):
+    """A vision language model saves legacy keys (language_model.model.*, vision_tower.vision_model.*) that differ
+    from its parameter names; every norm must still be found."""
+    from transformers import (
+        CLIPVisionConfig,
+        LlamaConfig,
+        LlavaConfig,
+        LlavaForConditionalGeneration,
+    )
+
+    restore_float32_checkpoint_weights = _restore()
+    torch.manual_seed(0)
+    config = LlavaConfig(
+        vision_config = CLIPVisionConfig(
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 2,
+            num_attention_heads = 2,
+            image_size = 32,
+            patch_size = 16,
+        ),
+        text_config = LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 2,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+        ),
+        image_token_index = 63,
+    )
+    model = LlavaForConditionalGeneration(config).to(torch.bfloat16)
+    norms = {}
+    for name, p in model.named_parameters():
+        if "norm" in name:
+            p.data = p.data.float() + 3e-4
+            norms[name] = p.detach().clone()
+    model.save_pretrained(tmp_path)
+    try:
+        reloaded = LlavaForConditionalGeneration.from_pretrained(tmp_path, dtype = torch.bfloat16)
+    except TypeError:
+        reloaded = LlavaForConditionalGeneration.from_pretrained(
+            tmp_path, torch_dtype = torch.bfloat16
+        )
+    assert restore_float32_checkpoint_weights(reloaded, str(tmp_path), full_finetuning = True) == len(
+        norms
+    )
+    params = dict(reloaded.named_parameters())
+    for name, saved in norms.items():
+        assert torch.equal(params[name], saved), name
+
+
+def test_match_keys_refuses_ambiguous_names():
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    spec = spec_from_file_location(
+        "_r", _ROOT / "unsloth" / "models" / "_fp32_checkpoint_restore.py"
+    )
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    keys = ["language_model.model.norm.weight", "vision_model.norm.weight"]
+    # Both keys reduce to "norm.weight": neither parameter may take one by that name alone.
+    assert module._match_keys(["model.language_model.norm.weight"], keys) == {}
+    assert module._match_keys(
+        ["model.language_model.layers.0.input_layernorm.weight"],
+        ["language_model.model.layers.0.input_layernorm.weight"],
+    ) == {
+        "model.language_model.layers.0.input_layernorm.weight": "language_model.model.layers.0.input_layernorm.weight"
+    }

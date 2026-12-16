@@ -87,16 +87,44 @@ def _checkpoint_files(
     return [single] if single is not None else []
 
 
-def _match_key(name, keys_by_tail):
-    """Checkpoint key for a parameter name: exact, else one key sharing the trailing components
-    (a text core extracted from a composite model drops or renames the leading prefix)."""
-    parts = name.split(".")
-    tail = ".".join(parts[-4:])
-    cands = keys_by_tail.get(tail, ())
-    if name in cands:
-        return name
-    cands = [k for k in cands if k.endswith("." + name) or name.endswith("." + k)]
-    return cands[0] if len(cands) == 1 else None
+# Wrapper names a composite model adds or drops between its saved keys and its parameter names
+# (legacy "language_model.model.*" vs "model.language_model.*", "vision_tower.vision_model.*" vs "model.vision_tower.*").
+_WRAPPER_TOKENS = frozenset(("model", "language_model", "vision_model"))
+
+
+def _canonical(name):
+    return ".".join(t for t in name.split(".") if t not in _WRAPPER_TOKENS)
+
+
+def _match_keys(names, keys):
+    """Parameter name -> checkpoint key: exact, else one key sharing the trailing components, else one key with the
+    same name once wrapper prefixes are dropped (only if no other parameter or key has that name)."""
+    keys = set(keys)
+    by_tail = {}
+    for k in keys:
+        by_tail.setdefault(".".join(k.split(".")[-4:]), []).append(k)
+    keys_by_canon, names_by_canon = {}, {}
+    for k in keys:
+        keys_by_canon.setdefault(_canonical(k), []).append(k)
+    for n in names:
+        names_by_canon.setdefault(_canonical(n), []).append(n)
+    out = {}
+    for n in names:
+        if n in keys:
+            out[n] = n
+            continue
+        cands = [
+            k
+            for k in by_tail.get(".".join(n.split(".")[-4:]), ())
+            if k.endswith("." + n) or n.endswith("." + k)
+        ]
+        if len(cands) == 1:
+            out[n] = cands[0]
+            continue
+        c = _canonical(n)
+        if len(keys_by_canon.get(c, ())) == 1 and len(names_by_canon[c]) == 1:
+            out[n] = keys_by_canon[c][0]
+    return out
 
 
 @torch.no_grad()
@@ -151,12 +179,10 @@ def restore_float32_checkpoint_weights(
             continue
     if not fp32_keys:
         return 0
-    keys_by_tail = {}
-    for k in fp32_keys:
-        keys_by_tail.setdefault(".".join(k.split(".")[-4:]), []).append(k)
+    matched = _match_keys([n for n, _ in params], fp32_keys)
     wanted = {}
     for n, p in params:
-        k = _match_key(n, keys_by_tail)
+        k = matched.get(n)
         if k is not None:
             wanted.setdefault(fp32_keys[k], []).append((k, p))
     restored = 0
