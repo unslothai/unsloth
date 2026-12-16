@@ -243,3 +243,15 @@ def test_noscript_probe_counts_spaces_like_visible_text(main_content):
     html = f'<html><body>{toggles}<div id="root"></div><noscript><p>{para}</p>'
     for tail in ("</noscript></body></html>", ""):  # "" = fetch cap cut the page
         assert "Refunds ok." in html_to_markdown(html + tail, main_content = main_content)
+
+
+def test_answer_inside_the_only_article_does_not_replace_main():
+    answer = "Full refund within thirty days of purchase for every plan we sell. " * 4
+    html = (
+        f"<html><body><main><h1>Pricing</h1><p>{_INTRO}</p><p>Free forever</p><article>"
+        '<button aria-expanded="false" aria-controls="a">Refund?</button>'
+        f'<div id="a" hidden><p>{answer}</p></div></article></main></body></html>'
+    )
+    out = html_to_markdown(html, main_content = True)
+    for kept in ("Pricing sentence 7", "Free forever", "Refund?", "Full refund"):
+        assert kept in out

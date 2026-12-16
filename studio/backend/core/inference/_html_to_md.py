@@ -1114,6 +1114,7 @@ class _MarkdownRenderer(HTMLParser):
         self.order_labels: dict[tuple[int, int], str] = {}
         self._disclosure_panels: set[str] = set()
         self.scope_hid_disclosure = False
+        self.revealed_panel = False
         self._title_scan: _TitleButtonScan | None = None
         self._site_links = site_links
         self._out: list[str] = []
@@ -1957,6 +1958,7 @@ class _MarkdownRenderer(HTMLParser):
         attr_dict = dict(attrs)
         hidden = aria_heading = None
         if self._disclosure_panels and attr_dict.get("id") in self._disclosure_panels:
+            self.revealed_panel = self.revealed_panel or _is_hidden_element(attr_dict)
             hidden = False
         if self._title_scan is not None:
             # a panel inside the heading stays hidden to the scan, or it outvotes its own title
@@ -2691,6 +2693,7 @@ def _select_main_scope_render(
     site_links: SiteLinks | None,
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
+    revealed: list[bool] | None = None,
 ) -> tuple[int, str, int, int]:
     """return the best eligible score, subtree, count, and visible length; cap header credit at retained prose."""
     renderer = _new_renderer(
@@ -2714,6 +2717,8 @@ def _select_main_scope_render(
         if renderer._has_generated_spans
         else renderer
     )
+    if revealed is not None:
+        revealed.append(renderer.revealed_panel)
     best_len = 0
     best_render = ""
     best_visible = 0
@@ -2913,13 +2918,22 @@ def _render_body(
         has_article = _ARTICLE_START.search(source_html) is not None
         # without <article> the first pass may be followed by a title rescan or the whole-page pass
         tokens = _TokenLog(armed = not has_article)
+        disclosed_only = False
         if has_article:
+            revealed: list[bool] = []
             length, rendered, articles, article_visible = _select_main_scope_render(
-                source_html, "article", site_links, span_limit, tokens
+                source_html, "article", site_links, span_limit, tokens, revealed = revealed
             )
+            # an article eligible only through answers opened here must not outrank <main>
+            if length >= _MIN_MAIN_CONTENT_CHARS and articles <= 1 and any(revealed):
+                closed = _ARIA_EXPANDED.sub("data-expanded", source_html)
+                disclosed_only = (
+                    _select_main_scope_render(closed, "article", None, span_limit)[0]
+                    < _MIN_MAIN_CONTENT_CHARS
+                )
         else:
             length, rendered, articles, article_visible = 0, "", 0, 0
-        if length < _MIN_MAIN_CONTENT_CHARS or articles > 1:
+        if length < _MIN_MAIN_CONTENT_CHARS or articles > 1 or disclosed_only:
             if _MAIN_START.search(source_html) is not None:
                 main_length, main_rendered, _, main_visible = _select_main_scope_render(
                     source_html, "main", site_links, span_limit, tokens
@@ -2935,7 +2949,9 @@ def _render_body(
                 main_rendered = full_rendered
                 main_visible = main_length
             if main_length >= _MIN_MAIN_CONTENT_CHARS and (
-                length < _MIN_MAIN_CONTENT_CHARS or main_visible > 2 * article_visible
+                length < _MIN_MAIN_CONTENT_CHARS
+                or disclosed_only
+                or main_visible > 2 * article_visible
             ):
                 length, rendered = main_length, main_rendered
         if length < _MIN_MAIN_CONTENT_CHARS:
