@@ -217,3 +217,18 @@ def test_match_keys_refuses_ambiguous_names():
     ) == {
         "model.language_model.layers.0.input_layernorm.weight": "language_model.model.layers.0.input_layernorm.weight"
     }
+
+
+def test_loader_skips_restore_for_other_weight_files():
+    """variant / gguf_file / use_safetensors = False pick other weight files than the default safetensors the
+    helper reads, so the loader must not restore from it."""
+    src = (_ROOT / "unsloth" / "models" / "vision.py").read_text(encoding = "utf-8")
+    i = src.index("restore_float32_checkpoint_weights(")
+    gate = src[src.rindex("if (", 0, i) : i]
+    for token in (
+        '"variant"',
+        '"gguf_file"',
+        '"transformers_weights"',
+        '"use_safetensors") is not False',
+    ):
+        assert token in gate, token
