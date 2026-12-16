@@ -3209,7 +3209,8 @@ def messages_with_attached_image(
             content = [*content, {"type": "text", "text": fallback_user_text}]
         conversation[index] = {**message, "content": parts + list(content)}
         return conversation
-    if parts and fallback_user_text:
+    # A clip is the question itself, so it opens a turn even with no text to go with it.
+    if parts and (fallback_user_text or audio is not None):
         conversation.append(
             {"role": "user", "content": parts + [{"type": "text", "text": fallback_user_text}]}
         )
