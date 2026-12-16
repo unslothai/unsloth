@@ -121,6 +121,15 @@ def _neutralise(text: str) -> str:
     return _DELIMITERS.sub(lambda match: match.group(0).replace("<", "‹"), text)
 
 
+# A later explicit revision can otherwise disappear while the opening it changed
+# is reserved at every reset. Only rank already eligible user text, never attachments.
+_REVISION = re.compile(
+    r"^(?:correction\b|change of plans?\b|actually\b|scratch that\b|on second thought\b)"
+    r"|\b(?:from now on|going forward|instead)\b",
+    re.IGNORECASE,
+)
+
+
 def _pick(
     entries: list[Optional[tuple[str, int]]],
     *,
@@ -192,30 +201,35 @@ def _pick(
     if not unit:
         return _walk(plain)
 
-    def _reserved_order() -> list[int]:
-        """Pair goes behind the newest takeable turn; behind an oversize turn it would jump usable turns."""
-        held = set(unit)
-        rest = [index for index in plain if index not in held]
-        newest = next((index for index in rest if _takeable(index)), None)
-        if newest is None:
-            return spend + rest
-        at = rest.index(newest) + 1
-        return rest[:at] + spend + rest[at:]
+    # Keep the newest usable request first. Give one slot to the latest explicit
+    # revision beyond the opening pair, even on a refit of a previously rendered block.
+    held = set(unit)
+    newest = next((i for i in plain if i not in held and _takeable(i)), None)
+    priority = [] if newest is None else [newest]
+    opening_end = unit[1] if len(unit) > 1 else unit[0]
+    for index in plain:
+        if index <= opening_end:
+            break
+        entry = entries[index]
+        if entry and entry[1] <= max_tokens and _REVISION.search(entry[0]):
+            if index != newest:
+                priority.append(index)
+            break
 
-    chosen = _walk(_reserved_order())
-    if len(unit) < 2:
-        return chosen
+    chosen = _walk(priority + spend + plain)
     opening_text = _item(unit[0])[0]
     if opening_text not in chosen:
         return chosen
-    missing = [index for index in unit[1:] if _item(index)[0] not in chosen]
+    # A revision might fit alone but not beside the newest turn. In that case
+    # do not spend the remaining tokens on the instruction it superseded.
+    missing = [index for index in unit[1:] + priority if _item(index)[0] not in chosen]
     if not missing:
         return chosen
     if not any(_takeable(index) for index in missing):
         # Missing units over budget: opening is usually the only fit; dropping it buys nothing.
         return chosen
     # Whole or nothing: half a unit carries the abandoned request without its correction.
-    return _walk([index for index in plain if index != unit[0]]) or chosen
+    return _walk(priority + [index for index in plain if index != unit[0]]) or chosen
 
 
 def _select_items(

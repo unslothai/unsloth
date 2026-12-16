@@ -3289,6 +3289,71 @@ def test_a_correction_is_not_buried_by_the_increments_that_follow_it():
     assert items[-1] == "Add feature 7"
 
 
+@pytest.mark.parametrize("position", [2, 3, 16])
+def test_checkpoint_keeps_a_change_of_plan_across_repeated_resets(position):
+    original = "Use the 2024 dataset for all charts in the report."
+    change = "Change of plan. Use 2026 instead from now on."
+    requests = [original, "Show all totals in dollars."]
+    requests.extend(f"Prepare chart {n} for the next department." for n in range(1, 40))
+    requests.insert(position - 1, change)
+    dropped = 0
+    for turn in (17, 28, 39):
+        messages = _user_turns(*requests[: turn - 1])
+        for reply in messages[1::2]:
+            reply["content"] = "Chart data. " * 120
+        messages.append({"role": "user", "content": "Which year belongs in the header?"})
+        fitted, meta = _fit(
+            messages, context_length = 4096, max_tokens = 512, sticky_dropped = dropped
+        )
+        assert meta["checkpoint_started"] and meta["fits"]
+        dropped = meta["dropped_messages"]
+        items = checkpoint._block_items(fitted[0]["content"])
+        assert len(items) <= 8
+        if position == turn - 1:
+            # The last complete turn is still in the live history.
+            assert fitted[1]["content"] == change
+        else:
+            assert items.index(original) < items.index(change)
+        assert items[-1] == requests[turn - 3]
+
+
+def test_latest_correction_outranks_the_opening_when_space_is_tight():
+    old = "Write the report in French."
+    change = "Correction: write it in German."
+    newest = "Include the appendix."
+    messages = _user_turns(
+        old, "Use a table.", "Actually use Spanish.", change, "Include citations.", newest
+    )
+    assert carried_forward_items(messages, max_items = 2) == [change, newest]
+    assert carried_forward_items(messages, max_items = 1) == [newest]
+    assert carried_forward_items(messages, max_tokens = 2, estimate_message = lambda _: 1) == [
+        change,
+        newest,
+    ]
+
+
+def test_opening_does_not_outlive_a_later_revision_that_cannot_fit_beside_the_newest():
+    old = "Use French."
+    change = "Actually use German for the entire report."
+    newest = "Include an appendix."
+    items = carried_forward_items(
+        _user_turns(old, "Add tables.", change, newest),
+        max_tokens = 3,
+        estimate_message = lambda message: 3 if message["content"] == change else 1,
+    )
+    assert newest in items
+    assert old not in items
+
+
+def test_a_late_correction_survives_merging_a_full_checkpoint():
+    change = "Use Celsius instead."
+    prior = ["Use Fahrenheit.", "Round to integers.", change, "Plot May.", "Plot June."]
+    fresh = ["Plot July.", "Plot August."]
+    items = checkpoint._recap(prior + fresh, max_tokens = 4096, max_items = 3, carried = len(prior))
+    assert change in items
+    assert items[-1] == fresh[-1]
+
+
 def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction():
     """reserve_oldest covers a session that states the task once then sends only increments; the
     pair must not regress, since newest-first alone carries no task statement."""
