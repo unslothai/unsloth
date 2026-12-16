@@ -1079,6 +1079,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     const focused = await pageCall(ready, { op: "focus", ref });
     if (!focused.ok) return { ok: false, error: focused.error };
     await sleep(FOCUS_SETTLE_MS);
+    if (signal?.aborted) return { ok: false, error: STOPPED };
     const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "", submit: action.submit === true });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
