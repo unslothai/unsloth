@@ -271,10 +271,16 @@ def test_engine_cuda_home_is_the_locked_pip_nvcc(tmp_path, monkeypatch):
     (engine_cuda / "nvvm").mkdir()
     monkeypatch.setattr(install, "_studio_site", lambda: [str(studio)])
     assert install.cuda_environment({"path": str(env), "shared": True}) == {}
+    driver = tmp_path / "driver" / "libcuda.so.1"
+    driver.parent.mkdir()
+    driver.touch()
+    monkeypatch.setattr(install, "_driver_libcuda", lambda: driver)
 
     install.link_cuda_home(env, shared = True)
     install.link_cuda_home(env, shared = True)
     home = env / "cuda"
+    # FlashInfer 0.7 links -lcuda from lib64/stubs; pip wheels ship no stub, so it is the driver's.
+    assert (home / "lib64" / "stubs" / "libcuda.so").resolve() == driver
     assert (home / "bin" / "nvcc").exists() and (home / "nvvm").resolve() == engine_cuda / "nvvm"
     assert (home / "lib64" / "libcudart.so").resolve() == studio_cuda / "lib" / "libcudart.so.13"
     cuda = install.cuda_environment({"path": str(env), "shared": True})
@@ -3366,3 +3372,25 @@ def test_native_worker_wsl_pinned_memory(monkeypatch, name, platform, version, w
     engine = managed_engine.ManagedEngine(name)
     env = engine._native_runtime_env({"platform": platform, "version": version, "path": "/env"}, 1)
     assert env.get("VLLM_WSL2_ENABLE_PIN_MEMORY") == expected
+
+
+def test_driver_libcuda_comes_from_the_driver_library_path(tmp_path, monkeypatch):
+    driver = tmp_path / "nvidia" / "lib64"
+    driver.mkdir(parents = True)
+    (driver / "libcuda.so.1").touch()
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"relative:{tmp_path / 'empty'}:{driver}")
+    assert install._driver_libcuda() == driver / "libcuda.so.1"
+    monkeypatch.setenv("LD_LIBRARY_PATH", "")
+    monkeypatch.setattr(install, "_LIBCUDA_DIRS", ())
+    monkeypatch.setattr(install.shutil, "which", lambda _: str(tmp_path / "no-ldconfig"))
+    assert install._driver_libcuda() is None
+
+
+@_LOCAL_ENGINE_HOST
+def test_no_driver_leaves_no_libcuda_stub(tmp_path, monkeypatch):
+    env = tmp_path / "env"
+    env.mkdir()
+    monkeypatch.setattr(install, "_studio_site", lambda: [])
+    monkeypatch.setattr(install, "_driver_libcuda", lambda: None)
+    install.link_cuda_home(env, shared = False)
+    assert not (env / "cuda" / "lib64" / "stubs" / "libcuda.so").exists()

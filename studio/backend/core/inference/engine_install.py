@@ -657,6 +657,50 @@ def link_cuda_home(env: Path, shared: bool) -> None:
     )
     if cudart is not None and not (home / "lib64" / "libcudart.so").is_symlink():
         (home / "lib64" / "libcudart.so").symlink_to(cudart)
+    # FlashInfer 0.7 JIT modules also link -lcuda from lib64/stubs. No pip wheel ships that stub and
+    # containers mount only the driver's libcuda.so.1, so link the driver library itself.
+    stub = home / "lib64" / "stubs" / "libcuda.so"
+    driver = _driver_libcuda()
+    if driver is not None and not stub.is_symlink():
+        stub.parent.mkdir(exist_ok = True)
+        stub.symlink_to(driver)
+
+
+_LIBCUDA_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/usr/local/nvidia/lib64",
+    "/usr/lib/wsl/lib",
+)
+
+
+def _driver_libcuda() -> Path | None:
+    """The NVIDIA driver's libcuda.so.1: LD_LIBRARY_PATH driver entries, the loader cache, then the
+    usual driver directories."""
+    folders = [
+        entry for entry in (driver_library_path(dict(os.environ)) or "").split(os.pathsep) if entry
+    ]
+    ldconfig = shutil.which("ldconfig") or "/sbin/ldconfig"
+    try:
+        listing = subprocess.run(
+            [ldconfig, "-p"], capture_output = True, text = True, timeout = 10
+        ).stdout
+        folders += [
+            str(Path(line.rsplit("=>", 1)[1].strip()).parent)
+            for line in listing.splitlines()
+            if line.strip().startswith("libcuda.so.1 ") and "x86-64" in line and "=>" in line
+        ]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    folders += _LIBCUDA_DIRS
+    return next(
+        (
+            Path(folder) / "libcuda.so.1"
+            for folder in folders
+            if (Path(folder) / "libcuda.so.1").exists()
+        ),
+        None,
+    )
 
 
 def cuda_environment(info: dict) -> dict[str, str]:
@@ -1879,6 +1923,12 @@ for name in ("bin", "nvvm", "include"):
 cudart = tree / "lib" / "libcudart.so.13"
 if cudart.exists() and not (home / "lib64" / "libcudart.so").is_symlink():
     (home / "lib64" / "libcudart.so").symlink_to(cudart)
+# FlashInfer 0.7 JIT modules link -lcuda from lib64/stubs; the WSL driver ships libcuda.so.1 here.
+driver = Path("/usr/lib/wsl/lib/libcuda.so.1")
+stub = home / "lib64" / "stubs" / "libcuda.so"
+if driver.exists() and not stub.is_symlink():
+    stub.parent.mkdir(exist_ok = True)
+    stub.symlink_to(driver)
 vendored = site / "vllm" / "third_party" / "deep_gemm"
 tag = "cpython-3" + site.parent.name.removeprefix("python3.")
 print(json.dumps({
