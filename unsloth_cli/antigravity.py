@@ -8,7 +8,7 @@ import socket
 import threading
 import urllib.error
 import urllib.request
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from contextlib import contextmanager, suppress
 from http.client import IncompleteRead
 from pathlib import Path
@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 from unsloth_cli._inference import _USER_AGENT, urlopen_no_redirect
 
 
+_REASONING_LIMIT = 1024
 _VALUE_FLAGS = frozenset(
     "p print prompt i prompt-interactive model agent project conversation r resume "
     "effort mode add-dir log-file input-format output-format json-schema print-timeout".split()
@@ -76,6 +77,7 @@ def _chat_request(
     overrides,
     *,
     supports_tools = True,
+    reasoning = None,
 ):
     messages = []
     system = body.get("systemInstruction", {}).get("parts", [])
@@ -86,9 +88,10 @@ def _chat_request(
     call_number = 0
     for turn in body["contents"]:
         role = {"model": "assistant", "user": "user"}[turn.get("role", "user")]
-        content, calls = [], []
+        content, calls, thoughts = [], [], []
         for part in turn["parts"]:
             if part.get("thought"):
+                thoughts.append(part.get("text", ""))
                 continue
             if "functionCall" in part:
                 call = part["functionCall"]
@@ -133,6 +136,11 @@ def _chat_request(
             message = {"role": role, "content": content}
             if calls:
                 message["tool_calls"] = calls
+            thought = "".join(thoughts)
+            if not thought and reasoning:
+                thought = next(filter(None, (reasoning.get(c["id"]) for c in calls)), "")
+            if role == "assistant" and thought:
+                message["reasoning_content"] = thought
             messages.append(message)
     request = {
         "model": model,
@@ -191,8 +199,9 @@ def _candidate(parts, finish = None):
     return {"candidates": [candidate]}
 
 
-def _gemini_stream(lines):
+def _gemini_stream(lines, remember = None):
     calls = {}
+    thoughts = []
     usage = {}
     finish = None
     for line in lines:
@@ -209,6 +218,7 @@ def _gemini_stream(lines):
         for choice in chunk.get("choices", []):
             delta = choice.get("delta", {})
             if delta.get("reasoning_content"):
+                thoughts.append(delta["reasoning_content"])
                 yield _candidate([{"text": delta["reasoning_content"], "thought": True}])
             text = (delta.get("content") or "") + (delta.get("refusal") or "")
             if text:
@@ -226,10 +236,14 @@ def _gemini_stream(lines):
     parts = []
     if finish in ("stop", "tool_calls"):
         for _, call in sorted(calls.items()):
-            function = {"name": call["name"], "args": json.loads(call["arguments"] or "{}")}
-            if call.get("id"):
-                function["id"] = call["id"]
+            function = {
+                "name": call["name"],
+                "args": json.loads(call["arguments"] or "{}"),
+                "id": call.get("id") or f"call_{secrets.token_hex(12)}",
+            }
             parts.append({"functionCall": function})
+        if parts and thoughts and remember:
+            remember([p["functionCall"]["id"] for p in parts], "".join(thoughts))
     elif finish not in ("length", "content_filter"):
         raise ValueError(f"Unsloth inference ended with {finish!r}.")
     last = _candidate(
@@ -317,6 +331,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self.server.model,
                 self.server.overrides,
                 supports_tools = self.server.supports_tools,
+                reasoning = self.server.reasoning,
             )
         except (ValueError, KeyError, AttributeError, TypeError) as exc:
             return self._error(400, str(exc))
@@ -351,13 +366,20 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             try:
-                for event in _gemini_stream(response):
+                for event in _gemini_stream(response, self._remember):
                     self._send_event(event)
             except (BrokenPipeError, ConnectionResetError):
                 return
             except (IncompleteRead, OSError, ValueError, KeyError, TypeError) as exc:
                 if not cancelled.is_set():
                     self._send_event({"error": {"code": 502, "message": str(exc)}})
+
+    def _remember(self, call_ids, thought):
+        with self.server.reasoning_lock:
+            for call_id in call_ids:
+                self.server.reasoning[call_id] = thought
+            while len(self.server.reasoning) > _REASONING_LIMIT:
+                self.server.reasoning.popitem(last = False)
 
     def _send_event(self, event):
         self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
@@ -385,6 +407,8 @@ def antigravity_endpoint(
         server.overrides = overrides
         server.supports_tools = supports_tools
         server.token = secrets.token_urlsafe(32)
+        server.reasoning = OrderedDict()
+        server.reasoning_lock = threading.Lock()
         thread = threading.Thread(target = server.serve_forever, daemon = True)
         thread.start()
         try:
