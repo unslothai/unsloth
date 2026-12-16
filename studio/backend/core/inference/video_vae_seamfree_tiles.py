@@ -11,8 +11,11 @@ from typing import Any, Optional
 
 SEAMFREE_ENV = "UNSLOTH_VIDEO_VAE_SEAMFREE_TILES"
 COVERED = frozenset({"AutoencoderKLWan", "AutoencoderKLHunyuanVideo15"})
-TILE_LATENTS = 32
-OVERLAP_LATENTS = 16
+# (tile, overlap, margin, ramp) latents: the image VAEs' floor. Under sequential offload a 16x VAE keeps diffusers'
+# 256 px tile instead (32 latents there raised the low-VRAM decode peak), at the same pixel overlap and blend.
+GEOMETRY_LATENTS = (32, 16, 4, 8)
+LOW_MEMORY_GEOMETRY_PX = (256, 128, 32, 64)
+LOW_MEMORY_ATTR = "_unsloth_video_seamfree_low_memory"
 STATS_ATTR = "_unsloth_video_seamfree_stats"
 
 
@@ -38,13 +41,21 @@ def _caller_tile(vae: Any) -> tuple[int, int]:
     return int(vae.tile_sample_min_height) // ratio, int(vae.tile_sample_min_width) // ratio
 
 
+def geometry(vae: Any) -> tuple[int, int, int, int]:
+    if not vae.__dict__.get(LOW_MEMORY_ATTR, False):
+        return GEOMETRY_LATENTS
+    ratio = _ratio(vae)
+    return tuple(max(1, px // ratio) for px in LOW_MEMORY_GEOMETRY_PX)
+
+
 def tiles(vae: Any, height: int, width: int) -> tuple[int, int, list, list]:
     from .diffusion_vae_tiling import tile_starts
 
+    floor, overlap, _, _ = geometry(vae)
     ch, cw = _caller_tile(vae)
-    th = min(int(height), max(TILE_LATENTS, ch))
-    tw = min(int(width), max(TILE_LATENTS, cw))
-    return th, tw, tile_starts(height, th, OVERLAP_LATENTS), tile_starts(width, tw, OVERLAP_LATENTS)
+    th = min(int(height), max(floor, ch))
+    tw = min(int(width), max(floor, cw))
+    return th, tw, tile_starts(height, th, overlap), tile_starts(width, tw, overlap)
 
 
 def _untiled(vae: Any, z: Any) -> Any:
@@ -70,8 +81,9 @@ def tiled_decode(vae: Any, z: Any) -> Any:
     vae._unsloth_last_decode_tile = (th, tw)
     if len(hs) == 1 and len(ws) == 1:
         return _untiled(vae, z)
-    wy = _cached_axis_weights(vae, hs, th, height, ratio, torch, z.device)
-    wx = _cached_axis_weights(vae, ws, tw, width, ratio, torch, z.device)
+    _, _, margin, ramp = geometry(vae)
+    wy = _cached_axis_weights(vae, hs, th, height, ratio, torch, z.device, margin, ramp)
+    wx = _cached_axis_weights(vae, ws, tw, width, ratio, torch, z.device, margin, ramp)
     out, dtype = None, None
     for i, y in enumerate(hs):
         for j, x in enumerate(ws):
@@ -93,10 +105,15 @@ def tiled_decode(vae: Any, z: Any) -> Any:
     return dec
 
 
-def install(vae: Any, logger: Any = None) -> bool:
+def install(
+    vae: Any,
+    logger: Any = None,
+    low_memory: bool = False,
+) -> bool:
     if vae is None or type(vae).__name__ not in COVERED or disabled():
         return False
     if getattr(vae, "_unsloth_video_seamfree", False):
+        vae.__dict__[LOW_MEMORY_ATTR] = bool(low_memory)
         return True
     if not callable(getattr(vae, "tiled_decode", None)) or not callable(
         getattr(vae, "_decode", None)
@@ -142,14 +159,14 @@ def install(vae: Any, logger: Any = None) -> bool:
     vae._unsloth_video_seamfree_own = vae.__dict__.get("tiled_decode")
     vae.tiled_decode = types.MethodType(_tiled_decode, vae)
     vae._unsloth_video_seamfree = True
+    vae.__dict__[LOW_MEMORY_ATTR] = bool(low_memory)
     if logger is not None:
         logger.info(
-            "video.vae_seamfree_tiles: %s (%dx) decodes in >= %d-latent tiles with >= %d-latent overlaps instead of "
-            "diffusers' 256 px tiles with 64 px blends",
+            "video.vae_seamfree_tiles: %s (%dx) decodes in >= %d-latent tiles with >= %d-latent overlaps and a "
+            "normalised blend instead of diffusers' 64 px linear blends",
             type(vae).__name__,
             _ratio(vae),
-            TILE_LATENTS,
-            OVERLAP_LATENTS,
+            *geometry(vae)[:2],
         )
     return True
 
@@ -162,6 +179,6 @@ def uninstall(vae: Any) -> None:
         vae.__dict__.pop("tiled_decode", None)
     else:
         vae.tiled_decode = own
-    for name in ("_unsloth_last_decode_tile", "_unsloth_wide_weights", STATS_ATTR):
+    for name in ("_unsloth_last_decode_tile", "_unsloth_wide_weights", STATS_ATTR, LOW_MEMORY_ATTR):
         vae.__dict__.pop(name, None)
     vae._unsloth_video_seamfree = False

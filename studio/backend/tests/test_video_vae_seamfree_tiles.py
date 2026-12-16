@@ -124,6 +124,20 @@ def test_tiled_video_decode_has_no_seam_lines(build, abs_bound):
     assert vae.__dict__[W.STATS_ATTR]["seamfree"] == 1
 
 
+@pytest.mark.parametrize("build,tile", [(_wan21, 32), (_wan22_5b, 16), (_hv15, 16)])
+def test_sequential_offload_keeps_the_stock_256px_tile_and_stays_below_the_stock_seams(build, tile):
+    """Low-VRAM loads never decode a larger tile than diffusers' 256 px one (the decode peak a 16x VAE paid)."""
+    vae = build()
+    z = _latent(vae, h = 36, w = 40) if build is _hv15 else _latent(vae)
+    untiled = _decode(vae, z, tiled = False)
+    vae.enable_tiling()
+    stock = _decode(vae, z, tiled = True)
+    assert W.install(vae, low_memory = True)
+    low = _decode(vae, z, tiled = True)
+    assert vae._unsloth_last_decode_tile == (tile, tile)
+    assert _line_error(low, untiled) < _line_error(stock, untiled) / 2
+
+
 def test_kill_switch_install_scope_and_uninstall(monkeypatch):
     vae = _wan21()
     vae.enable_tiling()
@@ -171,3 +185,7 @@ def test_every_tiling_video_load_installs_the_seam_free_tiles():
         for alias in node.names
     }
     assert "install" in names
+    assert (
+        "low_memory = offload_policy == OFFLOAD_SEQUENTIAL"
+        in (BACKEND / "core" / "inference" / "video.py").read_text()
+    )
