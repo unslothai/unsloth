@@ -111,16 +111,11 @@ def test_kill_switches_upload_private_views(monkeypatch, tmp_path, envs):
         assert torch.equal(v, ref[k])
 
 
+@linux_only
 def test_cuda_host_never_engages(monkeypatch, tmp_path):
     """Off a ROCm torch build (this CPU wheel) nothing is re-pointed: the gate is ``shared_mapping_wanted``."""
     monkeypatch.delenv("UNSLOTH_ROCM_SHARED_MAPPING", raising = False)
-    denoiser, _ = (
-        _mapped_module(tmp_path, "transformer")
-        if sys.platform.startswith("linux")
-        else (None, None)
-    )
-    if denoiser is None:
-        pytest.skip("Linux file mappings")
+    denoiser, _ = _mapped_module(tmp_path, "transformer")
     pipe = _Pipe(transformer = denoiser)
     V._h3_place_whole_set(pipe, "cpu", None)
     assert pipe.seen and all(p == "rw-p" for p in pipe.seen)

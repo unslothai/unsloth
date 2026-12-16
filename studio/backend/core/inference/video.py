@@ -4208,7 +4208,7 @@ def _h3_device_capacity_bytes(device: str) -> Optional[int]:
         return None
 
 
-# "0" uploads MiniMax-H3's whole-set-resident pipeline straight from the private checkpoint mappings, as before.
+# "0" uploads MiniMax-H3's whole-set-resident pipeline from the private checkpoint mappings, as before.
 H3_SHARED_UPLOAD_ENV = "UNSLOTH_VIDEO_H3_SHARED_UPLOAD"
 
 
@@ -4217,13 +4217,10 @@ def _h3_place_whole_set(
     device: str,
     log: Any = None,
 ) -> None:
-    """``pipe.to(device)`` for MiniMax-H3's whole-set-resident placement.
+    """``pipe.to(device)``, first re-pointing clean private safetensors views at shared ones (ROCm only).
 
-    This modular loader bypasses ``apply_memory_plan``, which on Linux ROCm first re-points clean MAP_PRIVATE
-    safetensors views at read-only shared views of the same file (``share_pipeline_mapped_weights``). Without it a
-    ROCm upload breaks copy-on-write on every copied page: the hosted INT8 denoiser and conditioner become anonymous
-    memory until each file's last tensor moves, and every page costs a fault plus a 4 KiB copy. CUDA, Windows and
-    macOS never engage (``shared_mapping_wanted``)."""
+    This loader bypasses ``apply_memory_plan``; a ROCm upload from a MAP_PRIVATE page breaks copy-on-write and turns
+    the checkpoint into anonymous memory."""
     if (os.environ.get(H3_SHARED_UPLOAD_ENV) or "").strip().lower() not in (
         "0",
         "off",
