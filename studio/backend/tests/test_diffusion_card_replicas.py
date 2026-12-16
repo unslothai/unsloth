@@ -1205,3 +1205,133 @@ def test_a_stale_pool_never_restores_onto_a_later_load(monkeypatch):
     b._state = types.SimpleNamespace(pipe = object())
     assert restore(1, ["vae"]) is False and len(calls) == 1
     b._stop_card_replicas()
+
+
+def _real_worker_lane(cr, monkeypatch, generate):
+    """ReplicaLaneBackend over the real worker loop and a real local connection; ``generate`` is the child's render."""
+    from core.inference import diffusion as d
+    from core.inference import diffusion_replica_worker as worker
+
+    child = _FakeChildBackend()
+    child.generate = generate
+    monkeypatch.setattr(d, "get_diffusion_backend", lambda: child)
+
+    class FakePopen:
+        pid = None
+        returncode = None
+
+        def __init__(
+            self,
+            args,
+            env = None,
+            **kw,
+        ):
+            for k in (cr.WORKER_ADDRESS_ENV, cr.WORKER_KEY_ENV):
+                monkeypatch.setenv(k, env[k])
+            self.thread = threading.Thread(target = self._run, daemon = True)
+            self.thread.start()
+
+        def _run(self):
+            self.returncode = worker.main()
+
+        def poll(self):
+            return None if self.thread.is_alive() else (self.returncode or 0)
+
+        def wait(self, timeout = None):
+            self.thread.join(timeout)
+            return self.returncode
+
+        def terminate(self):
+            pass
+
+        kill = terminate
+
+    monkeypatch.setattr(cr.subprocess, "Popen", FakePopen)
+    server = cr.ReplicaProcess(1)
+    server.start(cr.child_load_kwargs(dict(KLEIN)), lambda: False)
+    return server, cr.ReplicaLaneBackend(server, lambda: False)
+
+
+def _shortfall_child(**kw):
+    from core.inference.diffusion_memory import ImageActivationShortfallError
+
+    if kw.get("prompt") == "huge":
+        raise ImageActivationShortfallError("Generating at 2048x2048 needs about 19.10 GB")
+    if kw.get("prompt") == "lora":
+        from core.inference.diffusion_lora import LoraSelectionError
+        raise LoraSelectionError("unknown adapter")
+    return {"images": [f"img:{kw['prompt']}"]}
+
+
+def test_a_memory_refusal_on_a_replica_keeps_its_type_and_is_not_a_replica_failure(monkeypatch):
+    """The oversized-image refusal (a ValueError subclass) must reach the route as itself (400 + Generate anyway),
+    not as ReplicaFailure, which retires a healthy copy for the rest of the load."""
+    cr = _cr()
+    from core.inference.diffusion_memory import ImageActivationShortfallError
+
+    server, lane = _real_worker_lane(cr, monkeypatch, _shortfall_child)
+    try:
+        with pytest.raises(ImageActivationShortfallError, match = "2048x2048") as info:
+            lane._generate_impl(prompt = "huge")
+        assert not isinstance(info.value, cr.ReplicaFailure)
+        with pytest.raises(ValueError, match = "unknown adapter") as info:
+            lane._generate_impl(prompt = "lora")
+        assert not isinstance(info.value, cr.ReplicaFailure)
+        assert lane._generate_impl(prompt = "after")["images"] == ["img:after"]
+    finally:
+        server.stop()
+
+
+def test_request_error_kill_switch_restores_the_old_replica_failure(monkeypatch):
+    cr = _cr()
+    monkeypatch.setenv(cr.REQUEST_ERRORS_ENV, "0")
+    server, lane = _real_worker_lane(cr, monkeypatch, _shortfall_child)
+    try:
+        with pytest.raises(cr.ReplicaFailure, match = "ImageActivationShortfallError"):
+            lane._generate_impl(prompt = "huge")
+    finally:
+        server.stop()
+
+
+def test_a_memory_refusal_on_a_replica_keeps_the_replica_serving(monkeypatch):
+    """Pool level: the refused request fails at once (it does not wait for the busy primary) and the copy keeps
+    serving the next waiting request."""
+    cr = _cr()
+    from core.inference.diffusion_memory import ImageActivationShortfallError
+
+    server, real_lane = _real_worker_lane(cr, monkeypatch, _shortfall_child)
+    try:
+        rig = _Rig(cr, monkeypatch)
+
+        def start(owner, pool, lane, mmap):
+            rig.started += 1
+            assert pool.publish_server(lane, server)
+            return real_lane
+
+        monkeypatch.setattr(cr._PrimaryOwner, "_start_replica", start)
+        pool = rig.pool()
+        out: list = []
+        errors: list = []
+        a = _submit(pool, out, prompt = "a")
+        assert _until(lambda: ("primary", "a") in rig.entered)
+
+        def run_b():
+            try:
+                pool.run_request({"prompt": "huge"})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        b = threading.Thread(target = run_b, daemon = True)
+        b.start()
+        # Primary still busy with "a": the refusal must come back without it.
+        assert _until(lambda: bool(errors), timeout = 5)
+        assert isinstance(errors[0], ImageActivationShortfallError)
+        d = pool.describe()
+        assert d["failovers"] == 0 and d["cards"][1]["status"] == "ready" and d["servers"] == 2
+        c = _submit(pool, out, prompt = "c")
+        c.join(5)
+        assert [o["images"][0] for o in out] == ["img:c"]
+        rig.gates["primary"].release()
+        a.join(5)
+    finally:
+        server.stop()

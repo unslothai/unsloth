@@ -513,6 +513,25 @@ class ReplicaFailure(RuntimeError):
     """The replica itself failed (process exit, out of memory, a crash in its render): retried on another server."""
 
 
+REQUEST_ERRORS_ENV = "UNSLOTH_IMAGE_REPLICA_REQUEST_ERRORS"
+
+
+def request_errors_enabled() -> bool:
+    """Off (``=0``): a ValueError subclass from the child retires the replica, as before."""
+    return (os.environ.get(REQUEST_ERRORS_ENV) or "").strip().lower() not in _OFF
+
+
+def _request_error(name: str, message: str) -> ValueError:
+    """The child's ValueError as the parent's: the route's memory refusal keeps its type (400 + "Generate anyway")."""
+    if name == "ImageActivationShortfallError":
+        try:
+            from .diffusion_memory import ImageActivationShortfallError
+            return ImageActivationShortfallError(message)
+        except Exception:  # noqa: BLE001 -- still a 400
+            pass
+    return ValueError(message)
+
+
 class ReplicaProcess:
     def __init__(self, ordinal: int) -> None:
         self.ordinal = int(ordinal)
@@ -682,10 +701,15 @@ class ReplicaProcess:
         if kind == "ok":
             return reply[1]
         name, message = (reply[1], reply[2]) if len(reply) >= 3 else ("RuntimeError", str(reply))
+        kinds = tuple(reply[3]) if len(reply) >= 4 and isinstance(reply[3], (list, tuple)) else ()
         from .diffusion_families import DIFFUSION_CANCELLED_MSG
 
         if name == "ValueError":
             raise ValueError(message)
+        if "ValueError" in kinds and request_errors_enabled():
+            # A refused request (e.g. the oversized-image estimate), not a broken replica: retiring the copy for it
+            # would serialise every later request on the primary until the next load.
+            raise _request_error(name, message)
         if DIFFUSION_CANCELLED_MSG in str(message) or name == "cancelled":
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
         raise ReplicaFailure(f"{name}: {message}")
