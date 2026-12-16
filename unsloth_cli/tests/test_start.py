@@ -8776,6 +8776,40 @@ def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monke
     assert (store / "USER.md").read_text() == "saved memory"
 
 
+def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (root / "active_profile").write_text("work")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    saved = tmp_path / "agents" / "hermes"
+    (saved / "memories").mkdir(parents = True)
+    (saved / "state.db").write_bytes(b"saved session")
+    (saved / "memories" / "USER.md").write_text("legacy memory")
+    start._write_private_json(
+        saved / start._HERMES_MCP_MANIFEST, {"origin": str(root), "servers": []}
+    )
+    start._write_private_json(
+        start._last_start_path(),
+        {"agent": "hermes", "model": MODEL["id"], "args": ["--persist"], "kept": True},
+    )
+    homes = []
+
+    def record_home(command, env, **kwargs):
+        homes.append(Path(env["HERMES_HOME"]))
+        return 0
+
+    monkeypatch.setattr(start, "_launch", record_home)
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, ["--continue"])
+        assert result.exit_code == 0, result.output
+        assert homes[-1] == saved
+        assert (homes[-1] / "state.db").read_bytes() == b"saved session"
+    assert (saved / "memories" / "USER.md").read_text() == "legacy memory"
+    assert not (root / "profiles" / "work" / "memories" / "USER.md").exists()
+
+
 def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)

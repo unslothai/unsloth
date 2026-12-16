@@ -6376,9 +6376,13 @@ def _start_group(
     model = ["--model", last["model"]] if last.get("model") else []
     if not model and isinstance(last.get("resident"), str):
         ctx.meta["unsloth_resume_resident"] = last["resident"]
-    if agent == "hermes" and isinstance(last.get("hermes_source"), str):
-        ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
-        ctx.meta["hermes_recipe"] = last.get("hermes_recipe")
+    if agent == "hermes":
+        if isinstance(last.get("hermes_source"), str):
+            ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
+            ctx.meta["hermes_recipe"] = last.get("hermes_recipe")
+        else:
+            # Older sessions always used agents/hermes. Their historical profile is unknown.
+            ctx.meta["unsloth_legacy_hermes"] = True
     argv = [*model, *args, *_CONTINUE_ARGS[agent]]
     workspace = last.get("cwd")
     caller = None
@@ -9991,7 +9995,7 @@ def hermes(
     with _session_config("hermes", launch, persist = persist) as home:
         # Serialize first use of the shared saved home until its source has been recorded.
         with _locked_file(home / ".setup.lock"):
-            found = _hermes_source_home(home)
+            found = None if ctx.meta.get("unsloth_legacy_hermes") else _hermes_source_home(home)
             if found is not None:
                 source, configured, built = found
                 source = source.resolve(strict = False)
