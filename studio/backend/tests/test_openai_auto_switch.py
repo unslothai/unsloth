@@ -607,6 +607,27 @@ def test_folder_reuse_checks_a_zero_reasoning_budget(monkeypatch, tmp_path, save
     assert [call.reasoning_budget for call in rec.calls] == ([] if saved else [-1])
 
 
+@pytest.mark.parametrize(
+    "file_temp, folder_temp",
+    [(0.9, 0.0), (None, 0.0), (0.9, None), (0.0, 0.0)],
+)
+def test_folder_reuse_respects_sampling_defaults(
+    override_store, monkeypatch, tmp_path, file_temp, folder_temp
+):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    if file_temp is not None:
+        set_model_sampling_defaults(str(weights), {"temperature": file_temp})
+    if folder_temp is not None:
+        set_model_sampling_defaults(str(weights.parent), {"temperature": folder_temp})
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == (
+        [] if file_temp == folder_temp else [str(weights.parent)]
+    )
+
+
 def _one_companion_root(monkeypatch, tmp_path):
     """Both sides search one empty root, so only the check under test can refuse the reuse."""
     from utils.models import model_config

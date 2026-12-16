@@ -12129,6 +12129,7 @@ def _local_gguf_load_identity(
     """What a load of this local GGUF would hand llama-server, as the resident records it:
     the same weights, adapter and generation settings. Capacity and placement may differ."""
     from core.inference.llama_cpp import _canonicalize_spec_mode, _lora_file_identity
+    from utils.inference.inference_config import resolve_effective_sampling
     from utils.models import ModelConfig
     from utils.models.model_config import _local_gguf_companion_search_root
     from utils.openai_auto_switch_settings import (
@@ -12172,6 +12173,19 @@ def _local_gguf_load_identity(
         key, override = resolve_override_for_load(load_path, alias_id, variant)
         if key != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]:
             return None
+        # Chat and completions fill omitted fields using the resident identifier. A folder
+        # can have its own sampling defaults even when it shares the file's launch settings.
+        for thinking in (None, False, True):
+            if resolve_effective_sampling(
+                load_path,
+                {},
+                fill_defaults = False,
+                thinking = thinking,
+                variant = variant or resident_variant,
+            ) != resolve_effective_sampling(
+                resident_id, {}, fill_defaults = False, thinking = thinking, variant = resident_variant
+            ):
+                return None
         # A one-off Chat load may have cleared settings that the folder would restore.
         launch = model_override_load_kwargs(override, is_gguf = True)
         if any(
