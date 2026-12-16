@@ -8433,6 +8433,132 @@ def test_hermes_mcp_servers_follow_the_active_profile(fake_studio, tmp_path, mon
     assert config["mcp_servers"] == {"work": {"command": "w"}}
 
 
+def _seed_hermes_user_home(monkeypatch, tmp_path):
+    monkeypatch.delenv("HERMES_HOME", raising = False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "home" / "AppData" / "Local"))
+    user = start._hermes_user_home()
+    (user / "memories").mkdir(parents = True)
+    (user / "memories" / "MEMORY.md").write_text("Codename BLUE-HERON-42\n")
+    (user / "SOUL.md").write_text("Call the user Commodore.\n")
+    (user / "skills" / "personal" / "standup").mkdir(parents = True)
+    (user / "skills" / "personal" / "standup" / "SKILL.md").write_text("standup\n")
+    (user / "config.yaml").write_text("model:\n  default: cloud-model\n  provider: openrouter\n")
+    return user
+
+
+def _fake_hermes_run(seen):
+    def run(
+        command,
+        env = None,
+        **kwargs,
+    ):
+        home = Path(env["HERMES_HOME"])
+        seen.append(
+            {
+                "soul": (home / "SOUL.md").read_text() if (home / "SOUL.md").exists() else None,
+                "memory": sorted(p.name for p in (home / "memories").glob("*.md"))
+                if (home / "memories").is_dir()
+                else [],
+                "skill": (home / "skills" / "personal" / "standup" / "SKILL.md").is_file(),
+                "provider": (home / "config.yaml").read_text(),
+            }
+        )
+        (home / "memories").mkdir(exist_ok = True)
+        with (home / "memories" / "USER.md").open("a") as handle:
+            handle.write(f"fact {len(seen)}\n")
+        return SimpleNamespace(returncode = 0)
+
+    return run
+
+
+@pytest.mark.parametrize("persist", [False, True])
+def test_hermes_session_uses_and_keeps_the_users_memories_soul_and_skills(
+    fake_studio, tmp_path, monkeypatch, persist
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(start, "_managed_node_tools", lambda: None)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/hermes")
+    seen = []
+    monkeypatch.setattr(start.subprocess, "run", _fake_hermes_run(seen))
+    argv = ["hermes", "--persist"] if persist else ["hermes"]
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+
+    assert seen[0]["soul"] == "Call the user Commodore.\n"
+    assert seen[0]["memory"] == ["MEMORY.md"]
+    assert seen[0]["skill"]
+    assert "cloud-model" not in seen[0]["provider"]
+    assert MODEL["id"] in seen[0]["provider"]
+    assert seen[1]["memory"] == ["MEMORY.md", "USER.md"]
+    assert (user / "memories" / "USER.md").read_text() == "fact 1\nfact 2\n"
+    assert (user / "config.yaml").read_text().endswith("provider: openrouter\n")
+
+
+def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    (saved / "memories").mkdir(parents = True)
+    (saved / "memories" / "USER.md").write_text("bike locker LOCKER-5581\n")
+    (saved / "memories" / "MEMORY.md").write_text("old session note\n")
+    (saved / "SOUL.md").write_text("You are Hermes.\n")
+    (saved / "skills" / "bundled").mkdir(parents = True)
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (saved / "memories" / "USER.md").read_text() == "bike locker LOCKER-5581\n"
+    assert (saved / "memories" / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+    assert (saved / "memories.unsloth-old" / "MEMORY.md").read_text() == "old session note\n"
+    assert (saved / "SOUL.md").read_text() == "Call the user Commodore.\n"
+    assert (saved / "SOUL.md.unsloth-old").read_text() == "You are Hermes.\n"
+    assert (user / "skills" / "bundled").is_dir()
+    assert (saved / "skills" / "personal" / "standup" / "SKILL.md").is_file()
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "unsloth-old" not in result.output
+    assert sorted(p.name for p in saved.glob("*.unsloth-old*")) == [
+        "SOUL.md.unsloth-old",
+        "memories.unsloth-old",
+    ]
+
+
+def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    junctions = []
+    real_junction = start._create_directory_junction
+
+    def junction(source, target):
+        junctions.append(target.name)
+        if os.name == "nt":
+            return real_junction(source, target)
+        os.symlink(source, target)
+        return True
+
+    def denied(self, *args, **kwargs):
+        raise OSError("symlinks need Developer Mode")
+
+    monkeypatch.setattr(start.Path, "symlink_to", denied)
+    monkeypatch.setattr(start, "_create_directory_junction", junction)
+    home = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    assert junctions == ["memories", "skills"]
+    assert not (home / "SOUL.md").is_symlink()
+    (home / "memories" / "USER.md").write_text("kept\n")
+    assert (user / "memories" / "USER.md").read_text() == "kept\n"
+
+    (user / "SOUL.md").write_text("Call the user Admiral.\n")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (home / "SOUL.md").read_text() == "Call the user Admiral.\n"
+    assert "unsloth-old" not in result.output
+
+
 @pytest.mark.parametrize(("found", "warned"), [("v20.19.5", True), ("v22.19.0", False)])
 def test_pi_warns_when_node_is_older_than_it_needs(monkeypatch, capsys, found, warned):
     monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: "/usr/bin/node")
