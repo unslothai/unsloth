@@ -542,6 +542,7 @@ export function usePlusMenuSearch(
           viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight >
           1;
         content.toggleAttribute("data-more-below", below);
+        content.toggleAttribute("data-more-above", viewport.scrollTop > 1);
         content.toggleAttribute(
           "data-scrollable",
           viewport.scrollHeight > viewport.clientHeight + 1,
