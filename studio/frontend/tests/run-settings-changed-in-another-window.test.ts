@@ -12,7 +12,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { CROSS_WINDOW_EDIT_KEY, CHAT_TOOLS_ENABLED_KEY, useChatRuntimeStore } = await import(
+const { CROSS_WINDOW_EDIT_KEY, CHAT_DEEP_RESEARCH_ENABLED_KEY, CHAT_TOOLS_ENABLED_KEY, useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 
@@ -64,4 +64,44 @@ test("turning Search off in another window turns it off here", () => {
   useChatRuntimeStore.setState({ supportsTools: true, toolsEnabled: true });
   deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "false", nonce: Math.random() }));
   assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
+});
+
+test("remote research revokes full access and conflicting tools without echoing", () => {
+  useChatRuntimeStore.setState({
+    supportsTools: true, toolsEnabled: true, codeToolsEnabled: true,
+    mcpEnabledForChat: true, webFetchToolsEnabled: true, deepResearchEnabled: false,
+    permissionMode: "full", bypassPermissions: true, confirmToolCalls: false,
+  });
+  const last = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  deliver(JSON.stringify({ key: CHAT_DEEP_RESEARCH_ENABLED_KEY, raw: "true" }));
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.deepResearchEnabled, true);
+  assert.equal(state.permissionMode, "auto");
+  assert.equal(state.bypassPermissions, false);
+  assert.equal(state.confirmToolCalls, true);
+  assert.deepEqual([state.toolsEnabled, state.codeToolsEnabled, state.mcpEnabledForChat,
+    state.webFetchToolsEnabled], [false, false, false, false]);
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
+  deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, true);
+});
+
+test("received preferences respect unavailable tools and ignore malformed records", () => {
+  useChatRuntimeStore.setState({ supportsTools: false, toolsEnabled: false });
+  deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
+  deliver("null");
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: "null" }));
+});
+
+test("remote research cannot overwrite a chat's pinned Search choice", () => {
+  useChatRuntimeStore.setState({ supportsTools: true, deepResearchEnabled: false });
+  useChatRuntimeStore.getState().applyThreadScopedSettings("pinned", { toolsEnabled: true });
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, true);
+  deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "false" }));
+  deliver(JSON.stringify({ key: CHAT_DEEP_RESEARCH_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, true);
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+  useChatRuntimeStore.getState().applyThreadScopedSettings(null, null);
 });

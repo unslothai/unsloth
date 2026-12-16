@@ -6544,12 +6544,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         noteConstraintSuppressedThreadField("toolsEnabled");
       }
       if (toolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(toolsEnabled
-          ? { toolsEnabled, deepResearchEnabled: false }
-          : { toolsEnabled }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "toolsEnabled", toolsEnabled);
     }),
   setKeepModelsLoaded: (keepModelsLoaded) => set({ keepModelsLoaded }),
   setLocalMediaModelsReady: ({ image, video }) =>
@@ -6562,14 +6557,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     set((state) => {
       saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, codeToolsEnabled);
       if (codeToolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(codeToolsEnabled
-          ? { codeToolsEnabled, deepResearchEnabled: false }
-          : { codeToolsEnabled }),
-        codeToolsDeclinedUnderFullAccess:
-          !codeToolsEnabled && state.permissionMode === "full",
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "codeToolsEnabled", codeToolsEnabled);
     }),
   setDeepResearchEnabled: (deepResearchEnabled, options) =>
     set((state) => {
@@ -6583,39 +6571,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         CHAT_DEEP_RESEARCH_ENABLED_KEY,
         deepResearchEnabled,
       );
-      const permissionMode =
-        threadScopedOverride("permissionMode") ?? loadPermissionMode();
       if (deepResearchEnabled) {
-        rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
-        // Create image is global, but Deep Research still turns it off.
-        useCreateImageStore.getState().setEnabled(false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_MCP_ENABLED_KEY, false);
         saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false);
       }
-      return deepResearchEnabled
-        ? {
-            deepResearchEnabled,
-            toolsEnabled: false,
-            codeToolsEnabled: false,
-            codeToolsDeclinedUnderFullAccess: false,
-            mcpEnabledForChat: false,
-            webFetchToolsEnabled: false,
-            bypassPermissions: false,
-            permissionMode,
-            chatFullAccessPreviousMode: null,
-            chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
-            chatFullAccessPendingRunId: null,
-            chatFullAccessGrants: revokeChatFullAccessAndForget(state),
-            confirmToolCalls:
-              permissionMode === "ask" || permissionMode === "auto",
-            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-          }
-        : {
-            deepResearchEnabled,
-            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-          };
+      return pillChange(state, "deepResearchEnabled", deepResearchEnabled);
     }),
   setResearchWebsitePolicy: (researchWebsitePolicy) =>
     set((state) => {
@@ -6675,12 +6637,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (mcpEnabledForChat && !state.mcpEnabledForChat) {
         saveCapPickedWithMcp(false);
       }
-      return {
-        ...(mcpEnabledForChat
-          ? { mcpEnabledForChat, deepResearchEnabled: false }
-          : { mcpEnabledForChat }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "mcpEnabledForChat", mcpEnabledForChat);
     }),
   setConfirmToolCalls: (confirmToolCalls) =>
     set((state) => {
@@ -6916,10 +6873,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setWebFetchToolsEnabled: (webFetchToolsEnabled) =>
     set((state) => {
       saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, webFetchToolsEnabled);
-      return {
-        webFetchToolsEnabled,
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "webFetchToolsEnabled", webFetchToolsEnabled);
     }),
   setRagEnabled: (ragEnabled) =>
     set((state) => {
@@ -7396,6 +7350,47 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
 }));
 
+// Both local and received edits must change the whole mode together. Only the
+// originating setter writes the individual preferences back to Studio.
+function pillChange(
+  state: ChatRuntimeStore,
+  field: ModelPillKey,
+  enabled: boolean,
+): Partial<ChatRuntimeStore> {
+  const queuedSettingsEpoch = state.queuedSettingsEpoch + 1;
+  const deepResearchEnabled = field === "deepResearchEnabled" && enabled;
+  if (deepResearchEnabled) {
+    rememberFullAccess(false);
+    useCreateImageStore.getState().setEnabled(false);
+    const permissionMode = threadScopedOverride("permissionMode") ?? loadPermissionMode();
+    return {
+      deepResearchEnabled: true,
+      toolsEnabled: false,
+      codeToolsEnabled: false,
+      codeToolsDeclinedUnderFullAccess: false,
+      mcpEnabledForChat: false,
+      webFetchToolsEnabled: false,
+      bypassPermissions: false,
+      permissionMode,
+      chatFullAccessPreviousMode: null,
+      chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+      chatFullAccessPendingRunId: null,
+      chatFullAccessGrants: revokeChatFullAccessAndForget(state),
+      confirmToolCalls:
+        permissionMode === "ask" || permissionMode === "auto",
+      queuedSettingsEpoch,
+    };
+  }
+  return {
+    [field]: enabled,
+    ...(enabled && field !== "webFetchToolsEnabled" ? { deepResearchEnabled: false } : {}),
+    ...(field === "codeToolsEnabled"
+      ? { codeToolsDeclinedUnderFullAccess: !enabled && state.permissionMode === "full" }
+      : {}),
+    queuedSettingsEpoch,
+  };
+}
+
 const clearChatFullAccessOnAuthChange = () => useChatRuntimeStore.getState().clearChatFullAccessGrants();
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
@@ -7408,6 +7403,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     } catch {
       return;
     }
+    if (!edit || typeof edit !== "object") return;
     if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
       adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint);
       return;
@@ -7416,14 +7412,28 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     if (!match || typeof edit.raw !== "string") return;
     const [, field, parse] = match;
     if (isThreadScopedSettingKey(field) && openChatHolds(field)) return;
-    if (isClampedPillKey(field) && isPillClampedOff(useChatRuntimeStore.getState(), field)) return;
-    // Counts as an edit here too, so an older settings GET still in flight cannot write it back.
+    const state = useChatRuntimeStore.getState();
+    const value = parse(edit.raw);
+    if (isClampedPillKey(field) && isPillClampedOff(state, field)) return;
+    if (value === true) {
+      // A side effect of the incoming edit must not erase a pinned chat choice.
+      if (field === "deepResearchEnabled") {
+        if (MODEL_PILL_KEYS.some((key) =>
+          key !== field && state[key] && isThreadScopedSettingKey(key) && openChatHolds(key)
+        )) return;
+      } else if (field !== "webFetchToolsEnabled" && state.deepResearchEnabled &&
+                 openChatHolds("deepResearchEnabled")) return;
+    }
+    // A settings GET already in flight cannot overwrite the received edit.
     scalarSettingMutationVersions[field] += 1;
-    useChatRuntimeStore.setState((state) => ({
-      // The record's own value: by now another window's settings load may have recached the old one.
-      [field]: parse(edit.raw as string),
-      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-    }));
+    if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
+      useChatRuntimeStore.setState(pillChange(state, field, value === true));
+    } else {
+      useChatRuntimeStore.setState({
+        [field]: value,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      });
+    }
   });
 }
 
@@ -7435,6 +7445,7 @@ function adoptParamsFromAnotherWindow(raw: string, checkpoint: unknown): void {
   let changed: Record<string, unknown>;
   try {
     changed = JSON.parse(raw);
+    if (!changed || typeof changed !== "object" || Array.isArray(changed)) return;
   } catch {
     return;
   }
