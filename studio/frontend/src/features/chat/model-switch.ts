@@ -50,6 +50,18 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
   };
 }
 
+/** The details sheet's label; audio replies have no response details, only a stamp. */
+export function replyModelLabel(message: MessageLike): string | undefined {
+  const details = record(record(record(message.metadata)?.custom)?.responseDetails);
+  const stamp = messageModelStamp(message);
+  return (
+    text(details?.modelLabel) ??
+    text(details?.responseModelId) ??
+    stamp?.label ??
+    stamp?.modelId
+  )?.trim();
+}
+
 export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
   if (a.modelId !== b.modelId) return false;
   return (
