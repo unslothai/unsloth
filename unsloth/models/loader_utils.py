@@ -3928,9 +3928,7 @@ def _dequantize_routed_linear_(module):
 
 
 def _densify_packed_for_modules_to_save(module):
-    """PEFT's modules_to_save copies `module` and unfreezes every parameter, which fails on packed integer weights
-    (and would train raw FP8 codes): decode the packed and routed layers and expert stacks under it in place first.
-    Packed GGUF has its own hook."""
+    """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
         return 0
     int4 = sys.modules.get("unsloth.models.compressed_tensors_int4")

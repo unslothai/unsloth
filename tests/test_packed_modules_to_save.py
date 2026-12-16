@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""modules_to_save on packed MXFP4 / INT4 / routed NVFP4 linears and packed expert stacks: PEFT copies and
-unfreezes the module, so the packed weights are decoded to dense frozen ones first."""
 
 import os
 import sys
@@ -44,7 +42,6 @@ def _nvfp4_linear(out_f, in_f, seed):
     lin.weight_scale = nn.Parameter(scale, requires_grad = False)
     lin.weight_global_scale = nn.Parameter(global_scale, requires_grad = False)
     lin._unsloth_nvfp4_dtype = torch.bfloat16
-    # As load_in_4bit = "nvfp4" builds it: no compressed-tensors scheme, Unsloth's own decode.
     lin.dequantize_ = oq._dequantize_onthefly_.__get__(lin)
     return lin
 
@@ -114,13 +111,11 @@ def test_modules_to_save_decodes_a_packed_linear(kind):
     assert torch.equal(trained.weight.detach(), want)
     assert torch.equal(wrapper.original_module.weight, want)
     assert not wrapper.original_module.weight.requires_grad
-    # Nothing packed is stashed on the copy or the frozen original.
     for m in (trained, wrapper.original_module):
         assert not any(
             k.startswith("_unsloth_") and k.endswith("_packed_state") for k in m.__dict__
         )
         assert not any(n.startswith("weight_") for n in m._parameters)
-    # The LoRA target stays packed.
     assert isinstance(lora.base_model.model.q.base_layer, packed_type)
     x = torch.randn(3, 64, device = want.device, dtype = want.dtype)
     trained(x).float().square().mean().backward()
