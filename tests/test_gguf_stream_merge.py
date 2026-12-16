@@ -1334,8 +1334,6 @@ def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
 
 
 def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch):
-    # save_pretrained_merged into the folder of an earlier save_pretrained: transformers found adapter_config.json
-    # on reload and applied the LoRA on top of the already merged weights.
     save = pytest.importorskip("unsloth.save")
     from transformers import AutoModelForCausalLM
 
@@ -1365,7 +1363,6 @@ def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch)
     assert (
         reused / "lora_adapter_before_merge" / "adapter_model.safetensors"
     ).read_bytes() == adapter
-    # A LoRA save is never moved aside.
     model.save_pretrained(fresh)
     save.unsloth_generic_save(model, None, str(fresh), save_method = "lora")
     assert (fresh / "adapter_config.json").is_file()

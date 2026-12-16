@@ -8512,8 +8512,6 @@ def unsloth_generic_save(
     if save_method in ("merged_4bit_forced", "forced_merged_4bit"):
         save_method = "merged_4bit"
 
-    # A merged save into a folder that still holds an earlier `save_pretrained` adapter: transformers and PEFT
-    # would apply that adapter on top of the merged weights on reload.
     if (
         not push_to_hub
         and not _is_adapter_save_method(save_method)
