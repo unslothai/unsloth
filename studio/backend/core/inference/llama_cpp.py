@@ -10176,6 +10176,7 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 # output unchanged (#23906). On 16 GB this replaces the pair-batch rule below, which stands down on these variables
 # (both together are slower) and stays the fallback for builds without the markers or with this rule off.
 _QWEN4_PAIR_RESERVE_ENV = "UNSLOTH_QWEN4_PAIR_RESERVE"
+_QWEN4_24G_LM_RESERVE_ENV = "UNSLOTH_QWEN4_24G_LM_RESERVE"
 _QWEN4_PAIR_RESERVE_SET = {
     "LLAMA_MTP_DRAFT_HEAD_VIEW": "1",
     "LLAMA_MOE_LAYER_MAJOR_PARTIAL": "1",
@@ -10209,6 +10210,20 @@ _QWEN4_SPILL_PREFILL_CLASSES = (
         "env": _QWEN4_PAIR_RESERVE_SET,
         "markers": _QWEN4_PAIR_RESERVE_MARKERS,
     },
+    {
+        # 448 MiB: with #705's 512 MiB grow floor, 384 refuses 21 of 48 groups and 448 forms all 48.
+        # The post-fit n_batch raise (libllama-common) makes each batch a 2-ubatch group; -ub 1536 can't group yet.
+        "switches": (_QWEN4_24G_LM_RESERVE_ENV,),
+        "vram_mib": (24064, 25088),
+        "sm": None,
+        "ubatch": 2048,
+        "batch": 2048,
+        "models": ("35b-a3b-ud-q4_k_xl",),
+        "spec": "dflash",
+        "env": {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "448"},
+        "markers": ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",),
+        "common_markers": ("LLAMA_MOE_LAYER_MAJOR_BATCH",),
+    },
 )
 
 
@@ -10236,8 +10251,8 @@ def _qwen4_spill_prefill_env(
     switch_env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
 ) -> Optional[dict]:
-    """``env`` plus the VRAM class's env set for Studio's spilled Qwen4 MTP plan on one 12 or 16 GB CUDA card, or None.
-    ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in host RAM)."""
+    """``env`` plus the VRAM class's env set for this spilled Qwen4 plan, or None.
+    Don't pass the result back in as ``env``: its own values would read as user overrides."""
     entry = _qwen4_spill_prefill_class(total_mib)
     name = os.path.basename(model_path or "").lower()
     if (
@@ -10270,12 +10285,16 @@ def _qwen4_spill_prefill_env(
         n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
     except ValueError:
         return None
-    if not moe or moe.strip() == "0" or not any("mtp" in t for t in spec.lower().split(",")):
+    drafter = entry.get("spec", "mtp")
+    if not moe or moe.strip() == "0" or not any(drafter in t for t in spec.lower().split(",")):
         return None
     if n_ubatch != entry["ubatch"] or max(n_batch, n_ubatch) != entry["batch"]:
         return None
     if not all(
         _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, key) for key in (*entry["env"], *entry["markers"])
+    ) or not all(
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, key)
+        for key in entry.get("common_markers", ())
     ):
         return None
     return {**env, **entry["env"]}
@@ -45263,12 +45282,19 @@ class LlamaCppBackend:
                             )
                             is not None
                         ):
-                            _attempt_env = _small_env
                             logger.info(
-                                "MoE expert cache: Qwen4 draft head view and layer-major prompt groups "
-                                "(set %s=0 to keep the library default).",
-                                _QWEN4_PAIR_RESERVE_ENV,
+                                "MoE expert cache: Qwen4 layer-major prompt groups (%s; set %s=0 to keep "
+                                "the library default).",
+                                ", ".join(
+                                    f"{_k}={_v}"
+                                    for _k, _v in sorted(_small_env.items())
+                                    if _attempt_env.get(_k) != _v
+                                ),
+                                _QWEN4_24G_LM_RESERVE_ENV
+                                if (total_by_idx.get(_detected_gpus[0][0]) or 0) >= 24064
+                                else _QWEN4_PAIR_RESERVE_ENV,
                             )
+                            _attempt_env = _small_env
                         if (
                             not label
                             and not _spawn_attempt
