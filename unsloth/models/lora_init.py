@@ -309,11 +309,7 @@ def _rewrites_base(init):
 
 
 def guard_copied_adapter_init():
-    """A second adapter built from an existing adapter's own config (TRL's DPO / KTO / GRPO / RLOO "ref" copy:
-    ``model.add_adapter("ref", model.peft_config["default"])`` and then a weight copy) must not re-run a
-    base-rewriting init: PiSSA / OLoRA / CorDA / LoftQ would subtract a second low-rank part from the base the
-    first adapter was trained against, so its saved adapter no longer matches what trained, and the "ref" copy
-    no longer equals the initial model. The copy starts from a zero init instead; the caller overwrites it."""
+    """Zero-init a copied-config adapter (TRL "ref") so PiSSA/OLoRA/CorDA/LoftQ don't rewrite the base again."""
     try:
         from peft import PeftModel
     except ImportError:

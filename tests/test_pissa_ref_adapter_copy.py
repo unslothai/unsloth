@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's DPO "ref" adapter (``model.add_adapter("ref", default_config)`` then a weight copy) must not re-run a
-PiSSA init on the base weights: the base the "default" adapter was built against has to stay as it was, so its
-saved adapter reloads to the same model, and the "ref" copy equals the initial model."""
-
 from __future__ import annotations
 
 import json
@@ -99,6 +95,5 @@ def test_dpo_ref_adapter_keeps_pissa_residual_base(tmp_path):
         pytest.skip(
             reason = f"this TRL keeps no 'ref' adapter (reference = adapters disabled): {out['adapters']}"
         )
-    # Exact: nothing may write the base the "default" PiSSA adapter was built against.
     assert out["base_moved"] == 0.0, out
     assert out["reload_maxdiff"] <= 1e-4 * max(out["scale"], 1.0), out

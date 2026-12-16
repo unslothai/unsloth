@@ -491,7 +491,6 @@ def test_rewrites_base_matches_peft_dispatch(init, rewrites):
 
 @pytest.mark.parametrize("init", ["pissa_niter_4", "olora", "OLoRA"])
 def test_copied_adapter_config_keeps_residual_base(init):
-    # A "ref" adapter built from the "default" adapter's own config object must leave the residual base alone.
     lora_init.guard_copied_adapter_init()
     torch.manual_seed(0)
     model = torch.nn.Sequential(torch.nn.Linear(32, 48), torch.nn.ReLU(), torch.nn.Linear(48, 16))
