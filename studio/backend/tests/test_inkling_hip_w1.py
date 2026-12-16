@@ -234,7 +234,7 @@ def test_a_failed_probe_keeps_old(backend, tmp_path, monkeypatch):
 def test_load_model_wiring():
     """The swap runs before the drafter is priced, W1 leaves the device weights and joins the host
     bytes, and the flags follow only the swapped --model-draft."""
-    src = Path(L.__file__).read_text()
+    src = Path(L.__file__).read_text(encoding = "utf-8")
     swap = src.index("if _inkling_hip_w1_launch_matches(")
     priced = src.index("_cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})")
     weights = src.index("_mtp_draft_weights = max(0, _mtp_draft_weights - _ink_w1_host)")
@@ -249,7 +249,7 @@ def test_load_model_wiring():
 
 
 def test_capability_probe_needs_all_three_draft_flags():
-    src = Path(L.__file__).read_text()
+    src = Path(L.__file__).read_text(encoding = "utf-8")
     i = src.index("supports_draft_row_placement = bool(")
     probe = src[i : src.index(")", src.index("--spec-draft-threads-batch", i)) + 1]
     for name in (

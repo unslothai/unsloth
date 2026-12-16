@@ -14,6 +14,7 @@ import types
 import torch
 
 from ._version import __version__
+from ._lora_init_seed import seed_default_lora_init
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
@@ -414,6 +415,7 @@ class FastLanguageModel(FastCPUModel):
             raise
 
     @staticmethod
+    @seed_default_lora_init
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
         _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
