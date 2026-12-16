@@ -189,7 +189,7 @@ def _dataloader_hook():
     import ast
 
     path = os.path.join(_DIR, "_utils.py")
-    source = open(path).read()
+    source = open(path, encoding = "utf-8").read()
     node = next(
         n
         for n in ast.parse(source).body
