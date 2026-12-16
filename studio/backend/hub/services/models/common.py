@@ -725,6 +725,11 @@ def _is_main_gguf_filename(name: str) -> bool:
     )
 
 
+def _is_main_gguf_file(path: Path) -> bool:
+    """``_is_main_gguf_filename`` for a file on disk, whose folder marks an ngram/ table."""
+    return _is_main_gguf_filename(path.name) and not _is_engram_table_path(str(path))
+
+
 def _iter_gguf_paths(root: Path, deadline: Optional[float] = None):
     stack = [root]
     while stack:
@@ -805,7 +810,7 @@ def _main_gguf_files(path: Path, *, include_symlinks: bool = False) -> list[Path
     return [
         entry
         for entry in _iter_immediate_files(path, include_symlinks = include_symlinks)
-        if _is_main_gguf_filename(entry.name)
+        if _is_main_gguf_file(entry)
         and not is_appledouble_metadata(entry)
         and not is_image_lora_file(entry)
     ]
@@ -972,7 +977,7 @@ def _classify_local_path(
     # A loose mmproj, MTP drafter or imatrix pairs with weights; it is not a model of its own.
     if (
         _is_gguf_filename(scan_path.name)
-        and not _is_main_gguf_filename(scan_path.name)
+        and not _is_main_gguf_file(scan_path)
         and scan_path.is_file()
     ):
         return []

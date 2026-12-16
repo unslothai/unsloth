@@ -126,6 +126,21 @@ class TestRows:
         variants, _ = list_local_gguf_variants(str(tmp_path), model_root = str(tmp_path))
         assert [v.quant for v in variants] == ["IQ3_XXS"]
 
+    def test_a_local_folder_of_the_repo_lists_no_table_row(self, tmp_path):
+        from hub.services.models import local_inventory
+
+        _write(tmp_path / IQ3_XXS, _gguf([("token_embd.weight", [8, 8], F16)], "qwen4"))
+        _write(tmp_path / BF16_TABLE, _gguf([(PLE, [160, 1024], BF16)]))
+        rows = local_inventory._scan_models_dir(tmp_path)
+        assert [Path(r.path).name for r in rows] == [IQ3_XXS]
+
+    def test_a_table_is_not_a_local_load_target(self, tmp_path):
+        from utils.models.model_config import detect_gguf_model
+
+        table = _write(tmp_path / BF16_TABLE, _gguf([(PLE, [160, 1024], BF16)]))
+        assert detect_gguf_model(table, model_root = str(tmp_path)) is None
+        assert detect_gguf_model(str(tmp_path / "ngram"), model_root = str(tmp_path)) is None
+
 
 class TestPlan:
     def test_the_most_precise_table_stands_in_for_the_unpublished_shard(self):
