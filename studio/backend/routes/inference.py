@@ -36125,11 +36125,12 @@ def _client_sampling(payload) -> dict:
     }
 
 
-def _gguf_sampling_identifier(backend, requested: Optional[str]) -> Optional[str]:
+def _gguf_sampling_identifier(backend, requested: object) -> Optional[str]:
     """Use the requested alias's sampling row only for the load that adopted it."""
     identifier = getattr(backend, "model_identifier", None)
     reused = getattr(backend, "_openai_reused_gguf", None)
-    if not requested or not isinstance(reused, tuple):
+    # Raw /v1/completions treats a non-string model as omitted, just like auto-switch.
+    if not isinstance(requested, str) or not requested or not isinstance(reused, tuple):
         return identifier
     intent, alias, path = reused
     if (

@@ -675,6 +675,15 @@ def test_folder_reuse_reads_sampling_changes_after_recording_the_alias(
     assert inference_route._sampling_defaults_for(name)["temperature"] == 0.9
 
 
+def test_folder_reuse_ignores_non_string_model_for_sampling(override_store, monkeypatch, tmp_path):
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    assert inference_route._gguf_sampling_identifier(backend, "abliterated") == str(weights.parent)
+    for model in (None, "", 123, ["abliterated"], {"model": "abliterated"}):
+        assert inference_route._gguf_sampling_identifier(backend, model) == str(weights)
+
+
 def test_folder_reuse_keeps_sampling_after_matching_gpu_request(
     override_store, monkeypatch, tmp_path
 ):
