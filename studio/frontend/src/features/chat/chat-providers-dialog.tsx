@@ -2550,7 +2550,6 @@ export function ChatProvidersSettings({
                     onChange={(event) => {
                       setBaseUrlDraft(event.target.value);
                       if (providerType === "omlx") {
-                        // Retire any listing for the previous server, keeping explicitly saved IDs.
                         formCheckRequestRef.current += 1;
                         setModelsLoading(false);
                         setFormCheck(null);
