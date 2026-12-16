@@ -10850,9 +10850,7 @@ def _cuda_pin_env(
         added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
     if (
         cpu_share
-        # The pool was measured on Linux only. On Windows / macOS a user-chosen share
-        # (UNSLOTH_MOE_CACHE_CPU_SHARE) would start about one unpinned busy-waiting worker
-        # per logical CPU, so keep the split path there.
+        # Linux only: elsewhere an opt-in share would spin one unpinned busy worker per logical CPU.
         and sys.platform.startswith("linux")
         and _moe_switch(_MOE_CPU_POOL_ENV, switch_env) != "off"
         and _LLAMA_MOE_CPU_POOL_ENV not in env

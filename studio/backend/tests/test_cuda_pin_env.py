@@ -906,7 +906,6 @@ def test_cpu_pool_needs_one_device():
     [("linux", POOL), ("win32", None), ("cygwin", None), ("darwin", None)],
 )
 def test_cpu_pool_is_linux_only(monkeypatch, platform, expected):
-    # Windows / macOS users can still opt into a share (UNSLOTH_MOE_CACHE_CPU_SHARE); the pool stays off there.
     monkeypatch.setattr(lc.sys, "platform", platform)
     assert _pin(SHARE_CMD, cpu_share = True) == expected
     assert _pin(SHARE_CMD, qwen4 = True, cpu_share = True) == ({**QWEN4, **POOL} if expected else QWEN4)
