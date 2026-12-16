@@ -8294,6 +8294,7 @@ export const tr = {
       share: "pay",
       moveEarlier: "GPU {index} öğesini yukarı taşı",
       moveLater: "GPU {index} öğesini aşağı taşı",
+      orderAria: "GPU {index} sırası",
     },
     diskOffload: {
       experts: "Diskteki Uzmanlar",

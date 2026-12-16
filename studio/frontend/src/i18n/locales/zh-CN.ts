@@ -7733,6 +7733,7 @@ export const zhCN = {
       share: "占比",
       moveEarlier: "将 GPU {index} 上移",
       moveLater: "将 GPU {index} 下移",
+      orderAria: "GPU {index} 的顺序",
     },
     diskOffload: {
       experts: "磁盘上的专家",

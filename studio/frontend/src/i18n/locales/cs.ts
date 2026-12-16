@@ -8316,6 +8316,7 @@ export const cs = {
       share: "podíl",
       moveEarlier: "Posunout GPU {index} dopředu",
       moveLater: "Posunout GPU {index} dozadu",
+      orderAria: "Pořadí GPU {index}",
     },
     diskOffload: {
       experts: "Experti na disku",

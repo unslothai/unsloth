@@ -8343,6 +8343,7 @@ export const uk = {
       share: "частка",
       moveEarlier: "Перемістити GPU {index} вище",
       moveLater: "Перемістити GPU {index} нижче",
+      orderAria: "Порядок GPU {index}",
     },
     diskOffload: {
       experts: "Експерти на диску",

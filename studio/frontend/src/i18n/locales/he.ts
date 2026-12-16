@@ -7969,6 +7969,7 @@ export const he = {
       share: "חלק",
       moveEarlier: "הזז את GPU {index} מוקדם יותר",
       moveLater: "הזז את GPU {index} מאוחר יותר",
+      orderAria: "הסדר של GPU {index}",
     },
     diskOffload: {
       experts: "מומחים בדיסק",

@@ -7992,6 +7992,7 @@ export const de = {
       share: "Anteil",
       moveEarlier: "GPU {index} nach vorn verschieben",
       moveLater: "GPU {index} nach hinten verschieben",
+      orderAria: "Reihenfolge von GPU {index}",
     },
     diskOffload: {
       experts: "Experten auf der Festplatte",

@@ -8003,6 +8003,7 @@ export const th = {
       share: "สัดส่วน",
       moveEarlier: "ย้าย GPU {index} ขึ้นก่อน",
       moveLater: "ย้าย GPU {index} ไปทีหลัง",
+      orderAria: "ลำดับของ GPU {index}",
     },
     diskOffload: {
       experts: "Expert บนดิสก์",

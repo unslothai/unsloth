@@ -7930,6 +7930,7 @@ export const ptBR = {
       share: "parte",
       moveEarlier: "Mover a GPU {index} para cima",
       moveLater: "Mover a GPU {index} para baixo",
+      orderAria: "Ordem da GPU {index}",
     },
     diskOffload: {
       experts: "Especialistas no disco",

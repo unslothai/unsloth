@@ -7883,6 +7883,7 @@ export const ar = {
       share: "الحصة",
       moveEarlier: "نقل GPU {index} إلى الأمام",
       moveLater: "نقل GPU {index} إلى الخلف",
+      orderAria: "ترتيب GPU {index}",
     },
     diskOffload: {
       experts: "الخبراء على القرص",

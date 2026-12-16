@@ -7836,6 +7836,7 @@ export const ko = {
       share: "비율",
       moveEarlier: "GPU {index}을(를) 앞으로 이동",
       moveLater: "GPU {index}을(를) 뒤로 이동",
+      orderAria: "GPU {index} 순서",
     },
     diskOffload: {
       experts: "디스크의 전문가",

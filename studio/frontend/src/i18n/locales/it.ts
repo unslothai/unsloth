@@ -7977,6 +7977,7 @@ export const it = {
       share: "quota",
       moveEarlier: "Sposta la GPU {index} prima",
       moveLater: "Sposta la GPU {index} dopo",
+      orderAria: "Ordine della GPU {index}",
     },
     diskOffload: {
       experts: "Expert su disco",

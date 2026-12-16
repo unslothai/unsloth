@@ -8303,6 +8303,7 @@ export const id = {
       share: "porsi",
       moveEarlier: "Pindahkan GPU {index} lebih awal",
       moveLater: "Pindahkan GPU {index} lebih akhir",
+      orderAria: "Urutan GPU {index}",
     },
     diskOffload: {
       experts: "Expert di Disk",

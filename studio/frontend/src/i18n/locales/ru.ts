@@ -7927,6 +7927,7 @@ export const ru = {
       share: "доля",
       moveEarlier: "Переместить GPU {index} выше",
       moveLater: "Переместить GPU {index} ниже",
+      orderAria: "Порядок GPU {index}",
     },
     diskOffload: {
       experts: "Эксперты на диске",

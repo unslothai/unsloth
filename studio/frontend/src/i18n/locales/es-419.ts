@@ -8399,6 +8399,7 @@ export const es419 = {
       share: "parte",
       moveEarlier: "Subir la GPU {index}",
       moveLater: "Bajar la GPU {index}",
+      orderAria: "Orden de la GPU {index}",
     },
     diskOffload: {
       experts: "Expertos en disco",

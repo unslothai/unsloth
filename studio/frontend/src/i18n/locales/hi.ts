@@ -7901,6 +7901,7 @@ export const hi = {
       share: "हिस्सा",
       moveEarlier: "GPU {index} को ऊपर ले जाएँ",
       moveLater: "GPU {index} को नीचे ले जाएँ",
+      orderAria: "GPU {index} का क्रम",
     },
     diskOffload: {
       experts: "डिस्क पर एक्सपर्ट",

@@ -8356,6 +8356,7 @@ export const pl = {
       share: "udział",
       moveEarlier: "Przesuń GPU {index} wcześniej",
       moveLater: "Przesuń GPU {index} później",
+      orderAria: "Kolejność GPU {index}",
     },
     diskOffload: {
       experts: "Eksperci na dysku",

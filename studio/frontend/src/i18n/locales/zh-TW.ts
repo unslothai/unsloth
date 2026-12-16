@@ -7909,6 +7909,7 @@ export const zhTW = {
       share: "占比",
       moveEarlier: "將 GPU {index} 上移",
       moveLater: "將 GPU {index} 下移",
+      orderAria: "GPU {index} 的順序",
     },
     diskOffload: {
       experts: "磁碟上的專家",
