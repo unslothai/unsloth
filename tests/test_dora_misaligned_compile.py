@@ -80,10 +80,13 @@ def test_pad_mm_misaligned_width(monkeypatch, out_features, dtype, eager):
 
 @pytest.mark.parametrize("out_features", [4, 48])
 @pytest.mark.parametrize("fullgraph", [False, True])
-def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgraph):
+@pytest.mark.parametrize("slice_bug", [True, False])
+def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgraph, slice_bug):
     peft, mod = _load(monkeypatch)
     assert mod._HAS_BASE_COPY_OP
     monkeypatch.setattr(mod, "_COPY_ON_CPU", True)  # take the GPU path on CPU
+    # torch >= 2.15 has no saved-slice stride bug: the plain combine, without copies
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", slice_bug)
     layer = _dora_layer(peft, out_features, torch.bfloat16, "cpu")
     x = torch.randn(2, 5, 64, dtype = torch.bfloat16, requires_grad = True)
     fn = _fn(layer)
@@ -112,7 +115,7 @@ def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgrap
     copied = any(
         "dora_contiguous_base" in str(node.target) for gm in graphs for node in gm.graph.nodes
     )
-    assert copied is (out_features == 4)
+    assert copied is (out_features == 4 and slice_bug)
 
 
 def test_base_copy_op_is_contiguous_identity():
@@ -171,6 +174,7 @@ def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch
     monkeypatch.setattr(pad_mm, "has_triton", lambda: True)
     peft, mod = _load(monkeypatch)
     monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
     torch.manual_seed(0)
     net = torch.nn.Sequential(torch.nn.Linear(256, 4, bias = False))
     cfg = peft.LoraConfig(

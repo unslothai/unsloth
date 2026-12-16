@@ -806,7 +806,21 @@ if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
 _COPY_ON_CPU = False  # tests: take the copy path on CPU
 
 
+def _torch_minor():
+    try:
+        return tuple(int(v) for v in torch.__version__.split("+")[0].split(".")[:2])
+    except Exception:
+        return (0, 0)
+
+
+# torch 2.15 compiles the saved slice with symbolic strides: the same tests pass there with pad_mm forced (CUDA and
+# ROCm), so newer torch keeps the plain traced combine without the copies.
+_PAD_MM_SLICE_BUG = _torch_minor() < (2, 15)
+
+
 def _pad_mm_device(t):
+    if not _PAD_MM_SLICE_BUG:
+        return False
     device = t.device.type
     # pad_mm pads CUDA (ROCm included) and XPU matmuls only.
     return device == "cuda" or device == "xpu" or _COPY_ON_CPU
