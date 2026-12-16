@@ -601,13 +601,13 @@ def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLo
     else:
         Wd = fast_dequantize(W, W_quant, dtype = X.dtype) if W_quant is not None else W
         # Inference tensors (the dequant, or a base built under inference mode) can't be saved for dX.
-        # Dynamo can't trace is_inference(): compiled, a dequant saved for dX is always copied (MultiLoraLinear
-        # already made an inference-mode base weight an ordinary tensor).
-        if torch.compiler.is_compiling():
-            if W_quant is not None and torch.is_grad_enabled() and X.requires_grad:
-                Wd = Wd.clone()
-        elif (
-            Wd.is_inference() and torch.is_grad_enabled() and not torch.is_inference_mode_enabled()
+        # Compiled, neither occurs (the dequant skips inference mode, MultiLoraLinear copied an inference-mode
+        # base weight) and Dynamo can't trace is_inference().
+        if (
+            not torch.compiler.is_compiling()
+            and Wd.is_inference()
+            and torch.is_grad_enabled()
+            and not torch.is_inference_mode_enabled()
         ):
             Wd = Wd.clone()
         Y = F.linear(X, Wd.to(X.dtype))

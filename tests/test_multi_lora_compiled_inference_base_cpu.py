@@ -20,19 +20,21 @@ def _pytorch_path(monkeypatch):
     torch._dynamo.reset()
 
 
-def _grads(model, x, compiled):
+def _grads(model, x, backend):
     x = x.detach().clone().requires_grad_(True)
-    f = torch.compile(model, backend = "eager", fullgraph = True) if compiled else model
+    f = torch.compile(model, backend = backend, fullgraph = True) if backend else model
     f(x).float().sum().backward()
     return x.grad, [p.grad.clone() for p in model.parameters() if p.requires_grad]
 
 
 def _check(model, x):
-    eager = _grads(model, x, False)
-    model.zero_grad(set_to_none = True)
-    compiled = _grads(model, x, True)
-    for a, b in zip([eager[0], *eager[1]], [compiled[0], *compiled[1]]):
-        torch.testing.assert_close(b, a, msg = lambda m: f"compiled vs eager: {m}")
+    eager = _grads(model, x, None)
+    for backend in ("eager", "aot_eager"):
+        model.zero_grad(set_to_none = True)
+        torch._dynamo.reset()
+        compiled = _grads(model, x, backend)
+        for a, b in zip([eager[0], *eager[1]], [compiled[0], *compiled[1]]):
+            torch.testing.assert_close(b, a, msg = lambda m: f"{backend} vs eager: {m}")
 
 
 def test_compiled_backward_through_an_inference_mode_base():
@@ -67,8 +69,14 @@ def test_inference_mode_base_with_a_weight_property_wraps():
 
 def test_compiled_backward_through_an_fp8_base(monkeypatch):
     fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
-    # The CPU / XPU builds of fast_dequantize run under inference_mode (the CUDA spoof here picks the CUDA one).
-    monkeypatch.setattr(ml, "fast_dequantize", torch.inference_mode()(ml.fast_dequantize))
+    from unsloth.kernels import utils
+
+    # The CPU / XPU dequant builds carry this decorator (the CUDA spoof here picks the CUDA one).
+    monkeypatch.setattr(
+        utils,
+        "_fast_dequantize_bnb",
+        utils._inference_mode_unless_traced(utils._fast_dequantize_bnb),
+    )
     torch.manual_seed(0)
     base = fp8.FP8Linear(128, 128, block_size = (128, 128))
     with torch.no_grad():
