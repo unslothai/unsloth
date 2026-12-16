@@ -6,7 +6,7 @@
 With ``prefix_seg_info`` present, each wrapped attention module's interface lookup is pointed at
 the shared-prefix flex kernel for that call; HF still computes q / k / v. The wrapper raises if the
 kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families are on
-by default on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces off / on).
+by default for 4-bit loads on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces off / on).
 """
 
 from __future__ import annotations
@@ -30,9 +30,10 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
-# MoE families (Qwen3-MoE). Unset: on for NVIDIA CUDA, where GRPO steps measured faster (L4 -25.6%, A100 -13% on
-# Qwen3-30B-A3B layer shapes); ROCm and other devices keep it off until measured there.
-# UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0 turns it off everywhere, =1 turns it on on any device.
+# MoE families (Qwen3-MoE). Unset: on for 4-bit (bitsandbytes) loads on NVIDIA CUDA, where the GRPO step got
+# faster and the peak lower on Qwen3-30B-A3B layer shapes. 16-bit loads keep it off: there the whole-run peak
+# measured +0.157 GiB over the packed path. ROCm and other devices keep it off until measured there.
+# UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0 turns it off everywhere, =1 turns it on for any load and device.
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
 # Set once every decoder layer routes prefix_seg_info; lifts the GRPO gates' MoE exclusion.
 MOE_OK_ATTR = "_unsloth_prefix_grouper_moe_ok"
@@ -46,10 +47,20 @@ def _moe_default_on() -> bool:
     return torch.cuda.is_available() and getattr(torch.version, "hip", None) is None
 
 
-def moe_opt_in() -> bool:
+def _loaded_in_4bit(config) -> bool:
+    qc = getattr(config, "quantization_config", None)
+    if qc is None:
+        return False
+    if isinstance(qc, dict):
+        return bool(qc.get("load_in_4bit", False))
+    return bool(getattr(qc, "load_in_4bit", False))
+
+
+def moe_opt_in(config = None) -> bool:
+    """MoE gate. Unset: NVIDIA CUDA with a 4-bit load (``config`` given); explicit 0 / 1 always win."""
     raw = os.environ.get(MOE_ENV, "").strip().lower()
     if raw == "":
-        return _moe_default_on()
+        return _moe_default_on() and config is not None and _loaded_in_4bit(config)
     return raw not in ("0", "false", "no", "off")
 
 
@@ -70,7 +81,7 @@ def _qwen3_moe_text_ok(module) -> bool:
         and getattr(module, "is_causal", True)
         and not getattr(config, "attention_dropout", 0)
         and not getattr(config, "output_router_logits", False)
-        and moe_opt_in()
+        and moe_opt_in(config)
         and not _routing_replay_requested()
     )
 

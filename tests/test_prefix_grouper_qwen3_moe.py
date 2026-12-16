@@ -330,23 +330,40 @@ def test_moe_needs_opt_in(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "device_type, expected", [("cuda", True), ("hip", False), ("xpu", False), ("cpu", False)]
+    "device_type, quant, expected",
+    [
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True),
+        ("cuda", "bnb_config_object", True),
+        ("cuda", None, False),
+        ("cuda", {"load_in_8bit": True, "quant_method": "bitsandbytes"}, False),
+        ("hip", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, False),
+        ("xpu", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, False),
+        ("cpu", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, False),
+    ],
 )
-def test_moe_default_on_nvidia_cuda_only(monkeypatch, device_type, expected):
-    """Unset: on for NVIDIA CUDA (where the GRPO step A/B was measured), off on ROCm and other devices."""
+def test_moe_default_on_for_4bit_on_nvidia_cuda_only(monkeypatch, device_type, quant, expected):
+    """Unset: on for 4-bit loads on NVIDIA CUDA (where the GRPO A/B gained speed and peak); 16-bit loads, ROCm
+    and other devices stay off."""
     monkeypatch.delenv(pghf.MOE_ENV, raising = False)
     monkeypatch.setitem(
         sys.modules, "unsloth.device_type", types.SimpleNamespace(DEVICE_TYPE = device_type)
     )
-    assert pghf.moe_opt_in() is expected
-    model = _model(_config())
+    config = _config()
+    if quant == "bnb_config_object":
+        from transformers import BitsAndBytesConfig
+        quant = BitsAndBytesConfig(load_in_4bit = True)
+    if quant is not None:
+        config.quantization_config = quant
+    assert pghf.moe_opt_in(config) is expected
+    assert pghf.moe_opt_in() is False
+    model = _model(config)
     assert pg.prefix_seg_info_applied(model) is expected
     assert bool(getattr(model, pghf.MOE_OK_ATTR, False)) is expected
-    # Explicit values win on every device.
+    # Explicit values win for every load and device.
     monkeypatch.setenv(pghf.MOE_ENV, "1")
-    assert pghf.moe_opt_in() is True
+    assert pghf.moe_opt_in() is True and pghf.moe_opt_in(config) is True
     monkeypatch.setenv(pghf.MOE_ENV, "0")
-    assert pghf.moe_opt_in() is False
+    assert pghf.moe_opt_in(config) is False
 
 
 def test_routing_replay_keeps_it_off(monkeypatch):
