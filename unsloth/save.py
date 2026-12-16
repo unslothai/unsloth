@@ -937,8 +937,7 @@ def _detach_hf_quantizers(model):
 
 @contextmanager
 def _gguf_dense_load_saveable(model):
-    """transformers keeps its GGUF quantizer on a dense GGUF load: `save_pretrained` refuses it as not serializable and
-    would write a `quantization_config` the converter does not know. The weights are plain tensors, so detach both."""
+    """Detach a dense GGUF load's quantizer and config: save_pretrained refuses one, the converter doesn't know the other."""
     from unsloth.models.gguf_packed import is_gguf_dense_load
 
     if not is_gguf_dense_load(model):
@@ -4706,7 +4705,7 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
     if _attached_mtp_head(model) is not None:
         return False
     # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
-    # A dense GGUF load (gguf_packed = False) holds its 16-bit weights only in memory: its folder has no safetensors.
+    # A dense GGUF load keeps its weights only in memory: its folder has no safetensors.
     from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
     if is_gguf_packed_model(model) or is_gguf_dense_load(model):

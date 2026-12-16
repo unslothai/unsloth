@@ -148,8 +148,6 @@ def test_residual_init_on_a_dense_gguf_load_exports_the_trained_weights(
 
 @pytest.mark.parametrize("record", [True, False])
 def test_dense_gguf_load_is_not_a_reusable_gguf_export_checkpoint(tmp_path, record):
-    # The non-PEFT save_pretrained_gguf path converts the loaded folder when it can reuse it. A dense GGUF load's
-    # folder holds only the .gguf, so the export must write the in-memory weights (and size that write) instead.
     from transformers import AutoModelForCausalLM
     from unsloth import save as unsloth_save
 
@@ -162,14 +160,11 @@ def test_dense_gguf_load_is_not_a_reusable_gguf_export_checkpoint(tmp_path, reco
     if record:
         gp._remember_gguf_load(model, "tiny.gguf")
         assert gp.is_gguf_dense_load(model)
-    # Control: without the GGUF load record the local folder is still treated as the loaded checkpoint.
     assert unsloth_save._gguf_reuses_loaded_checkpoint(model) is (not record)
     assert unsloth_save._gguf_writes_16bit_checkpoint(model) is record
 
 
 def test_non_peft_gguf_export_of_a_dense_gguf_load_writes_its_weights(tmp_path, monkeypatch):
-    # transformers keeps its GGUF quantizer on a dense load and refuses save_pretrained; the converter must instead
-    # get the loaded weights with a config free of the GGUF quantization_config, and the live model stays as it was.
     import json
     import os
 
