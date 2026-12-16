@@ -215,3 +215,18 @@ def test_panel_inside_heading_keeps_its_question(main_content):
     )
     h2m._TITLE_BUTTON_CACHE.clear()
     assert "### Question" in html_to_markdown(html, main_content = main_content)
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_heading_panel_shows_regardless_of_cache(main_content):
+    import core.inference._html_to_md as h2m
+
+    html = (
+        f"<html><body><p>{_INTRO}</p><h3>Question "
+        '<button aria-expanded="false" aria-controls="a">Details</button>'
+        '<span id="a" hidden>Answer</span></h3><p>After.</p></body></html>'
+    )
+    h2m._TITLE_BUTTON_CACHE.clear()
+    first = html_to_markdown(html, main_content = main_content)
+    assert "Answer" in first
+    assert html_to_markdown(html, main_content = main_content) == first

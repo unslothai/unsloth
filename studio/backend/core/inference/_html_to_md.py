@@ -1960,10 +1960,13 @@ class _MarkdownRenderer(HTMLParser):
             hidden = False
         if self._title_scan is not None:
             # a panel inside the heading stays hidden to the scan, or it outvotes its own title
-            if hidden is None or self._heading_marks:
-                hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
+            scan_hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
+            if hidden is None:
+                hidden = scan_hidden
+            elif not self._heading_marks:
+                scan_hidden = hidden
             aria_heading = bool(attr_dict) and _is_aria_heading(attr_dict)
-            self._title_scan.starttag(tag, attr_dict, self.getpos(), hidden, aria_heading)
+            self._title_scan.starttag(tag, attr_dict, self.getpos(), scan_hidden, aria_heading)
         title_button = (
             tag == "button" and bool(self.title_buttons) and self.getpos() in self.title_buttons
         )
