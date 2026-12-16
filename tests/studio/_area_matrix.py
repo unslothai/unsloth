@@ -95,16 +95,13 @@ RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
 # `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# Ceilings, not targets: these may not rise. message_click: its few frames each redraw every glass
-# surface, 2.2-4.0x locally. api_monitor: 2.5x, as Reduce motion cuts its 300 ms fade (1.2-1.8x
-# locally; with the fade back it reads 3.0-3.9x).
+# Ceilings, not targets: they may not rise. api_monitor's 2.5x covers Reduce motion cutting its 300 ms fade.
+# message_click has none: reset() presses no Escape for disclosures (see OVER).
 # glass-motion.ts no longer swaps the blur for its fill on a press: that swap and swap back cost more
 # than the press's own frame or two (a bare hold read 110-170 ms in frosted / liquid-3d).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
-KNOWN_DEFAULT = ",".join(
-    [f"{m}:message_click=5" for m in _GLASS_MODES] + [f"{m}:api_monitor=2.5" for m in _GLASS_MODES]
-)
+KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
 # After an open or close is visible: room for its animation, so its frames are in the window.
@@ -152,6 +149,14 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 "base": base,
                 "set": {**setting, "custom": dict(cov.CUSTOM_MEASURED)},
                 "expect": cov.CUSTOM_EXPECT,
+            }
+        )
+        out.append(
+            {
+                "name": f"{name}+motion",
+                "base": base,
+                "set": {**setting, "custom": dict(cov.MOTION_MEASURED)},
+                "expect": cov.MOTION_EXPECT,
             }
         )
         out.append(
@@ -796,7 +801,19 @@ def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
 # --- page side ------------------------------------------------------------------------------------
 
 # Open surfaces; not the bare popper wrapper, which a tooltip (focus returning to a trigger) also uses.
-OVER = '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[cmdk-root],[data-slot$="-content"][data-state="open"]'
+# Expanded sections are open content, not layers Escape dismisses. Counting them made reset() press
+# Escape before every area, and each key holds the glass blur (glass-motion.ts) into the next window.
+DISCLOSURES = (
+    "collapsible-content",
+    "accordion-content",
+    "reasoning-content",
+    "tool-fallback-content",
+    "tool-group-content",
+)
+OVER = (
+    '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[cmdk-root],[data-slot$="-content"][data-state="open"]'
+    + "".join(f':not([data-slot="{d}"])' for d in DISCLOSURES)
+)
 PROBE = (
     """() => {
   const OVER = '%s';
