@@ -313,7 +313,7 @@ const HERO_ROWS = [
   {
     icon: InternetIcon,
     labelKey: "settings.chat.menu.webSearch",
-    description: "Find real-time news, info and sources",
+    description: "Search the live web",
     active: true,
   },
   {
