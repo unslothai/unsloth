@@ -74,7 +74,6 @@ unsloth_host_exe="$APPDIR/usr/bin/host/unsloth-studio"
 unsloth_webkit_request="${UNSLOTH_APPIMAGE_WEBKIT:-auto}"
 unsloth_webkit_mode=bundled
 unsloth_webkit_detail=
-# A fixed code for the app's log and diagnostics; the detail above is only on stderr.
 unsloth_webkit_reason=no-host-copy
 if [ ! -f "$unsloth_host_exe" ] || [ ! -x "$unsloth_host_exe" ]; then
   unsloth_webkit_detail="reason: no host copy"
@@ -109,7 +108,6 @@ else
               sed -n 's/^webkit=\([0-9]\{1,4\}\)\.\([0-9]\{1,4\}\)\.\([0-9]\{1,4\}\)$/\1.\2.\3/p')"
             ;;
         esac
-        # Exit codes 3 and 4 come from appimage_webkit::run_probe.
         if [ "$unsloth_probe_rc" -eq 3 ]; then
           unsloth_webkit_detail="reason: probe exit 3, no tray library (libayatana-appindicator)"
           unsloth_webkit_reason=no-tray-library

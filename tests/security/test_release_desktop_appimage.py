@@ -1068,7 +1068,6 @@ def test_apprun_host_mode_drops_a_bundled_parents_font_policy(tmp_path, policy):
     assert operator["env"]["FONTCONFIG_FILE"] == "/etc/fonts/custom.conf"
 
 
-# The fixed code AppRun hands the app (appimage_webkit::REASON_ENV) for each stderr reason.
 _PROBE_REASON_CODES = (
     ("reason: version ", "old-webkit"),
     ("reason: probe exit 3,", "no-tray-library"),
@@ -1228,8 +1227,6 @@ MAIN_APPRUN_REVISION = "a1064bb8e6dbbd527761436605c20cdb59cb2a94"
 def test_bundled_mode_matches_the_launcher_before_host_mode(
     tmp_path, host_copy, knobs, reason, code
 ):
-    """Bundled mode adds only the mode and reason variables and its one stderr line."""
-
     shown = subprocess.run(
         [
             "git",

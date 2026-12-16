@@ -13,11 +13,8 @@ use std::path::{Path, PathBuf};
 pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
 /// Set by AppRun to `host` or `bundled`.
 pub const MODE_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_MODE";
-/// Set by AppRun to one of [`REASONS`]: why it picked [`MODE_ENV`]. Its stderr line says the
-/// same, but a launcher drops stderr.
+/// Why AppRun picked [`MODE_ENV`]. Its stderr line says the same, but a launcher drops stderr.
 pub const REASON_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_REASON";
-/// AppRun's reason codes, what each means for a bundled run, and whether the user can act on it
-/// to get the host WebKitGTK. Host-mode codes have no text.
 static REASONS: [(&str, &str, bool); 11] = [
     ("auto", "", false),
     ("override", "UNSLOTH_APPIMAGE_WEBKIT=bundled is set", false),
@@ -125,9 +122,6 @@ pub fn reason_label(env: impl Fn(&str) -> Option<OsString>) -> &'static str {
     }
 }
 
-/// Why a bundled AppImage did not run on the host's WebKitGTK, and whether the user can change
-/// that: the bundle is Ubuntu 22.04's WebKitGTK and libsoup 3.0.7 (#23656 crashed in that
-/// libsoup) even where the host has a newer stack. `None` off a bundled AppImage.
 pub fn bundled_reason(env: impl Fn(&str) -> Option<OsString>) -> Option<(&'static str, bool)> {
     if !bundled_runtime(&env) {
         return None;
