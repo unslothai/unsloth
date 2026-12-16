@@ -6905,12 +6905,7 @@ def _template_preserves_thinking_by_default(template: str, context: Mapping) -> 
 
 @functools.lru_cache(maxsize = 32)
 def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Optional[dict]:
-    from jinja2.sandbox import ImmutableSandboxedEnvironment
-
-    from core.inference.template_capabilities import _Generation
-
-    def _raise(message):
-        raise ValueError(message)
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
 
     options: dict = {}
     if style == "enable_thinking_effort":
@@ -6924,35 +6919,46 @@ def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Option
     elif style == "enable_thinking":
         options["off"] = {"enable_thinking": False}
         options["on"] = {"enable_thinking": True}
-    if len(options) < 2:
-        return None
     marker = "unsloth-prefix-probe-user"
-    messages = [
-        {"role": "system", "content": "unsloth-prefix-probe-system"},
+    turns = [
         {"role": "user", "content": marker},
         {"role": "assistant", "content": "a1"},
         {"role": "user", "content": "q2"},
     ]
+    probes = ([{"role": "system", "content": "unsloth-prefix-probe-system"}, *turns], turns)
     try:
-        jinja = ImmutableSandboxedEnvironment(
-            trim_blocks = True,
-            lstrip_blocks = True,
-            extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", _Generation],
-        )
-        # A fixed date, so a render that crosses a second boundary cannot look like a rewrite.
-        jinja.globals.update(raise_exception = _raise, strftime_now = lambda fmt: "2026-01-01")
-        compiled = jinja.from_string(template)
-        prefixes: dict = {}
-        for name, kwargs in options.items():
-            rendered = compiled.render(messages = messages, add_generation_prompt = True, **kwargs)
-            cut = rendered.find(marker)
-            if cut < 0:
-                return None
-            prefixes[name] = rendered[:cut]
+        compiled = compile_runtime_chat_template(template, trim_blocks = True)
     except Exception:
         return None
+    columns = []
+    for messages in probes:
+        column = {}
+        for name, kwargs in options.items():
+            try:
+                # A fixed date, so a render that crosses a second boundary cannot look like a rewrite.
+                rendered = compiled.render(
+                    messages = messages,
+                    add_generation_prompt = True,
+                    bos_token = "",
+                    eos_token = "",
+                    strftime_now = lambda fmt: "2026-01-01",
+                    **kwargs,
+                )
+            except Exception:
+                break
+            cut = rendered.find(marker)
+            if cut < 0:
+                break
+            column[name] = rendered[:cut]
+        else:
+            columns.append(column)
+    if not columns:
+        return None
     ids: dict = {}
-    groups = {name: ids.setdefault(prefix, len(ids)) for name, prefix in prefixes.items()}
+    groups = {
+        name: ids.setdefault(tuple(column[name] for column in columns), len(ids))
+        for name in options
+    }
     return groups if len(ids) > 1 else None
 
 

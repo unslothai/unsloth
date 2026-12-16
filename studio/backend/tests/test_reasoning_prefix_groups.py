@@ -86,3 +86,30 @@ def test_only_mlx_safetensors_loads_report_groups():
     assert _sf_reasoning_prefix_groups(flags, {"is_mlx": True}) == {"off": 0, "on": 1}
     assert _sf_reasoning_prefix_groups(flags, {"is_mlx": False}) is None
     assert _sf_reasoning_prefix_groups(flags, {}) is None
+
+
+_TOGGLE_ONLY_WITHOUT_SYSTEM = (
+    "{%- if messages[0].role == 'system' %}<|im_start|>system\n{{ messages[0].content }}<|im_end|>\n"
+    "{%- set rest = messages[1:] %}{%- else %}<|im_start|>system\n"
+    "{%- if enable_thinking is defined and enable_thinking %}<|think|>{%- endif %}<|im_end|>\n"
+    "{%- set rest = messages %}{%- endif %}"
+    "{%- for m in rest %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{%- endfor %}"
+    "{%- if add_generation_prompt %}<|im_start|>assistant\n{%- endif %}"
+)
+
+
+def test_a_switch_written_only_without_a_system_turn_still_splits():
+    flags = detect_reasoning_flags(_TOGGLE_ONLY_WITHOUT_SYSTEM, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug")
+    assert flags["reasoning_style"] == "enable_thinking"
+    groups = flags["reasoning_prefix_groups"]
+    assert groups is not None and groups["on"] != groups["off"]
+
+
+def test_runtime_tojson_arguments_and_special_tokens_render():
+    template = "{{ bos_token }}" + _TOGGLE_AT_START.replace(
+        "{{ messages[0].content }}", "{{ messages[0].content | tojson(ensure_ascii = False) }}", 1
+    )
+    assert "tojson(ensure_ascii" in template
+    flags = detect_reasoning_flags(template, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug")
+    groups = flags["reasoning_prefix_groups"]
+    assert groups is not None and groups["on"] != groups["off"]
