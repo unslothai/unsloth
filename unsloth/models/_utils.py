@@ -6773,6 +6773,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_fp16_amp_init_scale(self)
+    _unsloth_fp16_skip_watch(self)
     _unsloth_attach_accelerator_scaler(self, model)
     # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
     _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
@@ -6961,6 +6962,88 @@ def _unsloth_fp16_amp_init_scale(trainer):
     # The value is used as given on every rank, DDP included.
     scaler._init_scale = value
     return value
+
+
+_FP16_SKIP_WARN_AFTER = 3
+
+
+def _unsloth_fp16_skip_watch(trainer):
+    accelerator = getattr(trainer, "accelerator", None)
+    scaler = getattr(accelerator, "scaler", None)
+    if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
+        return None
+    if not callable(getattr(scaler, "update", None)):
+        return None
+    try:
+        scaler._unsloth_fp16_skip_watch = True
+    except Exception:
+        return None
+    if not getattr(scaler, "_enabled", True):
+        return None
+    original_update = scaler.update
+    state = {"last": None, "pending": None, "run": 0, "warned": False, "warned_low": False}
+
+    def judge(after, compare):
+        before, state["last"] = state["last"], after
+        if not compare or before is None:
+            return
+        # update() lowers the scale only after a step it skipped (found inf / NaN), and otherwise keeps or grows it.
+        if after >= before:
+            state["run"] = 0
+            return
+        state["run"] += 1
+        run = state["run"]
+        if run < _FP16_SKIP_WARN_AFTER:
+            return
+        if not state["warned"]:
+            state["warned"] = True
+            logger.warning(
+                f"Unsloth: float16 loss scaling skipped the last {run} optimizer steps (inf / NaN gradients at "
+                f"loss scale {before:g}), so those steps changed no weights. The scale halves after each skip "
+                "and training resumes once it fits. To start lower, set UNSLOTH_FP16_INIT_SCALE (e.g. 8192 or "
+                "1024) before importing Unsloth, or train in bfloat16 on a GPU that supports it."
+            )
+        if before <= 1.0 and not state["warned_low"]:
+            state["warned_low"] = True
+            logger.warning(
+                f"Unsloth: float16 gradients are still inf / NaN at loss scale {before:g} after {run} skipped "
+                "steps in a row, so the forward or backward most likely produces non-finite values that a lower "
+                "loss scale will not fix."
+            )
+
+    def update(new_scale = None):
+        if state["last"] is None:
+            # The scale the first step ran at: torch's or UNSLOTH_FP16_INIT_SCALE's start, or a resumed checkpoint's.
+            try:
+                state["last"] = float(scaler._init_scale)
+            except Exception:
+                pass
+        out = original_update(new_scale)
+        try:
+            pending, state["pending"] = state["pending"], None
+            if pending is not None:
+                snapshot, event, compare = pending
+                event.synchronize()
+                judge(float(snapshot.item()), compare)
+            scale = scaler._scale
+            if scale.is_cuda:
+                # No host sync in the step: judge it at the next update(), whose stream has long finished this one
+                # (fused AdamW never syncs inside GradScaler.step).
+                snapshot = scale.detach().to("cpu", non_blocking = True)
+                event = torch.cuda.Event()
+                event.record()
+                state["pending"] = (snapshot, event, new_scale is None)
+            else:
+                judge(float(scale.item()), new_scale is None)
+        except Exception:
+            pass
+        return out
+
+    try:
+        scaler.update = update
+    except Exception:
+        return None
+    return scaler
 
 
 def _unsloth_attach_accelerator_scaler(trainer, model):
