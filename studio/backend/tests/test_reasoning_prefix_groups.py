@@ -71,7 +71,9 @@ _EFFORT_WITH_OFF_ALIAS = _EFFORT_AT_START.replace(
 
 
 def test_validated_off_alias_still_reports_groups():
-    flags = detect_reasoning_flags(_EFFORT_WITH_OFF_ALIAS, "unsloth/GLM-5.2-GGUF", log_level = "debug")
+    flags = detect_reasoning_flags(
+        _EFFORT_WITH_OFF_ALIAS, "unsloth/GLM-5.2-GGUF", log_level = "debug"
+    )
     groups = flags["reasoning_prefix_groups"]
     assert groups is not None
     assert groups["off"] == groups["medium"] != groups["high"]
