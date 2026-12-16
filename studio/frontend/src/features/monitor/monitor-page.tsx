@@ -514,7 +514,7 @@ function CpuCard({
       badge={
         [
           counters?.cpu.temperature_c != null
-            ? `${Math.round(counters.cpu.temperature_c)}°C`
+            ? formatTemperature(counters.cpu.temperature_c)
             : null,
           load ? `load ${load[0].toFixed(2)}` : null,
         ]

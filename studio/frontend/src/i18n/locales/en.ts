@@ -2545,6 +2545,7 @@ export const en = {
       },
       notifications: {
         sectionTitle: "Notifications",
+        fahrenheit: "Show hardware temperatures in Fahrenheit (°F)",
         showLoadedModels: "Show loaded models card",
         showLoadedModelsDescription: "A small corner card listing the models in memory, with one-click unload.",
         updateReminders: "Update reminders",

@@ -32,6 +32,7 @@ import {
   useTrainingConfigStore,
   useTrainingRuntimeStore,
 } from "@/features/training";
+import { formatTemperature } from "@/components/monitor-details";
 import { useGpuUtilization } from "@/hooks";
 import type { RunParallelInfo } from "@/features/training/types/parallel";
 import type { GpuUtilization } from "@/hooks/use-gpu-utilization";
@@ -567,7 +568,7 @@ function LiveGpuPanel({
           label={t("studio.progress.temperature")}
           icon={<HugeiconsIcon icon={TemperatureIcon} className="size-3.5" />}
           value={
-            currentGpu.temperature_c != null ? `${currentGpu.temperature_c}°C` : "--"
+            currentGpu.temperature_c != null ? formatTemperature(currentGpu.temperature_c) : "--"
           }
           pct={currentGpu.temperature_c ?? 0}
           max={100}

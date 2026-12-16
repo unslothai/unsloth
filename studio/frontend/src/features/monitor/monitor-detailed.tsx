@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { formatGiB, temperatureLevel } from "@/components/monitor-details";
+import { displayTemperature, formatGiB, formatTemperature, temperatureLevel, temperatureUnit } from "@/components/monitor-details";
 import type { GpuDevice } from "@/hooks/use-system";
 import { cn } from "@/lib/utils";
 import {
@@ -80,8 +80,8 @@ export function sensorWidgets({
           testId="monitor-cpu-temperature"
           icon={TemperatureIcon}
           title="CPU temperature"
-          value={cpuTemp == null ? "–" : String(Math.round(cpuTemp))}
-          unit="°C"
+          value={cpuTemp == null ? "–" : String(displayTemperature(cpuTemp))}
+          unit={temperatureUnit()}
           caption={
             <span className={temperatureTone(cpuTemp)}>
               {counters?.cpu.name ?? "Processor"}
@@ -101,7 +101,7 @@ export function sensorWidgets({
                 },
               ]}
               formatValue={(value) =>
-                value == null ? "–" : `${Math.round(value)}°C`
+                value == null ? "–" : formatTemperature(value)
               }
             />
           }
@@ -127,8 +127,8 @@ export function sensorWidgets({
             testId="monitor-gpu-temperature"
             icon={TemperatureIcon}
             title={`${name} temperature`}
-            value={temperature == null ? "–" : String(Math.round(temperature))}
-            unit="°C"
+            value={temperature == null ? "–" : String(displayTemperature(temperature))}
+            unit={temperatureUnit()}
             caption={
               <span className={temperatureTone(temperature)}>
                 {device.name ?? "GPU"}
@@ -144,7 +144,7 @@ export function sensorWidgets({
                   { label: "Temperature", color: COLORS.warm, values: temps },
                 ]}
                 formatValue={(value) =>
-                  value == null ? "–" : `${Math.round(value)}°C`
+                  value == null ? "–" : formatTemperature(value)
                 }
               />
             }

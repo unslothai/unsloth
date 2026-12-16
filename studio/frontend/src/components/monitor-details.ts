@@ -147,8 +147,23 @@ export function temperatureLevel(celsius: number): UsageLevel {
   return "ok";
 }
 
+export const TEMPERATURE_UNIT_KEY = "unsloth.studio.temperatureUnit";
+
+export function temperatureUnit(): "°C" | "°F" {
+  try {
+    return localStorage.getItem(TEMPERATURE_UNIT_KEY) === "F" ? "°F" : "°C";
+  } catch {
+    return "°C";
+  }
+}
+
+export function displayTemperature(celsius: number, unit = temperatureUnit()): number {
+  return Math.round(unit === "°F" ? (celsius * 9) / 5 + 32 : celsius);
+}
+
 export function formatTemperature(celsius: number): string {
-  return `${Math.round(celsius)}°C`;
+  const unit = temperatureUnit();
+  return `${displayTemperature(celsius, unit)}${unit}`;
 }
 
 // An idle Apple GPU really draws under 1 W; "0 W" reads as a broken sensor, so keep a decimal there.
