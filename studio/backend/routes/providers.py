@@ -1983,7 +1983,7 @@ async def list_connection_voices(
         timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
     )
     try:
-        voices = await client.list_voices(model)
+        voices = await client.list_voices(model, require_clone = shared)
     finally:
         await client.close()
     if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:

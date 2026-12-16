@@ -7534,9 +7534,14 @@ class ExternalProviderClient:
                 raise asyncio.CancelledError
         return audio, media_type or f"audio/{response_format}"
 
-    async def list_voices(self, model: Optional[str] = None) -> list[dict[str, str]]:
+    async def list_voices(
+        self,
+        model: Optional[str] = None,
+        require_clone: bool = False,
+    ) -> list[dict[str, str]]:
         voices: list[dict[str, str]] = []
-        saved_voices = True
+        # require_clone: only a model advertising clone may see the saved voices (shared connections).
+        saved_voices = not require_clone
         if model:
             try:
                 _, models = await self._models_payload(self._timeout)
@@ -7547,7 +7552,8 @@ class ExternalProviderClient:
                     voices += parse_voice_listing(entry.get("audio_voices"))
                     # Studio's saved voices are clone references; a model without clone rejects them.
                     workflows = entry.get("audio_workflows")
-                    saved_voices = not isinstance(workflows, list) or "clone" in workflows
+                    if isinstance(workflows, list):
+                        saved_voices = "clone" in workflows
                     break
         if not saved_voices:
             return parse_voice_listing(voices)

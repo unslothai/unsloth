@@ -140,3 +140,19 @@ def test_a_shared_connection_lists_voices_only_for_granted_models(voices):
     for params in ({"model": "not-shared"}, {}, {"model": "  "}):
         assert client.get("/providers/mac/voices", params = params).status_code == 403
     assert state["requests"] == []
+
+
+@pytest.mark.parametrize("entry, saved", [({}, False), ({"audio_workflows": ["clone"]}, True)])
+def test_a_shared_connection_lists_saved_voices_only_for_a_cloning_model(voices, entry, saved):
+    client, config, state = voices
+    config["shared_by_owner"] = True
+    granted = config["models"][0]
+
+    def handle(request):
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json = {"data": [{"id": granted, **entry}]})
+        return httpx.Response(200, json = {"voices": [{"id": "v1", "name": "Narrator"}]})
+
+    state["response"] = handle
+    rows = client.get("/providers/mac/voices", params = {"model": granted}).json()
+    assert [row["id"] for row in rows] == (["v1"] if saved else [])
