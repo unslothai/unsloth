@@ -1380,7 +1380,7 @@ export const ko = {
       slackConnect: "Slack 연결",
       slackSetup: "워크스페이스를 선택하고 설정이 미리 입력된 앱을 만드세요. Basic Information에서 클라이언트 ID와 시크릿을 복사하세요.",
       slackSettings: "Agents에서 MCP를 켜세요. OAuth & Permissions에 리디렉션 URL과 아래 사용자 권한을 추가하세요.",
-      slackTunnel: "임시 Cloudflare 주소입니다. 주소가 바뀌면 Slack의 리디렉션 URL을 업데이트하세요.",
+      temporaryRedirect: "임시 Cloudflare 주소입니다. 주소가 바뀌면 {provider}의 리디렉션 URL을 업데이트하세요.",
       slackChange: "권한을 변경하면 로그아웃됩니다. 다시 로그인하기 전에 Slack 앱 권한을 확인하세요.",
       intro: "앱을 채팅에 연결하고 사용할 도구를 선택하세요.",
       yours: "내 커넥터",

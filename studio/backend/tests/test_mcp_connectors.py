@@ -995,3 +995,181 @@ def test_slack_user_oauth_endpoints_and_refresh(studio, monkeypatch, error):
         assert parse_qs(refresh.content.decode())["refresh_token"] == ["refresh"]
 
     asyncio.run(exercise())
+
+
+@pytest.fixture
+def provider_api(studio, monkeypatch):
+    from core.inference import mcp_provider_auth
+    from .fixtures.mcp_provider_api import ProviderAPI
+    api = ProviderAPI()
+    monkeypatch.setattr(mcp_provider_auth, "http_client", api.client)
+    return api
+
+
+async def _provider_login(server_id, api):
+    flow = await _start(server_id)
+    assert flow["status"] == "waiting", flow
+    query = parse_qs(urlsplit(flow["authorization_url"]).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["redirect_uri"] == [CALLBACK]
+    assert "client_secret" not in query
+    live = mcp_connectors.get_flow(flow["flow_id"])
+    mcp_connectors.complete_callback(live, {"code": "authorized", "state": query["state"][0]})
+    await asyncio.wait_for(live.task, 10)
+    if api.missing_scope:
+        assert live.status == "failed"
+        return
+    assert live.status == "connected", live.error
+    request = next(r for r in reversed(api.requests) if r.url.path.endswith("/token"))
+    form = parse_qs(request.content.decode())
+    assert form["code_verifier"] and form["code"] == ["authorized"]
+    assert form["redirect_uri"] == [CALLBACK]
+    if "dropbox" in flow["authorization_url"]:
+        assert query["token_access_type"] == ["offline"]
+        assert str(request.url) == "https://api.dropboxapi.com/oauth2/token"
+    else:
+        assert request.url.host == "login.microsoftonline.com"
+    return query
+
+
+def _provider_row(key, **extra):
+    return _create(mcp_connectors.get_connector(key).url, connector_id = key,
+                   oauth_client_id = "test-client", oauth_client_secret = "test-secret", **extra)
+
+
+def _chat(server_id, name, /, **args):
+    return tools_module.execute_tool(f"mcp__{server_id}__{name}", args, timeout = 15)
+
+
+def test_microsoft_services_chat_and_reconsent(provider_api):
+    server = _provider_row("microsoft-365", microsoft_services = ["mail"])
+    query = asyncio.run(_provider_login(server, provider_api))
+    assert set(query["scope"][0].split()) == {"Mail.Read", "User.Read", "offline_access"}
+    assert {t["name"] for t in mcp_client.get_cached_tools(server)} == {"list_mail", "read_mail"}
+    assert "Agenda" in _chat(server, "list_mail", unread_only = True)
+    assert "Quarterly report" in _chat(server, "read_mail", message_id = "abc")
+    _update(server, microsoft_services = ["teams", "calendar", "sharepoint", "files"])
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+    asyncio.run(_provider_login(server, provider_api))
+    assert "list_mail" not in [t["name"] for t in mcp_client.get_cached_tools(server)]
+    assert "Agenda" in _chat(server, "list_events", start = "2026-01-01T00:00Z", end = "2026-01-02T00:00Z")
+    assert "Research" in _chat(server, "search_sites", query = "test")
+    assert "Research" in _chat(server, "list_libraries", site_id = "abc")
+    assert "abc" in _chat(server, "list_files", drive_id = "drive")
+    assert "abc" in _chat(server, "search_files", query = "Budget")
+    assert "Budget: 123" in _chat(server, "read_file", item_id = "abc")
+    assert "abc" in _chat(server, "list_chats")
+    assert "Research" in _chat(server, "list_teams")
+    assert "Research" in _chat(server, "list_channels", team_id = "abc")
+    assert "Planning" in _chat(server, "read_messages", chat_id = "abc")
+    assert "Planning" in _chat(server, "read_messages", team_id = "abc", channel_id = "abc")
+    before = len(provider_api.requests)
+    assert "Error" in _chat(server, "read_file", item_id = "../messages")
+    assert len(provider_api.requests) == before
+
+
+def test_dropbox_chat_refresh_and_sign_out(provider_api):
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    assert "report.txt" in _chat(server, "list_files")
+    assert "report.txt" in _chat(server, "search_files", query = "report")
+    provider_api.reject_once = True
+    assert "Notes from Dropbox" in _chat(server, "read_file", path = "/report.txt")
+    assert provider_api.requests[-1].headers["authorization"] == "Bearer rotated"
+    assert json.loads(provider_api.requests[-1].headers["Dropbox-API-Arg"]) == {"path": "/report.txt"}
+    provider_api.status = 403
+    result = _chat(server, "list_files")
+    assert "Access denied" in result and "private provider error" not in result
+    assert _states()[server] == "signed_in"
+    asyncio.run(routes.sign_out_mcp_server(server, current_subject = "u"))
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+
+
+def test_discord_bot_chat_and_access(provider_api):
+    url = mcp_connectors.DISCORD_URL
+    with pytest.raises(ValueError):
+        asyncio.run(mcp_client.list_tools_async(url, {"Authorization": "Bot wrong"}))
+    row = _add(display_name = "Discord", url = url, connector_id = "discord",
+               headers = {"Authorization": "Bot test-bot"})
+    assert "test-bot" not in row.model_dump_json()
+    result = asyncio.run(routes.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.ok and result.tool_count == 4
+    assert "Studio" in _chat(row.id, "list_servers")
+    assert "general" in _chat(row.id, "list_channels", server_id = "123")
+    assert "plans" in _chat(row.id, "list_active_threads", server_id = "123")
+    assert "Team update" in _chat(row.id, "read_messages", channel_id = "456")
+    assert "Only server channels" in _chat(row.id, "read_messages", channel_id = "789")
+    _update(row.id, disabled_tools = ["read_messages"])
+    assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
+
+
+def test_microsoft_services_are_bound_to_the_registered_connector(provider_api, monkeypatch):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        McpServerUpdate(microsoft_services = [])
+    with pytest.raises(ValidationError):
+        McpServerUpdate(microsoft_services = ["Mail.ReadWrite"])
+    with pytest.raises(HTTPException):
+        _provider_row("dropbox", microsoft_services = ["mail"])
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "managed")
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET", "test-secret")
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_TENANT_ID", "org.example")
+    url = mcp_connectors.MICROSOFT_URL
+    assert "test-secret" not in json.dumps(mcp_connectors.catalog())
+    custom = _create(url)
+    assert "oauth_client_secret" not in _kwargs(custom)
+    managed = _create(url, connector_id = "microsoft-365", microsoft_services = ["calendar"])
+    query = asyncio.run(_provider_login(managed, provider_api))
+    assert query["client_id"] == ["managed"]
+    assert provider_api.requests[0].url.path == "/org.example/oauth2/v2.0/authorize"
+    _update(managed, microsoft_services = ["calendar"])
+    assert _states()[managed] == "signed_in"
+    _update(managed, url = "https://example.com/mcp")
+    assert _states()[managed] == "signed_out"
+    assert "oauth_client_secret" not in _kwargs(managed)
+    with pytest.raises(HTTPException):
+        _update(managed, microsoft_services = ["files"])
+
+
+@pytest.mark.parametrize("provider", ["microsoft-365", "dropbox"])
+def test_provider_refused_permissions_and_revoked_access(provider_api, provider):
+    server = _provider_row(provider)
+    provider_api.missing_scope = True
+    asyncio.run(_provider_login(server, provider_api))
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+    provider_api.missing_scope = False
+    asyncio.run(_provider_login(server, provider_api))
+    provider_api.reject_once = provider_api.reject_refresh = True
+    probe = asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u"))
+    assert not probe.ok and probe.sign_in_required
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+
+
+def test_provider_file_previews():
+    from io import BytesIO
+    from zipfile import ZipFile
+    from core.inference.mcp_provider_files import extract
+
+    def preview(files):
+        buf = BytesIO()
+        with ZipFile(buf, "w") as archive:
+            for path, data in files.items():
+                archive.writestr(path, data)
+        return asyncio.run(extract(buf.getvalue(), 0))["text"]
+
+    assert "Hello" in preview({"word/document.xml": "<document><p><t>Hello</t></p></document>"})
+    cells = '<c r="A1" t="s"><v>0</v></c><c r="B1"><v>42</v></c>'
+    sheet = preview({
+        "xl/sharedStrings.xml": "<sst><si><t>Revenue</t></si></sst>",
+        "xl/worksheets/sheet1.xml": f"<worksheet><row>{cells}</row></worksheet>",
+    })
+    assert "A1 Revenue" in sheet and "B1 42" in sheet
+    assert asyncio.run(extract(b"x" * 17000, 0))["next_offset"] == 16000
+    assert asyncio.run(extract(b"hello", 2)) == {"text": "llo", "next_offset": None}
+    with pytest.raises(ValueError):
+        asyncio.run(extract(b"\x00", 0))

@@ -251,6 +251,8 @@ def _oauth_client(
 
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
+    if row.get("connector_id") == "discord":
+        return {"Authorization": ""} if include_headers else None
     # A managed editor row's headers carry the editor's capability token, which no client needs.
     if include_headers and row.get("builtin_id") not in editors.EDITORS:
         return parse_server_headers(row) or {}
@@ -273,6 +275,9 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         image_mappings_active = _image_mappings_active(row),
         connector_id = row.get("connector_id"),
         oauth_flow = row.get("oauth_flow") if row.get("use_oauth") else None,
+        microsoft_services = (
+            (row.get("microsoft_services") or "mail").split() if row.get("connector_id") == "microsoft-365" else None
+        ),
         slack_permissions = (
             (row.get("slack_permissions") or "").split() if row.get("connector_id") == "slack" else None
         ),
@@ -640,6 +645,8 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Connector URL or authentication mismatch")
     if connector_id and use_oauth and payload.oauth_flow != OAUTH_FLOW_WEB:
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
+    if payload.microsoft_services is not None and connector_id != "microsoft-365":
+        raise HTTPException(status_code = 400, detail = "Microsoft services require a Microsoft 365 connector")
     if payload.slack_permissions is not None and connector_id != "slack":
         raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
     if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
@@ -658,7 +665,8 @@ async def create_mcp_server(
         oauth_client_secret = client_secret,
         oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
         connector_id = connector_id,
-        slack_permissions = _slack_permissions(payload.slack_permissions),
+        microsoft_services = _permission_names(payload.microsoft_services),
+        slack_permissions = _permission_names(payload.slack_permissions),
         oauth_flow = payload.oauth_flow if use_oauth else None,
     )
     if payload.disabled_tools:
@@ -668,8 +676,7 @@ async def create_mcp_server(
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
 
-def _slack_permissions(names) -> str | None:
-    # Empty and pre-permission rows both mean public channel reads only.
+def _permission_names(names) -> str | None:
     return " ".join(sorted(set(names))) if names else None
 
 
@@ -767,12 +774,20 @@ async def update_mcp_server(
         changes["connector_id"] = None
         changes.setdefault("oauth_client_id", None)
         changes.setdefault("oauth_client_secret", None)
+        if old.get("connector_id") == "discord":
+            changes.setdefault("headers_json", None)
         if old.get("connector_id") == "slack":
             changes["slack_permissions"] = None
+        if old.get("connector_id") == "microsoft-365":
+            changes["microsoft_services"] = None
+    if "microsoft_services" in payload.model_fields_set:
+        if changes.get("connector_id", old.get("connector_id")) != "microsoft-365" or not payload.microsoft_services:
+            raise HTTPException(status_code = 400, detail = "Select at least one Microsoft 365 service")
+        changes["microsoft_services"] = _permission_names(payload.microsoft_services)
     if "slack_permissions" in payload.model_fields_set:
         if changes.get("connector_id", old.get("connector_id")) != "slack":
             raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
-        changes["slack_permissions"] = _slack_permissions(payload.slack_permissions)
+        changes["slack_permissions"] = _permission_names(payload.slack_permissions)
     if old.get("oauth_flow") == OAUTH_FLOW_WEB and changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_flow" in changes and not changes["oauth_flow"]:
             raise HTTPException(
@@ -825,6 +840,7 @@ async def update_mcp_server(
         ("url" in changes and changes["url"] != old["url"])
         or changes.get("use_oauth") is False
         or "slack_permissions" in changed
+        or "microsoft_services" in changed
         or any(
             changes.get(k, old.get(k)) != old.get(k)
             for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host", "oauth_flow")

@@ -1416,7 +1416,7 @@ export const he = {
       slackConnect: "חיבור Slack",
       slackSetup: "בחרו סביבת עבודה וצרו את האפליקציה עם ההגדרות המוכנות. העתיקו את מזהה הלקוח ואת הסוד שלו מתוך Basic Information.",
       slackSettings: "הפעילו את MCP תחת Agents. הוסיפו ב־OAuth & Permissions את כתובת ההפניה ואת הרשאות המשתמש הבאות.",
-      slackTunnel: "כתובת Cloudflare זו זמנית. אם היא משתנה, עדכנו את כתובת ההפניה ב־Slack.",
+      temporaryRedirect: "כתובת Cloudflare זו זמנית. אם היא משתנה, עדכנו את כתובת ההפניה ב־{provider}.",
       slackChange: "שינוי ההרשאות ינתק אתכם מהחשבון. בדקו את הרשאות אפליקציית Slack לפני הכניסה מחדש.",
       intro: "חברו אפליקציות לצ׳אט ובחרו באילו כלים הן יוכלו להשתמש.",
       yours: "המחברים שלך",

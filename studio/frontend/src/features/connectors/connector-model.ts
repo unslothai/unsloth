@@ -3,7 +3,7 @@
 
 import type { useT } from "@/i18n";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
-import type { SlackPermission } from "../chat/api/mcp-servers-api";
+import type { MicrosoftService, SlackPermission } from "../chat/api/mcp-servers-api";
 import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
@@ -40,7 +40,7 @@ export function connectorForServer(
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
-    ((entry.category !== "google" && entry.id !== "slack") || server.connector_id === entry.id) &&
+    ((entry.category !== "google" && !["slack", "microsoft-365", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
     (entry.auth === "oauth") === server.use_oauth &&
     (entry.auth !== "token" || Object.keys(server.headers).some(
       (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),
@@ -237,7 +237,7 @@ export function tokenHeaders(
   const value = token.trim();
   const header = entry.token_header || "Authorization";
   const prefix = entry.token_prefix ?? "";
-  return { [header]: value.startsWith(prefix.trim()) && prefix ? value : `${prefix}${value}` };
+  return { [header]: value.startsWith(prefix) ? value : `${prefix}${value}` };
 }
 
 export function connectorEdits(
@@ -250,6 +250,7 @@ export function connectorEdits(
     clientId: string | null;
     clientSecret?: string;
     catalog: boolean;
+    microsoftServices?: MicrosoftService[];
     slackPermissions?: SlackPermission[];
   },
 ) {
@@ -262,9 +263,13 @@ export function connectorEdits(
     oauthFlow?: "web";
     oauthClientId?: string | null;
     oauthClientSecret?: string;
+    microsoftServices?: MicrosoftService[];
     slackPermissions?: SlackPermission[];
     headers?: Record<string, string> | null;
   } = {};
+  if (input.microsoftServices && microsoftServicesChanged(server, input.microsoftServices)) {
+    patch.microsoftServices = input.microsoftServices;
+  }
   if (input.slackPermissions && slackPermissionsChanged(server, input.slackPermissions)) {
     patch.slackPermissions = input.slackPermissions;
   }
@@ -293,6 +298,11 @@ export function connectorEdits(
     patch.headers = null;
   }
   return patch;
+}
+
+export function microsoftServicesChanged(server: McpServerConfig, selected: MicrosoftService[]) {
+  const saved = server.microsoft_services ?? ["mail"];
+  return saved.length !== selected.length || selected.some((item) => !saved.includes(item));
 }
 
 export function slackPermissionsChanged(server: McpServerConfig, selected: SlackPermission[]) {

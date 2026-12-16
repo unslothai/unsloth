@@ -1487,7 +1487,7 @@ export const cs = {
       slackConnect: "Připojit Slack",
       slackSetup: "Vyberte pracovní prostor a vytvořte přednastavenou aplikaci. Zkopírujte ID a tajný klíč klienta z Basic Information.",
       slackSettings: "V části Agents povolte MCP. V OAuth & Permissions přidejte adresu pro přesměrování a tato uživatelská oprávnění.",
-      slackTunnel: "Tato adresa Cloudflare je dočasná. Pokud se změní, upravte adresu pro přesměrování ve Slacku.",
+      temporaryRedirect: "Tato adresa Cloudflare je dočasná. Pokud se změní, upravte adresu pro přesměrování v aplikaci {provider}.",
       slackChange: "Změnou oprávnění se odhlásíte. Před dalším přihlášením zkontrolujte oprávnění aplikace Slack.",
       intro: "Připojte aplikace k chatu a vyberte, které nástroje mohou používat.",
       yours: "Vaše konektory",

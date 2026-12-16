@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import type { SlackPermission } from "../chat/api/mcp-servers-api";
+import { Switch } from "@/components/ui/switch";
+import type { MicrosoftService, SlackPermission } from "../chat/api/mcp-servers-api";
 import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
@@ -16,8 +17,16 @@ import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 import type { ConnectorAuth, ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
-import { canParseUrl, slackAppSetup, slackPermissionsChanged } from "./connector-model";
+import { canParseUrl, microsoftServicesChanged, slackAppSetup, slackPermissionsChanged } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
+
+const microsoftServices = [
+  ["mail", "Outlook Mail"],
+  ["calendar", "Outlook Calendar"],
+  ["files", "OneDrive & Excel"],
+  ["teams", "Microsoft Teams"],
+  ["sharepoint", "SharePoint"],
+] as const;
 
 export interface ConnectValues {
   name: string;
@@ -27,6 +36,7 @@ export interface ConnectValues {
   token: string;
   clientId: string;
   clientSecret: string;
+  microsoftServices?: MicrosoftService[];
   slackPermissions?: SlackPermission[];
 }
 
@@ -129,6 +139,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     token: "",
     clientId: editing?.oauth_client_id ?? "",
     clientSecret: "",
+    microsoftServices: entry?.id === "microsoft-365" ? editing?.microsoft_services ?? ["mail"] : undefined,
     slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
   }));
   const [slackAppOpened, setSlackAppOpened] = useState(false);
@@ -140,9 +151,15 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const name = custom ? values.name.trim() || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
   const slack = entry?.slack_scopes;
-  const needsClient = Boolean(entry?.needs_client || (slack && editing?.oauth_client_id));
+  const portal = entry?.id === "microsoft-365"
+    ? { name: "Microsoft Entra", url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" }
+    : entry?.id === "dropbox" ? { name: "Dropbox App Console", url: "https://www.dropbox.com/developers/apps/create" } : null;
+  const needsClient = Boolean(entry?.needs_client || ((slack || portal) && editing?.oauth_client_id));
   const newSlack = !editing && slack;
-  const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
+  const accessChanged = Boolean(editing && (
+    (values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions)) ||
+    (values.microsoftServices && microsoftServicesChanged(editing, values.microsoftServices))
+  ));
   const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
   const invalidUrl = urlTouched && Boolean(values.url.trim()) && !urlOk;
   const keepsSavedToken = Boolean(
@@ -152,6 +169,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const canSubmit =
     !busy &&
     !waiting &&
+    values.microsoftServices?.length !== 0 &&
     (custom ? values.name.trim().length > 0 && urlOk : true) &&
     (values.auth !== "token" || values.token.trim().length > 0 || keepsSavedToken) &&
     (values.auth !== "oauth" || !values.clientSecret || Boolean(values.clientId.trim())) &&
@@ -161,7 +179,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
           (values.clientSecret ||
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
-  const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
+  const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack || values.microsoftServices) || values.auth === "token";
   const title = editing
     ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}`
     : custom ? t("settings.connectors.custom") : entry.name;
@@ -200,8 +218,31 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
-            {newSlack && new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
-              <p className="text-xs text-muted-foreground">{t("settings.connectors.slackTunnel")}</p>
+            {values.microsoftServices && (
+              <section className="flex flex-col gap-2" data-microsoft-services="">
+                <h2 className="text-sm font-semibold">{t("settings.connectors.readOnly")}</h2>
+                <div className="divide-y divide-border/60 rounded-2xl border border-border/80 px-4">
+                  {microsoftServices.map(([id, label]) => {
+                    const selected = values.microsoftServices ?? [];
+                    return (
+                      <label key={id} htmlFor={`microsoft-${id}`} className="flex cursor-pointer items-center justify-between gap-4 py-2.5 text-sm">
+                        {label}
+                        <Switch
+                          id={`microsoft-${id}`}
+                          aria-label={label}
+                          checked={selected.includes(id)}
+                          onCheckedChange={(enabled) => set({
+                            microsoftServices: enabled ? [...selected, id] : selected.filter((item) => item !== id),
+                          })}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+            {(newSlack || (portal && needsClient)) && new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
+              <p className="text-xs text-muted-foreground">{t("settings.connectors.temporaryRedirect", { provider: entry?.name ?? "" })}</p>
             )}
             {editing && slack && values.slackPermissions && (
               <SlackSetup
@@ -303,7 +344,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                           onClick={() => openExternalLink(entry.token_url ?? "")}
                           className="inline-flex items-center gap-0.5 rounded-sm font-medium text-foreground underline-offset-2 hover:underline"
                         >
-                          {t("settings.connectors.create")}
+                          {entry.id === "discord" ? "Discord Developer Portal" : t("settings.connectors.create")}
                           <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
                         </button>
                       </>
@@ -337,14 +378,26 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                 {(needsClient || showAdvanced) && (
                   <>
                     {entry?.client_hint && (
-                      <p className="py-2 text-xs leading-snug text-muted-foreground">{entry.client_hint}</p>
+                      <p className="text-sm leading-relaxed text-muted-foreground">
+                        {entry.client_hint}{" "}
+                        {portal && (
+                          <button
+                            type="button"
+                            onClick={() => openExternalLink(portal.url)}
+                            className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
+                          >
+                            {portal.name}
+                            <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
+                          </button>
+                        )}
+                      </p>
                     )}
                     {!slack && (
                       <FieldRow stacked id="connector-redirect" label={t("settings.connectors.redirect")}>
                         <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
                       </FieldRow>
                     )}
-                    <FieldRow stacked id="connector-client-id" label="Client ID">
+                    <FieldRow stacked id="connector-client-id" label={entry?.id === "dropbox" ? "App key" : "Client ID"}>
                       <Input
                         id="connector-client-id"
                         value={values.clientId}
@@ -356,7 +409,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     <FieldRow
                       stacked
                       id="connector-client-secret"
-                      label={t("settings.connectors.secret")}
+                      label={entry?.id === "dropbox" ? "App secret" : t("settings.connectors.secret")}
                       description={editing?.has_oauth_client_secret ? t("settings.connectors.saved") : undefined}
                     >
                       <SecretInput

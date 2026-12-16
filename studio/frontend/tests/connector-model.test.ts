@@ -18,6 +18,8 @@ import {
   connectorStatus,
   isSafeAuthorizationUrl,
   menuConnectors,
+  microsoftServicesChanged,
+  tokenHeaders,
   probeRequiresSignIn,
   sameConnectorView,
   signInKeyFor,
@@ -209,4 +211,27 @@ test("Slack permissions survive unrelated edits and clearing them requests new c
   assert.deepEqual(connectorEdits(saved, input), {});
   assert.deepEqual(connectorEdits(saved, { ...input, slackPermissions: [] }), { slackPermissions: [] });
   assert.equal(slackPermissionsChanged(server(), []), false);
+});
+
+test("Microsoft service selection needs fresh consent only when the set changes", () => {
+  const saved = server({ connector_id: "microsoft-365", microsoft_services: ["calendar", "mail"] });
+  const input = {
+    name: "Microsoft 365", url: saved.url, auth: "oauth" as const, catalog: true, clientId: null,
+  };
+  assert.equal(microsoftServicesChanged(saved, ["mail", "calendar"]), false);
+  assert.deepEqual(connectorEdits(saved, { ...input, microsoftServices: ["mail", "calendar"] }), {});
+  assert.deepEqual(connectorEdits(saved, { ...input, microsoftServices: ["files"] }), { microsoftServices: ["files"] });
+});
+
+test("native connectors require their catalog ID and Discord accepts raw or prefixed tokens", () => {
+  for (const id of ["microsoft-365", "dropbox", "discord"]) {
+    const catalog = [entry({ id })];
+    assert.equal(connectorForServer(server(), catalog), undefined);
+    assert.equal(connectorForServer(server({ connector_id: id }), catalog)?.id, id);
+  }
+  const discord = entry({ token_header: "Authorization", token_prefix: "Bot " });
+  for (const value of ["Bot abc", "abc", " abc "]) {
+    assert.deepEqual(tokenHeaders(discord, value), { Authorization: "Bot abc" });
+  }
+  assert.deepEqual(tokenHeaders(discord, "BotXYZ"), { Authorization: "Bot BotXYZ" });
 });

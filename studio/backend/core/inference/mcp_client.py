@@ -808,6 +808,11 @@ def _send_issued_secret(auth) -> None:
     adapter.set_client_info = _set
 
 
+def oauth_refresh_lock(url: str) -> threading.Lock:
+    with _oauth_refresh_locks_guard:
+        return _oauth_refresh_locks.setdefault(_account_key(url), threading.Lock())
+
+
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     """Parallel refreshes each rotate the token and the one saved last can be revoked, forcing re-consent (#18164)."""
     flow = auth.async_auth_flow
@@ -1083,9 +1088,7 @@ def _oauth(
     _accept_root_issuer_slash(auth)
     _remember_server_metadata(auth, store)
     _send_issued_secret(auth)
-    with _oauth_refresh_locks_guard:
-        lock = _oauth_refresh_locks.setdefault(_account_key(auth.mcp_url), threading.Lock())
-    _serialize_token_refresh(auth, lock)
+    _serialize_token_refresh(auth, oauth_refresh_lock(auth.mcp_url))
     if oauth_web is not None:
         _use_web_sign_in(auth, oauth_web)
     elif oauth_flow == OAUTH_FLOW_WEB:
@@ -1327,6 +1330,11 @@ def _client(
 ):
     validate_mcp_address(url)
     from fastmcp import Client
+
+    from core.inference.mcp_connectors import NATIVE_URLS
+    if url in NATIVE_URLS:
+        from core.inference.mcp_providers import provider_server
+        return Client(provider_server(url, headers, use_oauth, oauth))
 
     if is_studio_decisions(url):
         from routes.systemone import decisions_mcp
@@ -2317,6 +2325,11 @@ async def list_tools_async(
     listed: list = []
 
     async def _fetch() -> list[dict]:
+        from core.inference.mcp_connectors import NATIVE_URLS
+        if url in NATIVE_URLS:
+            from core.inference.mcp_providers import verify_provider
+            validate_mcp_address(url)
+            await verify_provider(url, headers, use_oauth, oauth)
         async with _client(url, headers, use_oauth, **oauth) as client:
             try:
                 raw_tools = await client.list_tools()
@@ -2410,6 +2423,7 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_flow",
         "oauth_session",
         "slack_permissions",
+        "microsoft_services",
         "connector_id",
         "is_enabled",
     }

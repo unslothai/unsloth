@@ -20,6 +20,7 @@ export type McpImageInputMapping = {
 export type McpOauthCallbackHost = "127.0.0.1" | "localhost";
 export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1";
 
+export type MicrosoftService = "mail" | "calendar" | "files" | "teams" | "sharepoint";
 export type SlackPermission = "private" | "messages" | "send" | "upload";
 
 export interface McpServerConfig {
@@ -37,6 +38,7 @@ export interface McpServerConfig {
   image_mappings_active?: boolean;
   connector_id?: string | null;
   oauth_flow?: "web" | null;
+  microsoft_services?: MicrosoftService[] | null;
   slack_permissions?: SlackPermission[] | null;
   disabled_tools?: string[];
   probe_error?: string | null;
@@ -263,6 +265,7 @@ export function createMcpServer(payload: {
   oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
   connectorId?: string | null;
+  microsoftServices?: MicrosoftService[];
   slackPermissions?: SlackPermission[];
   oauthFlow?: "web" | null;
 }): Promise<McpServerConfig> {
@@ -280,6 +283,7 @@ export function createMcpServer(payload: {
         oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
         connector_id: payload.connectorId ?? null,
+        microsoft_services: payload.microsoftServices,
         slack_permissions: payload.slackPermissions,
         oauth_flow: payload.oauthFlow ?? null,
       },
@@ -302,6 +306,7 @@ export function updateMcpServer(
     oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
     oauthFlow?: "web" | null;
+    microsoftServices?: MicrosoftService[];
     slackPermissions?: SlackPermission[];
     disabledTools?: string[];
   },
@@ -322,6 +327,7 @@ export function updateMcpServer(
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
   if (payload.oauthFlow !== undefined) body.oauth_flow = payload.oauthFlow;
+  if (payload.microsoftServices !== undefined) body.microsoft_services = payload.microsoftServices;
   if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;

@@ -1385,7 +1385,7 @@ export const ptBR = {
       slackConnect: "Conectar Slack",
       slackSetup: "Escolha o workspace e crie o app pré-configurado. Copie o ID e o segredo do cliente em Basic Information.",
       slackSettings: "Ative o MCP em Agents. Em OAuth & Permissions, adicione a URL de redirecionamento e estes escopos de usuário.",
-      slackTunnel: "Este endereço do Cloudflare é temporário. Se mudar, atualize a URL de redirecionamento no Slack.",
+      temporaryRedirect: "Este endereço do Cloudflare é temporário. Se mudar, atualize a URL de redirecionamento no {provider}.",
       slackChange: "Alterar as permissões encerra a sessão. Verifique as permissões do app do Slack antes de entrar novamente.",
       intro: "Conecte apps ao chat e escolha quais ferramentas eles podem usar.",
       yours: "Seus conectores",

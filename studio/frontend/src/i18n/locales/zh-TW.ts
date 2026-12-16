@@ -1406,7 +1406,7 @@ export const zhTW = {
       slackConnect: "連接 Slack",
       slackSetup: "選擇工作區並建立預先設定的應用程式。從 Basic Information 複製用戶端 ID 和密鑰。",
       slackSettings: "在 Agents 啟用 MCP。在 OAuth & Permissions 加入重新導向網址和下列使用者權限。",
-      slackTunnel: "此 Cloudflare 位址是暫時的。若有變更，請更新 Slack 的重新導向網址。",
+      temporaryRedirect: "此 Cloudflare 位址是暫時的。若有變更，請更新 {provider} 的重新導向網址。",
       slackChange: "變更權限會登出。重新登入前，請確認 Slack 應用程式的權限。",
       intro: "將應用程式連接至聊天，選擇可用的工具。",
       yours: "你的連接器",

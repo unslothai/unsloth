@@ -1486,7 +1486,7 @@ export const id = {
       slackConnect: "Hubungkan Slack",
       slackSetup: "Pilih ruang kerja dan buat aplikasi yang sudah dikonfigurasi. Salin ID dan rahasia klien dari Basic Information.",
       slackSettings: "Aktifkan MCP di Agents. Di OAuth & Permissions, tambahkan URL pengalihan dan cakupan pengguna berikut.",
-      slackTunnel: "Alamat Cloudflare ini bersifat sementara. Jika berubah, perbarui URL pengalihan di Slack.",
+      temporaryRedirect: "Alamat Cloudflare ini bersifat sementara. Jika berubah, perbarui URL pengalihan di {provider}.",
       slackChange: "Mengubah izin akan mengakhiri sesi Anda. Periksa izin aplikasi Slack sebelum masuk lagi.",
       intro: "Hubungkan aplikasi ke obrolan dan pilih alat yang dapat digunakan.",
       yours: "Konektor Anda",

@@ -1382,7 +1382,7 @@ export const ja = {
       slackConnect: "Slack に接続",
       slackSetup: "ワークスペースを選び、設定済みのアプリを作成します。Basic Information からクライアント ID とシークレットをコピーしてください。",
       slackSettings: "Agents で MCP を有効にし、OAuth & Permissions にリダイレクト URL と以下のユーザースコープを追加してください。",
-      slackTunnel: "この Cloudflare アドレスは一時的なものです。変更された場合は Slack のリダイレクト URL を更新してください。",
+      temporaryRedirect: "この Cloudflare アドレスは一時的なものです。変更された場合は {provider} のリダイレクト URL を更新してください。",
       slackChange: "権限を変更するとログアウトします。再ログインする前に Slack アプリの権限を確認してください。",
       intro: "アプリをチャットに接続し、使用できるツールを選択します。",
       yours: "自分のコネクタ",

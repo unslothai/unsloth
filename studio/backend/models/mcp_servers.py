@@ -36,6 +36,11 @@ DisabledTools = Annotated[
 ]
 
 
+MicrosoftServices = Annotated[
+    list[Literal["mail", "calendar", "files", "teams", "sharepoint"]], Field(min_length = 1, max_length = 5)
+]
+
+
 SlackPermissions = Annotated[
     list[Literal["private", "messages", "send", "upload"]], Field(max_length = 4)
 ]
@@ -54,6 +59,7 @@ class McpServerCreate(BaseModel):
     connector_id: Optional[StrictStr] = Field(None, max_length = 64)
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
+    microsoft_services: Optional[MicrosoftServices] = None
     disabled_tools: DisabledTools = Field(default_factory = list)
 
 
@@ -70,6 +76,7 @@ class McpServerUpdate(BaseModel):
     image_input_mappings: Optional[McpImageInputMappings] = Field(None, max_length = 64)
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
+    microsoft_services: Optional[MicrosoftServices] = None
     disabled_tools: Optional[DisabledTools] = None
 
 
@@ -90,6 +97,7 @@ class McpServerResponse(BaseModel):
     connector_id: Optional[str] = None
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
+    microsoft_services: Optional[MicrosoftServices] = None
     disabled_tools: list[str] = Field(default_factory = list)
     probe_error: Optional[str] = None
     created_at: str

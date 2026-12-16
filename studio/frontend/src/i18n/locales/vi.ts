@@ -1485,7 +1485,7 @@ export const vi = {
       slackConnect: "Kết nối Slack",
       slackSetup: "Chọn không gian làm việc và tạo ứng dụng đã cấu hình sẵn. Sao chép ID và mã bí mật của ứng dụng từ Basic Information.",
       slackSettings: "Bật MCP trong Agents. Trong OAuth & Permissions, thêm URL chuyển hướng và các quyền người dùng bên dưới.",
-      slackTunnel: "Đây là địa chỉ Cloudflare tạm thời. Nếu địa chỉ thay đổi, hãy cập nhật URL chuyển hướng trong Slack.",
+      temporaryRedirect: "Đây là địa chỉ Cloudflare tạm thời. Nếu địa chỉ thay đổi, hãy cập nhật URL chuyển hướng trong {provider}.",
       slackChange: "Thay đổi quyền sẽ đăng xuất bạn. Hãy kiểm tra quyền của ứng dụng Slack trước khi đăng nhập lại.",
       intro: "Kết nối ứng dụng với cuộc trò chuyện và chọn công cụ chúng có thể dùng.",
       yours: "Trình kết nối của bạn",

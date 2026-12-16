@@ -1381,7 +1381,7 @@ export const ar = {
       slackConnect: "ربط Slack",
       slackSetup: "اختر مساحة العمل وأنشئ التطبيق المعدّ مسبقًا. انسخ معرّف العميل وسرّه من Basic Information.",
       slackSettings: "فعّل MCP في Agents. أضف عنوان إعادة التوجيه ونطاقات المستخدم التالية في OAuth & Permissions.",
-      slackTunnel: "عنوان Cloudflare هذا مؤقت. إذا تغيّر، حدّث عنوان إعادة التوجيه في Slack.",
+      temporaryRedirect: "عنوان Cloudflare هذا مؤقت. إذا تغيّر، حدّث عنوان إعادة التوجيه في {provider}.",
       slackChange: "يؤدي تغيير الأذونات إلى تسجيل خروجك. تحقّق من أذونات تطبيق Slack قبل تسجيل الدخول مجددًا.",
       intro: "اربط التطبيقات بالدردشة واختر الأدوات المتاحة لها.",
       yours: "موصلاتك",

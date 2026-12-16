@@ -1437,7 +1437,7 @@ export const sv = {
       slackConnect: "Anslut Slack",
       slackSetup: "Välj arbetsyta och skapa den förkonfigurerade appen. Kopiera klient-ID och klienthemlighet från Basic Information.",
       slackSettings: "Aktivera MCP under Agents. Lägg till omdirigeringsadressen och dessa användarbehörigheter under OAuth & Permissions.",
-      slackTunnel: "Den här Cloudflare-adressen är tillfällig. Uppdatera omdirigeringsadressen i Slack om den ändras.",
+      temporaryRedirect: "Den här Cloudflare-adressen är tillfällig. Uppdatera omdirigeringsadressen i {provider} om den ändras.",
       slackChange: "När du ändrar behörigheter loggas du ut. Kontrollera Slack-appens behörigheter innan du loggar in igen.",
       intro: "Anslut appar till chatten och välj vilka verktyg de får använda.",
       yours: "Dina anslutningar",

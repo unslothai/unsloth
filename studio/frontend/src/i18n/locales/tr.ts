@@ -1481,7 +1481,7 @@ export const tr = {
       slackConnect: "Slack’e bağlan",
       slackSetup: "Çalışma alanınızı seçip önceden yapılandırılmış uygulamayı oluşturun. Basic Information bölümünden istemci kimliğini ve gizli anahtarı kopyalayın.",
       slackSettings: "Agents bölümünde MCP’yi açın. OAuth & Permissions bölümüne yönlendirme URL’sini ve bu kullanıcı kapsamlarını ekleyin.",
-      slackTunnel: "Bu Cloudflare adresi geçicidir. Değişirse Slack’teki yönlendirme URL’sini güncelleyin.",
+      temporaryRedirect: "Bu Cloudflare adresi geçicidir. Değişirse {provider} için yönlendirme URL’sini güncelleyin.",
       slackChange: "İzinleri değiştirmek oturumunuzu kapatır. Tekrar giriş yapmadan önce Slack uygulamasının izinlerini kontrol edin.",
       intro: "Uygulamaları sohbete bağlayın ve kullanabilecekleri araçları seçin.",
       yours: "Bağlayıcılarınız",

@@ -27,6 +27,17 @@ _HUBSPOT_CLIENT_HINT = (
     "In HubSpot, create an MCP connector under Development, add Studio's redirect URL, "
     "then paste its client ID and secret."
 )
+MICROSOFT_URL = "https://graph.microsoft.com/v1.0"
+DROPBOX_URL = "https://api.dropboxapi.com/2"
+DISCORD_URL = "https://discord.com/api/v10"
+NATIVE_URLS = (MICROSOFT_URL, DROPBOX_URL, DISCORD_URL)
+MICROSOFT_SCOPES = {
+    "mail": ("Mail.Read",),
+    "calendar": ("Calendars.Read",),
+    "files": ("Files.Read",),
+    "teams": ("Chat.Read", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"),
+    "sharepoint": ("Sites.Read.All",),
+}
 _SLACK_ENV = ("UNSLOTH_SLACK_MCP_CLIENT_ID", "UNSLOTH_SLACK_MCP_CLIENT_SECRET")
 _SLACK_OAUTH = {
     "issuer": "https://mcp.slack.com",
@@ -128,6 +139,50 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://docs.slack.dev/ai/slack-mcp-server",
         needs_client = True,
         client_env = _SLACK_ENV,
+    ),
+    _popular(
+        "microsoft-365",
+        "Microsoft 365",
+        "Read Outlook mail, calendars, OneDrive files, Excel workbooks, Teams and SharePoint.",
+        MICROSOFT_URL,
+        "https://learn.microsoft.com/graph/auth-v2-user",
+        needs_client = True,
+        client_env = ("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET"),
+        client_hint = (
+            "Register a Web app in Microsoft Entra. Choose accounts in any organization and personal "
+            "Microsoft accounts. Add this redirect URL, then create a client secret and copy its value. "
+            "Teams and SharePoint need a work or school account and may need admin consent."
+        ),
+    ),
+    _popular(
+        "dropbox",
+        "Dropbox",
+        "Find, browse and read files in Dropbox.",
+        DROPBOX_URL,
+        "https://developers.dropbox.com/oauth-guide",
+        needs_client = True,
+        client_env = ("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "UNSLOTH_DROPBOX_MCP_CLIENT_SECRET"),
+        client_hint = (
+            "Create a scoped Dropbox app. Choose Full Dropbox to read existing files or App folder "
+            "to limit access. Enable account_info.read, files.metadata.read and files.content.read, "
+            "add this redirect URL in Settings and enter your app key and app secret below."
+        ),
+        scopes = ("account_info.read", "files.metadata.read", "files.content.read"),
+    ),
+    _popular(
+        "discord",
+        "Discord",
+        "Find servers and read recent channel messages with a Discord bot.",
+        DISCORD_URL,
+        "https://docs.discord.com/developers/quick-start/getting-started",
+        auth = "token",
+        token_header = "Authorization",
+        token_prefix = "Bot ",
+        token_hint = (
+            "Create a bot, enable Message Content Intent and install it on your server with View Channels "
+            "and Read Message History. Limit it to the channels you want Studio to read. Paste the bot token."
+        ),
+        token_url = "https://discord.com/developers/applications",
     ),
     _popular(
         "notion",
@@ -420,6 +475,11 @@ def connector_oauth_kwargs(row: dict) -> dict:
     kwargs: dict[str, Any] = {}
     if connector.id == "slack":
         kwargs["oauth_scopes"] = slack_scopes(row)
+    elif connector.id == "microsoft-365":
+        services = (row.get("microsoft_services") or "mail").split()
+        kwargs["oauth_scopes"] = ["offline_access", "User.Read"] + [
+            scope for key, scopes in MICROSOFT_SCOPES.items() if key in services for scope in scopes
+        ]
     elif connector.scopes:
         kwargs["oauth_scopes"] = list(connector.scopes)
     if not row.get("oauth_client_id"):
@@ -797,8 +857,12 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     )
 
     url = server["url"]
+    native = url in (MICROSOFT_URL, DROPBOX_URL) and connector_for_row(server)
     scoped = is_google(server.get("connector_id")) or server.get("connector_id") == "slack"
-    if scoped:
+    if native:
+        from core.inference.mcp_provider_auth import sign_in
+        await sign_in(url, flow, oauth)
+    elif scoped:
         if not connector_for_row(server):
             raise SignInError("The connector address has changed.")
         await _scoped_sign_in(url, flow, oauth)
@@ -810,7 +874,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         headers = parse_server_headers(server),
         timeout = SIGN_IN_WINDOW_SECONDS + _DISCOVERY_SECONDS,
         use_oauth = True,
-        **({"oauth_flow": "web"} if scoped else {"oauth_web": flow}),
+        **({"oauth_flow": "web"} if scoped or native else {"oauth_web": flow}),
         **oauth,
     )
     if await oauth_sign_in_state(url, **oauth) != "signed_in":

@@ -1388,7 +1388,7 @@ export const de = {
       slackConnect: "Slack verbinden",
       slackSetup: "Wähle deinen Workspace und erstelle die vorkonfigurierte App. Kopiere Client-ID und Client-Geheimnis aus Basic Information.",
       slackSettings: "Aktiviere MCP unter Agents. Füge unter OAuth & Permissions die Weiterleitungs-URL und diese Benutzerberechtigungen hinzu.",
-      slackTunnel: "Diese Cloudflare-Adresse ist temporär. Aktualisiere die Weiterleitungs-URL in Slack, wenn sie sich ändert.",
+      temporaryRedirect: "Diese Cloudflare-Adresse ist temporär. Aktualisiere die Weiterleitungs-URL in {provider}, wenn sie sich ändert.",
       slackChange: "Änderungen an den Berechtigungen melden dich ab. Prüfe vor der erneuten Anmeldung die Berechtigungen der Slack-App.",
       intro: "Verbinde Apps mit dem Chat und wähle aus, welche Tools sie nutzen können.",
       yours: "Deine Konnektoren",

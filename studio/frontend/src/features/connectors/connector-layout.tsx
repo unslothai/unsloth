@@ -10,7 +10,7 @@ import { ApiProviderLogo } from "@/features/chat";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { Copy01Icon } from "@hugeicons/core-free-icons";
+import { Copy01Icon, DiscordIcon, DropboxIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowLeftIcon, ArrowUpRightIcon, CircleAlertIcon, SearchIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -198,6 +198,7 @@ const DARK_LIGHTEN = new Set(["paypal"]);
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
+  if (connectorId === "microsoft-365") return `${base}hub/profile/logo/microsoft.svg`;
   if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg` : undefined;
@@ -208,6 +209,15 @@ export function ConnectorLogo({ connectorId, name, className }: {
   name: string;
   className?: string;
 }) {
+  if (connectorId === "discord" || connectorId === "dropbox") {
+    return (
+      <HugeiconsIcon
+        aria-hidden
+        icon={connectorId === "discord" ? DiscordIcon : DropboxIcon}
+        className={cn("size-5 shrink-0", connectorId === "discord" ? "text-[#5865f2]" : "text-[#0061ff]", className)}
+      />
+    );
+  }
   const src = connectorLogoSrc(connectorId);
   if (!src) {
     return (

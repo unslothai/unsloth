@@ -51,7 +51,7 @@ export function SlackSetup({ groups, selected, onChange, personal, changed, call
         </div>
         {changed && <p className="text-xs text-amber-700 dark:text-amber-400">{t("settings.connectors.slackChange")}</p>}
       </section>
-      {temporary && <p className="text-xs text-muted-foreground">{t("settings.connectors.slackTunnel")}</p>}
+      {temporary && <p className="text-xs text-muted-foreground">{t("settings.connectors.temporaryRedirect", { provider: "Slack" })}</p>}
       <details className="text-xs text-muted-foreground" open={personal}>
         <summary className="cursor-pointer font-medium">
           {t("settings.connectors.redirect")}

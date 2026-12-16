@@ -1378,7 +1378,7 @@ export const zhCN = {
       slackConnect: "连接 Slack",
       slackSetup: "选择工作区并创建预配置的应用。从 Basic Information 复制客户端 ID 和密钥。",
       slackSettings: "在 Agents 中启用 MCP。在 OAuth & Permissions 中添加重定向网址和下列用户权限。",
-      slackTunnel: "此 Cloudflare 地址是临时的。如有变化，请更新 Slack 中的重定向网址。",
+      temporaryRedirect: "此 Cloudflare 地址是临时的。如有变化，请更新 {provider} 中的重定向网址。",
       slackChange: "修改权限后会退出登录。重新登录前，请检查 Slack 应用的权限。",
       intro: "将应用连接到聊天，选择可用的工具。",
       yours: "你的连接器",

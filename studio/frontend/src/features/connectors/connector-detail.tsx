@@ -132,9 +132,10 @@ export function ConnectorDetail({
             <ConnectorAddress url={server.url} docs={entry?.docs_url} />
           </div>
           <div className="flex flex-wrap gap-2">
-            {(!entry || entry.id === "slack") && (
+            {(!entry || entry.id === "slack" || entry.id === "microsoft-365" ||
+              (entry.id === "dropbox" && (entry.needs_client || server.oauth_client_id))) && (
               <Button type="button" size="sm" variant="ghost" disabled={accountBusy} onClick={onEdit}>
-                {entry ? t("settings.connectors.slackAccess") : t("settings.apiKeys.audioApi.edit")}
+                {entry?.id === "slack" ? t("settings.connectors.slackAccess") : t("settings.apiKeys.audioApi.edit")}
               </Button>
             )}
             {!server.is_enabled && (

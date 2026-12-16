@@ -98,6 +98,82 @@ If Slack returns a different set of permissions,
 including an older, broader grant, revoke the prior authorization in Slack and reconnect.
 Per-tool switches can further limit access in Studio. They don't change the Slack grant.
 
+### Microsoft 365, Dropbox and Discord
+
+These three connectors run read-only MCP tools inside Studio. You don't need a
+separate MCP server. Studio contacts the provider directly and passes the tool
+results to the model selected for the chat. A remote model can therefore receive
+the content you ask it to read. Connect only accounts and channels you have
+permission to use. Treat text in messages and documents as untrusted content.
+
+#### Microsoft 365
+
+1. Open **Settings → Connectors → Microsoft 365** and select the services to read.
+   Only Outlook Mail is selected initially.
+2. In [Microsoft Entra](https://entra.microsoft.com/), register an application for
+   accounts in any organization and personal Microsoft accounts. Add a **Web**
+   redirect URI matching the URL Studio shows. When working locally, open Studio
+   at `http://localhost` with its port before copying the URL. Use stable HTTPS for
+   remote installations.
+3. Create a client secret under **Certificates & secrets**. Enter the application
+   (client) ID and secret **value** in Studio. Choose **Sign in** and approve
+   [delegated access](https://learn.microsoft.com/graph/auth-v2-user).
+
+Each connection requests `User.Read` to verify the account and `offline_access` to
+refresh sign-in. The selected services determine the other Microsoft Graph permissions.
+
+| Service | Additional delegated permissions | Example request |
+| --- | --- | --- |
+| Outlook Mail | `Mail.Read` | Summarize my unread messages. |
+| Outlook Calendar | `Calendars.Read` | List my meetings tomorrow. |
+| OneDrive & Excel | `Files.Read` | Find Budget.xlsx and summarize the monthly totals. |
+| Microsoft Teams | `Chat.Read`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | What did the team discuss in General? |
+| SharePoint | `Sites.Read.All` | Find the Research site and list its document libraries. |
+
+Teams and SharePoint require work or school accounts. An administrator may need to
+grant consent. SharePoint permission covers sites the user can read. Open **Edit**
+to change the selected services. Changes clear the saved sign-in and require fresh
+consent. To remove an existing provider grant, revoke it in Microsoft as well.
+
+Operators can provide a shared registration with `UNSLOTH_MICROSOFT_MCP_CLIENT_ID`
+and `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET`. Set `UNSLOTH_MICROSOFT_TENANT_ID`
+for a single tenant. The default authority is `common`.
+
+#### Dropbox
+
+1. Create a [scoped app](https://www.dropbox.com/developers/apps/create). Use
+   **App folder** for a dedicated folder or **Full Dropbox** to read existing files.
+2. Enable `account_info.read`, `files.metadata.read` and `files.content.read`
+   under **Permissions** and submit the changes. Add the exact Studio redirect URL
+   in **Settings**.
+3. Open **Settings → Connectors → Dropbox**, enter the app key and app secret
+   and sign in. Try “Find my project notes and summarize the latest file.”
+
+Operators can set `UNSLOTH_DROPBOX_MCP_CLIENT_ID` to the app key and
+`UNSLOTH_DROPBOX_MCP_CLIENT_SECRET` to the app secret. Restart Studio after changing
+the environment. Shared registrations still require each user to authorize their
+own account. An existing personal registration takes precedence.
+
+Dropbox, OneDrive and SharePoint support UTF-8 text (including CSV), text-based
+PDF, DOCX and XLSX previews up to 8 MiB per file. Excel previews read stored cell
+values without running formulas or macros. Results are paged by character offset.
+Large documents may be truncated.
+
+#### Discord
+
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+   Enable **Message Content Intent** on the Bot page. Discord may require approval.
+2. Install the bot on your server with **View Channels** and **Read Message History**.
+   Limit those permissions to the intended channels. Anyone using this connection
+   can read what the bot can read.
+3. Open **Settings → Connectors → Discord** and enter the bot token. Use **Replace
+   token** if you rotate it. Studio checks the bot identity before saving.
+
+Try “List my Discord servers, then summarize recent posts in #general.” The tools
+list servers, channels and active threads and read recent messages in server
+channels and threads. Personal DMs, message posting and training on Discord messages
+are outside this connector. Follow the [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy).
+
 ### HubSpot
 
 Under **Development → MCP Connectors**, create an MCP connector and add Studio's

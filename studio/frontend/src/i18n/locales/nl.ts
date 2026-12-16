@@ -1499,7 +1499,7 @@ export const nl = {
       slackConnect: "Slack koppelen",
       slackSetup: "Kies je werkruimte en maak de vooraf ingestelde app. Kopieer de client-ID en het clientgeheim uit Basic Information.",
       slackSettings: "Schakel MCP in onder Agents. Voeg onder OAuth & Permissions de omleidings-URL en deze gebruikersrechten toe.",
-      slackTunnel: "Dit Cloudflare-adres is tijdelijk. Werk de omleidings-URL in Slack bij als het adres verandert.",
+      temporaryRedirect: "Dit Cloudflare-adres is tijdelijk. Werk de omleidings-URL in {provider} bij als het adres verandert.",
       slackChange: "Als je machtigingen wijzigt, word je afgemeld. Controleer de machtigingen van de Slack-app voordat je je opnieuw aanmeldt.",
       intro: "Verbind apps met de chat en kies welke tools ze mogen gebruiken.",
       yours: "Je connectoren",

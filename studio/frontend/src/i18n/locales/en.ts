@@ -1428,7 +1428,7 @@ export const en = {
       slackConnect: "Connect Slack",
       slackSetup: "Choose your workspace and create the prefilled app. Copy the client ID and secret from Basic Information.",
       slackSettings: "Enable MCP under Agents. In OAuth & Permissions, add the redirect URL and these user token scopes.",
-      slackTunnel: "This Cloudflare address is temporary. Update the redirect URL in Slack if it changes.",
+      temporaryRedirect: "This Cloudflare address is temporary. Update the redirect URL in {provider} if it changes.",
       slackChange: "Changing permissions signs you out. Check that the Slack app supports the selected permissions before signing in again.",
       personal: "Set up Google for personal use",
       personalAccount: "For personal use, sign in with the account that created this client.",
