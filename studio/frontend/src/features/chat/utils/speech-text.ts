@@ -219,7 +219,6 @@ const MATH_COMMANDS: Record<string, string> = {
   dots: "dots",
   "%": "percent",
   "&": "and",
-  "\\": ",",
 };
 const MATH_LIMITS: Record<string, [string, string]> = {
   sum: ["sum", "from"],
@@ -246,6 +245,7 @@ const MATH_SILENT = new Set(
 const MATH_ENV_ARGS = new Set(
   "array darray subarray alignat alignat* alignedat".split(" "),
 );
+const MATH_ROW_SPACE_RE = /\s*\[\s*-?[\d.]+\s*[a-z]{2}\s*\]/y;
 const MATH_NAME_RE = /[A-Za-z]+/y;
 const MATH_LETTER_RE = /^[A-Za-z]/;
 const MATH_SPACE_RE = /\s/;
@@ -301,6 +301,11 @@ function mathToSpeech(tex: string): string {
         return ` vector ${group()} `;
       case "$":
         return "$";
+      case "\\": {
+        MATH_ROW_SPACE_RE.lastIndex = at;
+        if (MATH_ROW_SPACE_RE.test(tex)) at = MATH_ROW_SPACE_RE.lastIndex;
+        return " , ";
+      }
       case "operatorname":
         if (tex[at] === "*") at++;
         return " ";

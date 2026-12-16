@@ -118,6 +118,10 @@ test("read-aloud keeps accents, roman-font math and limit bounds", () => {
     ["$\\operatorname*{argmax}_x f$", "argmax sub x f"],
     ["\\[\\boxed{\\$50}\\]", "$50"],
     ["$f^{\\prime}(x) = 2x$", "f prime (x) equals 2x"],
+    [
+      "$$\\begin{aligned} a &= 1 \\\\[6pt] b &= 2 \\end{aligned}$$",
+      "a equals 1, b equals 2",
+    ],
     ["$$\\begin{array}{cc} 1 & 2 \\end{array}$$", "1 2"],
     ["$$\\begin{alignedat}{2} x &= 1 \\end{alignedat}$$", "x equals 1"],
   ];
