@@ -16,7 +16,11 @@ ROWS, HIDDEN = (
 )  # 16 x 256 = 4096 elements: the 4-bit threshold, and the LoRA A / B size at r = 16
 
 
-def _model(rows = ROWS, hidden = HIDDEN):
+def _model(
+    rows = ROWS,
+    hidden = HIDDEN,
+    both = False,
+):
     torch.manual_seed(0)
     base = LlamaForCausalLM(
         LlamaConfig(
@@ -29,14 +33,36 @@ def _model(rows = ROWS, hidden = HIDDEN):
             tie_word_embeddings = False,
         )
     )
+    indices = list(range(64 - rows, 64))
     config = peft.LoraConfig(
         r = ROWS,
         lora_alpha = ROWS,
         target_modules = ["q_proj", "v_proj"],
-        trainable_token_indices = list(range(64 - rows, 64)),
+        trainable_token_indices = {"embed_tokens": indices, "lm_head": indices} if both else indices,
         init_lora_weights = False,
     )
     return peft.get_peft_model(base, config)
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_optimizer_metadata_does_not_merge_sharded_token_rows(monkeypatch, both):
+    from unsloth.optimizers import muon
+
+    model = _model(both = both)
+    head = model.get_output_embeddings()
+
+    def unexpected_merge(*args, **kwargs):
+        pytest.fail("optimizer lookup must not merge token rows outside FSDP2 forward")
+
+    for module in (model.get_input_embeddings(), head):
+        if hasattr(module, "token_adapter"):
+            monkeypatch.setattr(module.token_adapter, "get_merged_weights", unexpected_merge)
+
+    assert A.embedding_numels(model) == (64 * HIDDEN, 64 * HIDDEN)
+    assert muon._embedding_weight_ids(model) == (set() if both else {id(head.weight)})
+    rows = A._token_row_ids(model)
+    assert len(rows) == (2 if both else 1)
+    assert rows <= muon._adamw_only_ids(model)
 
 
 def _state_bits(optimizer, p):

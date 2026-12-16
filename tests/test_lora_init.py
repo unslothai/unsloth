@@ -463,3 +463,52 @@ def test_tf32_scope_works_after_either_tf32_api(api):
         [sys.executable, "-c", _TF32_PROBE, str(path), api], capture_output = True, text = True
     )
     assert out.returncode == 0 and "OK" in out.stdout, out.stderr[-2000:]
+
+
+@pytest.mark.parametrize(
+    "init, rewrites",
+    [
+        ("pissa", True),
+        ("pissa_niter_4", True),
+        ("olora", True),
+        ("OLoRA", True),
+        ("corda", True),
+        ("astra", True),
+        ("loftq", True),
+        ("lora_ga", True),
+        (True, False),
+        (False, False),
+        ("gaussian", False),
+        ("eva", False),
+        ("orthogonal", False),
+        ("mica", False),
+        ("nora", False),
+    ],
+)
+def test_rewrites_base_matches_peft_dispatch(init, rewrites):
+    assert lora_init._rewrites_base(init) is rewrites
+
+
+@pytest.mark.parametrize("init", ["pissa_niter_4", "olora", "OLoRA"])
+def test_copied_adapter_config_keeps_residual_base(init):
+    lora_init.guard_copied_adapter_init()
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(32, 48), torch.nn.ReLU(), torch.nn.Linear(48, 16))
+    model = get_peft_model(
+        model, LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = init)
+    )
+    bases = {
+        n: p.detach().clone()
+        for n, p in model.named_parameters()
+        if n.endswith("base_layer.weight")
+    }
+    model.add_adapter("ref", model.peft_config["default"])
+    now = dict(model.named_parameters())
+    assert all(torch.equal(now[n], b) for n, b in bases.items())
+    assert model.peft_config["default"].init_lora_weights == init
+    assert model.peft_config["ref"].init_lora_weights is True
+
+    # Control: an adapter with its own config still runs its init on the (already residual) base.
+    model.add_adapter("other", LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = init))
+    now = dict(model.named_parameters())
+    assert any(not torch.equal(now[n], b) for n, b in bases.items())

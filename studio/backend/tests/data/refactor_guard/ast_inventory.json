@@ -1160,6 +1160,7 @@
       "_QUOTED": "'\\\\\"[^\\\\\"\\\\n]*\\\\\"|“[^”\\\\n]*”|`[^`\\\\n]*`|(?<!\\\\w)\\'(?:[^\\'\\\\n]|(?<=\\\\w)\\'(?=\\\\w))*\\'(?!\\\\w)' flags=32",
       "_SECOND_KEY_RE": "'\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:' flags=32",
       "_SENTENCE_END": "'[.!?。！？\\\\n]' flags=32",
+      "_STREAM_FUNCTION_MARKER": "'<function(?=\\\\W)' flags=32",
       "_TC_END_TAG_RE": "'</(?:tool_call|function)>' flags=32",
       "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
       "_TC_FUNC_START_RE": "'<function(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>\\\\s*' flags=32",
@@ -1221,6 +1222,7 @@
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>(?:(?!<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>).)*</function>', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>.*$', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>')": 1,
+      "re.compile('<function(?=\\\\W)')": 1,
       "re.compile('<function\\\\s+name=\"')": 1,
       "re.compile('<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">')": 1,
       "re.compile('<tool_call>(?:(?!<tool_call>).)*</tool_call>', re.DOTALL)": 1,
@@ -1760,6 +1762,12 @@
       "_SIGN_OFF": {
         "kind": "assign"
       },
+      "_STREAM_FUNCTION_MARKER": {
+        "kind": "assign"
+      },
+      "_STREAM_SCAN_FAST": {
+        "kind": "assign"
+      },
       "_STRIP_SENTINELS": {
         "kind": "assign"
       },
@@ -2204,6 +2212,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "body: str"
+      },
+      "_stream_function_pos": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, start: int"
       },
       "_strictly_inside": {
         "decorators": [],

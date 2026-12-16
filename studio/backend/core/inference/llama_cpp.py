@@ -5164,15 +5164,18 @@ _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
 # free that leaves out the VRAM the desktop and other apps hold, and WDDM moves the overrun to
 # shared memory. With 1 GiB held by another process on a 16 GB card, 1024 MiB cut Qwen4 decode
 # about 7x and 1536 by 2.7x; 2048 had no spill. Cards under 15 GiB are not measured yet and keep
-# llama.cpp's 1024 (_SMALL). UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB sets the margin in MiB on any card
-# ("0" or "off": llama.cpp's 1024 everywhere, the previous behaviour).
+# llama.cpp's 1024 (_SMALL). A dense model keeps 1024 too: on a 16 GB card with 1 GiB held by
+# another process, Qwen3.8-27B at 1024 put 52 of 66 layers on the GPU (47 at 2048), decoded 25%
+# faster, and its shared memory stayed below the 2048 arm's. UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB sets
+# the margin in MiB on any card and model ("0" or "off": llama.cpp's 1024 everywhere).
 _WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
 _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
 
 
-def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
-    """--fit-target margin for a discrete Windows CUDA card (never below llama.cpp's 1024)."""
+def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True) -> float:
+    """--fit-target margin for a discrete Windows CUDA card (never below llama.cpp's 1024); ``moe`` is
+    whether the model has routed experts, the case the 2048 margin was measured on."""
     raw = os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return _LLAMA_FIT_TARGET_DEFAULT_MIB
@@ -5181,6 +5184,8 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
             return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, float(raw))
         except ValueError:
             pass
+    if not moe:
+        return _LLAMA_FIT_TARGET_DEFAULT_MIB
     if total_mib and 0 < total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
         return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
@@ -6673,6 +6678,58 @@ _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exce
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
+# r12 r75 expert-first: DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card (RTX 5090). Auto DSpark
+# decoded at 0.57x of spec-off there (nsys: cache_fill 78.5% of GPU time, the sidecar starves the expert cache).
+# Dropping DSpark for ngram-mod and spending its VRAM on experts + KV at -ub 1024: d0 50.1 vs 32.8 tok/s, d16k 45.8
+# vs 31.7, chat 42.5 vs 33.5, pp8k 871 vs 782, context 90,624 -> 160,000. UNSLOTH_DSV41_EXPERT_FIRST=0 turns it off.
+_DSV41_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_EXPERT_FIRST"
+_DSV41_EXPERT_FIRST_MODEL = "DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"
+_DSV41_EXPERT_FIRST_DRAFT = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
+_DSV41_EXPERT_FIRST_SHAPE = ("deepseek41", 40, 384, 6)
+_DSV41_EXPERT_FIRST_VRAM_MIB = (31 * 1024, 32 * 1024)
+_DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
+
+
+def _dsv41_expert_first_ok(
+    *,
+    architecture: Optional[str],
+    n_layers: Optional[int],
+    n_experts: Optional[int],
+    n_expert_used: Optional[int],
+    model_path: Optional[str],
+    draft_path: Optional[str],
+    gpu_total_mib: Sequence[float],
+    n_detected_gpus: int,
+    host_ram_mib: Optional[float],
+    expert_shares: Optional[tuple[float, float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """The measured r75 case: the 1214 UD-IQ1_S target and its Q8_0 DSpark, one 31-32 GiB card (the only one in the
+    host), >= 240 GiB host RAM on Linux, and the probe giving >= 6 points of resident expert share back (< 15% with
+    the drafter). ``expert_shares`` is the planner's (without, with) DSpark resident share."""
+    env = os.environ if env is None else env
+    if _moe_switch(_DSV41_EXPERT_FIRST_ENV, env) == "off":
+        return False
+    if not sys.platform.startswith("linux"):
+        return False
+    if (architecture, n_layers, n_experts, n_expert_used) != _DSV41_EXPERT_FIRST_SHAPE:
+        return False
+    if os.path.basename(model_path or "") != _DSV41_EXPERT_FIRST_MODEL:
+        return False
+    if os.path.basename(draft_path or "") != _DSV41_EXPERT_FIRST_DRAFT:
+        return False
+    if len(gpu_total_mib) != 1 or n_detected_gpus != 1:
+        return False
+    if not (_DSV41_EXPERT_FIRST_VRAM_MIB[0] <= gpu_total_mib[0] <= _DSV41_EXPERT_FIRST_VRAM_MIB[1]):
+        return False
+    if (host_ram_mib or 0) < _DSV41_EXPERT_FIRST_MIN_HOST_MIB:
+        return False
+    if expert_shares is None:
+        return False
+    _without, _with = expert_shares
+    return _with < 0.15 and _without - _with >= 0.06
+
+
 # Auto keeps a spilled Inkling 2 Mini's DSpark only if no expert leaves the GPU: 54-86% shares decoded 0.30-0.97x of
 # off (L4, T4, RTX 6000 Ada, #21204's 4070 / 5070 Ti); a 71% load won 1.04-1.07x on fast host RAM, 0.31x on an L4.
 _SIDECAR_SPILL_MIN_RESIDENT_SHARE = 1.0
@@ -7372,6 +7429,80 @@ _LOOP_SLOT_ARCHS = frozenset({"inkling2_loop"})
 _LOOP_VISIT_ARCHS = frozenset({"inkling2"})
 # Both GGUF layouts of Inkling 2 run the same relative-bias attention graph.
 _INKLING2_ARCHS = frozenset({"inkling2", "inkling2_loop"})
+
+
+# Inkling-2-Mini UD-Q4_K_XL with both DSpark sidecars on one RX 7900 XTX (Linux ROCm): the mainline head
+# with its 256 x 200,058 BF16 W1 row table on the CPU (W2 stays on the card) beat the _Old head by +6.0%
+# greedy / +5.6% sampled pooled decode (A/A max 1.7%) at the same 142,336 context and 4 slots, greedy text
+# identical. Only the measured launch takes it; UNSLOTH_INKLING_HIP_W1=0 keeps the _Old plan.
+_INKLING_HIP_W1_ENV = "UNSLOTH_INKLING_HIP_W1"
+_INKLING_HIP_W1_MODEL = "Inkling-2-Mini-UD-Q4_K_XL.gguf"
+_INKLING_DSPARK_OLD = "dspark-Inkling-2-Mini-Q8_0_Old.gguf"
+_INKLING_DSPARK_MAINLINE = "dspark-Inkling-2-Mini-Q8_0.gguf"
+_INKLING_DSPARK_MAINLINE_BYTES = 503_889_952
+_INKLING_DSPARK_W1_BYTES = 256 * 200_058 * 2  # 102,429,696
+_INKLING_HIP_W1_FLAGS = (
+    "--spec-draft-override-tensor",
+    "^markov_w1[.]weight$=CPU",
+    # A draft tensor override turns off llama.cpp's single-thread draft default; keep the measured one.
+    "--spec-draft-threads",
+    "1",
+    "--spec-draft-threads-batch",
+    "1",
+)
+
+
+def _inkling_hip_w1_launch_matches(
+    *,
+    env: Mapping[str, str],
+    platform: str,
+    draft_path: Optional[str],
+    model_path: Optional[str],
+    architecture: Optional[str],
+    spec_requested: Optional[str],
+    spec_effective: Optional[str],
+    draft_engages: bool,
+    n_parallel: Optional[int],
+    draft_n_max: Optional[int],
+    explicit_draft_n_max: Optional[int],
+    ubatch: Optional[int],
+    kv_unified: bool,
+    flash_attn: bool,
+    gpu_memory_mode: Optional[str],
+    tensor_parallel: bool,
+    extra_args: Optional[Sequence[str]],
+    n_gpus: int,
+    backend: Optional[str],
+    caps: Mapping[str, object],
+) -> bool:
+    """The launch-plan half of the 7900 XTX W1 gate (the card and file checks need the backend)."""
+    return bool(
+        str(env.get(_INKLING_HIP_W1_ENV, "")).strip() != "0"
+        and platform.startswith("linux")
+        and draft_path
+        and Path(draft_path).name == _INKLING_DSPARK_OLD
+        and model_path
+        and Path(model_path).name == _INKLING_HIP_W1_MODEL
+        and architecture == "inkling2_loop"
+        and spec_requested == "auto"
+        and spec_effective == "dspark"
+        and draft_engages
+        and n_parallel == 4
+        and draft_n_max == 2
+        and explicit_draft_n_max is None
+        and ubatch == 512
+        and kv_unified
+        and flash_attn
+        and gpu_memory_mode == "auto"
+        and not tensor_parallel
+        and not extra_args
+        and not any(k.startswith("LLAMA_ARG_") for k in env)
+        and n_gpus == 1
+        and backend == "rocm"
+        and caps.get("supports_dspark")
+        and caps.get("supports_draft_row_placement")
+        and caps.get("supports_spec_draft_n_ubatch")
+    )
 
 
 def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
@@ -10885,6 +11016,50 @@ def _qwen4_window_ctx_ok(
     )
 
 
+# 8-10 GB Qwen4 Q4 plans where Auto gives up embedded MTP: grow the F16 slot 32K -> 48K.
+_QWEN4_PLAIN_WINDOW_ENV = "UNSLOTH_QWEN4_PLAIN_WINDOW"
+_QWEN4_PLAIN_WINDOW_CELLS = 28672
+# Full pinned backing plus room for the extra 16K cells of a saved F16 state.
+_QWEN4_PLAIN_WINDOW_HOST = _QWEN4_WINDOW_HOST_BYTES + 400 * 1024**2
+
+
+def _qwen4_plain_window_enabled(env: Mapping[str, str]) -> bool:
+    return (env.get(_QWEN4_PLAIN_WINDOW_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _qwen4_plain_window_ok(
+    model_path, cmd, env, *, free_mib, total_mib, available_mib, peak_bytes
+) -> bool:
+    return bool(
+        sys.platform.startswith("linux")
+        and _qwen4_plain_window_enabled(env)
+        and _qwen4_window_ctx_enabled(env)
+        and _moe_switch(_KV_RESIDENT_ENV, env) != "off"
+        and 7680 <= (free_mib or 0) <= (total_mib or 0) <= 10240
+        and total_mib - free_mib <= 512
+        and (available_mib or 0) >= 48 * 1024
+        and peak_bytes
+        and 2 * (peak_bytes + _QWEN4_PLAIN_WINDOW_HOST) <= available_mib * 1024**2
+        # Only the benchmarked quant; IQ3 was never measured.
+        and os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl")
+        and _argv_moe_cache_auto(cmd)
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "on"
+        and _last_flag_value(cmd, frozenset({"--fit-target"})) == "512"
+        and _last_flag_value(cmd, frozenset({"--ubatch-size"})) in ("1024", "1536")
+        and not _extra_args_set_any_flag(
+            cmd, ("--moe-cache-cpu-share", "--model-draft", "--cache-type-k", "--cache-type-v")
+        )
+        and _kv_offload_from_args(None, env)
+        and not any(k.startswith(("LLAMA_ARG_", "LLAMA_KV_RESIDENT")) for k in env)
+        and not any(k in env for k in (_MOE_CACHE_CPU_SHARE_ENV, "GGML_CUDA_KV_RESIDENT"))
+    )
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10895,6 +11070,7 @@ def _kv_resident_flags(
     single_gpu: bool,
     resident_share: Optional[float],
     pinned: bool,
+    plain_window: bool = False,
     cache_window: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
@@ -10905,6 +11081,12 @@ def _kv_resident_flags(
         flash_attn = _last_flag_value(cmd, frozenset({"-fa", "--flash-attn"}))
     except ValueError:
         return []
+    grow = (
+        plain_window
+        and ctx == _KV_RESIDENT_MIN_CTX
+        and "-c" in cmd
+        and _last_flag_value(cmd, frozenset({"--spec-type"})) == "none"
+    )
     if (
         not supported
         or not qwen4
@@ -10914,7 +11096,7 @@ def _kv_resident_flags(
         or _moe_switch(_KV_RESIDENT_ENV, switch_env) == "off"
         or any(name in env for name in _KV_RESIDENT_USER_ENVS)
         or _extra_args_set_any_flag(cmd, ("--kv-resident",))
-        or ctx <= _KV_RESIDENT_MIN_CTX
+        or (ctx <= _KV_RESIDENT_MIN_CTX and not grow)
         or str(flash_attn or "").lower() != "on"
         or _extra_args_n_parallel(cmd, env) != 1
         or not _argv_moe_cache_auto(cmd)
@@ -10926,6 +11108,8 @@ def _kv_resident_flags(
         )
     ):
         return []
+    if grow:
+        return ["--kv-resident", str(_QWEN4_PLAIN_WINDOW_CELLS)]
     if cache_window and ctx == _QWEN4_WINDOW_CTX:
         return ["--kv-resident", str(_QWEN4_WINDOW_CELLS)]
     return ["--kv-resident", str(_KV_RESIDENT_CELLS)]
@@ -12919,6 +13103,8 @@ class LlamaCppBackend:
         self._mtp_draft_suppressed_path: Optional[str] = None
         # Only 'unloadable' judges the contents, so only it reloads on repair.
         self._mtp_draft_suppressed_reason: Optional[str] = None
+        # The _Old Inkling DSpark sidecar the request named when the 7900 XTX W1 launch ran the mainline one.
+        self._inkling_hip_w1_old_path: Optional[str] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
         # Auto dropped the gemma-4 MTP drafter for the expert cache (_GEMMA_SPILL_MTP_CACHE_ENV).
@@ -14695,6 +14881,9 @@ class LlamaCppBackend:
                 requested_draft = Path(intent_draft).resolve() if intent_draft else None
                 # A drafter dropped on purpose counts as launched, else this reloads forever.
                 _loaded = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                # The W1 launch runs the mainline sidecar for a request naming _Old.
+                if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
+                    _loaded = self._inkling_hip_w1_old_path
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
             except OSError:
                 return False
@@ -15518,6 +15707,7 @@ class LlamaCppBackend:
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
                 "supports_spec_draft_adaptive": False,
+                "supports_draft_row_placement": False,
                 "supports_spec_draft_n_ubatch": False,
                 "supports_kv_resident": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
@@ -15601,6 +15791,7 @@ class LlamaCppBackend:
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
         supports_spec_draft_adaptive = False
+        supports_draft_row_placement = False
         supports_spec_draft_n_ubatch = False
         supports_kv_resident = False
         supports_trace_verbosity = False
@@ -15811,6 +16002,12 @@ class LlamaCppBackend:
                 )
             )
             supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
+            supports_draft_row_placement = bool(
+                probe_ok
+                and _is_real("--spec-draft-override-tensor")
+                and _is_real("--spec-draft-threads")
+                and _is_real("--spec-draft-threads-batch")
+            )
             supports_spec_draft_n_ubatch = bool(probe_ok and _is_real("--spec-draft-n-ubatch"))
             # unslothai/llama.cpp#628; a build without it exits on the flag, so fail closed.
             supports_kv_resident = bool(probe_ok and _is_real("--kv-resident"))
@@ -15965,6 +16162,7 @@ class LlamaCppBackend:
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
+            "supports_draft_row_placement": supports_draft_row_placement,
             "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
             "supports_kv_resident": supports_kv_resident,
             "supports_no_context_shift": supports_no_context_shift,
@@ -16468,6 +16666,45 @@ class LlamaCppBackend:
             result = None
         self._gguf_tensor_scan_cache = (key, result)
         return result
+
+    def _inkling_hip_w1_mainline(
+        self, binary: Optional[str], old_path: Optional[str]
+    ) -> Optional[str]:
+        """The mainline Inkling DSpark sidecar beside the selected _Old one, when the one card is an
+        RX 7900 XTX and the file is the measured one (size, W1 and W2 tables); else None."""
+        try:
+            if not old_path or Path(old_path).name != _INKLING_DSPARK_OLD:
+                return None
+            main = Path(old_path).with_name(_INKLING_DSPARK_MAINLINE)
+            if not main.is_file() or main.stat().st_size != _INKLING_DSPARK_MAINLINE_BYTES:
+                return None
+            names = [str(c.get("name") or "") for c in self.hip_device_inventory(binary)]
+            if not names and self._host_torch_is_rocm():
+                import torch
+
+                # get_device_properties creates no HIP context.
+                names = [
+                    str(getattr(torch.cuda.get_device_properties(i), "name", "") or "")
+                    for i in range(torch.cuda.device_count())
+                ]
+            if len(names) != 1 or "7900 XTX" not in names[0].upper():
+                return None
+            table = self._gguf_tensor_table(str(main)) or {}
+            if (
+                table.get("markov_w1.weight") != _INKLING_DSPARK_W1_BYTES
+                or table.get("markov_w2.weight") != _INKLING_DSPARK_W1_BYTES
+            ):
+                return None
+        except Exception as e:  # unreadable file or failed probe: keep _Old
+            logger.debug("Inkling HIP DSpark W1 check failed (%s)", e)
+            return None
+        logger.info(
+            "Inkling HIP DSpark W1: mainline sidecar %s with W1 on the host (%s=0 keeps %s)",
+            main.name,
+            _INKLING_HIP_W1_ENV,
+            _INKLING_DSPARK_OLD,
+        )
+        return str(main)
 
     def _gguf_tensor_table(self, model_path: Optional[str]) -> "Optional[dict[str, int]]":
         """Bytes of every tensor in the files llama-server reads, by name; cached per file
@@ -32717,6 +32954,8 @@ class LlamaCppBackend:
         gguf_path = intent.gguf_path
         mmproj_path = intent.mmproj_path
         mtp_draft_path = intent.mtp_draft_path
+        _ink_w1_host = 0
+        _ink_old_path: Optional[str] = None
         dspark_draft_path = intent.dspark_draft_path
         dflash_draft_path = intent.dflash_draft_path
         hf_repo = intent.hf_repo
@@ -33613,6 +33852,7 @@ class LlamaCppBackend:
                 self._mtp_draft_path = None
                 self._mtp_draft_suppressed_path = None
                 self._mtp_draft_suppressed_reason = None
+                self._inkling_hip_w1_old_path = None
                 # Clear the no-drafter verdict here too, as _build_speculative_flags does; a stale
                 # one would relaunch on every Apply via the dedupe rules.
                 self._spec_fallback_reason = None
@@ -34093,6 +34333,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
@@ -34509,7 +34750,8 @@ class LlamaCppBackend:
                     ):
                         _sysmem_delta_by_idx = {
                             int(_idx): _windows_sysmem_fit_margin_mib(
-                                total_by_idx.get(_idx) or _free
+                                total_by_idx.get(_idx) or _free,
+                                moe = int(self.n_moe_layers or 0) > 0,
                             )
                             - _LLAMA_FIT_TARGET_DEFAULT_MIB
                             for _idx, _free in gpus
@@ -34902,6 +35144,34 @@ class LlamaCppBackend:
                         )
                     # A spill keeps main's depth: 3 lost to 2 under every spill measured.
                     _mtp_spill_n_max = _QWEN4_MTP_DRAFT_N_MAX if _mtp_new_head else _mtp_eff_n_max
+                    # Measured 7900 XTX launch: the mainline Inkling head with W1 on the host replaces _Old.
+                    if _inkling_hip_w1_launch_matches(
+                        env = os.environ,
+                        platform = sys.platform,
+                        draft_path = mtp_draft_path,
+                        model_path = model_path,
+                        architecture = getattr(self, "_architecture", None),
+                        spec_requested = _spec_canon_requested,
+                        spec_effective = _mtp_effective,
+                        draft_engages = _mtp_will_engage,
+                        n_parallel = n_parallel,
+                        draft_n_max = _mtp_eff_n_max,
+                        explicit_draft_n_max = spec_draft_n_max,
+                        ubatch = _effective_ubatch or self._DEFAULT_N_UBATCH,
+                        kv_unified = planned_kv_unified,
+                        flash_attn = planned_flash_attn,
+                        gpu_memory_mode = gpu_memory_mode,
+                        tensor_parallel = bool(tensor_parallel),
+                        extra_args = extra_args,
+                        n_gpus = len(_detected_gpus or ()),
+                        backend = self._mtp_draft_gpu_backend(binary),
+                        caps = server_caps,
+                    ):
+                        _ink_main = self._inkling_hip_w1_mainline(binary, mtp_draft_path)
+                        if _ink_main:
+                            _ink_old_path = mtp_draft_path
+                            mtp_draft_path = _ink_main
+                            _ink_w1_host = _INKLING_DSPARK_W1_BYTES
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
                     _cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})
                     _studio_draft_for_budget = (
@@ -35038,6 +35308,12 @@ class LlamaCppBackend:
                             _mtp_draft_weights = self._get_gguf_size_bytes(_mtp_draft_for_budget)
                         except Exception:
                             _mtp_draft_weights = 0
+                    if _ink_w1_host:
+                        if _mtp_draft_for_budget == mtp_draft_path:
+                            # W1 loads into host RAM (--spec-draft-override-tensor), not on the card.
+                            _mtp_draft_weights = max(0, _mtp_draft_weights - _ink_w1_host)
+                        else:
+                            _ink_w1_host = 0
                     # Draft K/V types per axis as the child resolves them: extras, then the
                     # emitted field or mirror (argv), then inherited env; f16 when none.
                     _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(extra_args, {})
@@ -36204,6 +36480,77 @@ class LlamaCppBackend:
                                     return None
                             return _without, _with
 
+                        # r75 expert-first (Auto only; an explicit DSpark choice keeps the drafter). The sidecar competes with
+                        # the target's active experts on every decode step, even on a 32 GiB GPU.
+                        if (
+                            _spec_canon_requested == "auto"
+                            and _mtp_effective == "dspark"
+                            and self._architecture == _DSV41_EXPERT_FIRST_SHAPE[0]
+                            and _mtp_will_engage
+                            and not _draft_on_cpu
+                            and not _target_fits_somewhere
+                            and not explicit_ctx
+                            and not _oom_ctx_cap
+                            and not intent.gguf_lora_path
+                            and not intent.n_cpu_moe
+                            and not intent.tensor_split
+                            and not intent.cpu_fallback
+                            # The spill slot pass below reduces the default four to two.
+                            and intent.n_parallel_from_default
+                            and n_parallel == 4
+                            and not os.environ.get(_MOE_SPILL_SLOTS_ENV)
+                            and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
+                            and not _user_named_batch
+                            and n_batch is None
+                            and n_ubatch is None
+                            and spec_draft_n_max is None
+                            and _mtp_eff_n_max == 3
+                            and not spec_draft_cache_type
+                            and not _kv_step_user_type
+                            and planned_flash_attn
+                            and planned_kv_unified
+                            and not swa_full
+                            and os.environ.get("LLAMA_DSV41_SPARSE", "1") == "1"
+                            and not any(k.startswith("LLAMA_MOE_CACHE") for k in os.environ)
+                            and gpu_memory_mode == "auto"
+                            and not tensor_parallel
+                            and not is_vulkan_backend
+                            and server_caps.get("fit_measures_borrowed_drafts")
+                            and server_caps.get("supports_moe_cache_auto")
+                            and server_caps.get("supports_ngram_mod")
+                            and _moe_switch(_MOE_CACHE_ENV) == "auto"
+                            and _moe_switch(_MOE_CACHE_ALL_ENV) == "auto"
+                            and _moe_switch(_MOE_SPILL_UBATCH_ENV) == "auto"
+                            and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and _moe_switch(_DSV41_EXPERT_FIRST_ENV) != "off"
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if _dsv41_expert_first_ok(
+                                architecture = self._architecture,
+                                n_layers = self._n_layers,
+                                n_experts = self._n_experts,
+                                n_expert_used = self._expert_used_count,
+                                model_path = model_path,
+                                draft_path = dspark_draft_path,
+                                gpu_total_mib = [total_by_idx.get(g[0], 0) for g in gpus],
+                                n_detected_gpus = len(_detected_gpus or ()),
+                                # MemTotal (cgroup limit), not MemAvailable: a 241 GiB host reads under 240 free.
+                                host_ram_mib = self._host_memory_capacity_mib(),
+                                expert_shares = _spill_shares,
+                            ):
+                                _dsv41_expert_first = True
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.info(
+                                    "Auto keeps VRAM for DeepSeek experts (probe estimate %.1f%% resident vs "
+                                    "%.1f%% with DSpark). Select DSpark to force the drafter.",
+                                    100 * _spill_shares[0],
+                                    100 * _spill_shares[1],
+                                )
                         # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
                         if (
                             not _target_fits_somewhere
@@ -38844,6 +39191,10 @@ class LlamaCppBackend:
                         discrete_gpu = _moe_spill_discrete_gpu,
                         user_named_batch = _user_named_batch,
                     )
+                    # Keep the Auto DSpark micro-batch ceiling. Raising it to 2048
+                    # after dropping the draft can reduce the context below Auto.
+                    if _dsv41_expert_first and _spill_n_ubatch == 2048:
+                        _spill_n_ubatch = 1024
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
                     if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
                         _share_before = (
@@ -40373,6 +40724,8 @@ class LlamaCppBackend:
                         env = _fit_env,
                         lazy_read_bytes = _fit_lazy_bytes,
                     )
+                    if _ink_w1_host:
+                        _fit_load_mode_kwargs["host_only_bytes"] += _ink_w1_host
                     _resident_inputs = max(0, _host_input_embd - _fit_lazy_bytes)
                     if _resident_inputs and _fit_load_mode_kwargs["model_size"]:
                         _fit_load_mode_kwargs["model_size"] = max(
@@ -42392,6 +42745,14 @@ class LlamaCppBackend:
                     )
                     if _block_ub and _block_ub < _named_batch_sizes(_launch_args)[1]:
                         spec_flags.extend(["--spec-draft-n-ubatch", str(_block_ub)])
+                if (
+                    _ink_w1_host
+                    and self._speculative_type == "draft-dspark"
+                    and "--model-draft" in spec_flags
+                    and spec_flags[spec_flags.index("--model-draft") + 1] == _mtp_draft_for_budget
+                ):
+                    spec_flags.extend(_INKLING_HIP_W1_FLAGS)
+                    logger.info("Inkling HIP DSpark W1: host tensors=1 bytes=%d", _ink_w1_host)
                 _no_backend_draft = _draft_backend_sampling_off(
                     spec_flags, server_caps, self._vocab_size, self._is_vulkan_backend(binary)
                 )
@@ -43375,6 +43736,51 @@ class LlamaCppBackend:
                             "of the routed experts if ROCm cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
+                # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
+                _plain_window = bool(
+                    _qwen4_plain_window_enabled(os.environ)
+                    and _spill_cache_cap.get("uncapped", 0) >= _QWEN4_WINDOW_CTX
+                    and effective_ctx == _KV_RESIDENT_MIN_CTX
+                    and not explicit_ctx
+                    and not extra_args
+                    and not _user_named_batch
+                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and not intent.cache_type_kv
+                    and not intent.spec_draft_n_max
+                    and not launch_mmproj_path
+                    and not gguf_lora_path
+                    and _spec_canon_requested == "auto"
+                    and _spill_mtp_stands_down
+                    and spec_flags == ["--spec-type", "none"]
+                    and _cache_capped_live
+                    and _moe_cache_switch == "auto"
+                    and n_parallel == 1
+                    and _scratch_cache_type_kv == "f16"
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and self._is_qwen4_model(model_path)
+                    and self._n_layers == 41
+                    and self._n_kv_heads == 2
+                    and self._kv_key_length == self._kv_value_length == 256
+                    and _qwen4_plain_window_ok(
+                        model_path,
+                        cmd,
+                        os.environ,
+                        free_mib = _detected_gpus[0][1],
+                        total_mib = total_by_idx.get(_detected_gpus[0][0], 0),
+                        available_mib = self._host_ram_budget_mib(),
+                        peak_bytes = self._host_peak_estimate_bytes,
+                    )
+                    and self._qsa_rows_replace_mask(
+                        flash_attn = planned_flash_attn, n_parallel = 1, gpu_ids = [_detected_gpus[0][0]]
+                    )
+                    and server_caps.get("supports_kv_resident")
+                    and _lib_reads_env(
+                        _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
+                    )
+                )
+                if _plain_window:
+                    self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
                     logger.info(
                         "Host RAM: llama-server peaks at about %.1f GB resident "
@@ -44357,7 +44763,7 @@ class LlamaCppBackend:
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
-                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
+                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX + int(_plain_window)):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we
@@ -44720,10 +45126,22 @@ class LlamaCppBackend:
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
                                 resident_share = _spill_mtp_share,
+                                plain_window = _plain_window,
                                 cache_window = bool(_spill_cache_cap.get("window")),
                                 pinned = _argv_loads_pinned(run_cmd, env),
                             )
                         )
+                        _grow_plain = _plain_window and _kv_resident_now == [
+                            "--kv-resident",
+                            str(_QWEN4_PLAIN_WINDOW_CELLS),
+                        ]
+                        if _grow_plain:
+                            _plain_base = run_cmd
+                            run_cmd = list(run_cmd)
+                            run_cmd[run_cmd.index("-c") + 1] = str(_QWEN4_WINDOW_CTX)
+                            logger.info(
+                                "Auto MTP stood down. Growing the Qwen4 F16 slot from 32K to 48K."
+                            )
                         if _kv_resident_now:
                             _kv_resident_pair = _kv_resident_now
                             run_cmd = [*run_cmd, *_kv_resident_now]
@@ -45074,6 +45492,12 @@ class LlamaCppBackend:
                                 # Proved on this host: every later child skips the
                                 # prepend instead of crashing into it first.
                                 self._remember_bundle_only_rocm(binary)
+                            if _grow_plain:
+                                effective_ctx = _QWEN4_WINDOW_CTX
+                                self._effective_context_length = effective_ctx
+                                self._max_context_length = max(
+                                    self._max_context_length, effective_ctx
+                                )
                             if _ctx_halvings:
                                 # A halved context came up: the limits are what it allocated.
                                 effective_ctx = int(run_cmd[run_cmd.index("-c") + 1])
@@ -45082,6 +45506,10 @@ class LlamaCppBackend:
                             return True
                         if getattr(self, "_health_wait_cancelled", False):
                             return False
+                        if _grow_plain:
+                            run_cmd = _plain_base
+                            _last_spawn_cmd = list(run_cmd)
+                            self._host_peak_estimate_bytes -= _QWEN4_PLAIN_WINDOW_HOST
                         # Window open again: rungs below respawn from the SAME settings while a
                         # crashed child leaves is_active false; set here so no rung forgets.
                         self._memory_pending_launch = _mem_settings
@@ -45123,6 +45551,11 @@ class LlamaCppBackend:
                             and _crashed_proc.poll() is not None
                             and _crashed_proc.returncode != 0
                         )
+                        if _grow_plain and _startup_crashed:
+                            logger.warning(
+                                "48K resident KV launch failed. Retrying the stock 32K plan."
+                            )
+                            continue
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
                         # fit problems.
                         _startup_output = "\n".join(self._stdout_lines[-50:])
@@ -45657,6 +46090,9 @@ class LlamaCppBackend:
                     self._mtp_draft_path = launch_mtp_draft_path
                     self._mtp_draft_suppressed_path = _suppressed_draft_path
                     self._mtp_draft_suppressed_reason = _suppressed_draft_reason
+                    self._inkling_hip_w1_old_path = (
+                        _ink_old_path if launch_mtp_draft_path == mtp_draft_path else None
+                    )
                     logger.warning(
                         "llama-server loaded successfully on CPU after the "
                         "auto-selected Vulkan backend %s. GPU acceleration "
@@ -45694,6 +46130,9 @@ class LlamaCppBackend:
                 self._mtp_draft_path = launch_mtp_draft_path
                 self._mtp_draft_suppressed_path = _suppressed_draft_path
                 self._mtp_draft_suppressed_reason = _suppressed_draft_reason
+                self._inkling_hip_w1_old_path = (
+                    _ink_old_path if launch_mtp_draft_path == mtp_draft_path else None
+                )
                 if hf_variant:
                     self._hf_variant = hf_variant
                 elif gguf_path:
@@ -48301,6 +48740,7 @@ class LlamaCppBackend:
             self._mtp_draft_path = None
             self._mtp_draft_suppressed_path = None
             self._mtp_draft_suppressed_reason = None
+            self._inkling_hip_w1_old_path = None
             self._spec_fallback_reason = None
 
             self._mmproj_fallback_reason = None

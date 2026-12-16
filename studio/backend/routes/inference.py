@@ -7448,6 +7448,12 @@ def _date_a_fitted_system_turn(
 # we parse is never left un-stripped; the DeepSeek opener alternation is the parser's own.
 from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SRC
 
+# UNSLOTH_STUDIO_STREAM_SCAN_FAST (read once by the parser, default on): the streaming display
+# strip skips non-call trigger literals instead of rescanning the whole answer per token. 0 restores
+# the old literal search. Kept out of the helper source the XML strip tests extract.
+from core.inference.tool_call_parser import _STREAM_SCAN_FAST
+from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
+
 _TOOL_XML_RE = _re.compile(
     # Closed <function=...> arm first so a literal </function> in a value does not leak.
     # DeepSeek/Kimi arms use a call-shaped lookahead so prose mentions survive.
@@ -7646,6 +7652,9 @@ _DISPLAY_STRIP_SENTINELS = (
 _DISPLAY_SENTINEL_OVERLAP = max(len(sentinel) for sentinel in _DISPLAY_STRIP_SENTINELS) - 1
 # Lookbehind after the literal keeps ``call`` a literal prefix, so re scans for it instead of trying every position.
 _DISPLAY_GEMMA_CALL_RE = _re.compile(r"call(?<!\wcall)\s*:")
+# A bare Gemma call can only edit the display once its opening brace arrives (the parser needs a name plus
+# ``{``). A match ending at the buffer end is kept pending across chunks, whitespace before the brace included.
+_DISPLAY_GEMMA_STREAM_RE = _re.compile(r"call(?<!\wcall)\s*:\s*(?:[\w.\-]+\s*)?(?=\{|\Z)")
 # A trailing ``call`` (or a prefix of one) that later text could still turn into ``call:``.
 _DISPLAY_GEMMA_TAIL_RE = _re.compile(r"(?<!\w)c(?:a(?:l(?:l\s*)?)?)?\Z")
 
@@ -7791,10 +7800,12 @@ _DISPLAY_HOLD_OPENER_RE = _re.compile(
     r'<tool_call>(?:\s*<function(?:=[\w.\-]+|\s+name="[\w.\-]+")>)?'
     r'|<function(?:=[\w.\-]+|\s+name="[\w.\-]+")>'
 )
+# Every sentinel but ``</param``: alone it can only edit at ``\Z`` (the orphan ``</parameter>`` arm).
+_DISPLAY_NON_PARAM = tuple(s for s in _DISPLAY_STRIP_SENTINELS if s != "</param")
 # Every sentinel but ``</param`` (its end-anchored arm loses to the match at O), plus think and GLM argument tags.
 _DISPLAY_HOLD_TRIGGERS = tuple(
     dict.fromkeys(
-        tuple(s for s in _DISPLAY_STRIP_SENTINELS if s != "</param")
+        _DISPLAY_NON_PARAM
         + ("<think", "</think", "[THINK", "[/THINK", "<arg_key", "<arg_value", "</arg_value")
     )
 )
@@ -7819,6 +7830,8 @@ class _StreamingDisplayStrip:
         "_scanned",
         "_gemma_from",
         "_marked",
+        "_param_skips",
+        "_fast_logged",
         "_hold_out",
         "_hold_dead",
         "_hold_from",
@@ -7841,6 +7854,8 @@ class _StreamingDisplayStrip:
         self._scanned = 0
         self._gemma_from = 0
         self._marked = False
+        self._param_skips = None
+        self._fast_logged = False
         self._hold_out = None
         self._hold_dead = False
         self._hold_from = 0
@@ -7848,6 +7863,8 @@ class _StreamingDisplayStrip:
         self._hold_gemma_from = 0
 
     def _has_sentinel(self, text: str) -> bool:
+        if _STREAM_SCAN_FAST:
+            return self._has_sentinel_fast(text)
         start = max(0, self._scanned - _DISPLAY_SENTINEL_OVERLAP)
         if any(text.find(sentinel, start) >= 0 for sentinel in _DISPLAY_STRIP_SENTINELS):
             return True
@@ -7856,6 +7873,46 @@ class _StreamingDisplayStrip:
             return True
         tail = _DISPLAY_GEMMA_TAIL_RE.search(text, max(self._gemma_from, len(text.rstrip()) - 4))
         self._gemma_from = tail.start() if tail is not None else len(text)
+        self._scanned = len(text)
+        return False
+
+    def _has_sentinel_fast(self, text: str) -> bool:
+        """``_has_sentinel`` minus three literals that cannot start a call by themselves.
+
+        ``<function`` followed by a word character (``#include <functional>``) opens no XML call. ``call:``
+        needs a name and ``{`` before the bare Gemma arm edits, so a match still ending at the buffer end stays
+        pending and anything else (``call: dict)``) is prose. A lone ``</param`` only edits at the end of the buffer, which
+        ``strip`` checks on the prefixes where it can. Each case used to mark the stream for good and run the
+        full strip on every later token.
+        """
+        start = max(0, self._scanned - _DISPLAY_SENTINEL_OVERLAP)
+        gemma_from = self._gemma_from
+        for sentinel in _DISPLAY_NON_PARAM:
+            if sentinel == "<function":
+                if _DISPLAY_FUNCTION_MARKER.search(text, start) is not None:
+                    return True
+            elif text.find(sentinel, start) >= 0:
+                return True
+        if self._param_skips is None and text.find("</param", start) >= 0:
+            self._param_skips = 0
+        pending = _DISPLAY_GEMMA_STREAM_RE.search(text, gemma_from)
+        if pending is not None:
+            if pending.end() < len(text):
+                return True
+            self._gemma_from = pending.start()
+        else:
+            tail = _DISPLAY_GEMMA_TAIL_RE.search(text, max(gemma_from, len(text.rstrip()) - 4))
+            self._gemma_from = tail.start() if tail is not None else len(text)
+        if not self._fast_logged and (
+            self._param_skips is not None
+            or text.find("<function", start) >= 0
+            or _DISPLAY_GEMMA_CALL_RE.search(text, gemma_from) is not None
+        ):
+            # The old literal search would have marked this turn: one line per turn shows the fast scan engaged.
+            self._fast_logged = True
+            logger.debug(
+                "Studio stream scan fast: kept a non-call trigger on the incremental scan (first per turn)"
+            )
         self._scanned = len(text)
         return False
 
@@ -7935,7 +7992,14 @@ class _StreamingDisplayStrip:
         if not self._marked and self._has_sentinel(text):
             self._marked = True
         if not self._marked:
-            return text
+            if self._param_skips is None:
+                return text
+            # The orphan parameter arm only edits at \Z. Run the full strip on those prefixes, including trailing
+            # whitespace, then resume on the next append. Defer to the original mask logic on a literal blocked-body
+            # placeholder.
+            if "\ue000" not in text and not text.rstrip().endswith(("</param>", "</parameter>")):
+                self._param_skips += 1
+                return text
         if self._hold_out is not None:
             if self._hold_clean(text):
                 return self._hold_out
@@ -56246,6 +56310,8 @@ async def load_diffusion_model_gated(
     user_initiated: bool = False,
 ):
     """Media auto-switch awaits this so the idle unload can tell API loads from user-picked ones."""
+    # Automatic loads are cache-only; a manual load opts in with local_files_only.
+    allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_references, request)
@@ -56352,8 +56418,7 @@ async def load_diffusion_model_gated(
             request.gguf_filename,
             request.family_override,
             request.hf_token,
-            # An automatic (API auto-switch) load is cache-only, like the rest of this path.
-            user_initiated,
+            allow_network,
         )
         # Validate cheaply BEFORE touching the GPU: an unloadable pick must not evict a working chat model and then 400. The family also drives engine selection.
         fam = await asyncio.to_thread(
@@ -56389,7 +56454,7 @@ async def load_diffusion_model_gated(
                 model_kind = kind,
                 base_repo = request.base_repo,
                 hf_token = request.hf_token,
-                allow_network = user_initiated,
+                allow_network = allow_network,
             )
 
         # Last refusal before teardown: a gated companion repo. Must precede selection, which unloads the
@@ -56411,6 +56476,25 @@ async def load_diffusion_model_gated(
             )
         except Exception:  # noqa: BLE001 -- a probe failure must not refuse a loadable pick
             pending_name = None
+        required_te = getattr(request, "require_cached_text_encoder", None)
+        if required_te:
+            from core.inference.diffusion_te_prequant import require_cached_te_pick
+
+            if (
+                pending_name != ENGINE_DIFFUSERS
+                or request.text_encoder_quant not in (None, "auto", required_te)
+                or request.supplied_text_encoder_files()
+            ):
+                raise ValueError("The cached text encoder conflicts with these load settings.")
+            # Refuse a stale choice before switching engines or evicting the current model.
+            target = await asyncio.to_thread(resolve_diffusion_device_target, ordinal = gpu_ordinal)
+            await asyncio.to_thread(
+                require_cached_te_pick,
+                fam,
+                request.model_path if kind == "pipeline" else request.base_repo or fam.base_repo,
+                target,
+                required_te,
+            )
         # MLX drives the Apple GPU itself even where torch resolved "cpu": take the arbiter.
         if pending_name == ENGINE_MLX:
             needs_gpu = True
@@ -56467,7 +56551,7 @@ async def load_diffusion_model_gated(
                 gpu_ordinal = gpu_ordinal,
                 repo_id = request.model_path,
                 base_repo = request.base_repo,
-                local_files_only = not user_initiated,
+                local_files_only = not allow_network,
                 text_encoder_files = request.supplied_text_encoder_files(),
                 gguf_filename = request.gguf_filename,
             )
@@ -56494,7 +56578,7 @@ async def load_diffusion_model_gated(
             request.model_path,
             request.gguf_filename,
             request.hf_token,
-            user_initiated,
+            allow_network,
         )
         # The base a GGUF / single-file pick resolves to is what generate rechecks, so refuse it before any teardown.
         await asyncio.to_thread(
@@ -56570,6 +56654,8 @@ async def load_diffusion_model_gated(
             await asyncio.to_thread(_preflight, engine)
         # Gate on the activated engine: if predict_engine raised, pending_name stayed None and skipped arms
         activated = active_engine_name()
+        if required_te and activated != ENGINE_DIFFUSERS:
+            raise RuntimeError("The selected cached text encoder requires the Diffusers engine.")
         if fam is not None and activated != pending_name:
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
@@ -56592,7 +56678,7 @@ async def load_diffusion_model_gated(
                     gpu_ordinal = gpu_ordinal,
                     repo_id = request.model_path,
                     base_repo = request.base_repo,
-                    local_files_only = not user_initiated,
+                    local_files_only = not allow_network,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
                 )
@@ -56642,11 +56728,20 @@ async def load_diffusion_model_gated(
             prior_state = loaded_state_of(engine)
             # Kicks the slow load onto a background thread and returns at once (the client polls images/load-progress).
             prior_load = media_load_ids.admitting("diffusion", engine, request.load_token)
+            replay_bf16 = (
+                user_initiated
+                and request.local_files_only
+                and request.planned_te_bf16_auto
+                and activated == ENGINE_DIFFUSERS
+                and kind == "pipeline"
+                and not required_te
+                and not request.supplied_text_encoder_files()
+            )
             started = engine.begin_load(
                 request.model_path,
                 display_repo_id = request.display_repo_id,
-                # A load nobody asked for must not reach the hub.
-                local_files_only = not user_initiated,
+                local_files_only = not allow_network,
+                **({"planned_te_bf16_auto": True} if replay_bf16 else {}),
                 gguf_filename = request.gguf_filename,
                 base_repo = request.base_repo,
                 family_override = request.family_override,
@@ -56655,6 +56750,7 @@ async def load_diffusion_model_gated(
                 memory_mode = request.memory_mode,
                 speed_mode = request.speed_mode,
                 text_encoder_quant = request.text_encoder_quant,
+                **({"require_cached_text_encoder": required_te} if required_te else {}),
                 transformer_quant = request.transformer_quant,
                 transformer_quant_fast_accum = request.transformer_quant_fast_accum,
                 transformer_prequant_path = request.transformer_prequant_path,

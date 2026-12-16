@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import bisect
+import os
 import re
 from typing import Any, Optional
 
@@ -1576,6 +1577,23 @@ def _promotable_gemma_call_pos(text: str, start: int, enabled_tool_names) -> int
     return -1
 
 
+# Streaming scans skip trigger literals that cannot start a call (``#include <functional>``,
+# a ``call: dict`` annotation, an orphan ``</param>``). UNSLOTH_STUDIO_STREAM_SCAN_FAST=0
+# restores the literal searches exactly. Read once at import; the route imports this value.
+_STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip() != "0"
+# A word continuation as in #include <functional> cannot open an XML call.
+# At end of buffer, wait for the next character. Both streaming scans overlap
+# by more than len("<function"), so a split '=' or whitespace is still seen.
+_STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+
+
+def _stream_function_pos(text: str, start: int) -> int:
+    if not _STREAM_SCAN_FAST:
+        return text.find("<function", start)
+    match = _STREAM_FUNCTION_MARKER.search(text, start)
+    return match.start() if match else -1
+
+
 def _first_sentinel(
     text: str,
     start: int,
@@ -1586,7 +1604,11 @@ def _first_sentinel(
     for sentinel in _STRIP_SENTINELS:
         if sentinel == _GEMMA_BARE_SENTINEL:
             continue
-        found = text.find(sentinel, start)
+        found = (
+            _stream_function_pos(text, start)
+            if sentinel == "<function"
+            else text.find(sentinel, start)
+        )
         if found >= 0 and (best < 0 or found < best):
             best = found
     at = start
