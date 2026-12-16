@@ -313,7 +313,7 @@ def scan_comfy_quant(
 ) -> Optional[ComfyQuantScan]:
     """Torch-free header read; None for a plain checkpoint, never raises. ``plain_fp8``: an unscaled fp8 file
     reads as unit-scale fp8 layers instead of None."""
-    # A component spec passed the suffix check before resolution to a cache blob without a suffix.
+    # Cache blobs have no suffix; the component spec was suffix-checked before resolution.
     if not path or (not resolved_component and not str(path).lower().endswith(".safetensors")):
         return None
     if not os.path.isfile(path):
