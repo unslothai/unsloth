@@ -488,6 +488,7 @@ def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
 
     def fake_spawn_once(use_gpu, model_name = None):
         calls.append(use_gpu)
+        b._on_gpu = use_gpu
         if use_gpu:
             raise RuntimeError("CUDA out of memory")
 
@@ -512,6 +513,7 @@ def test_gpu_fallback_is_retried_after_embedding_model_change(monkeypatch):
         calls.append((model_name, use_gpu))
         # The real spawn adopts the requested repo before launching llama-server.
         b._model_repo = config.effective_gguf_repo_for_embedding_model(model_name)
+        b._on_gpu = use_gpu
         if model_name == "org/first" and use_gpu:
             raise RuntimeError("GPU start failed for first model")
 
@@ -547,6 +549,7 @@ def test_failed_model_switch_preserves_prior_cpu_fallback(monkeypatch):
         if model_name == "org/second":
             raise OSError("model download failed before adoption")
         b._model_repo = config.effective_gguf_repo_for_embedding_model(model_name)
+        b._on_gpu = use_gpu
         if use_gpu:
             raise RuntimeError("GPU start failed for first model")
 
@@ -562,6 +565,29 @@ def test_failed_model_switch_preserves_prior_cpu_fallback(monkeypatch):
         ("org/second", True),
         ("org/first", False),
     ]
+
+
+def test_model_resolution_failure_does_not_retry_or_pin_cpu(monkeypatch):
+    monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
+    monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        config,
+        "effective_gguf_repo_for_embedding_model",
+        lambda model: f"{model}-GGUF",
+    )
+    b = LlamaServerBackend()
+    attempts = []
+
+    def fail_before_spawn():
+        attempts.append(1)
+        raise RuntimeError("model resolution failed")
+
+    monkeypatch.setattr(b, "_resolve_binary", fail_before_spawn)
+    with pytest.raises(RuntimeError, match = "model resolution failed"):
+        b._spawn("org/unavailable")
+
+    assert len(attempts) == 1
+    assert "org/unavailable-GGUF" not in b._cpu_fallback_repos
 
 
 def test_spawn_explicit_gpu_does_not_fall_back(monkeypatch):
@@ -1032,6 +1058,7 @@ def test_gpu_opt_in_still_falls_back_to_cpu(monkeypatch):
             _calls = calls,
         ):
             _calls.append(use_gpu)
+            backend._on_gpu = use_gpu
             if use_gpu:
                 raise RuntimeError("GPU start failed")
 
@@ -1069,6 +1096,7 @@ def test_a_soft_gpu_opt_in_keeps_its_own_cpu_fallback(monkeypatch):
             _calls = calls,
         ):
             _calls.append(use_gpu)
+            backend._on_gpu = use_gpu
             if use_gpu:
                 raise RuntimeError("GPU start failed")
 

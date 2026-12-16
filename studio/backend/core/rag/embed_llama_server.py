@@ -851,6 +851,9 @@ class LlamaServerBackend:
         # requested repo so its CPU fallback survives that failed switch.
         self._force_cpu = desired in self._cpu_fallback_repos
         use_gpu = self._use_gpu()
+        # _spawn_once marks placement only after launching the process. Resolution failures
+        # before that point cannot be repaired by retrying the same load on CPU.
+        self._on_gpu = False
         try:
             self._spawn_once(use_gpu, model_name)
         except RuntimeError:
@@ -863,7 +866,7 @@ class LlamaServerBackend:
                 self._media_wanted, self._mmproj_path = False, None
                 self._spawn(model_name)
                 return
-            if use_gpu and not config.embed_device_requires_gpu():
+            if use_gpu and self._on_gpu and not config.embed_device_requires_gpu():
                 logger.warning("embed server GPU start failed; falling back to CPU")
                 self._cpu_fallback_repos.add(desired)
                 self._force_cpu = True
