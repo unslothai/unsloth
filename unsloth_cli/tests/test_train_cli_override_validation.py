@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import typer
+import yaml
 from typer.testing import CliRunner
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +91,48 @@ def test_valid_flags_still_override_the_config(tmp_path):
     assert "format_type: chatml" in result.output
     assert "gradient_checkpointing: none" in result.output
     assert "num_epochs: 5" in result.output
+
+
+def _dry_run_data(path, *args):
+    result = CliRunner().invoke(_train_app(), ["--config", str(path), "--dry-run", *args])
+    assert result.exit_code == 0, result.output
+    return yaml.safe_load(result.output)["data"]
+
+
+def test_local_dataset_flag_replaces_the_example_hub_dataset():
+    path = _REPO_ROOT / "studio/backend/assets/configs/lora_text.yaml"
+
+    data = _dry_run_data(path, "--local-dataset", "my.jsonl")
+
+    assert data["local_dataset"] == ["my.jsonl"]
+    assert data["dataset"] is None
+
+
+def test_dataset_flag_replaces_configured_local_files(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("data:\n  local_dataset: [my.jsonl]\n", encoding = "utf-8")
+
+    data = _dry_run_data(path, "--dataset", "yahma/alpaca-cleaned")
+
+    assert data["dataset"] == "yahma/alpaca-cleaned"
+    assert data["local_dataset"] is None
+
+
+@pytest.mark.parametrize(
+    ("args", "dataset", "local"),
+    [
+        ([], "original", "old.jsonl"),
+        (["--dataset", "new", "--local-dataset", "new.jsonl"], "new", "new.jsonl"),
+    ],
+)
+def test_both_dataset_sources_survive_when_supplied_together(tmp_path, args, dataset, local):
+    path = tmp_path / "config.yaml"
+    path.write_text("data:\n  dataset: original\n  local_dataset: [old.jsonl]\n", encoding = "utf-8")
+
+    data = _dry_run_data(path, *args)
+
+    assert data["dataset"] == dataset
+    assert data["local_dataset"] == [local]
 
 
 @pytest.mark.parametrize(

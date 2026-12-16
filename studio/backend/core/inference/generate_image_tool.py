@@ -41,8 +41,7 @@ _DESCRIPTION = (
 )
 # Kept while the opt-in swap is off, so the tool prompt every other chat sees is unchanged.
 _NO_SWAP_NOTE = " It never loads or unloads a model."
-# Create image is on for this turn (it names a generator): the user wants images, but the tool is
-# not forced, so a plain question still gets a plain answer.
+# Create image names a generator: offered, never forced.
 _CREATE_IMAGE_NOTE = (
     " The user turned on Create image: call this whenever their message asks for, describes"
     " or changes an image, and answer anything else in text."

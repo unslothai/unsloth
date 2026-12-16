@@ -5687,19 +5687,17 @@ export function createOpenAIStreamAdapter(
       );
       let createImageServerId: string | null = null;
       let createImageGenerator: string | null = null;
-      // Create image is the one image switch, global like the image model it runs on. A hosted image
-      // model keeps its own image_generation; otherwise generate_image is offered and the chat model
-      // decides when to call it.
-      // Deep Research runs its own tools, so it wins, as it did over the Images pill.
+      // A hosted image model keeps its own image_generation. Deep Research runs its own tools, so it wins.
+      // A queued turn sent with Create image off stays off, and turning it off before the turn runs wins too.
       let createImageEnabled =
-        (queuedRunSettings?.createImageEnabled ?? useCreateImageStore.getState().enabled) &&
+        (queuedRunSettings?.createImageEnabled ?? true) &&
+        useCreateImageStore.getState().enabled &&
         !deepResearchArmed;
       const createImageOn =
         createImageEnabled &&
         supportsStudioToolsForThisTurn &&
         !hostedImageGenerationForThisTurn;
-      // Nothing to render on: answer in text and say why rather than block the send, since the tool
-      // is never forced. A resident video model still renders, through generate_video.
+      // Not forced, so with no image model the turn answers in text; a resident video model still renders.
       let createImageModelMissing = false;
       const createImageHasNoModel = () => {
         createImageModelMissing = true;
@@ -5710,12 +5708,14 @@ export function createOpenAIStreamAdapter(
       };
       if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
-        // An Eject during the read turned Create image off: offer no media tools for a model being unloaded.
+        // An Eject during the read wins.
         if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
         else if (!createImageGenerator) createImageHasNoModel();
       } else if (createImageOn) {
         if ((await createImageModelReady()) === false) {
-          createImageHasNoModel();
+          // An Eject during the read wins here too, or a resident video model would still be offered.
+          if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+          else createImageHasNoModel();
         } else {
           try {
             createImageServerId = await ensureUnslothToolsServer({
@@ -5730,7 +5730,7 @@ export function createOpenAIStreamAdapter(
             clearSelectedImageEditReference();
             throw error;
           }
-          // An Eject during the setup wins here too: no MCP image tool for a model being unloaded.
+          // An Eject during the setup wins too.
           if (!useCreateImageStore.getState().enabled) {
             createImageEnabled = false;
             createImageServerId = null;
@@ -7829,7 +7829,6 @@ export function createOpenAIStreamAdapter(
               if (createImageGenerator) {
                 requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
               } else if (createImageServerId !== null) {
-                // The MCP generate_image gets the same Create image hint the owner's tool does.
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when

@@ -473,11 +473,10 @@ def main() -> None:
         if not CHECKPOINT_CACHED:
             assert "Model file" in panel_text
         assert page.get_by_text("Downloading model requirements", exact = False).count() == 0
-        # The pick toast names the repo the download manager is fetching (#15335, #18970): the picked repo
-        # when it downloads itself, else (its checkpoint already cached) the companion, the only download.
-        toast_repo = COMPANION_REPO if CHECKPOINT_CACHED else REPO_ID
+        # The picked repo when it downloads itself; with its checkpoint cached, the files it still needs.
+        toast_name = f"required files for {REPO_ID}" if CHECKPOINT_CACHED else REPO_ID
         pick_toast = page.locator("[data-sonner-toast]").filter(
-            has_text = f"Downloading {toast_repo}…"
+            has_text = f"Downloading {toast_name}…"
         )
         if DOWNLOAD_ONLY:
             # Download-only opens no pick toast, under either name.
@@ -485,7 +484,7 @@ def main() -> None:
                 toast = page.locator("[data-sonner-toast]").filter(has_text = f"Downloading {repo}…")
                 assert toast.count() == 0, repo
         else:
-            expect(pick_toast).to_contain_text("of 8.2 GB" if CHECKPOINT_CACHED else "of 11 GB")
+            expect(pick_toast).to_contain_text("of 8.2 GB" if CHECKPOINT_CACHED else "of 10.8 GB")
         assert page.get_by_text("Loading to GPU…", exact = True).count() == 0
         assert state["load_calls"] == 0, "missing companion bypassed staging"
         page.screenshot(path = str(ART_DIR / "image-companion-download.png"), full_page = True)

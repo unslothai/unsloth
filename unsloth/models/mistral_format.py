@@ -480,8 +480,7 @@ def _write_tokenizer_from_tekken(tekken_path, view, tmp):
     ids match mistral-common's Tekkenizer, and the tokenizer.json Mistral ships beside it."""
     import base64
 
-    from tokenizers import Regex, Tokenizer, decoders, pre_tokenizers, processors
-    from tokenizers.models import BPE
+    from tokenizers import Tokenizer
 
     with open(tekken_path, encoding = "utf-8") as f:
         tekken = json.load(f)
@@ -505,18 +504,69 @@ def _write_tokenizer_from_tekken(tekken_path, view, tmp):
     merges.sort(key = lambda merge: merge[2])
     vocab = {token: i for i, token in enumerate(special_strs)}
     vocab.update({token: rank + n_special for token, rank in ranks.items()})
-    tokenizer = Tokenizer(BPE(vocab, [(a, b) for a, b, _ in merges], ignore_merges = True))
-    tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            pre_tokenizers.Split(Regex(config["pattern"]), behavior = "isolated", invert = False),
-            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
-        ]
-    )
-    tokenizer.decoder = decoders.ByteLevel()
-    tokenizer.add_special_tokens(special_strs)
     bos = special_strs[1]
-    tokenizer.post_processor = processors.TemplateProcessing(
-        single = f"{bos} $A", pair = f"{bos} $A $B", special_tokens = [(bos, 1)]
+    # tokenizer.json 1.0: 0.x loads it as is; 1.x converts on load (no ByteLevel, ids in TemplateProcessing).
+    added = dict(single_word = False, lstrip = False, rstrip = False, normalized = False, special = True)
+    tokenizer = Tokenizer.from_str(
+        json.dumps(
+            {
+                "version": "1.0",
+                "truncation": None,
+                "padding": None,
+                "added_tokens": [
+                    {"id": i, "content": token, **added} for i, token in enumerate(special_strs)
+                ],
+                "normalizer": None,
+                "pre_tokenizer": {
+                    "type": "Sequence",
+                    "pretokenizers": [
+                        {
+                            "type": "Split",
+                            "pattern": {"Regex": config["pattern"]},
+                            "behavior": "Isolated",
+                            "invert": False,
+                        },
+                        {
+                            "type": "ByteLevel",
+                            "add_prefix_space": False,
+                            "trim_offsets": True,
+                            "use_regex": False,
+                        },
+                    ],
+                },
+                "post_processor": {
+                    "type": "TemplateProcessing",
+                    "single": [
+                        {"SpecialToken": {"id": bos, "type_id": 0}},
+                        {"Sequence": {"id": "A", "type_id": 0}},
+                    ],
+                    "pair": [
+                        {"SpecialToken": {"id": bos, "type_id": 0}},
+                        {"Sequence": {"id": "A", "type_id": 0}},
+                        {"Sequence": {"id": "B", "type_id": 0}},
+                    ],
+                    "special_tokens": {bos: {"id": bos, "ids": [1], "tokens": [bos]}},
+                },
+                "decoder": {
+                    "type": "ByteLevel",
+                    "add_prefix_space": True,
+                    "trim_offsets": True,
+                    "use_regex": True,
+                },
+                "model": {
+                    "type": "BPE",
+                    "dropout": None,
+                    "unk_token": None,
+                    "continuing_subword_prefix": None,
+                    "end_of_word_suffix": None,
+                    "fuse_unk": False,
+                    "byte_fallback": False,
+                    "ignore_merges": True,
+                    "vocab": vocab,
+                    "merges": [[a, b] for a, b, _ in merges],
+                },
+            }
+        )
     )
     tokenizer.save(tmp("tokenizer.json"))
     os.replace(tmp("tokenizer.json"), os.path.join(view, "tokenizer.json"))

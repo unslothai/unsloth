@@ -27,6 +27,9 @@ const LINE_TAGS = new Set(
 function removeTtsEmojis(text: string): string {
   let removed = false;
   const cleaned = text.replace(emojiRegex(), (emoji, offset, source) => {
+    if (emoji === "\u{1F51F}") return "10";
+    const keycap = /^([\d#*])\uFE0F?\u20E3$/.exec(emoji);
+    if (keycap) return keycap[1];
     if (
       source[offset + emoji.length] === "\uFE0E" ||
       ([...emoji].length === 1 &&
@@ -43,7 +46,7 @@ function removeTtsEmojis(text: string): string {
         .replace(/[ \t]+([,.;:!?])/g, "$1")
         .replace(/[ \t]{2,}/g, " ")
         .trim()
-    : text;
+    : cleaned;
 }
 
 /** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */

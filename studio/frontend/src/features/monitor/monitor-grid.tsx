@@ -440,7 +440,7 @@ export function MonitorGrid({
   return (
     <div
       ref={gridRef}
-      className="grid grid-cols-1 gap-5 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4"
+      className="grid grid-cols-1 gap-3 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4"
     >
       {visible.map((id) => {
         const widget = byId.get(id);

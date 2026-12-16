@@ -227,6 +227,22 @@ test("read-aloud cleans the reported German and English replies", () => {
   );
 });
 
+test("read-aloud keeps the digit or symbol of keycap emoji", () => {
+  assert.equal(
+    markdownToSpeechText("Total time 1\uFE0F\u20E32\uFE0F\u20E3 minutes"),
+    "Total time 12 minutes",
+  );
+  for (const key of "0123456789#*") {
+    assert.equal(markdownToSpeechText(`Press ${key}\uFE0F\u20E3 now`), `Press ${key} now`);
+    assert.equal(markdownToSpeechText(`Press ${key}\u20E3 now`), `Press ${key} now`);
+  }
+  assert.equal(markdownToSpeechText("Rated 🔟 out of 🔟"), "Rated 10 out of 10");
+  assert.equal(
+    markdownToSpeechText("1️⃣ Install\n2️⃣ Run 🚀"),
+    "1 Install\n2 Run",
+  );
+});
+
 test("read-aloud preserves ordinary symbols and whitespace without emojis", () => {
   assert.equal(
     markdownToSpeechText("© 2026 ® ™ ℹ 123 # *"),

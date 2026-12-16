@@ -5,8 +5,12 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   type SkillRecord,
   refreshSkillsCatalog,
+  setSkillEnabled,
   useSkillsCatalog,
 } from "@/features/chat";
+import { noteRecentSkills, useRecentSkills } from "@/features/chat/api/recent-skills";
+import { useSkillsSwitchStore } from "@/features/chat/stores/skills-switch-store";
+import { toast } from "@/lib/toast";
 import { Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type RefObject, useEffect, useMemo, useState } from "react";
@@ -22,6 +26,7 @@ const MAX_SKILL_ROWS = 5;
 export function usePlusSkillMatches(
   query: string,
   enabled: boolean,
+  browse = enabled,
 ): { matches: SkillRecord[]; pending: boolean } {
   const { skills, loading } = useSkillsCatalog();
   const searching = enabled && query !== "";
@@ -36,13 +41,21 @@ export function usePlusSkillMatches(
   useEffect(() => {
     if (searching && !loading) setSettled(true);
   }, [searching, loading]);
-  const matches = useMemo(
-    () =>
-      enabled && query
-        ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS)
-        : [],
-    [enabled, query, skills],
-  );
+  const recent = useRecentSkills();
+  const matches = useMemo(() => {
+    if (query) return enabled ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS) : [];
+    if (!browse) return [];
+    const usable = skills.filter((skill) => skill.valid && !skill.shadowed && skill.user_invocable !== false);
+    const rank = (skill: SkillRecord) => {
+      const at = recent.indexOf(skill.name);
+      return at >= 0 ? at : recent.length + (skill.enabled ? 0 : 1);
+    };
+    return usable
+      .map((skill, index) => ({ skill, index, rank: rank(skill) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .slice(0, MAX_SKILL_ROWS)
+      .map(({ skill }) => skill);
+  }, [enabled, browse, query, skills, recent]);
   // A pending refresh may still bring the match.
   return { matches, pending: searching && (!settled || loading) };
 }
@@ -60,6 +73,14 @@ export function PlusSkillRows({
     <DropdownMenuItem
       key={`skill:${skill.name}`}
       onSelect={() => {
+        noteRecentSkills([skill.name]);
+        // Off, the switch drops every skill tool, so the mention would load nothing.
+        if (useSkillsSwitchStore.getState().on === false) useSkillsSwitchStore.getState().setOn(true);
+        if (!skill.enabled) {
+          void setSkillEnabled(skill.name, true).catch((cause: unknown) =>
+            toast.error(cause instanceof Error ? cause.message : String(cause)),
+          );
+        }
         const input = inputRef.current;
         const next = skillMentionText(input?.value ?? "", skill.name);
         setText(next);
@@ -70,7 +91,14 @@ export function PlusSkillRows({
       }}
     >
       <HugeiconsIcon icon={Scroll01Icon} strokeWidth={1.75} />
-      <PlusItemText label={skill.name} description={skill.description} />
+      <PlusItemText
+        label={skill.name}
+        description={
+          skill.description ? (
+            <span className="block max-w-[calc(240px*var(--ui-space-scale,1))] truncate">{skill.description}</span>
+          ) : undefined
+        }
+      />
     </DropdownMenuItem>
   ));
 }

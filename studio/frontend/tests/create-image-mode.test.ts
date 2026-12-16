@@ -158,7 +158,7 @@ test("a send with Create image on offers the image tool; a hosted image model ke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
+    /let createImageEnabled =[^;]*?\(queuedRunSettings\?\.createImageEnabled \?\? true\) &&\s*useCreateImageStore\.getState\(\)\.enabled &&\s*!deepResearchArmed;/,
   );
   // An Eject during the MCP setup drops the server and its image tool.
   assert.match(
@@ -244,7 +244,7 @@ test("Create image with no image model answers in text instead of blocking the s
   );
   assert.match(
     adapter,
-    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*createImageHasNoModel\(\);/,
+    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*(?:\/\/[^\n]*\n\s*)?if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else createImageHasNoModel\(\);/,
   );
   assert.match(
     adapter,
@@ -427,6 +427,14 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
   );
   assert.deepEqual(imageQuantRows([], "Q4_K_M"), []);
   assert.equal(stagingBytes([{ bytes: 5 }, { bytes: -1 }, { bytes: 7 }]), 12);
+});
+
+test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(picker, /Model files on device/);
+  assert.match(picker, /Additional files may be needed/);
+  assert.match(picker, /listGgufVariants\(repoId,/);
+  assert.doesNotMatch(picker, /const quantCache/);
 });
 
 test("a pick asks first, with the size, then downloads with the Images toast and loads", () => {

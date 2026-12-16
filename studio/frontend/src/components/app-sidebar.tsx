@@ -376,6 +376,7 @@ import {
 } from "@/features/chat/hooks/use-sidebar-drag";
 import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-store";
+import { useChatRowActionsStore } from "@/features/chat/stores/chat-row-actions-store";
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
@@ -4687,6 +4688,31 @@ export function AppSidebar() {
     });
   });
   useEffect(() => () => useActiveChatMenuStore.setState({ menu: null }), []);
+
+  useEffect(() => {
+    useChatRowActionsStore.setState({
+      actionsFor: (item) => {
+        const threadIds = getSidebarItemThreadIds(item);
+        const unread = threadIds.some((threadId) => unreadThreadIds.has(threadId));
+        return {
+          pinned: pinnedIdSet.has(item.id),
+          unread,
+          rename: () => openRenameChat(item),
+          togglePin: () => togglePinnedChat(item.id),
+          toggleUnread: () =>
+            unread
+              ? clearThreadsUnread(threadIds)
+              : markThreadsUnread(threadIds, rowIdByThreadId),
+          archive: () => void handleArchiveThread(item),
+          remove: () =>
+            confirmDeleteChats
+              ? openDeleteDialog({ kind: "chat", item })
+              : void deleteChatWithCleanup(item, { deleteFiles: alwaysDeleteChatFiles }),
+        };
+      },
+    });
+  });
+  useEffect(() => () => useChatRowActionsStore.setState({ actionsFor: null }), []);
 
   // These four walk the list and auto-repeat; the rest are one-shot.
   useShortcut("nextChat", () => goToChat((s) => adjacentChatItem(s, 1)), {
