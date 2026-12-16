@@ -41,7 +41,7 @@ function choices(body: string): string[] {
   return body.split(/(?<!\\),/).map((part) => part.replace(/\\,/g, ","));
 }
 
-// Stands for {{trim}} until the end; REF brackets a nested macro's index. Both are stripped from input so nothing fakes them.
+// TRIM marks {{trim}}, REF wraps a nested macro's index; both are stripped from input so nothing fakes them.
 const TRIM = "\u0000";
 const REF = "\u0001";
 const TOKENS = /\{\{(?!\{)|\}\}|<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>/gi;
@@ -51,10 +51,8 @@ export function applyMacros(text: string, context: MacroContext): string {
   const now = context.now ?? new Date();
   const random = context.random ?? Math.random;
   const group = context.group ?? [context.char];
-  // Inner macros resolve first into references, so a name that reads like a macro is inserted as written.
   const literal = (value: string) => value.replaceAll(TRIM, "").replaceAll(REF, "");
   const limit = context.limit ?? Infinity;
-  // Expansions inside an open macro stay as references and are flattened once, so deep nesting stays linear.
   const nested: string[] = [];
   let pending = 0;
   const flatten = (value: string, cap = Infinity) => {
