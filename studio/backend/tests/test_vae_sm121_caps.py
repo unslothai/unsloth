@@ -14,6 +14,14 @@ torch = pytest.importorskip("torch")
 import core.inference.diffusion_vae_strips as strips  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _fresh_card_cap():
+    # _card_cap is a process-wide lru_cache keyed by ordinal: keep the mocked sm_121 out of later tests.
+    strips._card_cap.cache_clear()
+    yield
+    strips._card_cap.cache_clear()
+
+
 def test_sm121_admitted_to_strip_carry_and_fold_caps_with_kill_switches(monkeypatch):
     for env in (
         strips.STRIPS_ENV,
@@ -22,7 +30,6 @@ def test_sm121_admitted_to_strip_carry_and_fold_caps_with_kill_switches(monkeypa
         strips.UPSAMPLE_FOLD_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
-    strips._card_cap.cache_clear()
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a, **_k: (12, 1))
 
     fake_cuda = torch.device("cuda", 0)
