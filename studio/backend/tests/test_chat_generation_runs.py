@@ -1316,3 +1316,42 @@ def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
         request.researchSettings = invalid
         with pytest.raises(HTTPException, match = "Invalid research"):
             _sanitize_request(request)
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, matching):
+    from types import SimpleNamespace
+    from routes.chat_generation_runs import cancel_chat_generation_run
+    from storage import research_runs_db
+
+    _create(request = _request(research_handoff = {"inferenceRequest": {"model": "local"}}))
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    event = {
+        "type": "tool_end",
+        "tool_name": "deep_research",
+        "result": "Deep Research has started",
+    }
+    runs_db.finish_run(
+        "run-1",
+        worker_token = token,
+        status = "completed",
+        pending_events = [("chunk", {"_toolEvent": event})],
+    )
+    research_runs_db.create_run(
+        run_id = "early-follower",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1" if matching else "other",
+        recovered_generation_id = "run-1" if matching else None,
+        config = {},
+    )
+    cancelled = []
+    supervisor = SimpleNamespace(cancel = cancelled.append)
+    request = SimpleNamespace(
+        app = SimpleNamespace(state = SimpleNamespace(research_supervisor = supervisor))
+    )
+    cancel_chat_generation_run("run-1", request, "alice")
+    assert research_runs_db.get_run("early-follower")["cancelRequested"] is matching
+    assert cancelled == (["early-follower"] if matching else [])

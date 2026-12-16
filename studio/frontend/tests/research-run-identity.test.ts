@@ -16,7 +16,7 @@ register("./helpers/settings-api-resolver.mjs", import.meta.url);
 registerBundlerResolver();
 installLocalStorageFake();
 
-const { followResearchRun } = await import(
+const { createResearchRun, followResearchRun } = await import(
   "../src/features/chat/api/research-api.ts"
 );
 
@@ -157,5 +157,30 @@ test("a run carried by an event still replaces the held run", async () => {
     assert.equal(runs[2].status, "completed");
   } finally {
     restore();
+  }
+});
+
+test("live creation adopts only the same research turn claimed by a recovering tab", async () => {
+  const input = {
+    threadId: "thread-1",
+    userMessageId: "user-1",
+    assistantMessageId: "assistant-1",
+    inferenceRequest: { model: "local" },
+  };
+  const original = globalThis.fetch;
+  try {
+    for (const change of [{}, { assistant_message_id: "other" }, { user_message_id: "other" }, { thread_id: "other" }]) {
+      globalThis.fetch = async (url) =>
+        String(url).includes("/active?")
+          ? Response.json({ runs: [snapshot({ assistant_message_id: "assistant-1", ...change })], hasRun: true })
+          : Response.json({ detail: "Already claimed" }, { status: 409 });
+      if (Object.keys(change).length) {
+        await assert.rejects(createResearchRun(input), /Already claimed/);
+      } else {
+        assert.equal((await createResearchRun(input)).id, RUN_ID);
+      }
+    }
+  } finally {
+    globalThis.fetch = original;
   }
 });

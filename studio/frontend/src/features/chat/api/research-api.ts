@@ -65,13 +65,24 @@ async function json<T>(response: Response): Promise<T> {
 export async function createResearchRun(
   input: CreateResearchRunInput,
 ): Promise<ResearchRun> {
-  return json<ResearchRun>(
-    await authFetch("/api/chat/research-runs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  const response = await authFetch("/api/chat/research-runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  // A recovering tab can claim this turn while the live tab is suspended.
+  if (response.status === 409 && input.assistantMessageId && !input.recoveredGenerationId) {
+    const state = await getResearchThreadState(input.threadId).catch(() => null);
+    const run = state?.activeRun;
+    if (
+      run?.threadId === input.threadId &&
+      run.userMessageId === input.userMessageId &&
+      run.assistantMessageId === input.assistantMessageId
+    ) {
+      return run;
+    }
+  }
+  return json<ResearchRun>(response);
 }
 
 export async function getResearchRun(

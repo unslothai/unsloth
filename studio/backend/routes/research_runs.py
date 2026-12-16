@@ -624,6 +624,28 @@ def approve_research_plan(
     return run
 
 
+def cancel_bound_research(request: Request, generation: dict) -> None:
+    for run in db.list_active(generation["threadId"]):
+        if (
+            run["assistantMessageId"] != generation["assistantMessageId"]
+            or run["userMessageId"] != generation["userMessageId"]
+        ):
+            continue
+        # A rebind reuses the run ID. Never stop its next attempt.
+        try:
+            status = db.request_cancel(run["id"], expected_attempt = run["retryCount"])
+        except KeyError:
+            return
+        if status is None:
+            return
+        supervisor = getattr(request.app.state, "research_supervisor", None)
+        if supervisor is not None and status == "cancelling":
+            supervisor.cancel(run["id"])
+        current = db.get_run(run["id"])
+        if current is not None:
+            _sync_assistant(current)
+
+
 @router.post("/{run_id}/cancel")
 def cancel_research_run(
     run_id: str,
