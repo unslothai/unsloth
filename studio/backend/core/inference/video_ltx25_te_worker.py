@@ -291,9 +291,12 @@ def _hosted_path(spec: dict, common: dict) -> str:
                 spec["repo"], spec["filename"], cache_dir = kwargs["cache_dir"]
             )
             if not isinstance(here, str):
-                elsewhere = try_to_load_from_cache(spec["repo"], spec["filename"], cache_dir = None)
+                fallback = spec.get("fallback_cache_dir")
+                elsewhere = try_to_load_from_cache(
+                    spec["repo"], spec["filename"], cache_dir = fallback
+                )
                 if isinstance(elsewhere, str) and os.path.isfile(elsewhere):
-                    kwargs["cache_dir"] = None
+                    kwargs["cache_dir"] = fallback
         except Exception:  # noqa: BLE001
             pass
     return hf_hub_download(spec["repo"], spec["filename"], **kwargs)

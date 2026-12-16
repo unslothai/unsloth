@@ -563,18 +563,26 @@ def ltx25_local_pipeline_folders(
     required = ("scheduler", "transformer", "vae", "audio_vae", "vocoder", "connectors")
     for name in required:
         spec = index.get(name)
-        if not isinstance(spec, list) or len(spec) != 2 or not all(
-            isinstance(part, str) and part.strip() for part in spec
+        if (
+            not isinstance(spec, list)
+            or len(spec) != 2
+            or not all(isinstance(part, str) and part.strip() for part in spec)
         ):
             return {}
     # The worker opens both folders even though the pipeline gets None. The spatial
     # upsampler is loaded separately and is absent from the official model_index.json.
     folders = {name: (name, "diffusers", index[name][1]) for name in required}
-    folders["text_encoder"] = ("text_encoder", "transformers", "Gemma4UnifiedForConditionalGeneration")
+    folders["text_encoder"] = (
+        "text_encoder",
+        "transformers",
+        "Gemma4UnifiedForConditionalGeneration",
+    )
     folders["tokenizer"] = ("tokenizer", "transformers", "GemmaTokenizer")
     if ltx25_uses_upsampler(dev):
         folders["latent_upsampler"] = (
-            LATENT_UPSAMPLER_SUBFOLDER, "diffusers", "LTX2LatentUpsamplerModel"
+            LATENT_UPSAMPLER_SUBFOLDER,
+            "diffusers",
+            "LTX2LatentUpsamplerModel",
         )
     return folders
 
@@ -2012,8 +2020,12 @@ def start_text_encoder(
     sources = ltx25_te_prequant_sources(te_quant, hub_repo) if te_quant else {}
     source = sources.get("text_encoder")
     if source is not None:
+        from huggingface_hub import constants
         from .diffusion_te_prequant import te_prequant_mirror_path
         te_prequant = {
+            # Staging also checks the server's import-time cache. A spawned worker
+            # imports the Hub with the current Settings folder as its default.
+            "fallback_cache_dir": constants.HF_HUB_CACHE,
             "repo": source.location,
             "filename": source.filename,
             "mirror_path": te_prequant_mirror_path(source.location, source.filename),
