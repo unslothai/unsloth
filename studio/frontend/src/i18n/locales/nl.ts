@@ -2775,6 +2775,10 @@ export const nl = {
       },
       desktopApp: {
         sectionTitle: "Desktop-app",
+        serverPort: "Serverpoort",
+        serverPortDescription: "Poort voor de lokale server van de app. Laat leeg om {port} te gebruiken. Als de poort bezet is, wordt de volgende vrije gebruikt.",
+        serverPortEnvOverride: "Ingesteld op {port} door {name} in de startomgeving.",
+        serverPortInvalid: "Voer een poort van 1024 tot 65515 in die browsers toestaan.",
       },
       transfers: {
         sectionTitle: "Downloads en uploads",

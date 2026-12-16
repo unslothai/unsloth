@@ -2680,6 +2680,10 @@ export const sv = {
       },
       desktopApp: {
         sectionTitle: "Skrivbordsapp",
+        serverPort: "Serverport",
+        serverPortDescription: "Port för appens lokala server. Lämna tomt för att använda {port}. Om porten är upptagen används nästa lediga.",
+        serverPortEnvOverride: "Satt till {port} av {name} i startmiljön.",
+        serverPortInvalid: "Ange en port från 1024 till 65515 som webbläsare tillåter.",
       },
       transfers: {
         sectionTitle: "Nedladdningar och uppladdningar",

@@ -2733,6 +2733,10 @@ export const tr = {
       },
       desktopApp: {
         sectionTitle: "Masaüstü uygulaması",
+        serverPort: "Sunucu bağlantı noktası",
+        serverPortDescription: "Uygulamanın yerel sunucusunun bağlantı noktası. {port} kullanmak için boş bırakın. Bağlantı noktası meşgulse bir sonraki boş olan kullanılır.",
+        serverPortEnvOverride: "Başlatma ortamındaki {name} tarafından {port} olarak ayarlandı.",
+        serverPortInvalid: "Tarayıcıların izin verdiği 1024 ile 65515 arasında bir bağlantı noktası girin.",
       },
       transfers: {
         sectionTitle: "İndirmeler ve yüklemeler",

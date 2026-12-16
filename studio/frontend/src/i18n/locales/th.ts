@@ -2634,6 +2634,10 @@ export const th = {
       },
       desktopApp: {
         sectionTitle: "แอปเดสก์ท็อป",
+        serverPort: "พอร์ตเซิร์ฟเวอร์",
+        serverPortDescription: "พอร์ตของเซิร์ฟเวอร์ภายในเครื่องของแอป เว้นว่างไว้เพื่อใช้ {port} หากพอร์ตไม่ว่าง จะใช้พอร์ตว่างถัดไป",
+        serverPortEnvOverride: "ตั้งเป็น {port} โดย {name} ในสภาพแวดล้อมการเปิดใช้",
+        serverPortInvalid: "ป้อนพอร์ตตั้งแต่ 1024 ถึง 65515 ที่เบราว์เซอร์อนุญาต",
       },
       transfers: {
         sectionTitle: "ดาวน์โหลดและอัปโหลด",

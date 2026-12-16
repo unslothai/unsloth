@@ -2528,6 +2528,10 @@ export const ko = {
       },
       desktopApp: {
         sectionTitle: "데스크톱 앱",
+        serverPort: "서버 포트",
+        serverPortDescription: "앱 로컬 서버의 포트입니다. 비워 두면 {port}을(를) 사용합니다. 포트가 사용 중이면 다음 빈 포트를 사용합니다.",
+        serverPortEnvOverride: "실행 환경의 {name}에 의해 {port}(으)로 설정되었습니다.",
+        serverPortInvalid: "브라우저가 허용하는 1024에서 65515 사이의 포트를 입력하세요.",
       },
       transfers: {
         sectionTitle: "다운로드 및 업로드",

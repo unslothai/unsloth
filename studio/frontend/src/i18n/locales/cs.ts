@@ -2755,6 +2755,10 @@ export const cs = {
       },
       desktopApp: {
         sectionTitle: "Desktopová aplikace",
+        serverPort: "Port serveru",
+        serverPortDescription: "Port místního serveru aplikace. Ponechte prázdné pro {port}. Pokud je port obsazený, použije se další volný.",
+        serverPortEnvOverride: "Nastaveno na {port} pomocí {name} v prostředí spuštění.",
+        serverPortInvalid: "Zadejte port od 1024 do 65515, který prohlížeče povolují.",
       },
       transfers: {
         sectionTitle: "Stahování a nahrávání",

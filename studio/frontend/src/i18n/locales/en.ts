@@ -2601,6 +2601,10 @@ export const en = {
       },
       desktopApp: {
         sectionTitle: "Desktop app",
+        serverPort: "Server port",
+        serverPortDescription: "Port for the app's local server. Leave empty to use {port}. If the port is busy, the next free one is used.",
+        serverPortEnvOverride: "Set to {port} by {name} in the launch environment.",
+        serverPortInvalid: "Enter a port from 1024 to 65515 that browsers allow.",
       },
       transfers: {
         sectionTitle: "Downloads & uploads",

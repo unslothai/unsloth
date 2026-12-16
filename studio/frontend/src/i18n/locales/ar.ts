@@ -2545,6 +2545,10 @@ export const ar = {
       },
       desktopApp: {
         sectionTitle: "تطبيق سطح المكتب",
+        serverPort: "منفذ الخادم",
+        serverPortDescription: "منفذ الخادم المحلي للتطبيق. اتركه فارغًا لاستخدام {port}. إذا كان المنفذ مشغولًا، يُستخدم المنفذ المتاح التالي.",
+        serverPortEnvOverride: "تم تعيينه إلى {port} بواسطة {name} في بيئة التشغيل.",
+        serverPortInvalid: "أدخل منفذًا من 1024 إلى 65515 تسمح به المتصفحات.",
       },
       transfers: {
         sectionTitle: "التنزيلات والرفع",

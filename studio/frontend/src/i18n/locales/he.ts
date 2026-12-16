@@ -2607,6 +2607,10 @@ export const he = {
       },
       desktopApp: {
         sectionTitle: "אפליקציית שולחן העבודה",
+        serverPort: "פורט השרת",
+        serverPortDescription: "הפורט של השרת המקומי של האפליקציה. השאירו ריק כדי להשתמש ב-{port}. אם הפורט תפוס, ייעשה שימוש בפורט הפנוי הבא.",
+        serverPortEnvOverride: "הוגדר ל-{port} על ידי {name} בסביבת ההפעלה.",
+        serverPortInvalid: "הזינו פורט מ-1024 עד 65515 שהדפדפנים מתירים.",
       },
       transfers: {
         sectionTitle: "הורדות והעלאות",

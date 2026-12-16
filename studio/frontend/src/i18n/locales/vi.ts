@@ -2743,6 +2743,10 @@ export const vi = {
       },
       desktopApp: {
         sectionTitle: "Ứng dụng máy tính",
+        serverPort: "Cổng máy chủ",
+        serverPortDescription: "Cổng cho máy chủ cục bộ của ứng dụng. Để trống để dùng {port}. Nếu cổng đang bận, cổng trống tiếp theo sẽ được dùng.",
+        serverPortEnvOverride: "Được đặt thành {port} bởi {name} trong môi trường khởi chạy.",
+        serverPortInvalid: "Nhập cổng từ 1024 đến 65515 mà trình duyệt cho phép.",
       },
       transfers: {
         sectionTitle: "Tải xuống và tải lên",

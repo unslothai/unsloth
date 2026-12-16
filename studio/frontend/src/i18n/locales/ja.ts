@@ -2521,6 +2521,10 @@ export const ja = {
       },
       desktopApp: {
         sectionTitle: "デスクトップアプリ",
+        serverPort: "サーバーポート",
+        serverPortDescription: "アプリのローカルサーバーのポートです。空欄にすると {port} を使用します。ポートが使用中の場合は、次の空いているポートを使用します。",
+        serverPortEnvOverride: "起動環境の {name} により {port} に設定されています。",
+        serverPortInvalid: "ブラウザーが許可する 1024 から 65515 のポートを入力してください。",
       },
       transfers: {
         sectionTitle: "ダウンロードとアップロード",

@@ -2554,6 +2554,10 @@ export const ru = {
       },
       desktopApp: {
         sectionTitle: "Приложение для компьютера",
+        serverPort: "Порт сервера",
+        serverPortDescription: "Порт локального сервера приложения. Оставьте пустым, чтобы использовать {port}. Если порт занят, используется следующий свободный.",
+        serverPortEnvOverride: "Задан как {port} через {name} в среде запуска.",
+        serverPortInvalid: "Введите порт от 1024 до 65515, разрешенный браузерами.",
       },
       transfers: {
         sectionTitle: "Скачивание и загрузка",

@@ -2558,6 +2558,10 @@ export const ptBR = {
       },
       desktopApp: {
         sectionTitle: "Aplicativo para desktop",
+        serverPort: "Porta do servidor",
+        serverPortDescription: "Porta do servidor local do app. Deixe vazio para usar {port}. Se a porta estiver ocupada, a próxima livre será usada.",
+        serverPortEnvOverride: "Definida como {port} por {name} no ambiente de inicialização.",
+        serverPortInvalid: "Digite uma porta de 1024 a 65515 permitida pelos navegadores.",
       },
       transfers: {
         sectionTitle: "Downloads e uploads",

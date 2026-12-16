@@ -2567,6 +2567,10 @@ export const es = {
       },
       desktopApp: {
         sectionTitle: "Aplicación de escritorio",
+        serverPort: "Puerto del servidor",
+        serverPortDescription: "Puerto del servidor local de la aplicación. Déjalo vacío para usar {port}. Si el puerto está ocupado, se usa el siguiente libre.",
+        serverPortEnvOverride: "Establecido en {port} por {name} en el entorno de inicio.",
+        serverPortInvalid: "Introduce un puerto de 1024 a 65515 que los navegadores permitan.",
       },
       transfers: {
         sectionTitle: "Descargas y subidas",

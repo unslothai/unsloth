@@ -2610,6 +2610,10 @@ export const zhTW = {
       },
       desktopApp: {
         sectionTitle: "桌面應用程式",
+        serverPort: "伺服器連接埠",
+        serverPortDescription: "應用程式本機伺服器的連接埠。留空則使用 {port}。如果連接埠已被占用，將使用下一個可用的連接埠。",
+        serverPortEnvOverride: "已由啟動環境中的 {name} 設為 {port}。",
+        serverPortInvalid: "請輸入瀏覽器允許的 1024 到 65515 之間的連接埠。",
       },
       transfers: {
         sectionTitle: "下載與上傳",

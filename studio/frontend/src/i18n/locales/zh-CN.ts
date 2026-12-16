@@ -2511,6 +2511,10 @@ export const zhCN = {
       },
       desktopApp: {
         sectionTitle: "桌面应用",
+        serverPort: "服务器端口",
+        serverPortDescription: "应用本地服务器的端口。留空则使用 {port}。如果端口被占用，将使用下一个空闲端口。",
+        serverPortEnvOverride: "已由启动环境中的 {name} 设置为 {port}。",
+        serverPortInvalid: "请输入浏览器允许的 1024 到 65515 之间的端口。",
       },
       transfers: {
         sectionTitle: "下载与上传",

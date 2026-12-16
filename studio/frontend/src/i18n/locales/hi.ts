@@ -2548,6 +2548,10 @@ export const hi = {
       },
       desktopApp: {
         sectionTitle: "डेस्कटॉप ऐप",
+        serverPort: "सर्वर पोर्ट",
+        serverPortDescription: "ऐप के लोकल सर्वर का पोर्ट। {port} इस्तेमाल करने के लिए खाली छोड़ें। अगर पोर्ट व्यस्त है, तो अगला खाली पोर्ट इस्तेमाल होता है।",
+        serverPortEnvOverride: "लॉन्च एनवायरनमेंट में {name} द्वारा {port} पर सेट है।",
+        serverPortInvalid: "1024 से 65515 तक का ऐसा पोर्ट डालें जिसे ब्राउज़र अनुमति देते हैं।",
       },
       transfers: {
         sectionTitle: "डाउनलोड और अपलोड",

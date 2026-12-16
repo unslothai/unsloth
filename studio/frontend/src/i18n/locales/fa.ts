@@ -2725,6 +2725,10 @@ export const fa = {
       },
       desktopApp: {
         sectionTitle: "برنامه دسکتاپ",
+        serverPort: "پورت سرور",
+        serverPortDescription: "پورت سرور محلی برنامه. برای استفاده از {port} خالی بگذارید. اگر پورت مشغول باشد، پورت آزاد بعدی استفاده می‌شود.",
+        serverPortEnvOverride: "توسط {name} در محیط اجرا روی {port} تنظیم شده است.",
+        serverPortInvalid: "پورتی از 1024 تا 65515 وارد کنید که مرورگرها اجازه می‌دهند.",
       },
       transfers: {
         sectionTitle: "دانلودها و بارگذاری‌ها",

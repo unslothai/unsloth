@@ -2738,6 +2738,10 @@ export const id = {
       },
       desktopApp: {
         sectionTitle: "Aplikasi desktop",
+        serverPort: "Port server",
+        serverPortDescription: "Port untuk server lokal aplikasi. Biarkan kosong untuk memakai {port}. Jika port sedang dipakai, port kosong berikutnya akan digunakan.",
+        serverPortEnvOverride: "Diatur ke {port} oleh {name} di lingkungan peluncuran.",
+        serverPortInvalid: "Masukkan port dari 1024 sampai 65515 yang diizinkan browser.",
       },
       transfers: {
         sectionTitle: "Unduhan dan unggahan",
