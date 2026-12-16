@@ -739,7 +739,6 @@ def run_search_reuse(page, query: str, first_label: str) -> None:
 
 
 def run_connector_navigation(page) -> None:
-    """Check nested navigation without creating a connector or contacting a provider."""
     search = page.locator("[data-connectors-page] [data-connector-search]")
     search.fill("workspace")
     custom = page.locator('[data-connector-tile="custom"]')
