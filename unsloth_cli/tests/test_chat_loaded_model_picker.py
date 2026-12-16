@@ -364,3 +364,53 @@ def test_non_chat_diffusion_is_excluded_by_task_or_capability(studio, capability
     assert "Loaded in Unsloth" not in result.output
     assert "Switching" in result.output
     assert studio["loads"][0]["model_path"] == GEMMA
+
+
+def test_reusing_mlx_keeps_the_loaded_precision_folder(studio):
+    repo = "org/model-mlx"
+    studio["status"].update(
+        model_identifier = repo,
+        active_model = repo,
+        is_gguf = False,
+        is_mlx = True,
+        gguf_variant = "8-bit",
+        loaded = [repo],
+    )
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "8-bit" in result.output
+    assert studio["loads"][0]["expected_resident"] == [repo, "8-bit"]
+    assert studio["loads"][0]["gguf_variant"] == "8-bit"
+
+
+@pytest.mark.parametrize("adapter", [True, False])
+def test_resident_uses_cached_config_only_for_adapters(studio, monkeypatch, tmp_path, adapter):
+    inference.ensure_studio_backend_path(seed_cache_env = False)
+    from utils import hf_cache_settings
+
+    repo = "Org/Chat"
+    studio["status"].update(
+        model_identifier = repo, active_model = repo, loaded = [repo], is_gguf = False, gguf_variant = None
+    )
+    cache = tmp_path / "models--Org--Chat"
+    snapshot = cache / "snapshots" / "active"
+    snapshot.mkdir(parents = True)
+    (cache / "snapshots" / "newer").mkdir()
+    (cache / "refs").mkdir()
+    (cache / "refs" / "main").write_text("active")
+    (snapshot / ("adapter_config.json" if adapter else "config.json")).write_text("{}")
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = tmp_path)
+    )
+    resolved = []
+
+    def config(model, **kwargs):
+        resolved.append(model)
+        return SimpleNamespace(display_name = repo, is_lora = adapter, is_gguf = False, base_model = "base")
+
+    monkeypatch.setattr(chatmod, "resolve_model_config", config)
+    result = _chat("\n/exit\n", *(["--compare"] if adapter else []))
+    assert result.exit_code == 0, result.output
+    assert resolved == [str(snapshot) if adapter else repo]
+    assert studio["loads"][0]["model_path"] == repo
+    assert studio["loads"][0]["expected_resident"] == [repo, None]

@@ -382,6 +382,7 @@ def chat(
 
     picker_guard = {}
     attach_native = False
+    resident = None
     warm_gguf = False
     if model is None:
         if is_mlx_distributed:
@@ -426,7 +427,11 @@ def chat(
                 )
                 raise typer.Exit(code = 1)
             picker_guard["attach_native"] = True
-    from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
+    from unsloth_cli._model_catalog import (
+        ollama_load_target,
+        ollama_system_prompt,
+        resident_config_target,
+    )
 
     target = model if attach_native else ollama_load_target(model)
     if target != model and not system_prompt:
@@ -466,7 +471,7 @@ def chat(
         # Resolve first so --compare can be rejected before the slow load.
         with quiet_if_nonzero_mlx_rank():
             model_config = resolve_model_config(
-                model,
+                resident_config_target(model) if model == resident else model,
                 hf_token = hf_token,
                 defer_hub_errors = not (no_server or is_mlx_distributed),
             )

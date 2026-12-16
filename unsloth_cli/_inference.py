@@ -1405,7 +1405,11 @@ class HttpChatBackend:
         resident = self._serves(model, status)
         resident_variant = (
             status.get("gguf_variant")
-            if resident and status.get("is_gguf") and not model.lower().endswith(".gguf")
+            if resident
+            and (
+                status.get("is_mlx")
+                or (status.get("is_gguf") and not model.lower().endswith(".gguf"))
+            )
             else None
         )
         if resident_variant:
