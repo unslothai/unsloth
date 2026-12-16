@@ -1473,7 +1473,6 @@ def _spec_covers(spec, shape):
 
 
 def _q8_row_blocks(spec):
-    # Packed momentum can follow whole, contiguous row ranges, including on the FSDP2 owner.
     return spec[0] == 0 and all(s.step in (None, 1) for s in spec[1])
 
 

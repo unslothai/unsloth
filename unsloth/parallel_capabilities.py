@@ -150,7 +150,6 @@ def _cp_router_aux_formed(q) -> bool:
     )
 
 
-# Both momentum formats gather FSDP2 rows for whole-matrix Newton-Schulz on the owner.
 FSDP2_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 
 

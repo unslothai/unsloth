@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainer + native FSDP2 (2 gloo ranks) + optim = "muon_8bit": runs, keeps 8-bit momentum on the row shards,
-and splits Phi-3's fused qkv_proj / gate_up_proj like one process 8-bit Muon."""
-
 import importlib.util
 import multiprocessing
 import os
@@ -13,7 +10,7 @@ import types
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["HIP_VISIBLE_DEVICES"] = ""
     os.environ["ACCELERATE_USE_CPU"] = "1"
 
@@ -49,8 +46,7 @@ def _load_muon():
 def _model():
     import transformers
 
-    # 256 wide rows take 8-bit momentum; one KV head makes qkv_proj 256 + 64 + 64 rows, so the rank boundary
-    # (row 192) cuts through the q block.
+    # 256-wide rows take 8-bit momentum; 1 KV head makes qkv_proj 256+64+64 rows, so row 192 (rank boundary) cuts q.
     config = transformers.Phi3Config(
         vocab_size = 128, hidden_size = 256, intermediate_size = 256, num_hidden_layers = 1,
         num_attention_heads = 4, num_key_value_heads = 1, max_position_embeddings = 64,
@@ -76,7 +72,7 @@ def _trainer_case(rank, tmp):
         max_steps = 3, learning_rate = 1e-3, per_device_train_batch_size = 1, lr_scheduler_type = "constant",
         save_strategy = "no", logging_steps = 1, seed = 0, data_seed = 0,
     )  # fmt: skip
-    M.mark_muon(args, eight_bit = True)  # what UnslothTrainingArguments(optim = "muon_8bit") does
+    M.mark_muon(args, eight_bit = True)
     trainer = Trainer(model = _model(), args = args, train_dataset = Dataset.from_list(rows))
     trainer.train()
     inner = native._inner_optimizer(trainer.optimizer)

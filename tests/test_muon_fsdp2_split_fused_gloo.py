@@ -40,8 +40,7 @@ OPTIM_ARGS = {
     "default": "momentum_8bit=false,ns_dtype=float32",
     "plain": "momentum_8bit=false,ns_dtype=float32,batched=false,nesterov=false",
 }
-# 8-bit momentum needs rows a multiple of 256 wide. One KV head makes qkv_proj 256 + 64 + 64 rows, so the rank
-# boundary (row 192) cuts through the q block.
+# 8-bit needs rows a multiple of 256 wide. One KV head makes qkv_proj 256+64+64 rows; row 192 (rank boundary) cuts q.
 ARCH_8BIT = "phi3_8bit"
 OPTIM_ARGS_8BIT = "momentum_8bit=true,ns_dtype=float32"
 _SMALL = dict(vocab_size = 128, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2)
@@ -386,8 +385,6 @@ def test_fsdp2_fused_blocks_match_single_process(results, arch, key):
 
 
 def test_fsdp2_8bit_momentum_splits_fused_blocks_like_single_process(results):
-    # optim = "muon_8bit" under FSDP2: the owner orthogonalizes q / k / v and gate / up on their own, as one process
-    # 8-bit Muon does, instead of the whole fused matrix.
     case = results.get(f"{ARCH_8BIT}/fsdp/eight")
     if case is None:
         pytest.skip("phi3 not in this transformers")
@@ -396,13 +393,10 @@ def test_fsdp2_8bit_momentum_splits_fused_blocks_like_single_process(results):
     assert all(r["q8"] for r in fused.values()), fused
     for n, r in case.items():
         assert r["dtensor"], n
-        # One process 8-bit Muon splits these blocks (tests/test_muon_split_fused_8bit.py checks it against the
-        # float64 oracle); the float-momentum oracle here is off by 8-bit rounding that Newton-Schulz lifts on these
-        # low rank gradients, so the sharded run is held to the one process run instead.
+        # The float oracle is off by 8-bit rounding that Newton-Schulz amplifies, so compare to the one-process run.
         if r["q8"]:
             assert r["sharded_vs_single"] < 1e-6, (n, r)
         else:
-            # Rows not 256-aligned keep float32 momentum when sharded.
             assert r["oracle"] < 1e-4, (n, r)
 
 
