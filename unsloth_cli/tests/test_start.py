@@ -8559,15 +8559,74 @@ def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch):
     assert "unsloth-old" not in result.output
 
 
-def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
+def test_hermes_preserves_session_file_used_as_native_source(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    home.mkdir(parents = True)
+    saved = home / "SOUL.md"
+    (user / "SOUL.md").rename(saved)
+    try:
+        (user / "SOUL.md").symlink_to(saved)
+    except OSError:
+        pytest.skip("needs symlink privilege")
 
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
+    assert not saved.is_symlink()
+
+
+def _deny_hermes_links(monkeypatch):
     def denied(self, *args, **kwargs):
         raise OSError("no symlinks")
 
     monkeypatch.setattr(start.Path, "symlink_to", denied)
     monkeypatch.setattr(start, "_create_directory_junction", lambda *_: False)
+
+
+def test_hermes_keeps_session_memories_when_linking_fails(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes" / "memories"
+    saved.mkdir(parents = True)
+    (saved / "USER.md").write_text("session memory\n")
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (saved / "USER.md").read_text() == "session memory\n"
+    assert not (user / "memories" / "USER.md").exists()
+
+
+def test_hermes_does_not_import_edited_copies_into_another_profile(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    home = tmp_path / "agents" / "hermes"
+    argv = ["hermes", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, argv).exit_code == 0
+    skill = Path("personal/standup/SKILL.md")
+    (home / "skills" / skill).write_text("edited\n")
+    (home / "SOUL.md").write_text("first profile\n")
+
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    assert not (other / "skills" / skill).exists()
+    assert not (other / "SOUL.md").exists()
+    assert (home / "skills.unsloth-old" / skill).read_text() == "edited\n"
+    assert (home / "SOUL.md.unsloth-old").read_text() == "first profile\n"
+
+
+def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
     home = tmp_path / "agents" / "hermes"
     argv = ["hermes", "--no-launch"]
     assert CliRunner().invoke(start.start_app, argv).exit_code == 0

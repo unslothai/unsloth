@@ -7263,6 +7263,10 @@ def _adopt_hermes_entry(target: Path, entry: Path) -> None:
     elif target.is_file() and entry.is_file() and filecmp.cmp(target, entry, shallow = False):
         target.unlink()
         return
+    _backup_hermes_entry(target, entry)
+
+
+def _backup_hermes_entry(target: Path, entry: Path) -> None:
     backup, n = target.with_name(f"{target.name}.unsloth-old"), 1
     while os.path.lexists(backup):
         backup, n = target.with_name(f"{target.name}.unsloth-old{n}"), n + 1
@@ -7288,26 +7292,49 @@ def _hermes_copy_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _link_hermes_memories(target: Path, entry: Path) -> None:
+    # Create the link before moving persisted memories. A copy would split the store.
+    with tempfile.TemporaryDirectory(dir = target.parent) as stage:
+        link = Path(stage) / target.name
+        try:
+            link.symlink_to(entry, target_is_directory = True)
+        except OSError:
+            if not _create_directory_junction(entry, link):
+                raise
+        if os.path.lexists(target):
+            _adopt_hermes_entry(target, entry)
+        link.rename(target)
+
+
 def _link_hermes_user_files(home: Path) -> None:
-    manifest = home / _HERMES_USER_FILES_MANIFEST
-    previous = _read_json_object(manifest) or {}
     found = _hermes_source_home(home)
+    if found is None:
+        return
+    manifest = home / _HERMES_USER_FILES_MANIFEST
+    copies = _read_json_object(manifest) or {}
     for name in _HERMES_USER_FILES:
-        target = home / name
-        if target.is_symlink() or _is_junction(target):
-            _remove_overlay_entry(target)
-        elif name in previous and os.path.lexists(target):
-            # Leave changed copies for adoption or backup, just like pre-link sessions.
-            with contextlib.suppress(OSError):
-                if _hermes_copy_digest(target) == previous[name]:
-                    _remove_overlay_entry(target)
-    copies = {}
-    for name in _HERMES_USER_FILES if found is not None else ():
         entry = (found[0] / name).resolve(strict = False)
         target = home / name
         try:
             if name != "SOUL.md":
                 entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
+            if entry == target.resolve(strict = False):
+                continue
+            if target.is_symlink() or _is_junction(target):
+                _remove_overlay_entry(target)
+            elif name in copies and os.path.lexists(target):
+                # An edited copy may belong to a different profile.
+                unchanged = False
+                with contextlib.suppress(OSError):
+                    unchanged = _hermes_copy_digest(target) == copies[name]
+                if unchanged:
+                    _remove_overlay_entry(target)
+                else:
+                    _backup_hermes_entry(target, entry)
+            copies.pop(name, None)
+            if name == "memories":
+                _link_hermes_memories(target, entry)
+                continue
             if os.path.lexists(target):
                 _adopt_hermes_entry(target, entry)
             if not entry.exists():
