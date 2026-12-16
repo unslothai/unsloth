@@ -113,8 +113,11 @@ def test_kill_switches_upload_private_views(monkeypatch, tmp_path, envs):
 
 @linux_only
 def test_cuda_host_never_engages(monkeypatch, tmp_path):
-    """Off a ROCm torch build (this CPU wheel) nothing is re-pointed: the gate is ``shared_mapping_wanted``."""
+    """Off a ROCm torch build nothing is re-pointed: the gate is ``shared_mapping_wanted``."""
+    import core.inference.rocm_bf16 as rbf
+
     monkeypatch.delenv("UNSLOTH_ROCM_SHARED_MAPPING", raising = False)
+    monkeypatch.setattr(rbf, "is_rocm_torch", lambda *_a, **_k: False)
     denoiser, _ = _mapped_module(tmp_path, "transformer")
     pipe = _Pipe(transformer = denoiser)
     V._h3_place_whole_set(pipe, "cpu", None)
