@@ -85,7 +85,7 @@ def test_win_amd64_outside_the_published_cells_resolves_to_nothing(overrides):
     assert kernel_install.MAMBA_SSM.wheel_url(e) is None
 
 
-@pytest.mark.parametrize("platform_tag", ["win_amd64", "linux_x86_64"])
+@pytest.mark.parametrize("platform_tag", ["win_amd64", "linux_x86_64", "linux_aarch64"])
 def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
     # Measured: the torch2.14 wheels import and pass their own tests on torch 2.15.0+cu132.
     e = env(
@@ -106,7 +106,6 @@ def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
         {"python_tag": "cp312", "abi_tag": "cp312"},  # only cp313 is published for 2.14
         {"abi_tag": "cp313t"},
         {"cuda_major": "12"},
-        {"platform_tag": "linux_aarch64"},  # not measured on a GPU there yet
         {"torch_mm": "2.16", "torch_version": "2.16.0+cu132"},  # an unmeasured minor stays out
     ],
 )
