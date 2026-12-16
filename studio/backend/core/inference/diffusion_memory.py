@@ -7357,6 +7357,8 @@ def release_for_decode(
 # "0": re-pin the lent encoder groups after every VAE decode, even when each planned-size decode calls them back.
 DECODE_LEND_KEEP_STREAMED_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
 _DECODE_RECALLS_ATTR = "_unsloth_decode_lend_recalls"
+# Group ids the previous planned-size decode called back (``restore.parts``).
+_DECODE_RECALLED_GROUPS_ATTR = "_unsloth_decode_lend_recalled_groups"
 # Planned-size decodes in a row that called the encoder lend back before its groups stay streamed.
 _DECODE_RECALLS_TO_KEEP = 2
 
@@ -7378,9 +7380,30 @@ def _keep_recalled_lend_streamed(
         return restore
     count = int(getattr(pipe, _DECODE_RECALLS_ATTR, 0) or 0) + 1
     _set_decode_recalls(pipe, 0 if count >= _DECODE_RECALLS_TO_KEEP else count)
+    parts = getattr(restore, "parts", None)
+    ids = frozenset(i for _module, members in (parts or ()) for i in members)
+    previous = getattr(pipe, _DECODE_RECALLED_GROUPS_ATTR, None) or frozenset()
+    try:
+        setattr(pipe, _DECODE_RECALLED_GROUPS_ATTR, ids)
+    except Exception:  # noqa: BLE001 - a pipe refusing attributes keeps every recalled group below
+        pass
     if count < _DECODE_RECALLS_TO_KEEP:
         return restore
+    # Only groups every one of those decodes called back stay streamed; a bigger shortfall's extra groups re-pin.
+    extra = []
+    if parts is not None:
+        keep_ids = ids & previous
+        if not keep_ids:
+            _set_decode_recalls(pipe, 1)
+            return restore
+        extra = [(module, members - keep_ids) for module, members in parts if members - keep_ids]
     released = int(getattr(restore, "released_mib", 0) or 0)
+    repinned = 0
+    for module, members in extra:
+        for group in _offload_groups(module) or []:
+            if id(group) in members:
+                repinned += int(getattr(group, "_unsloth_resident_bytes", 0))
+    released = max(0, released - (repinned >> 20))
     if logger is not None:
         logger.info(
             "diffusion.memory: the VAE decode called back %d MiB of lent encoder groups on %d renders of the size "
@@ -7390,11 +7413,18 @@ def _keep_recalled_lend_streamed(
             DECODE_LEND_KEEP_STREAMED_ENV,
         )
 
-    def kept() -> None:
-        return None
+    def kept(strict: bool = False) -> None:
+        for module, members in extra:
+            _keep_groups_resident(
+                module,
+                module._unsloth_resident_room,
+                module._unsloth_resident_device,
+                logger,
+                only = members,
+            )
 
-    kept.released_mib = 0
-    kept.parts = []
+    kept.released_mib = repinned >> 20
+    kept.parts = extra
     kept.encoders_only = True
     kept.copied_before = bool(getattr(restore, "copied_before", False))
     return kept
