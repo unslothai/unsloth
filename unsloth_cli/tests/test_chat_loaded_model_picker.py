@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import http.server
+import json
+import threading
+import urllib.error
+from types import SimpleNamespace
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+import unsloth_cli.commands.chat as chatmod
+from unsloth_cli import _inference as inference
+from unsloth_cli import _model_catalog as cat
+
+LOADED = "unsloth/Qwen3-0.6B-GGUF"
+GEMMA = "/models/gemma-3-270m-it-Q4_K_M.gguf"
+QWEN = "/models/Qwen3-0.6B-Q4_K_M.gguf"
+IDLE = {"active_model": None, "loaded": [], "loading": [], "load_in_flight": False}
+BUSY = {
+    "active_model": LOADED,
+    "model_identifier": LOADED,
+    "is_gguf": True,
+    "gguf_variant": "Q4_K_M",
+    "loaded": [LOADED],
+    "loading": [],
+    "load_in_flight": False,
+    "multi_model_mode": "off",
+}
+
+
+@pytest.fixture
+def studio(monkeypatch):
+    state = {"status": dict(BUSY), "loads": [], "refuse": None, "deferred": False}
+
+    class Studio(http.server.BaseHTTPRequestHandler):
+        def _send(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path.startswith("/api/inference/status"):
+                self._send(200, state["status"])
+            else:
+                self._send(404, {"detail": "Not Found"})
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != "/api/inference/load":
+                self._send(404, {"detail": "Not Found"})
+                return
+            state["loads"].append(payload)
+            if state["refuse"] and state["deferred"]:
+                self._send(
+                    200, {"_deferred_error": {"status_code": 409, "detail": state["refuse"]}}
+                )
+                return
+            if state["refuse"]:
+                self._send(409, {"detail": state["refuse"]})
+                return
+            self._send(200, {"status": "loaded", "model": payload["model_path"], "is_gguf": True})
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Studio)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    monkeypatch.setattr(inference, "find_studio_server", lambda *a, **k: base)
+    monkeypatch.setattr(inference, "verify_studio_identity", lambda *a, **k: True)
+    monkeypatch.setattr(inference, "_studio_token", lambda: "token")
+    monkeypatch.setattr(chatmod, "ensure_studio_backend_path", lambda: None)
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+    monkeypatch.setattr(
+        cat,
+        "list_chat_models",
+        lambda: [
+            cat.ModelEntry("Downloaded", "gemma-3-270m-it-GGUF", "Q4_K_M", GEMMA),
+            cat.ModelEntry("Downloaded", "Qwen3-0.6B-GGUF", "Q4_K_M", QWEN),
+        ],
+    )
+    monkeypatch.setattr(
+        chatmod,
+        "resolve_model_config",
+        lambda model, **k: SimpleNamespace(
+            display_name = model, is_gguf = True, is_lora = False, base_model = None, gguf_variant = None
+        ),
+    )
+    monkeypatch.delenv("HF_TOKEN", raising = False)
+    monkeypatch.delenv("UNSLOTH_STUDIO_URL", raising = False)
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def _chat(answers):
+    cli = typer.Typer()
+    cli.command()(chatmod.chat)
+    return CliRunner().invoke(cli, [], input = answers, catch_exceptions = False)
+
+
+def test_enter_keeps_the_model_studio_has_loaded(studio):
+    result = _chat("\n/exit\n")
+
+    assert result.exit_code == 0, result.output
+    assert [load["model_path"] for load in studio["loads"]] == [LOADED]
+    assert "Switching" not in result.output
+
+
+def test_picking_another_model_asks_before_unloading_the_loaded_one(studio):
+    result = _chat("2\nn\n")
+
+    assert result.exit_code == 1
+    assert "Switching the Unsloth server from Qwen3-0.6B-GGUF to gemma-3-270m-it-GGUF." in (
+        result.output
+    )
+    assert studio["loads"] == []
+
+
+def test_confirmed_switch_loads_the_picked_model(studio):
+    result = _chat("2\ny\n/exit\n")
+
+    assert result.exit_code == 0, result.output
+    assert [load["model_path"] for load in studio["loads"]] == [GEMMA]
+
+
+def test_pick_on_an_idle_studio_loads_only_while_it_stays_idle(studio):
+    studio["status"] = dict(IDLE)
+
+    result = _chat("\n/exit\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Switching" not in result.output
+    assert [(load["model_path"], load.get("require_idle")) for load in studio["loads"]] == [
+        (GEMMA, True)
+    ]
+
+
+ACTIVE_GENERATIONS = {
+    "error": "active_generations",
+    "message": "Loading a model would stop 1 chat that is still generating. Stop them first, "
+    "or retry with force_cancel_active.",
+    "running": 1,
+}
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_load_refused_during_a_generation_says_why(studio, deferred):
+    studio["refuse"] = ACTIVE_GENERATIONS
+    studio["deferred"] = deferred
+
+    result = _chat("\n/exit\n")
+
+    assert result.exit_code == 1
+    assert (
+        "Model load failed: HTTP Error 409: Loading a model would stop 1 chat that is still "
+        "generating." in result.output
+    )
+
+
+def test_unsloth_start_load_refusal_says_why():
+    import io
+
+    from unsloth_cli.commands import start
+
+    body = io.BytesIO(json.dumps({"detail": ACTIVE_GENERATIONS}).encode())
+    exc = urllib.error.HTTPError("http://127.0.0.1/api/inference/load", 409, "Conflict", {}, body)
+
+    assert start._http_error_detail(exc) == ACTIVE_GENERATIONS["message"]

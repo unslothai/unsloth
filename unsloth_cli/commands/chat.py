@@ -26,6 +26,7 @@ from unsloth_cli._inference import (
     resolve_model_config,
     server_load_opts,
     stream_markdown,
+    studio_chat_status,
     use_plain_tracebacks,
     user_turn,
     visible_text,
@@ -157,10 +158,26 @@ def _drain_available_stdin() -> None:
         return
 
 
-def _pick_model(console) -> str:
+def _pick_model(console, status: Optional[dict] = None) -> str:
     ensure_studio_backend_path()
+    from unsloth_cli._model_catalog import ModelEntry, list_chat_models
     from unsloth_cli._model_picker import pick_model_entry
-    return pick_model_entry(console).model
+
+    status = status or {}
+    loaded = status.get("model_identifier") if status.get("yours") is not False else None
+    if not loaded:
+        return pick_model_entry(console).model
+    quant = status.get("gguf_variant") or ""
+    name = loaded.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].removesuffix(f":{quant}")
+    current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
+    entry = pick_model_entry(console, entries = [current, *list_chat_models()])
+    if entry is current or status.get("multi_model_mode") not in (None, "off"):
+        return entry.model
+    console.print(f"Switching the Unsloth server from {name} to {entry.name}.", markup = False)
+    console.print("This unloads the current model for every attached session.")
+    if not typer.confirm("Continue?", default = False):
+        raise typer.Exit(code = 1)
+    return entry.model
 
 
 def chat(
@@ -318,6 +335,7 @@ def chat(
         err.print(f"Error: {exc}", style = "red", markup = False)
         raise typer.Exit(code = 1)
 
+    require_idle = False
     if model is None:
         if is_mlx_distributed:
             if should_print:
@@ -327,7 +345,12 @@ def chat(
                     markup = False,
                 )
             raise typer.Exit(code = 1)
-        model = _pick_model(console)
+        studio_status = None if no_server else studio_chat_status()
+        model = _pick_model(console, studio_status)
+        require_idle = studio_status is not None and not any(
+            studio_status.get(field)
+            for field in ("load_in_flight", "loaded", "loading", "active_model")
+        )
     from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
 
     target = ollama_load_target(model)
@@ -400,6 +423,7 @@ def chat(
             model,
             **server_load_opts(ctx, load_opts),
             **({"image_generator": image_generator} if image_generator else {}),
+            **({"require_idle": True} if require_idle else {}),
         )
     )
     server_mode = chat_backend is not None

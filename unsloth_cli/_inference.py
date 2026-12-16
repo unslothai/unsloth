@@ -133,6 +133,8 @@ def raise_for_deferred_error(url: str, body):
     if not isinstance(status, int) or isinstance(status, bool):
         status = 500
     detail = deferred.get("detail")
+    if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+        detail = detail["message"]
     if not isinstance(detail, str) or not detail:
         detail = "unknown error" if detail is None else json.dumps(detail)
     headers = email.message.Message()
@@ -920,6 +922,8 @@ def _http_error_text(exc: Exception) -> str:
             detail = body.get("detail") or body.get("error", {}).get("message")
         except Exception:
             detail = None
+        if isinstance(detail, dict):
+            detail = detail.get("message")
         if isinstance(detail, str) and detail:
             return f"HTTP Error {exc.code}: {detail}"
     return str(exc)
@@ -1347,6 +1351,7 @@ class HttpChatBackend:
         spec_draft_n_max: Optional[int] = None,
         llama_extra_args: Optional[List[str]] = None,
         trust_remote_code: bool = False,
+        require_idle: bool = False,
     ) -> None:
         typer.echo(f"Loading {model} on the Unsloth server", err = True)
         status = self._inference_status()
@@ -1365,6 +1370,8 @@ class HttpChatBackend:
             payload["spec_draft_n_max"] = spec_draft_n_max
         if trust_remote_code:
             payload["trust_remote_code"] = trust_remote_code
+        if require_idle:
+            payload["require_idle"] = True
         resident = self._serves(model, status)
         resident_variant = (
             status.get("gguf_variant")
@@ -1646,6 +1653,7 @@ def connect_studio_server(
     llama_extra_args: Optional[List[str]] = None,
     trust_remote_code: bool = False,
     image_generator: Optional[str] = None,
+    require_idle: bool = False,
 ):
     """Backend on a running Unsloth server, or None (caller loads locally)."""
     base_url = find_studio_server()
@@ -1709,5 +1717,14 @@ def connect_studio_server(
         spec_draft_n_max = spec_draft_n_max,
         llama_extra_args = llama_extra_args,
         trust_remote_code = trust_remote_code,
+        require_idle = require_idle,
     )
     return backend
+
+
+def studio_chat_status() -> Optional[dict]:
+    base = find_studio_server()
+    if not base or not is_loopback_url(base) or not verify_studio_identity(base):
+        return None
+    token = _studio_token()
+    return HttpChatBackend(base, token)._inference_status() if token else None
