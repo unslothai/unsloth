@@ -1139,6 +1139,11 @@
     gap: calc(0.5rem * var(--ui-space-scale, 1));
   }
 
+  /* Flex ignores the HTML align attribute that centers these rows on Hugging Face. */
+  .hub-readme-prose :is(p, div)[data-badge-row][align="center" i] {
+    justify-content: center;
+  }
+
   .hub-readme-prose :is(p, div)[data-badge-row] > br {
     display: none;
   }

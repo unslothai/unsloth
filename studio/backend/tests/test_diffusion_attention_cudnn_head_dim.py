@@ -166,6 +166,64 @@ def test_real_probe_agrees_with_a_real_pinned_attention():
         assert att._run_cudnn_head_dim_probe("cuda", torch.bfloat16, head_dim) is runs
 
 
+def _stub_cudnn_op(monkeypatch, gate = True):
+    torch = pytest.importorskip("torch")
+    import torch.backends.cuda as tbc
+
+    if not hasattr(tbc, "can_use_cudnn_attention"):
+        pytest.skip("torch without can_use_cudnn_attention")
+    launched: list = []
+
+    def _no_engine(q, k, v, *_args):
+        launched.append((str(q.dtype), tuple(q.shape)))
+        raise RuntimeError("cuDNN Frontend error: No valid engine configs for {}")
+
+    monkeypatch.setattr(torch, "_scaled_dot_product_cudnn_attention", _no_engine, raising = False)
+    monkeypatch.setattr(tbc, "can_use_cudnn_attention", lambda p, debug: gate)
+    return torch, launched, _no_engine
+
+
+@pytest.mark.parametrize("gate, launches", [(True, [128]), (False, [])])
+def test_probe_launches_once_the_gate_passes(monkeypatch, gate, launches):
+    """GB10 (sm_121) on a cu128 torch: SDPA's gate passes, cuDNN builds no engine."""
+    torch, launched, _ = _stub_cudnn_op(monkeypatch, gate)
+    assert att._run_cudnn_head_dim_probe("cpu", torch.bfloat16, 128) is False
+    assert [shape[-1] for _, shape in launched] == launches
+
+
+def test_probe_launch_leaves_the_process_wide_sdpa_flags_alone(monkeypatch):
+    """sdpa_kernel's flags are process-wide: another thread's attention has no kernel while they name cuDNN alone."""
+    torch, _, _ = _stub_cudnn_op(monkeypatch)
+    import torch.nn.attention as tna
+
+    entered: list = []
+    real = tna.sdpa_kernel
+    monkeypatch.setattr(tna, "sdpa_kernel", lambda *a, **k: entered.append(a) or real(*a, **k))
+    assert att._run_cudnn_head_dim_probe("cpu", torch.bfloat16, 128) is False
+    assert entered == []
+
+
+def test_a_resigned_cudnn_op_is_no_answer(monkeypatch):
+    torch, _, _ = _stub_cudnn_op(monkeypatch)
+    monkeypatch.setattr(torch, "zeros", lambda *a, device, _z = torch.zeros, **k: _z(*a, **k))
+    monkeypatch.setattr(torch, "_scaled_dot_product_cudnn_attention", lambda q: None)
+    assert att._cudnn_runs_head_dim(_target(dtype = torch.bfloat16), 128) is None
+
+
+def test_a_failed_cudnn_shape_is_never_launched_again(monkeypatch):
+    """torch segfaults when a shape cuDNN failed to build is launched again on the same thread."""
+    torch, launched, no_engine = _stub_cudnn_op(monkeypatch)
+    monkeypatch.setattr(torch, "zeros", lambda *a, device, _z = torch.zeros, **k: _z(*a, **k))
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", no_engine)
+    att._probe_sdpa_kernels("cuda", torch.bfloat16)
+    sdpa_probe = set(launched)
+    launched.clear()
+    for dtype in (torch.float32, torch.bfloat16, torch.float16, None):
+        assert att._cudnn_runs_head_dim(_target(dtype = dtype), 64) is False
+    assert [d for d, _ in launched] == ["torch.bfloat16", "torch.float16"]
+    assert sdpa_probe and not sdpa_probe & set(launched)
+
+
 def test_kill_switch_pins_cudnn_without_asking(monkeypatch):
     seen: list = []
     _stub_probe(monkeypatch, served = (), seen = seen)

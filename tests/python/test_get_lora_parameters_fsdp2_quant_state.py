@@ -5,33 +5,18 @@
 LoRA kernels must then read the Linear4bit module's own QuantState, not treat the packed (N, 1) bytes as
 a dense weight."""
 
-import ast
-from pathlib import Path
-
 import torch
 
-_SOURCE = Path(__file__).parents[2] / "unsloth" / "kernels" / "utils.py"
-_HELPERS = ("_packed_base", "_is_packed_state", "_base_quant_state", "_fp8_lora_state")
+from tests.python._kernel_utils_functions import load_function
 
 
 def _load_function(name, fsdp2_qlora_prepared = True):
-    # Extract functions from kernels/utils.py without importing unsloth (which needs a GPU).
-    tree = ast.parse(_SOURCE.read_text(encoding = "utf-8"))
-    funcs = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name in (name, *_HELPERS)
-    ]
-    assert [f.name for f in funcs].count(name) == 1, (name, funcs)
     namespace = {
         "torch_Tensor": torch.Tensor,
         "_FP8_WEIGHT_DTYPES": (),
         "_FSDP2_QLORA_PREPARED": fsdp2_qlora_prepared,
     }
-    module = ast.Module(body = funcs, type_ignores = [])
-    ast.fix_missing_locations(module)
-    exec(compile(module, str(_SOURCE), "exec"), namespace)
-    return namespace[name]
+    return load_function(name, namespace)
 
 
 class _Obj:
@@ -104,8 +89,7 @@ def test_no_fallback_for_dense_or_non_bnb_weights():
 
 
 def test_dense_weight_never_takes_the_module_getattr_path():
-    # Every 16-bit LoRA forward (training and decode) asks for the quant state; a dense weight must
-    # not pay for nn.Module.__getattr__ raising and catching AttributeError on the base layer.
+    # 16-bit LoRA forwards ask for quant state; dense weights must skip nn.Module.__getattr__.
     get_lora_parameters = _load_function("get_lora_parameters")
     lookups = []
 
@@ -122,9 +106,8 @@ def test_dense_weight_never_takes_the_module_getattr_path():
 
 
 def test_fallback_reads_no_process_global():
-    # The fallback is gated per weight on the packed (N, 1) shape, never on a module-global flag: a
-    # global read inside a compiled LoRA forward is a dynamo guard, so preparing one FSDP2 QLoRA model
-    # recompiled every compiled dense LoRA forward (#13880 review).
+    # Gate the fallback per weight on the packed (N, 1) shape, not a module global: a global read in
+    # a compiled forward is a dynamo guard, recompiling dense LoRA forwards (#13880 review).
     for name in ("get_lora_parameters", "get_lora_parameters_bias"):
         fn = _load_function(name)
         assert "_FSDP2_QLORA_PREPARED" not in fn.__code__.co_names, name

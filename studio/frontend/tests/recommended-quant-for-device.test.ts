@@ -227,3 +227,48 @@ test("a default that is not in this group is ignored", () => {
     "UD-Q6_K_XL",
   );
 });
+
+const QWEN38_27B = (
+  [
+    ["UD-Q6_K_XL", 23.56, 24.43],
+    ["UD-Q5_K_XL", 19.54, 20.4],
+    ["UD-Q4_K_XL", 16.45, 17.31],
+    ["UD-Q4_K_M", 15.43, 16.29],
+    ["UD-Q4_K_S", 14.3, 15.17],
+    ["UD-IQ4_XS", 13.37, 14.23],
+    ["UD-Q3_K_XL", 12.24, 13.11],
+    ["UD-IQ3_S", 11.21, 12.08],
+    ["UD-IQ3_XXS", 10.18, 11.05],
+    ["UD-Q2_K_XL", 9.27, 10.13],
+    ["UD-IQ2_S", 7.84, 8.71],
+    ["UD-IQ2_XS", 7.1, 7.97],
+    ["UD-IQ2_XXS", 6.71, 7.58],
+    ["UD-IQ1_M", 6.27, 7.13],
+    ["UD-IQ1_S", 5.77, 6.63],
+  ] as const
+).map(([quant, gb, downloadGb]) => ({
+  quant,
+  size_bytes: gb * GB,
+  download_size_bytes: downloadGb * GB,
+}));
+
+test("a bigger card never gets a smaller quant when the default does not load", () => {
+  const preferred = QWEN38_27B.find((q) => q.quant === "UD-Q4_K_XL") ?? null;
+  let previous = 0;
+  for (const gpuGb of [4, 6, 8, 10, 12, 14, 16]) {
+    const fit = fitOn(gpuGb, 12);
+    const pick = recommendedQuantForDevice(QWEN38_27B, fit, preferred, gpuGb);
+    assert.ok(pick);
+    const largestRunning = QWEN38_27B.find(
+      (q) =>
+        q.size_bytes <= (preferred?.size_bytes ?? 0) &&
+        fit(q.download_size_bytes) !== "oom",
+    );
+    assert.equal(pick.quant, largestRunning?.quant, `${gpuGb} GiB card`);
+    assert.ok(
+      pick.size_bytes >= previous,
+      `${gpuGb} GiB went backwards to ${pick.quant}`,
+    );
+    previous = pick.size_bytes;
+  }
+});

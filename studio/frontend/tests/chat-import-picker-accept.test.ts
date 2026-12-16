@@ -11,7 +11,7 @@ const ACCEPT = /export const CHAT_IMPORT_ACCEPT = "([^"]+)";/.exec(RUNNER)?.[1] 
 test("every chat import picker offers the same file types", () => {
   assert.match(RUNNER, /input\.accept = CHAT_IMPORT_ACCEPT;/);
   // A literal list here went stale once: the Projects page hid Markdown exports.
-  for (const page of ["features/chat/projects-page.tsx", "features/settings/tabs/data-tab.tsx"]) {
+  for (const page of ["features/chat/projects-page.tsx", "features/settings/tabs/import-export-tab.tsx"]) {
     const accepts = [...readSrc(page).matchAll(/\baccept=(\{[^}]*\}|"[^"]*")/g)].map((match) => match[1]);
     assert.deepEqual(accepts, ["{CHAT_IMPORT_ACCEPT}"], page);
   }
@@ -19,7 +19,7 @@ test("every chat import picker offers the same file types", () => {
 
 test("the browser pickers offer what the desktop picker and the importer take", () => {
   const extensions = ACCEPT.split(",").map((entry) => entry.replace(/^\./, ""));
-  const native = /const CHAT_IMPORT_EXTENSIONS: &\[&str\] = &\[([^\]]*)\];/.exec(
+  const native = /const CHAT_IMPORT_EXTENSIONS: &\[&str\] =\s*&\[([^\]]*)\];/.exec(
     readText("../../src-tauri/src/native_file_dialogs.rs"),
   );
   assert.ok(native, "desktop chat import extensions not found");
@@ -28,4 +28,5 @@ test("the browser pickers offer what the desktop picker and the importer take", 
   const importer = readSrc("features/chat/utils/chat-import.ts");
   assert.match(importer, /\/\\.\(\?:csv\|md\|markdown\)\$\/i\.test\(source\.name\)/);
   for (const extension of ["csv", "md", "markdown"]) assert.ok(extensions.includes(extension), extension);
+  assert.match(importer, /\/\\\.zip\$\/i\.test\(source\.name\)/);
 });

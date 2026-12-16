@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
 
 const DIALOG = await readSrcAsync(
@@ -21,7 +22,11 @@ test("the dialog shows its folders as a grouped card, not a nested panel", () =>
     !DIALOG.includes('compact={true}'),
     "the dialog still asks for the panel layout",
   );
-  assert.match(DIALOG, /<h3 className="[^"]*">\n\s*Source folders\n\s*<\/h3>/);
+  assert.match(
+    DIALOG,
+    /<h3 className="[^"]*">\n\s*\{t\("projectDialog\.sourceFolders\.title"\)\}\n\s*<\/h3>/,
+  );
+  assert.equal(enText("projectDialog.sourceFolders.title"), "Source folders");
 });
 
 test("the card ends in an Add folder row that says when it cannot", () => {
@@ -31,10 +36,11 @@ test("the card ends in an Add folder row that says when it cannot", () => {
   );
   assert.ok(card.length > 0, "the card layout moved");
   assert.match(card, /<span>Add folder<\/span>/);
-  assert.match(card, /disabled=\{!manager\.desktopSupported \|\| manager\.mutating\}/);
-  assert.match(card, /onClick=\{\(\) => void manager\.link\(\)\}/);
+  assert.match(FOLDERS, /const canLink = manager\.desktopSupported \|\| manager\.serverFolders\.length > 0;/);
+  assert.match(card, /disabled=\{!canLink \|\| manager\.mutating\}/);
+  assert.match(card, /onClick=\{addFolder\}/);
   assert.match(card, /\{scope \? \(\n\s*<button/);
-  assert.match(card, /\{!manager\.desktopSupported \? \(/);
+  assert.match(card, /\{!canLink \? \(/);
 });
 
 test("a card row keeps every action the panel row has", () => {

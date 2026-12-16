@@ -466,6 +466,7 @@ _SITE_LINK_MARKER_TAIL = re.compile(r"\x00[0-9a-f]+:\d+:[se]\x00$")
 # parts a base lookup reads back: enough for delimiters and link markers, bounded on hostile pages
 _SUP_BASE_SCAN_PARTS = 8
 _SUP_BASE_SCAN_CHARS = 128
+_SUP_BASE_ENDS = ")]}|）］｝"
 # a caret binds one token: a signed number or one letter goes bare, anything longer in parentheses
 _BARE_EXPONENT = re.compile(r"[-+−]?(?:\d+(?:[.,]\d+)?|[^\W\d_])")
 # split cents: $19<sup>99</sup> is a price, not an exponent
@@ -513,6 +514,66 @@ def _visible_tail(text: str) -> str:
         if trimmed == text:
             return text
         text = trimmed
+
+
+def _note_reference(attr_dict: dict) -> bool:
+    return (
+        any(
+            token in _FOOTNOTE_CLASSES
+            or any(
+                part == "fn" or part.startswith(_FOOTNOTE_CLASS_PREFIXES)
+                for part in _CLASS_PART_SPLIT.split(token)
+            )
+            for token in (attr_dict.get("class") or "").lower().split()
+        )
+        or "doc-noteref" in (attr_dict.get("role") or "").lower().split()
+    )
+
+
+def _sup_exponent(base: str, raw: str, shown: str, after_price: int) -> str | None:
+    visible = shown.strip(_MD_DELIMITERS)
+    if (
+        not visible
+        or "\n" in visible
+        or visible[0] == "["
+        # $19<sup>.99</sup> / €19<sup>,99</sup> are split cents; 10<sup>.5</sup> with no currency is a power
+        or (visible[0] in ".," and after_price)
+        or not any(c.isalnum() for c in visible)
+        or visible.lower() in _PLAIN_SUFFIXES
+        or (
+            len(_last_word(base)) > 1
+            and _CITATION_LIST.fullmatch(visible)
+            and ("–" in visible or not _THOUSANDS.fullmatch(visible))
+        )
+        or (base[-1] == "2" and visible.lower() in _SECOND_SUFFIXES)
+        or (
+            (base[-1].isdigit() or _ROMAN_NUMERAL_TAIL.search(base))
+            and visible.lower() in _DIGIT_ORDINAL_SUFFIXES
+        )
+        or visible in _SUPERIOR_ABBREVIATIONS.get(_last_word(base), ())
+        # split cents are two digits; $2<sup>n</sup> or USD 10<sup>6</sup> stays an exponent
+        or (len(visible) == after_price and visible.isdigit())
+    ):
+        return None
+    # only the emphasis wrapping a whole exponent is renderer syntax; an inner * is an operator
+    bare = _BARE_EXPONENT.fullmatch(visible) or (
+        visible.startswith("(") and visible.endswith(")") and visible.count("(") == 1
+    )
+    return f"^{raw}" if bare else f"^({raw})"
+
+
+def _raise_superscript(parts: list[str], start: int) -> None:
+    before = parts[max(start - _SUP_BASE_SCAN_PARTS, 0) : start]
+    # the joined tail: Word splits runs mid-word, and the citation rule reads the whole last word
+    base = "".join(part[-_SUP_BASE_SCAN_CHARS:] for part in before)[-_SUP_BASE_SCAN_CHARS:]
+    if not base or not (base[-1].isalnum() or base[-1] in _SUP_BASE_ENDS):
+        return
+    after_price = _MarkdownRenderer._after_price(before) if base[-1].isdigit() else 0
+    joined = "".join(parts[start:])
+    raw = joined.strip()
+    exponent = _sup_exponent(base, raw, raw, after_price)
+    if exponent is not None:
+        parts[start:] = [exponent + joined[len(joined.rstrip()) :]]
 
 
 # measured density: 0.94-1.00 for link lists, 0.13-0.90 for content headers
@@ -1085,6 +1146,11 @@ class _MarkdownRenderer(HTMLParser):
         # Track heading text per segment: role="heading", hgroup and linked h1 render as prose ATX misses
         self._seg_heading_texts: list[str] = []
         self.scope_heading_prose: list[int] = []
+        self.scope_signatures: list[tuple] = []
+        self._scope_sig: tuple = ()
+        self._scope_at: int = -1
+        self._scope_gap_min: int = -1
+        self._scope_parent: int = 0
         # Open-tag indices of headings, unwound with _hidden_marks.
         self._heading_marks: list[int] = []
 
@@ -1219,7 +1285,7 @@ class _MarkdownRenderer(HTMLParser):
             part = _visible_tail(part)
             if part:
                 base = part[-1]
-                return part if base.isalnum() or base in ")]}|）］｝" else ""
+                return part if base.isalnum() or base in _SUP_BASE_ENDS else ""
         return ""
 
     @staticmethod
@@ -1254,36 +1320,9 @@ class _MarkdownRenderer(HTMLParser):
         joined = "".join(target[start:])
         raw = joined.strip()
         shown = self._site_links.clean(raw) if self._site_links is not None else raw
-        visible = shown.strip(_MD_DELIMITERS)
-        if (
-            not visible
-            or "\n" in visible
-            or visible[0] == "["
-            # $19<sup>.99</sup> / €19<sup>,99</sup> are split cents; 10<sup>.5</sup> with no currency is a power
-            or (visible[0] in ".," and after_price)
-            or not any(c.isalnum() for c in visible)
-            or visible.lower() in _PLAIN_SUFFIXES
-            or (
-                len(_last_word(base)) > 1
-                and _CITATION_LIST.fullmatch(visible)
-                and ("–" in visible or not _THOUSANDS.fullmatch(visible))
-            )
-            or (base[-1] == "2" and visible.lower() in _SECOND_SUFFIXES)
-            or (
-                (base[-1].isdigit() or _ROMAN_NUMERAL_TAIL.search(base))
-                and visible.lower() in _DIGIT_ORDINAL_SUFFIXES
-            )
-            or visible in _SUPERIOR_ABBREVIATIONS.get(_last_word(base), ())
-            # split cents are two digits; $2<sup>n</sup> or USD 10<sup>6</sup> stays an exponent
-            or (len(visible) == after_price and visible.isdigit())
-        ):
+        exponent = _sup_exponent(base, raw, shown, after_price)
+        if exponent is None:
             return
-        # only the emphasis wrapping a whole exponent is renderer syntax; an inner * is an operator
-        token = shown.strip(_MD_DELIMITERS)
-        bare = _BARE_EXPONENT.fullmatch(token) or (
-            token.startswith("(") and token.endswith(")") and token.count("(") == 1
-        )
-        exponent = f"^{raw}" if bare else f"^({raw})"
         exponent += joined[len(joined.rstrip()) :]
         target[start:] = [exponent]
         # headings are teed into these copies; a stale one renders "E=mc2" or skews the prose gate
@@ -1535,6 +1574,7 @@ class _MarkdownRenderer(HTMLParser):
             if name in _IMPLICIT_CLOSERS:
                 self._closable_open -= 1
         del self._open_tags[index:]
+        self._scope_gap_min = min(self._scope_gap_min, index)
         # discard <sup> frames whose ancestor closed to avoid filling the depth cap
         while self._sup_starts and self._sup_starts[-1][0] >= index:
             self._sup_starts.pop()
@@ -1785,6 +1825,11 @@ class _MarkdownRenderer(HTMLParser):
                 self._scope_seg_start = len(self._out)
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
+                at = len(self._open_tags) - 1
+                if at != self._scope_at or self._scope_gap_min < at:
+                    self._scope_parent += 1
+                self._scope_sig = (_scope_signature(attr_dict), self._scope_parent)
+                self._scope_at = self._scope_gap_min = at
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -1822,6 +1867,7 @@ class _MarkdownRenderer(HTMLParser):
                 self.scope_segments.append("".join(self._out[self._scope_seg_start :]))
                 self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
                 self.scope_heading_prose.append(self._seg_heading_prose())
+                self.scope_signatures.append(self._scope_sig)
                 self._scope_seg_start = None
         return not suppressed
 
@@ -2047,7 +2093,7 @@ class _MarkdownRenderer(HTMLParser):
             self._link_header_chars = 0
             self._link_open_state = self._link_output_state()
 
-        elif tag in _INLINE_EMPHASIS:
+        elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
 
         elif tag == "br":
@@ -2055,17 +2101,7 @@ class _MarkdownRenderer(HTMLParser):
 
         elif tag == "sup":
             target = self._emit_target()
-            reference = (
-                any(
-                    token in _FOOTNOTE_CLASSES
-                    or any(
-                        part == "fn" or part.startswith(_FOOTNOTE_CLASS_PREFIXES)
-                        for part in _CLASS_PART_SPLIT.split(token)
-                    )
-                    for token in (attr_dict.get("class") or "").lower().split()
-                )
-                or "doc-noteref" in (attr_dict.get("role") or "").lower().split()
-            )
+            reference = _note_reference(attr_dict)
             # past the cap nothing is tracked, so the stack stays bounded on hostile pages
             if len(self._sup_starts) < _MAX_SUP_DEPTH:
                 self._sup_starts.append(
@@ -2244,7 +2280,7 @@ class _MarkdownRenderer(HTMLParser):
                 self._header_stack[-1].link_chars += self._link_header_chars
             self._finish_link()
 
-        elif tag in _INLINE_EMPHASIS:
+        elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
 
         elif tag == "sup":
@@ -2442,8 +2478,17 @@ class _MarkdownRenderer(HTMLParser):
             self.scope_segments.append("".join(self._out[self._scope_seg_start :]))
             self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
             self.scope_heading_prose.append(self._seg_heading_prose())
+            self.scope_signatures.append(self._scope_sig)
             self._scope_seg_start = None
             self._scope_depth = 0
+
+
+def _scope_signature(attrs: dict) -> tuple:
+    return (
+        tuple(sorted((attrs.get("class") or "").split())),
+        attrs.get("itemtype") or "",
+        tuple(sorted(k for k in attrs if k.startswith("data-"))),
+    )
 
 
 def _cleanup(text: str) -> str:
@@ -2631,8 +2676,8 @@ def _select_main_scope_render(
     site_links: SiteLinks | None,
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
-) -> tuple[int, str, int, int]:
-    """return the best eligible score, subtree, count, and visible length; cap header credit at retained prose."""
+) -> tuple[int, str, int, int, list[tuple[int, int, str, str, tuple]]]:
+    """return the best eligible score, subtree, count, visible length, and the non-empty segments; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2657,6 +2702,7 @@ def _select_main_scope_render(
     best_len = 0
     best_render = ""
     best_visible = 0
+    segments = []
     for i, seg in enumerate(renderer.scope_segments):
         rendered = _strip_boilerplate_lines(_cleanup(seg), site_links)
         scored = (
@@ -2669,9 +2715,11 @@ def _select_main_scope_render(
         scored = _fold_kept_spaces(scored)
         visible = _visible_chars(scored)
         prose = visible - scoring.scope_heading_prose[i]
+        size = len(scored) + min(scoring.scope_dropped[i], len(scored))
+        if seg.strip():
+            segments.append((size, prose, rendered, scored, renderer.scope_signatures[i]))
         if prose < _MIN_MAIN_CONTENT_CHARS:
             continue
-        size = len(scored) + min(scoring.scope_dropped[i], len(scored))
         if size > best_len:
             best_len = size
             best_render = rendered
@@ -2681,6 +2729,20 @@ def _select_main_scope_render(
         best_render,
         sum(1 for seg in renderer.scope_segments if seg.strip()),
         best_visible,
+        segments,
+    )
+
+
+def _is_thread_pair(segments: list) -> bool:
+    (_, prose0, _, text0, (shape0, parent0)), (_, prose1, _, text1, (shape1, parent1)) = segments
+    return (
+        parent0 == parent1
+        and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
+        and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
+        and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
+        # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
+        and not set(shape0[0]).isdisjoint(shape1[0])
+        and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
     )
 
 
@@ -2810,20 +2872,21 @@ def _destination_ends(line: str) -> dict:
 
 # Scoped conversions shorter than this are rejected as main content, e.g. an empty article stub
 _MIN_MAIN_CONTENT_CHARS = 200
+_MIN_THREAD_POST_CHARS = 40
+# link targets differ between copies of one story (tracking parameters), so duplicates compare without them
+_LINK_DESTINATION = re.compile(r"\]\([^()\n]*\)")
 # absent text = no such tag can tokenize, so that scope finds nothing and its pass is skipped
 _ARTICLE_START = re.compile(r"<article", re.IGNORECASE)
 _MAIN_START = re.compile(r"<main", re.IGNORECASE)
 # absent text = no generated span cells, so a pass needs no span-free scoring re-render
 _SPAN_ATTR = re.compile(r"(?:col|row)span", re.IGNORECASE)
 _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
-# html.unescape raises once a decimal reference has more digits, leading zeros included, than
-# int()'s limit, which Python never sets below 640
+# html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
 
 def _short_decimal_ref(match: re.Match[str]) -> str:
-    """The reference without its leading zeros, or &#65533 (U+FFFD, what html.unescape gives past
-    U+10FFFF) when 8 or more digits remain."""
+    """Leading zeros dropped; 8+ digits give U+FFFD, as html.unescape does past U+10FFFF."""
     digits = match.group(1).lstrip("0") or "0"
     return "&#" + (digits if len(digits) < 8 else "65533")
 
@@ -2848,20 +2911,27 @@ def html_to_markdown(
         # without <article> the first pass may be followed by a title rescan or the whole-page pass
         tokens = _TokenLog(armed = not has_article)
         if has_article:
-            length, rendered, articles, article_visible = _select_main_scope_render(
+            length, rendered, articles, article_visible, segments = _select_main_scope_render(
                 source_html, "article", site_links, span_limit, tokens
             )
         else:
-            length, rendered, articles, article_visible = 0, "", 0, 0
+            length, rendered, articles, article_visible, segments = 0, "", 0, 0, []
         if length < _MIN_MAIN_CONTENT_CHARS or articles > 1:
             if _MAIN_START.search(source_html) is not None:
-                main_length, main_rendered, _, main_visible = _select_main_scope_render(
+                main_length, main_rendered, _, main_visible, _ = _select_main_scope_render(
                     source_html, "main", site_links, span_limit, tokens
                 )
             else:
                 main_length, main_rendered, main_visible = 0, "", 0
                 # the whole-page pass follows and re-renders span pages to score them
                 tokens.armed = tokens.armed or _SPAN_ATTR.search(source_html) is not None
+            if (
+                articles == 2 == len(segments)
+                and main_length < _MIN_MAIN_CONTENT_CHARS
+                and _is_thread_pair(segments)
+            ):
+                length = segments[0][0] + segments[1][0]
+                rendered = segments[0][2] + "\n\n" + segments[1][2]
             if articles > 2 and main_length < _MIN_MAIN_CONTENT_CHARS:
                 main_length, full_rendered = _render_main_document(
                     source_html, site_links, span_limit, tokens

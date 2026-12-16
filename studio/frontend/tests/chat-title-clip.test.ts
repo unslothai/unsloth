@@ -697,7 +697,7 @@ test("the title is wired to what answered, and built inside the fallback boundar
     /const answeredWith = answeringCheckpoint\( firstAssistant\?\.metadata\?\.custom, \);/,
     /if \(!payload\.checkpoint\) return null;/,
     /checkpoint: titleCheckpoint\( answeredWith, useChatRuntimeStore\.getState\(\)\.params\.checkpoint, \),/,
-    /try \{ [^{}]*?const request = await buildTitleRequest\( payload\.checkpoint, parts\.join\("\\n"\), \); if \(!request\) return null; [^{}]*?return await titleFromStream\([^{}]*?\); \} catch \{ [^{}]*?return null; \}/,
+    /try \{ [^{}]*?const request = await buildTitleRequest\( payload\.checkpoint, parts\.join\("\\n"\), \); if \(!request\) return null; [^{}]*?return await requestTitle\([^{}]*?\); \} catch \{ [^{}]*?return null; \}/,
   ]) {
     assert.match(provider, rule);
   }

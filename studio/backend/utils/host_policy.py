@@ -14,6 +14,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Whether a loopback launch in THIS process auto-enabled the gate. run_server normally runs once per process, but if it is reused with a different host (embedders, tests) we only ever take back a value we set ourselves.
 _auto_enabled = False
+_loopback_bind = False
 # Whether the last launch bound loopback off Colab: this machine's user is the only caller.
 _local_bind = False
 _remote_connector_active = False
@@ -21,7 +22,6 @@ _lan_connector_active = False
 
 
 def is_external_host(host: str) -> bool:
-    """True when `host` is reachable from beyond loopback."""
     return host.lower() not in _LOOPBACK_HOSTS
 
 
@@ -87,7 +87,6 @@ def wildcard_ip_versions(host: str) -> tuple[int, ...]:
 
 
 def resolved_bind_address_count(host: str) -> int:
-    """Number of distinct socket addresses this host resolves to."""
     if _literal_ip_address(host) is not None:
         return 1
     if not isinstance(host, str) or not host:
@@ -110,7 +109,6 @@ def is_wildcard_host(host: str) -> bool:
 
 
 def normalize_wildcard_bind_host(host: str) -> str:
-    """Return a safe canonical bind for an effective wildcard host."""
     if isinstance(host, str):
         try:
             parsed_literal = ipaddress.ip_address(host)
@@ -159,7 +157,6 @@ def normalize_wildcard_bind_host(host: str) -> str:
 
 
 def wildcard_loopback_host(host: str) -> "str | None":
-    """The loopback address reachable through a wildcard bind."""
     versions = wildcard_ip_versions(host)
     if 4 in versions:
         return "127.0.0.1"
@@ -257,8 +254,9 @@ def cors_origin_regex_for_mode(*, api_only: bool, secure: bool) -> str | None:
 
 def apply_stdio_mcp_loopback_default(host: str, *, is_colab: bool = False) -> None:
     """Default stdio MCP servers on when bound to loopback. A loopback bind is the user's own machine, the same trust boundary the Tauri desktop app relies on (see main.py, which uses this same helper). Colab is excluded: even its loopback is a hosted VM reachable through Colab's proxy, so it stays off unless opted in. An explicit operator value wins: a pre-set `UNSLOTH_STUDIO_ALLOW_STDIO_MCP=0` force-disables and `=1` opts in, including on a network bind. We only ever set or clear a default we applied ourselves, so reusing run_server with a public host after a loopback one does not leave the gate on."""
-    global _auto_enabled, _local_bind
-    _local_bind = not (is_colab or is_external_host(host))
+    global _auto_enabled, _local_bind, _loopback_bind
+    _loopback_bind = not is_external_host(host)
+    _local_bind = _loopback_bind and not is_colab
     current = os.environ.get("UNSLOTH_STUDIO_ALLOW_STDIO_MCP")
     # If our prior auto-default was changed out from under us, relinquish ownership: an explicit =0 is then a sticky force-disable, while a cleared var falls back to the host default.
     if _auto_enabled and current != "1":
@@ -285,37 +283,42 @@ def loopback_default_active() -> bool:
     return _auto_enabled
 
 
+def loopback_bind_active() -> bool:
+    return _loopback_bind
+
+
 def set_remote_connector_active(active: bool) -> None:
-    """Publish whether a connector may carry requests from beyond loopback."""
     global _remote_connector_active
     _remote_connector_active = bool(active)
 
 
 def set_lan_connector_active(active: bool) -> None:
-    """Publish whether a runtime LAN listener is serving beyond loopback."""
     global _lan_connector_active
     _lan_connector_active = bool(active)
 
 
 def tunnel_connector_active() -> bool:
-    """True while a tunnel is publishing this server past the local network."""
     return _remote_connector_active
 
 
 def lan_connector_active() -> bool:
-    """True while a runtime LAN listener is serving the local network."""
     return _lan_connector_active
 
 
 def remote_connector_active() -> bool:
-    """True while any connector can carry a request from beyond loopback."""
     return _remote_connector_active or _lan_connector_active
 
 
 def _reset_loopback_default_state() -> None:
     """Test hook: forget runtime trust state applied earlier in this process."""
-    global _auto_enabled, _local_bind, _remote_connector_active, _lan_connector_active
+    global \
+        _auto_enabled, \
+        _local_bind, \
+        _loopback_bind, \
+        _remote_connector_active, \
+        _lan_connector_active
     _auto_enabled = False
     _local_bind = False
+    _loopback_bind = False
     _remote_connector_active = False
     _lan_connector_active = False

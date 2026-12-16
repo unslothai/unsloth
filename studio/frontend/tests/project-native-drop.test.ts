@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { create } from "zustand";
 
@@ -50,8 +51,7 @@ function declaration(name: string): string {
   return `const ${findNode((node) => ts.isVariableDeclaration(node) && node.name.getText(source) === name).getText(source)};`;
 }
 
-// Execute the shipped callbacks/options and JSX, rather than repeating their
-// predicates in the test. ChatPage's unrelated services need no DOM or mocks.
+// Runs the shipped callbacks and JSX rather than copying their predicates into the test.
 function evaluate<T>(body: string, bindings: Record<string, unknown>): T {
   const { outputText } = ts.transpileModule(body, {
     fileName: "chat-drop-fragment.tsx",
@@ -105,6 +105,7 @@ function pageOptions(
       loadingModel: null,
       modelLoading: false,
       useCallback: (callback: unknown) => callback,
+      t: enText,
       useNativeIntentStore: store,
       useNativeModelDrop: (options: DropOptions) => options,
       handleNativeModelDropAutoLoad: () => {
@@ -133,6 +134,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       baseView: view,
       projectNewThreadNonce: "draft",
       baseBackgrounded: false,
+      contextMeterHost: null,
       markProjectRuntimeReady: () => {},
       handleCompactionCountChange: () => {},
       NativeAttachmentTargetContext: { Provider: "target" },
@@ -143,7 +145,12 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       nativeModelDropState: { status: dragging ? "attach" : "idle" },
       ProjectLanding: "project",
       SingleContent: "single",
+      previewChatKey: "draft",
+      previewThreadId: undefined,
+      editorPreviewOpen: false,
+      closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
+      ChatFilesBridge: "chat-files",
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},
@@ -437,8 +444,7 @@ for (const [label, nextView, nextNonce] of [
 }
 
 
-// Re-evaluate the shipped render fragment with one persistent ref, as ChatPage
-// does while the same mounted runtime changes routes.
+// Evaluates the fragment with one persistent ref, as ChatPage does across route changes.
 function ownerScopeRenders() {
   const start = findNode(
     (node) =>

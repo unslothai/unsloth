@@ -37,7 +37,10 @@ def protect_steps_explicit() -> bool:
 def default_model_spec(device: Any = None) -> str:
     try:
         import torch
-        if not torch.cuda.is_available():
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return ""
         major = int(torch.cuda.get_device_capability(device)[0])
     except Exception:  # noqa: BLE001 - an unreadable card keeps the old default, off

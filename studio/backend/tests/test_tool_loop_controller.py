@@ -26,6 +26,7 @@ if _BACKEND_DIR not in sys.path:
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
+    _noop_result,
     append_deferred_nudges,
     canonical_tool_call_key,
     coerce_arguments_by_schema,
@@ -282,6 +283,199 @@ def test_repeated_successful_duplicate_becomes_terminal_after_one_recovery_nudge
     assert "different tool" not in completion_two.model_message()["content"]
     assert controller.force_final_answer
     assert controller.active_tools() == []
+
+
+def test_duplicate_note_is_reworded_only_where_its_result_was_dropped():
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
+    search = _call("web_search", {"query": "gpu prices"}, "call_0")
+    run = _call("python", {"code": "print(1)"}, "call_0")
+    ran = [controller.record_result(controller.prepare_call(call), "ok") for call in (search, run)]
+    notes = [
+        controller.record_noop(controller.prepare_call(call)).model_message()
+        for call in (search, run)
+    ]
+    exchange = [
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [c.decision.as_assistant_tool_call()],
+            },
+            c.tool_message(),
+        ]
+        for c in ran
+    ]
+    folded = {**exchange[1][1], "content": exchange[1][1]["content"] + "\n\n" + notes[1]["content"]}
+    full = [{"role": "user", "content": "go"}, *exchange[0], exchange[1][0], folded, notes[0]]
+
+    assert controller.messages_to_send(full) is full
+    assert "so its result above still holds" in notes[0]["content"]
+
+    quoted = {"role": "assistant", "content": notes[0]["content"]}
+    compacted = [{"role": "user", "content": "go"}, exchange[1][0], folded, quoted, notes[0]]
+    sent = controller.messages_to_send(compacted)
+    assert sent[3] is quoted
+    assert "result above" not in sent[-1]["content"]
+    assert "dropped to save space" in sent[-1]["content"]
+    assert "do not guess it" in sent[-1]["content"]
+    assert sent[2] is folded
+    assert compacted[-1] is notes[0]
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_dropped_wording_never_outgrows_the_fitted_note(final):
+    shown = _noop_result("duplicate", "web_search", final = final)
+    dropped = _noop_result("duplicate", "web_search", final = final, result_shown = False)
+    assert len(dropped) <= len(shown)
+
+
+def test_final_duplicate_note_is_reworded_once_its_result_is_dropped():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.record_result(controller.prepare_call(call), "ok")
+    controller.record_noop(controller.prepare_call(call))
+    final = controller.record_noop(controller.prepare_call(call)).model_message()
+    assert controller.force_final_answer
+
+    sent = controller.messages_to_send([{"role": "user", "content": "go"}, final])
+    assert "result above" not in sent[-1]["content"]
+    assert "dropped to save space" in sent[-1]["content"]
+    assert "Provide the final answer now" in sent[-1]["content"]
+
+
+def test_repeat_runs_again_once_when_the_sent_prompt_lacked_its_result():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    first = controller.record_result(controller.prepare_call(call), "ok")
+    sent = [{"role": "user", "content": "go"}, first.tool_message()]
+    controller.messages_to_send(sent)
+    assert controller.prepare_call(call).action == "duplicate"
+
+    controller.messages_to_send(sent[:1])
+    again = controller.prepare_call(_call("web_search", {"query": "gpu prices"}, "call_1"))
+    assert again.action == "execute"
+    second = controller.record_result(again, "ok")
+    assert controller.prepare_call(call).action == "duplicate"
+
+    controller.messages_to_send([*sent[:1], second.tool_message()])
+    controller.messages_to_send(sent[:1])
+    assert controller.prepare_call(call).action == "duplicate"
+
+
+def test_only_reads_run_again_and_only_while_the_last_prompt_lacks_the_result(monkeypatch):
+    create = "mcp__crm__create_item"
+    monkeypatch.setattr(tool_facts, "_mcp_reads", {create})
+    names = ("web_search", "terminal", create, "search_knowledge_base", "view_image")
+    controller = ToolLoopController(tools = [_tool(n) for n in names])
+    search = _call("web_search", {"query": "gpu prices"}, "call_0")
+    append = _call("terminal", {"command": "echo x >> log"}, "call_1")
+    item = _call(create, {"title": "x"}, "call_2")
+    kb = _call("search_knowledge_base", {"query": "refunds"}, "call_3")
+    image = _call("view_image", {"path": "a.png"}, "call_4")
+    done = [
+        controller.record_result(controller.prepare_call(c), "ok")
+        for c in (search, append, item, kb, image)
+    ]
+    full = [{"role": "user", "content": "go"}, *(c.tool_message() for c in done)]
+
+    controller.messages_to_send(full[:1])
+    for skipped in (append, item, kb, image):
+        assert controller.prepare_call(skipped).action == "duplicate"
+    assert controller.prepare_call(search).action == "execute"
+    controller.messages_to_send(full)
+    assert controller.prepare_call(search).action == "duplicate"
+
+
+def test_an_empty_result_is_not_mistaken_for_a_later_one_under_the_same_id():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = _call("web_search", {"query": "a"}, "call_0")
+    controller.record_result(controller.prepare_call(first), "")
+    later = controller.record_result(
+        controller.prepare_call(_call("web_search", {"query": "b"}, "call_0")), "found b"
+    )
+    empty = {**later.tool_message(), "content": ""}
+    controller.messages_to_send([{"role": "user", "content": "go"}, empty, later.tool_message()])
+    assert controller.prepare_call(first).action == "duplicate"
+    controller.messages_to_send([{"role": "user", "content": "go"}, later.tool_message()])
+    assert controller.prepare_call(first).action == "execute"
+
+
+def test_the_rerun_goes_to_one_call_per_batch_until_one_has_run():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.record_result(controller.prepare_call(first), "ok")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+
+    granted = controller.prepare_call(_call("web_search", {"query": "gpu prices"}, "call_1"))
+    assert granted.action == "execute"
+    assert controller.reprepare_call(granted).action == "execute"
+    again = _call("web_search", {"query": "gpu prices"}, "call_2")
+    assert controller.prepare_call(again).action == "duplicate"
+
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    granted = controller.prepare_call(again)
+    assert granted.action == "execute"
+    controller.record_result(granted, "ok")
+    assert controller.prepare_call(again).action == "duplicate"
+
+
+def test_a_clipped_result_still_counts_as_shown():
+    from routes import inference
+
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    shown = controller.record_result(controller.prepare_call(call), "".join(map(str, range(400))))
+    text = shown.tool_message()["content"]
+    for clipped in (
+        inference._shorten_tool_result(text),
+        inference._clip_text(text, inference._CLIPPED_RESULT_MIN_CHARS),
+    ):
+        assert clipped != text
+        controller.messages_to_send([{**shown.tool_message(), "content": clipped}])
+        assert controller.prepare_call(call).action == "duplicate"
+    controller.messages_to_send([{**shown.tool_message(), "content": text[:300]}])
+    assert controller.prepare_call(call).action == "execute"
+
+
+def test_a_failed_rerun_uses_up_the_one_rerun():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.record_result(controller.prepare_call(call), "ok")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    controller.record_result(controller.prepare_call(call), "Error: timed out")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    assert controller.prepare_call(call).action == "duplicate"
+
+
+def test_repeat_of_a_call_earlier_in_the_same_batch_still_points_above():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    ran = controller.record_result(controller.prepare_call(call), "ok")
+    note = controller.record_noop(controller.prepare_call(call)).model_message()
+    sent = controller.messages_to_send(
+        [{"role": "user", "content": "go"}, ran.tool_message(), note]
+    )
+    assert "so its result above still holds" in sent[-1]["content"]
+
+
+def test_kept_results_hold_no_image_bytes():
+    from core.inference import mcp_images
+
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("computer")])
+    payload = "QUJD" * 50_000
+    envelope = mcp_images.SENTINEL + json.dumps([{"data": payload, "mimeType": "image/png"}])
+    done = {}
+    for name in ("web_search", "computer"):
+        call = _call(name, {"q": name}, "call_0")
+        done[name] = controller.record_result(controller.prepare_call(call), "seen\n" + envelope)
+        assert payload in done[name].result
+    assert payload not in json.dumps(controller._results)
+
+    search = _call("web_search", {"q": "web_search"}, "call_1")
+    note = controller.record_noop(controller.prepare_call(search)).model_message()
+    sent = [{"role": "user", "content": "go"}, done["web_search"].tool_message(), note]
+    assert controller.messages_to_send(sent) is sent
 
 
 def test_repeat_after_the_rounds_end_in_the_same_batch_also_asks_for_the_answer():

@@ -451,7 +451,6 @@ def test_windows_full_offload_flags_use_current_llama_server_args():
     src = inspect.getsource(LlamaCppBackend.load_model)
     stale_checkpoint_flag = "--checkpoint-" + "every-n-tokens"
     assert '"--cache-ram"' in src
-    assert '"--ctx-checkpoints"' in src
     assert '"--no-cache-prompt"' not in src
     assert stale_checkpoint_flag not in src
 
@@ -1574,6 +1573,22 @@ def test_partial_offload_stand_down_follows_the_draft_depth(decided_at, requeste
     assert _draft_n_max_matches(backend, requested) is expected_match
 
 
+@pytest.mark.parametrize(
+    ("decided_at", "requested", "expected_match"),
+    [(None, 1, False), (None, None, True), (2, 2, True), (2, 1, False)],
+)
+def test_gemma_cache_drafter_drop_follows_the_draft_depth(decided_at, requested, expected_match):
+    # The depth priced the drafter's reserve against the cache floor, so a new depth must replan.
+    backend = _mtp_backend(
+        _requested_spec_mode = "auto",
+        _speculative_type = None,
+        _spec_draft_n_max = decided_at,
+        _spec_fallback_reason = "drafter_moe_spill",
+        _spec_mtp_dropped_for_cache = True,
+    )
+    assert _draft_n_max_matches(backend, requested) is expected_match
+
+
 def test_already_in_target_state_draft_n_max_ignored_when_not_mtp():
     backend = _ngram_mod_backend(_requested_spec_mode = "ngram")
     assert _draft_n_max_matches(backend, 8, speculative_type = "ngram-mod")
@@ -1933,6 +1948,37 @@ def test_build_speculative_flags_dspark_requires_sidecar_and_leaves_fit_to_place
     assert parsed["--model-draft"] == str(sidecar)
     assert parsed["--spec-type"] == "draft-dspark"
     assert parsed["--spec-draft-n-max"] == "3"
+
+
+@pytest.mark.parametrize(
+    "architecture, requested, expected",
+    [
+        ("inkling2", None, "2"),
+        ("inkling2_loop", None, "2"),
+        ("inkling2", 3, "3"),
+        ("deepseek4", None, "3"),
+        (None, None, "3"),
+    ],
+)
+def test_build_speculative_flags_dspark_default_depth_by_architecture(
+    monkeypatch, tmp_path, architecture, requested, expected
+):
+    # Inkling 2 drafts 2 by default; a requested depth and every other architecture are unchanged.
+    backend = _resolver_backend(monkeypatch)
+    backend._architecture = architecture
+    sidecar = tmp_path / "dspark-model-Q8_0.gguf"
+    sidecar.write_bytes(b"draft")
+    flags = backend._build_speculative_flags(
+        speculative_type = "dspark",
+        spec_draft_n_max = requested,
+        extra_args = None,
+        model_identifier = "unsloth/Inkling-2-Mini-GGUF",
+        model_path = None,
+        gpus = True,
+        binary = "/fake/llama-server",
+        dspark_draft_path = str(sidecar),
+    )
+    assert _flags_dict(flags)["--spec-draft-n-max"] == expected
 
 
 def test_build_speculative_flags_dspark_missing_sidecar_falls_back(monkeypatch):

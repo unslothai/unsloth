@@ -239,3 +239,40 @@ test("duplicate keeps a run's early stopping patience", async () => {
   await settle();
   assert.equal(store.getState().earlyStoppingPatience, 0);
 });
+
+for (const [label, trainingType] of [
+  ["Full", "Full Finetuning"],
+  ["CPT", "Continued Pretraining"],
+] as const) {
+  test(`a duplicated ${label} run switched to LoRA before the recipe arrives gets the recipe rate`, async () => {
+    let release!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    setAuthFetchHandler(async () => {
+      await arrived;
+      return Response.json({
+        id: "org/model",
+        model_type: "text",
+        is_vision: false,
+        is_audio: false,
+        is_embedding: false,
+        is_lora: false,
+        config: { training: { optim: "adamw_8bit", learning_rate: 1e-3 } },
+      });
+    });
+    store.getState().restoreRunConfig({
+      model_name: "org/model",
+      hf_dataset: "org/data",
+      training_type: trainingType,
+      optim: "adamw_8bit",
+      learning_rate: "0.00002",
+    });
+    store.getState().setTrainingMethod("lora");
+    release();
+    await settle();
+    const state = store.getState();
+    assert.equal(state.trainingMethod, "lora");
+    assert.equal(state.learningRate, 1e-3);
+  });
+}

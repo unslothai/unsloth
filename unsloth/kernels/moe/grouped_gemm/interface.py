@@ -18,6 +18,24 @@ import torch
 import triton
 
 try:
+    from ....rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(
+            os.path.dirname(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            ),
+            "rocm_build.py",
+        ),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+try:
     from triton.runtime.errors import OutOfResources
 except ImportError:  # older Triton
     from triton.runtime import OutOfResources
@@ -579,7 +597,7 @@ _DW_CARD_FITS = {}
 
 def _card_smem(index):
     """(shared_memory_per_block_optin, (major, minor)) of cuda:index, else None (ROCm, no CUDA)."""
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         return None
     props = torch.cuda.get_device_properties(index)
     return int(props.shared_memory_per_block_optin), (props.major, props.minor)
@@ -858,6 +876,8 @@ def _launch_grouped_gemm_dW(
         kernel_args["ACCUMULATE"] = True
     if per_expert:
         kernel_args["EXPERTS_POW2"] = triton.next_power_of_2(num_experts)
+        if is_rocm_torch(torch):
+            kernel_args["SCALAR_ROW_RANGE"] = True
         if X.element_size() >= 4:
             # fp32 operands (fp32 RMSNorm outputs in a bf16 full finetune): the tf32 dot reads both tiles
             # M-major, and a multi-stage pipeline doubles shared memory and halves occupancy; one stage is
@@ -928,6 +948,7 @@ def _launch_grouped_gemm_dW(
                     per_expert = False  # read by grid()
                     kernel = _grouped_gemm_dW_kernel
                     kernel_args.pop("EXPERTS_POW2", None)
+                    kernel_args.pop("SCALAR_ROW_RANGE", None)
                     kernel_args["num_stages"] = legacy_stages
                     if not accumulate:
                         dW.zero_()  # the legacy kernel skips empty experts

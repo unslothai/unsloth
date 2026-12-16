@@ -39,9 +39,12 @@ def decide(
     reserve_mib: int,
     forced: bool = False,
     disabled: bool = False,
+    held_mib: int = 0,
 ) -> tuple[bool, str]:
     """(engage, reason). Engages only when the dense pipeline load provably exceeds available host RAM (or forced);
-    an unreadable size or host keeps the dense load, as before."""
+    an unreadable size or host keeps the dense load, as before. ``held_mib``: mmapped weights of components injected
+    before the dense load (a pre-cast text encoder), page cache it reads beside the dense denoisers that the available
+    reading still counts as free."""
     if disabled:
         return False, f"{VIDEO_NATIVE_STREAM_ENV}=0"
     if forced:
@@ -50,14 +53,16 @@ def decide(
         return False, "dense denoiser size unreadable"
     if available_mib is None:
         return False, "host RAM unreadable"
-    need = int(dense_mib) + int(reserve_mib)
+    held = max(0, int(held_mib or 0))
+    need = int(dense_mib) + held + int(reserve_mib)
+    beside = f" + {held} MiB of mapped injected weights" if held else ""
     if need <= int(available_mib):
         return False, (
-            f"dense load (~{int(dense_mib)} MiB + {int(reserve_mib)} MiB reserve) fits "
+            f"dense load (~{int(dense_mib)} MiB{beside} + {int(reserve_mib)} MiB reserve) fits "
             f"{int(available_mib)} MiB available host RAM"
         )
     return True, (
-        f"dense load needs ~{int(dense_mib)} MiB + {int(reserve_mib)} MiB reserve of host RAM, "
+        f"dense load needs ~{int(dense_mib)} MiB{beside} + {int(reserve_mib)} MiB reserve of host RAM, "
         f"{int(available_mib)} MiB available"
     )
 
@@ -148,6 +153,7 @@ def build_into_cache(
     host_quant_device: Any = None,
     logger: Any = None,
     cancel_check: Optional[Callable[[], None]] = None,
+    held_mib: int = 0,
 ) -> dict:
     """``{component: native module}`` for EVERY denoiser, built per shard and read back from the prequant cache, or
     ``{}`` for the dense load. A cancel returns ``{}`` (the caller re-checks it); an out-of-memory raises."""
@@ -176,6 +182,7 @@ def build_into_cache(
             reserve_mib = host_reserve_mib(total),
             forced = stream_forced(),
             disabled = stream_disabled(),
+            held_mib = held_mib,
         )
     except Exception as exc:  # noqa: BLE001 -- unanswerable: the dense load, as before
         engaged, why, sizes = False, f"sizing failed ({type(exc).__name__}: {exc})", {}

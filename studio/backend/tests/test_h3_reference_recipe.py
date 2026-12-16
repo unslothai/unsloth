@@ -245,6 +245,27 @@ def test_rotated_video_is_decoded_upright(tmp_path):
         assert np.array_equal(np.asarray(frames[k]), expect)
 
 
+def test_h3_reference_reuses_one_alignment_graph_per_decode(tmp_path, monkeypatch):
+    blob = _write_video(tmp_path / "unaligned.mp4", 158, 90, 48)
+    make_graph = av.filter.Graph
+    calls = 0
+
+    def counted():
+        nonlocal calls
+        calls += 1
+        return make_graph()
+
+    monkeypatch.setattr(av.filter, "Graph", counted)
+    monkeypatch.setenv("UNSLOTH_H3_REUSE_PAD_GRAPH", "0")
+    original, _, _ = VM.decode_h3_reference_video(blob, decode_audio = False)
+    assert calls == 48
+    monkeypatch.delenv("UNSLOTH_H3_REUSE_PAD_GRAPH")
+    for expected in (49, 50):
+        frames, _, _ = VM.decode_h3_reference_video(blob, decode_audio = False)
+        assert calls == expected
+        assert [f.tobytes() for f in frames] == [f.tobytes() for f in original]
+
+
 @pytest.mark.parametrize("rotation, turns", [(0, 0), (90, 1), (180, 2), (270, 3), (-90, 3)])
 def test_rotation_quarter_turns(rotation, turns):
     assert VM.h3_rotation_quarter_turns(rotation) == turns
@@ -323,12 +344,92 @@ def test_reference_audio_is_conformed(rate, channels, seconds):
         assert np.array_equal(out[:, 0], out[:, 1])
 
 
+@pytest.mark.parametrize("rate, bad", [(32000, np.nan), (44100, np.inf), (48000, -np.inf)])
+def test_h3_nonfinite_float_wav_is_refused_before_encoding(monkeypatch, rate, bad):
+    import io
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "wav") as container:
+        stream = container.add_stream("pcm_f32le", rate = rate)
+        stream.layout = "mono"
+        samples = np.zeros((1, rate // 10), dtype = np.float32)
+        samples[0, rate // 20] = bad
+        frame = av.AudioFrame.from_ndarray(samples, format = "flt", layout = "mono")
+        frame.sample_rate = rate
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    decoded = VM.decode_h3_reference_audio(buf.getvalue())
+    monkeypatch.delenv("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", raising = False)
+    with pytest.raises(ValueError, match = "non-finite"):
+        VM.conform_h3_reference_audio(*decoded)
+    monkeypatch.setenv("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "0")
+    assert not np.isfinite(VM.conform_h3_reference_audio(*decoded)[0]).all()
+
+
+def test_h3_reference_audio_ignores_discarded_nonfinite_samples(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", raising = False)
+    samples = np.zeros((802, 3), dtype = np.float32)
+    samples[:, 2] = np.nan
+    samples[[0, -1], 0] = np.inf
+    stereo, rate = VM.conform_h3_reference_audio(samples, 32000)
+    assert rate == 32000 and np.array_equal(stereo, np.zeros((800, 2)))
+
+
 def test_resampler_is_torchaudios_default_kernel():
     x = torch.randn(3, 4410)
     assert torch.equal(VM.resample_h3_audio(x, 44100, 32000), _ref_resample(x, 44100, 32000))
     torchaudio = pytest.importorskip("torchaudio")
     expect = torchaudio.functional.resample(x, 44100, 32000)
     assert torch.allclose(VM.resample_h3_audio(x, 44100, 32000), expect, atol = 1e-6)
+
+
+@pytest.mark.parametrize("rate", [44100, 22050, 12700, 48000, 96000])
+def test_windowed_resampler_matches_the_dense_kernel(monkeypatch, rate):
+    # force the windowed path on rates whose dense kernel is small enough to compare against
+    x = torch.randn(3, 4410, dtype = torch.float64)
+    monkeypatch.setattr(VM, "_H3_RESAMPLE_DENSE_MAX_ELEMENTS", 0)
+    windowed = VM.resample_h3_audio(x, rate, 32000)
+    dense = _ref_resample(x, rate, 32000)
+    assert windowed.shape == dense.shape
+    assert torch.allclose(windowed, dense, rtol = 0, atol = 1e-12)
+    assert torch.allclose(
+        VM.resample_h3_audio(x.float(), rate, 32000),
+        _ref_resample(x.float(), rate, 32000),
+        rtol = 0,
+        atol = 1e-6,
+    )
+
+
+@pytest.mark.parametrize("rate", [44099, 44101, 8001, 32001])
+def test_resampler_memory_does_not_scale_with_the_rate_ratio(rate):
+    # 44,099 Hz shares no factor with 32 kHz: the dense kernel is [32000, 1, 44117] (5.3 GiB per intermediate)
+    # for any clip length. Run on meta tensors and record the largest tensor any op produces.
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class _Largest(TorchDispatchMode):
+        largest = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for value in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(value, torch.Tensor):
+                    _Largest.largest = max(_Largest.largest, value.numel() * value.element_size())
+            return out
+
+    x = torch.empty(2, 1024, device = "meta")
+    with _Largest():
+        out = VM.resample_h3_audio(x, rate, 32000)
+    assert out.shape == (2, math.ceil(np.float32(32000 * 1024 / rate)))
+    assert _Largest.largest < 64 * 2**20
 
 
 def test_output_audio_is_limited_and_trimmed():

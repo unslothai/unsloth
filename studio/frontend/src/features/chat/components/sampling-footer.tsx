@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import type { Checkbox } from "@/components/ui/checkbox";
 import { authFetch } from "@/features/auth";
+import { type TranslationKey, translate, useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
@@ -32,6 +34,12 @@ type Deps = {
 
 const DEFAULTS_URL = "/api/settings/model-sampling-defaults";
 
+const STATUS_KEYS: Record<string, TranslationKey> = {
+  "Saved for this model": "chatExtras.samplingFooter.status.saved",
+  "Unsaved changes": "chatExtras.samplingFooter.status.unsaved",
+  "Saved settings will be forgotten": "chatExtras.samplingFooter.status.willForget",
+};
+
 async function readSavedSampling(
   modelId: string,
   signal: AbortSignal,
@@ -41,7 +49,10 @@ async function readSavedSampling(
   const res = await authFetch(`${DEFAULTS_URL}?${query}`, { signal });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to read saved sampling"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.readFailed"),
+      ),
     );
   }
   const body = (await res.json()) as {
@@ -66,7 +77,10 @@ async function writeSavedSampling(
   });
   if (!res.ok) {
     throw new Error(
-      await readFastApiError(res, "Failed to save sampling for this model"),
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.saveFailed"),
+      ),
     );
   }
 }
@@ -78,6 +92,7 @@ export default function SamplingFooter({
   defaults,
   qwenThinking,
 }: Deps) {
+  const t = useT();
   const params = store((state) => state.params);
   const modelId = params.checkpoint;
   const current = samplingPayload(params);
@@ -145,50 +160,77 @@ export default function SamplingFooter({
       ) {
         store.getState().setRememberedParamsForModel(modelId, remembered);
       }
-      notify.success("Sampling saved for this model.");
+      notify.success(translate("chatExtras.samplingFooter.saved"));
     });
+
+  const readRecommended = async () => {
+    const res = await authFetch(
+      `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
+    );
+    if (!res.ok) {
+      throw new Error(
+        await readFastApiError(
+          res,
+          translate("chatExtras.samplingFooter.recommendedFailed"),
+        ),
+      );
+    }
+    const status = (await res.json()) as InferenceStatusResponse;
+    if (!stillOn()) {
+      return null;
+    }
+    const base = recommendedSampling(
+      status.inference as Record<string, unknown> | undefined,
+      defaults,
+    );
+    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
+    const recommendFor = (reasoningEnabled: boolean) => {
+      const qwen = status.supports_reasoning
+        ? qwenThinking(
+            modelId,
+            status.reasoning_always_on === true || reasoningEnabled,
+            status.gguf_variant,
+          )
+        : null;
+      return { ...base, ...qwen };
+    };
+    return { status, recommendFor };
+  };
 
   const forget = () =>
     run(async () => {
+      const forgotten = saved;
+      store.getState().beginForgetRememberedSampling(modelId);
       await writeSavedSampling(modelId, null);
       if (stillOn()) {
         setSaved(null);
       }
-      notify.success("Saved sampling forgotten for this model.");
+      // The moved-value check needs this account's model memory loaded.
+      await store.getState().hydratePersistedSettings().catch(() => undefined);
+      store.getState().forgetRememberedSamplingForModel(modelId, forgotten);
+      notify.success(translate("chatExtras.samplingFooter.forgotten"));
+      const read = forgotten && stillOn() ? await readRecommended() : null;
+      // Mid-switch the status still describes the outgoing model.
+      if (
+        forgotten &&
+        read &&
+        (read.status.active_model === modelId ||
+          read.status.model_identifier === modelId)
+      ) {
+        await store
+          .getState()
+          .returnForgottenSamplingToModel(modelId, forgotten, read.recommendFor);
+      }
     });
 
   const reset = () =>
     run(async () => {
-      const res = await authFetch(
-        `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
-      );
-      if (!res.ok) {
-        throw new Error(
-          await readFastApiError(
-            res,
-            "Failed to read the model's recommended sampling",
-          ),
-        );
-      }
-      const status = (await res.json()) as InferenceStatusResponse;
-      if (!stillOn()) {
+      const read = await readRecommended();
+      if (!read) {
         return;
       }
       const state = store.getState();
-      // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
-      const qwen = status.supports_reasoning
-        ? qwenThinking(
-            modelId,
-            status.reasoning_always_on === true || state.reasoningEnabled,
-          )
-        : null;
-      const recommended = {
-        ...recommendedSampling(
-          status.inference as Record<string, unknown> | undefined,
-          defaults,
-        ),
-        ...qwen,
-      };
+      const recommended = read.recommendFor(state.reasoningEnabled);
       state.setParams({ ...state.params, ...recommended });
       // Otherwise the next model keeps this one's recommendation as if the user had picked it.
       state.releasePresetEditedKeys(Object.keys(recommended));
@@ -213,7 +255,7 @@ export default function SamplingFooter({
             htmlFor={rememberId}
             className="cursor-pointer select-none truncate text-ui-13 text-foreground"
           >
-            Remember for this model
+            {t("chatExtras.samplingFooter.remember")}
           </label>
         </div>
         <p
@@ -222,7 +264,7 @@ export default function SamplingFooter({
           data-state={status === "Unsaved changes" ? "dirty" : undefined}
           className="pt-1 pl-6 text-ui-11 leading-snug text-muted-foreground empty:pt-0 data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
         >
-          {status}
+          {status ? t(STATUS_KEYS[status]) : null}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -234,7 +276,11 @@ export default function SamplingFooter({
             disabled={!loaded || busy}
             onClick={remember ? save : forget}
           >
-            {remember ? "Save settings" : "Forget settings"}
+            {t(
+              remember
+                ? "chatExtras.samplingFooter.saveSettings"
+                : "chatExtras.samplingFooter.forgetSettings",
+            )}
           </Button>
         )}
         <Button
@@ -245,7 +291,7 @@ export default function SamplingFooter({
           disabled={busy}
           onClick={reset}
         >
-          Reset
+          {t("chatExtras.samplingFooter.reset")}
         </Button>
       </div>
     </div>

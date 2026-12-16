@@ -18,6 +18,11 @@ from unittest.mock import MagicMock  # noqa: E402
 import pytest  # noqa: E402
 from datasets import Dataset  # noqa: E402
 
+try:  # noqa: E402
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
+
 _STUBBED: list[str] = []
 
 
@@ -101,6 +106,7 @@ def run_embedding(monkeypatch, tmp_path):
             is_bfloat16_supported = lambda: False,
         ),
     )
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
@@ -246,3 +252,35 @@ def test_embedding_run_csv_train_with_jsonl_eval_upload(run_embedding, tmp_path)
     )
 
     assert _rows(trainer["eval_dataset"]) == eval_rows
+
+
+@pytest.mark.parametrize(
+    "batch_size, accumulation, epochs, expected",
+    [
+        (4, 4, 1, 3),  # 10 batches: two full windows plus a partial one
+        (4, 3, 2, 8),
+        (8, 5, 1, 1),
+        (4, 5, 1, 2),
+    ],
+)
+def test_embedding_total_steps_counts_the_partial_accumulation_window(
+    run_embedding, monkeypatch, batch_size, accumulation, epochs, expected
+):
+    seen = {}
+    create_callback = worker._create_embedding_progress_callback
+
+    def capture(*args, **kwargs):
+        seen["total_steps"] = kwargs["total_steps"]
+        return create_callback(*args, **kwargs)
+
+    monkeypatch.setattr(worker, "_create_embedding_progress_callback", capture)
+    trainer, _, _ = run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        train_split = "train",
+        max_steps = 0,
+        num_epochs = epochs,
+        batch_size = batch_size,
+        gradient_accumulation_steps = accumulation,
+    )
+    assert len(trainer["train_dataset"]) == 40
+    assert seen["total_steps"] == expected

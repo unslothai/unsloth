@@ -10,21 +10,27 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import os
+import re
 import secrets
 import threading
 import time
+import unicodedata
+from pathlib import Path
 from typing import Any, AsyncGenerator, Awaitable, Callable
 from urllib.parse import urlparse
 
 import httpx
 
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.message_content import content_to_text
 from core.inference import openai_codex_auth as codex_auth
 from core.inference.openai_codex_auth import (
     OPENAI_CODEX_CLIENT_VERSION,
     OPENAI_CODEX_COMPATIBILITY_INSTRUCTIONS,
     OPENAI_CODEX_MODELS_URL,
     OPENAI_CODEX_ORIGINATOR,
+    OPENAI_CODEX_RELEASE_URL,
     OPENAI_CODEX_RESPONSES_URL,
     OPENAI_CODEX_USER_AGENT,
     CodexReauthorizationRequired,
@@ -36,6 +42,7 @@ from core.inference.openai_responses_shared import (
     response_event_type,
     responses_usage_to_chat,
 )
+from utils.paths.storage_roots import cache_root
 
 
 class CodexTransportError(RuntimeError):
@@ -186,6 +193,22 @@ def _chunk(
     return "data: " + json.dumps(body, separators = (",", ":"))
 
 
+def _needs_join_space(prev: str, nxt: str) -> bool:
+    """A cut at a token boundary drops the next word's leading space; CJK and openers take none."""
+    return (
+        nxt.isalnum()
+        and not prev.isspace()
+        and prev not in "([{<\"'`/\\-_@#$"
+        and unicodedata.east_asian_width(prev) not in "WF"
+        and unicodedata.east_asian_width(nxt) not in "WF"
+    )
+
+
+def _estimated_tokens(text: str) -> float:
+    ascii_chars = len(text.encode("ascii", "ignore"))
+    return ascii_chars / 4 + len(text) - ascii_chars
+
+
 def _create_http_client() -> httpx.AsyncClient:
     kwargs = {"timeout": httpx.Timeout(120.0, connect = 20.0), "follow_redirects": False}
     try:
@@ -226,6 +249,95 @@ def _validated_models_url() -> str:
     ):
         raise RuntimeError("ChatGPT Codex model endpoint configuration is invalid.")
     return OPENAI_CODEX_MODELS_URL
+
+
+_CLIENT_VERSION_ENV = "UNSLOTH_CODEX_CLIENT_VERSION"
+_CLIENT_VERSION_TTL_SECONDS = 60 * 60
+_CLIENT_VERSION_RETRY_SECONDS = 10 * 60
+_CLIENT_VERSION_PATTERN = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
+_client_version_cache: tuple[float, str] | None = None
+
+
+def _version_key(version: Any) -> tuple[int, ...] | None:
+    match = _CLIENT_VERSION_PATTERN.fullmatch(version) if isinstance(version, str) else None
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _at_least_bundled(version: str | None) -> str:
+    key = _version_key(version)
+    return (
+        version
+        if key and key > _version_key(OPENAI_CODEX_CLIENT_VERSION)
+        else OPENAI_CODEX_CLIENT_VERSION
+    )
+
+
+def _client_version_path() -> Path:
+    return cache_root() / "codex_client_version.json"
+
+
+def _saved_client_version() -> str | None:
+    try:
+        data = json.loads(_client_version_path().read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if _version_key(version) else None
+
+
+def _save_client_version(version: str) -> None:
+    try:
+        path = _client_version_path()
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps({"version": version}), encoding = "utf-8")
+    except OSError:
+        pass
+
+
+async def _latest_codex_release() -> str | None:
+    try:
+        client = _create_http_client()
+        try:
+            response = await client.get(
+                OPENAI_CODEX_RELEASE_URL,
+                headers = {"Accept": "application/json", "User-Agent": OPENAI_CODEX_USER_AGENT},
+                timeout = 10.0,
+            )
+        finally:
+            await client.aclose()
+        latest = response.json().get("version") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return None
+    return latest if _version_key(latest) else None
+
+
+async def codex_client_version(*, force: bool = False) -> str:
+    """Latest stable Codex CLI release, never below the bundled floor; ``force`` bypasses the cache."""
+    global _client_version_cache
+    override = os.environ.get(_CLIENT_VERSION_ENV, "").strip()
+    if _version_key(override):
+        return override
+    now = time.time()
+    if not force and _client_version_cache is not None and _client_version_cache[0] > now:
+        return _client_version_cache[1]
+
+    started = _client_version_cache
+    latest = await _latest_codex_release()
+    # An overlapping lookup may have stored a newer release during the await; never downgrade it.
+    concurrent = _client_version_cache if _client_version_cache is not started else None
+    if latest is None:
+        if concurrent is not None:
+            return concurrent[1]
+        version = _at_least_bundled(started[1] if started else _saved_client_version())
+        _client_version_cache = (now + _CLIENT_VERSION_RETRY_SECONDS, version)
+        return version
+    version = _at_least_bundled(latest)
+    if concurrent is not None and _version_key(concurrent[1]) > _version_key(version):
+        return concurrent[1]
+    if version != _saved_client_version():
+        _save_client_version(version)
+    _client_version_cache = (now + _CLIENT_VERSION_TTL_SECONDS, version)
+    return version
 
 
 _MODELS_CACHE_TTL_SECONDS = 600
@@ -293,6 +405,8 @@ _stale_catalogs: set[str] = set()
 _catalog_requests: dict[str, int] = {}
 # Global counter, never reissued, so popping a ticket safely retires in-flight reads.
 _catalog_request_serial = 0
+# Bumped by forget_subscription_models; retires reads still in the release lookup (before their ticket).
+_catalog_generations: dict[str, int] = {}
 
 
 def _begin_catalog_request(provider_id: str) -> int:
@@ -351,6 +465,7 @@ def restore_subscription_catalog(
 
 def forget_subscription_models(provider_id: str) -> None:
     # Dropping the ticket retires in-flight reads; the never-reissued serial stops a late one matching.
+    _catalog_generations[provider_id] = _catalog_generations.get(provider_id, 0) + 1
     _catalog_requests.pop(provider_id, None)
     _models_cache.pop(provider_id, None)
     _offered_models.pop(provider_id, None)
@@ -373,7 +488,14 @@ async def list_subscription_models(
         if cached is not None:
             return cached
 
-    ticket = _begin_catalog_request(provider_id)
+    # Ticket taken after the lookup so a slow forced reload is not overtaken by a listing started meanwhile.
+    generation = _catalog_generations.get(provider_id, 0)
+    client_version = await codex_client_version(force = force)
+    ticket = (
+        _begin_catalog_request(provider_id)
+        if _catalog_generations.get(provider_id, 0) == generation
+        else None
+    )
     url = _validated_models_url()
 
     def _headers(token: str, account: str) -> dict[str, str]:
@@ -390,7 +512,7 @@ async def list_subscription_models(
         response = await client.get(
             url,
             headers = _headers(access_token, account_id),
-            params = {"client_version": OPENAI_CODEX_CLIENT_VERSION},
+            params = {"client_version": client_version},
         )
         if response.status_code == 401:
             # Upstream may reject a token before expiry; one forced refresh like the responses transport, else the editor cannot load a catalog.
@@ -411,7 +533,7 @@ async def list_subscription_models(
             response = await client.get(
                 url,
                 headers = _headers(access_token, account_id),
-                params = {"client_version": OPENAI_CODEX_CLIENT_VERSION},
+                params = {"client_version": client_version},
             )
         if response.status_code == 401:
             # Record rejection against that token under the write guard, or a concurrent rotation is overwritten and auth_status keeps reporting connected.
@@ -453,7 +575,7 @@ async def list_subscription_models(
         models.append(model)
     if not any(model.get("listed") for model in models):
         return models
-    if _catalog_requests.get(provider_id) != ticket:
+    if ticket is None or _catalog_requests.get(provider_id) != ticket:
         # Overtaken: do not commit a catalog for a possibly rebound account.
         return models
     # that counter only sees this process, and rebinding travels through the installation DB
@@ -609,6 +731,10 @@ async def _stream_response(
 
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _MAX_TRANSIENT_RETRIES = 2
+_CONTINUE_PROMPT = (
+    "Your previous reply was cut off. Continue it from exactly where it stopped, "
+    "without repeating anything already written."
+)
 
 
 def _is_terminal_quota(detail: str | None) -> bool:
@@ -786,7 +912,13 @@ class OpenAICodexClient:
         tool_choice: Any,
         response_format: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
+        continue_final_message: bool = False,
     ) -> AsyncGenerator[str, None]:
+        partial_tail = ""
+        if continue_final_message and messages and messages[-1].get("role") == "assistant":
+            # The Responses endpoint has no assistant prefill, so a resumed reply would start over.
+            partial_tail = content_to_text(messages[-1].get("content"))[-1:]
+            messages = [*messages, {"role": "user", "content": _CONTINUE_PROMPT}]
         instructions, input_items = _responses_input(messages)
         conversation_id = thread_id or secrets.token_urlsafe(24)
         affinity = hashlib.sha256(
@@ -858,6 +990,7 @@ class OpenAICodexClient:
         }
         completion_id = f"chatcmpl-codex-{request_id}"
         emitted_terminal, saw_tool_call = False, False
+        output_tokens = 0.0
         reasoning_items: list[dict[str, Any]] = []
         cancel_task: asyncio.Task | None = None
         try:
@@ -909,7 +1042,12 @@ class OpenAICodexClient:
                             delta = event.get("delta")
                             if not isinstance(delta, str):
                                 raise CodexTransportError("ChatGPT returned a malformed stream.")
+                            if partial_tail and delta:
+                                if _needs_join_space(partial_tail, delta[0]):
+                                    delta = " " + delta
+                                partial_tail = ""
                             yield _chunk(completion_id, model, {"content": delta})
+                            output_tokens += _estimated_tokens(delta)
                         elif kind in (
                             "response.reasoning_summary_text.delta",
                             "response.reasoning_text.delta",
@@ -917,6 +1055,7 @@ class OpenAICodexClient:
                             delta = event.get("delta")
                             if isinstance(delta, str):
                                 yield _chunk(completion_id, model, {"reasoning_content": delta})
+                                output_tokens += _estimated_tokens(delta)
                         elif kind == "response.output_item.added":
                             item = event.get("item")
                             if isinstance(item, dict) and item.get("type") == "function_call":
@@ -1036,6 +1175,19 @@ class OpenAICodexClient:
                             raise CodexTransportError(
                                 f"ChatGPT Codex generation failed{f' ({code})' if code else ''}."
                             )
+                        if max_tokens is not None and output_tokens >= max_tokens:
+                            yield _chunk(
+                                completion_id,
+                                model,
+                                (
+                                    {"extra_content": {"openai_codex_reasoning": reasoning_items}}
+                                    if reasoning_items
+                                    else {}
+                                ),
+                                "length",
+                            )
+                            emitted_terminal = True
+                            break
                 except httpx.HTTPError:
                     if cancel_event is not None and cancel_event.is_set():
                         return
