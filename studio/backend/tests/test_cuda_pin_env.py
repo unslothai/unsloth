@@ -922,11 +922,9 @@ def test_user_cpu_pool_passes_through_on_every_os(monkeypatch, platform, value):
 
 # Windows multi-GPU: prebuilts from b13171 run the CUDA keep-alive by default there and halve decode (#23585).
 KA_OFF = {"GGML_CUDA_KEEPALIVE": "0"}
-KA_CMD = ["llama-server", "-m", "model.gguf", "--fit", "on"]
 
 
 def _ka(
-    cmd = KA_CMD,
     env = None,
     *,
     n = 2,
@@ -934,7 +932,6 @@ def _ka(
     switch = None,
 ):
     return lc._cuda_keepalive_off_env(
-        cmd,
         {} if env is None else env,
         gpu_backend = backend,
         n_devices = n,
@@ -993,25 +990,24 @@ def test_keepalive_switch_other_values_keep_mitigation(monkeypatch, value):
 def test_keepalive_kill_switch_reads_process_env(monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
     monkeypatch.setenv("UNSLOTH_CUDA_KEEPALIVE_OFF", "0")
-    assert lc._cuda_keepalive_off_env(KA_CMD, {}, gpu_backend = "cuda", n_devices = 2) is None
+    assert lc._cuda_keepalive_off_env({}, gpu_backend = "cuda", n_devices = 2) is None
 
 
 @pytest.mark.parametrize(
-    "tail, n, expected",
+    "visible, n, expected",
     [
-        (["--device", "CUDA0,CUDA1"], 1, KA_OFF),
-        (["--device", "CUDA0"], 2, None),
-        (["-dev", "none"], 2, None),
-        (["--tensor-split", "1,1"], 1, KA_OFF),
-        (["--tensor-split", "1,0"], 2, None),
-        (["-ts", "3/1"], 1, KA_OFF),
-        (["--split-mode", "none"], 2, None),
-        (["--split-mode", "layer"], 2, KA_OFF),
+        ("0,1", 1, KA_OFF),
+        ("GPU-aaaa,GPU-bbbb", 1, KA_OFF),
+        ("1", 2, None),
+        ("", 2, None),
+        ("-1", 2, None),
     ],
 )
-def test_keepalive_counts_planned_devices_in_argv(monkeypatch, tail, n, expected):
+def test_keepalive_reads_child_visibility(monkeypatch, visible, n, expected):
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _ka(KA_CMD + tail, n = n) == expected
+    env = {"CUDA_VISIBLE_DEVICES": visible}
+    out = _ka(env = env, n = n)
+    assert out == (None if expected is None else {**env, **KA_OFF})
 
 
 @pytest.mark.parametrize(
