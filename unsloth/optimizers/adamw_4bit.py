@@ -1181,9 +1181,19 @@ class AdamW4bit(torch.optim.Optimizer):
             if packed and _packed_shard_dim(p, raw) is not None:
                 raw = self._export_packed(p, raw)
             elif isinstance(p, DTensor):
+                shape = _full_m_scale_shape(p, raw) if to_cpu else None
+                if shape is not None:
+                    scale = raw["m_scale"]
+                    if scale.numel() < shape[1]:
+                        scale = torch.nn.functional.pad(scale, (0, shape[1] - scale.numel()))
                 raw = self._export_shard(p, raw, group, self._table)
                 if to_cpu:
                     from ..models.fsdp2_bnb_optim import _gather_to_cpu
+                    if shape is not None:
+                        # One row per shard. Keep the scale lost to roundoff in m * (sqrt(v) + eps).
+                        raw["_unsloth_m_scale"] = _from_local_keep_device(
+                            scale.reshape(1, -1), p.device_mesh, p.placements, shape, (shape[1], 1)
+                        )
                     raw = _gather_to_cpu(raw, writer_rank)
             exported[index] = raw
         state_dict["state"] = exported
@@ -1503,6 +1513,16 @@ def _packed_shard_dim(p, raw):
         if p.dim() != 2 or p.shape[0] % shards or p.numel() % (shards * BLOCK) or "v_col" in raw:
             return None
     return dims[0]
+
+
+def _full_m_scale_shape(p, raw):
+    """One scale per block, padding the shorter last shard to a whole row for the gather."""
+    dim = _packed_shard_dim(p, raw)
+    if dim is None:
+        return None
+    shards = p.device_mesh.size(dim)
+    rows = (p.shape[0] + shards - 1) // shards
+    return torch.Size((shards, rows * math.prod(p.shape[1:]) // BLOCK))
 
 
 def _is_packed_dcp_entry(st):

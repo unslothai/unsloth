@@ -12,13 +12,6 @@ import {
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
 
-export const CREATE_IMAGE_MCP_TOOL = "generate_image";
-
-// Matches tools.py _mcp_tool_prefix: an unmanaged row is keyed by its id.
-export function createImageToolName(serverId: string): string {
-  return `mcp__${serverId}__${CREATE_IMAGE_MCP_TOOL}`;
-}
-
 export function findUnslothToolsServer(
   servers: readonly McpServerConfig[],
 ): McpServerConfig | undefined {
@@ -64,25 +57,6 @@ async function ensureOnce(api: CreateImageMcpApi): Promise<string> {
   return existing.id;
 }
 
-// Both tool loops free a forced choice after its first call, so the reply after the image is prose.
-export function withCreateImageToolChoice<
-  T extends {
-    enable_tools?: boolean | null;
-    mcp_enabled?: boolean;
-    tool_choice?: unknown;
-  },
->(payload: T, serverId: string): T {
-  if (payload.enable_tools !== true || payload.mcp_enabled !== true)
-    return payload;
-  return {
-    ...payload,
-    tool_choice: {
-      type: "function",
-      function: { name: createImageToolName(serverId) },
-    },
-  };
-}
-
 /** Fit mode can evict chat too, so it defers as well. A resident image is replaced
  * now: the tool refuses to switch an existing generator. */
 export function deferImageLoadToTurn(
@@ -103,21 +77,30 @@ export function deferImageLoadToTurn(
   );
 }
 
+/** The media tools a Create image turn sends. The MCP path brings its own generate_image and a turn
+ * with no image model is text only, so both drop the built-in one; the swap path adds it before the
+ * image model is resident. A resident video model's generate_video always stays. */
+export function createImageTurnTools(
+  resident: readonly string[],
+  turn: { serverId: string | null; modelMissing: boolean; generator: string | null },
+): string[] {
+  if (turn.serverId || turn.modelMissing) return resident.filter((tool) => tool !== "generate_image");
+  if (turn.generator && !resident.includes("generate_image")) return [...resident, "generate_image"];
+  return [...resident];
+}
+
+/** Names the picked generator so the swap can load it; the chat model still decides whether to
+ * call generate_image (never a forced tool_choice), like Gemini's image mode. */
 export function withLocalCreateImage<
   T extends {
     enable_tools?: boolean | null;
     enabled_tools?: string[] | null;
     image_generator?: string;
-    tool_choice?: unknown;
   },
 >(payload: T, generator: string): T {
   if (payload.enable_tools !== true || !payload.enabled_tools?.includes("generate_image"))
     return payload;
-  return {
-    ...payload,
-    image_generator: generator,
-    tool_choice: { type: "function", function: { name: "generate_image" } },
-  };
+  return { ...payload, image_generator: generator };
 }
 
 export type ImageModelChoice = {
@@ -148,7 +131,6 @@ export function imageModelChoices(
       !group.description.startsWith("Text-to-image")
     )
       continue;
-    const groupParams = group.artifacts.find((a) => a.totalParams)?.totalParams;
     for (const artifact of group.artifacts) {
       if (!offerable.has(artifact.repoId)) continue;
       const row = label(artifact.repoId);
@@ -157,7 +139,9 @@ export function imageModelChoices(
         name: row?.name ?? group.displayName,
         tags: row?.tags ?? [],
         description: group.description,
-        totalParams: artifact.totalParams ?? groupParams,
+        // The artifact's own count, as the Images selector reads it (curatedTotalParamsFor): a GGUF's
+        // quantized transformer is not its group's full pipeline.
+        totalParams: artifact.totalParams,
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,
         filename: artifact.filename,

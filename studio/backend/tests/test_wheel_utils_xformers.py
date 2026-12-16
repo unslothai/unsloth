@@ -309,3 +309,13 @@ class TestPytorchMirror:
         monkeypatch.delenv("UNSLOTH_PYTORCH_MIRROR", raising = False)
         url = wheel_utils.xformers_wheel_url(_env())
         assert url is not None and url.startswith("https://download.pytorch.org/whl/cu130/")
+
+
+@pytest.mark.parametrize("torch_version", ["2.14.0+cu130", "2.14.1+cu130"])
+def test_torch_2_14_stays_on_the_compiled_0_0_35(torch_version):
+    """0.0.36 is pure Python and needs MSLK, which has no torch 2.14 build, so 2.14 keeps 0.0.35."""
+    from utils import wheel_utils
+
+    release = torch_version.split("+", 1)[0]
+    assert wheel_utils.xformers_wheel_version(release, "cu130") == "0.0.35"
+    assert wheel_utils._XFORMERS_WHEEL_VERSIONS["2.14.0"]["cu130"] == "0.0.35"

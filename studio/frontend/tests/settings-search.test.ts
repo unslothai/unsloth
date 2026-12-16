@@ -19,7 +19,7 @@ import { foldSearchText as normalizeSearchText, searchTerms as searchTokens } fr
 const UPDATE_ENTRY = "settings.about.updates";
 const INTERFACE_SCALE_ENTRY = "settings.appearance.custom.interfaceScale.label";
 
-test("composer searches route to Chat, with no stale Appearance results", () => {
+test("composer behavior searches route to Chat, composer layout to Appearance", () => {
   const keys = [
     "composerSettings.title",
     "composerSettings.sendShortcut",
@@ -29,10 +29,14 @@ test("composer searches route to Chat, with no stale Appearance results", () => 
     "composerSettings.richPaste",
     "settings.chat.pastedTextThreshold",
     "composerSettings.showContext",
+    "settings.appearance.custom.sentAttachments.label",
+  ];
+  const appearanceKeys = [
+    "settings.appearance.composer.title",
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
     "chatBackground.outline",
-    "settings.appearance.custom.sentAttachments.label",
+    "settings.chat.modelSelection.pickerMonochromeIcons",
   ];
   for (const desktop of [false, true]) {
     const index = createSettingsSearchIndex({ desktop, closeToTray: desktop, menuBarIcon: false });
@@ -42,7 +46,12 @@ test("composer searches route to Chat, with no stale Appearance results", () => 
       );
       assert.deepEqual(tabs, ["chat"], `${key} has exactly one destination`);
     }
-    assert.ok(!index.appearance.includes("settings.appearance.composer.title"));
+    for (const key of appearanceKeys) {
+      const tabs = Object.entries(index).flatMap(([tab, entries]) =>
+        entries.filter((entry) => entry === key).map(() => tab),
+      );
+      assert.deepEqual(tabs, ["appearance"], `${key} has exactly one destination`);
+    }
   }
 });
 

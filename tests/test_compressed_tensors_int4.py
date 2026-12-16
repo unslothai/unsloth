@@ -1089,3 +1089,61 @@ def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
     assert got.dtype == torch.int32 and got.is_contiguous() and torch.equal(got, checkpoint)
     # Output only: dense int8 codes plus their int32 cast would be ~11x the words.
     assert peak <= 1.5 * words.nbytes / 2**20, peak
+
+
+@needs_gpu
+@needs_ct
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.parametrize(
+    "out_f", [64, 4096]
+)  # split-K (atomics) on any GPU over 8 SMs, and single-pass
+def test_decode_gemv_traces_inside_torch_compile(out_f, symmetric):
+    import torch._dynamo.utils as dynamo_utils
+    from unsloth.kernels.int4_packed import int4_matmul
+    from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
+
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
+    torch.manual_seed(0)
+    packed, _, gs = _packed_layer(out_f, 1024, 4, 128, symmetric, False, dtype)
+    lin = Int4PackedLinear.__new__(Int4PackedLinear)
+    torch.nn.Module.__init__(lin)
+    lin.in_features, lin.out_features = 1024, out_f
+    for name, tensor in packed.items():
+        lin.register_parameter(name, torch.nn.Parameter(tensor.clone(), requires_grad = False))
+    lin.register_parameter("bias", None)
+    lin._int4_bits, lin._int4_group_size, lin._int4_dtype = 4, gs, dtype
+    lin.eval()
+    qs = lin.quant_state
+    assert qs.layout is None and not qs.training
+
+    def step(x):
+        return lin(x * 1)
+
+    def step_out(x, out):
+        return int4_matmul(x, lin.weight, qs, out = out)
+
+    torch._dynamo.reset()
+    dynamo_utils.counters.clear()
+    compiled = torch.compile(step, fullgraph = True)
+    compiled_out = torch.compile(step_out, fullgraph = True)
+    try:
+        with torch.no_grad():
+            for shape in ((1, 1, 1024), (1, 1024)):
+                g = torch.Generator(device = "cuda").manual_seed(len(shape))
+                x = torch.randn(*shape, device = "cuda", dtype = dtype, generator = g)
+                ye = step(x)
+                ref = x.float().reshape(-1, 1024) @ lin.dequantize_weight(torch.float32).t()
+                assert (ye.float().reshape(-1, out_f) - ref).abs().max() < 0.05
+                yc = compiled(x)
+                torch.testing.assert_close(yc, ye, rtol = 0, atol = 1e-2, msg = lambda m: f"{out_f}: {m}")
+                out = torch.empty((*shape[:-1], out_f), device = "cuda", dtype = dtype)
+                yo = compiled_out(x, out)
+                torch.testing.assert_close(
+                    out, ye, rtol = 0, atol = 1e-2, msg = lambda m: f"{out_f} out=: {m}"
+                )
+                assert yo.data_ptr() == out.data_ptr()
+        assert sum(dynamo_utils.counters["graph_break"].values()) == 0, dict(
+            dynamo_utils.counters["graph_break"]
+        )
+    finally:
+        torch._dynamo.reset()

@@ -158,3 +158,13 @@ def test_ignored_native_table_does_not_end_the_aria_grid(ignored):
     )
     out = html_to_markdown(page, main_content = True)
     assert "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n" in out
+
+
+def test_icon_only_aria_cell_keeps_its_label():
+    page = (
+        f'<main>{_INTRO}<div role="table"><div role="row"><div role="columnheader">Feature</div>'
+        '<div role="columnheader">Plus</div></div><div role="row"><div role="cell">Wipe</div>'
+        '<div role="cell"><svg aria-label="Included"><path d="M5 11l5 5"></path></svg></div></div>'
+        f"</div>{_INTRO}</main>"
+    )
+    assert "| Wipe | Included |\n" in html_to_markdown(page, main_content = True)
