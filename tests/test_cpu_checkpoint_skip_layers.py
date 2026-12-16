@@ -81,7 +81,9 @@ def test_checkpoint_skip_layers_on_the_cpu_route():
     for name in ("xpu", "npu"):
         try:
             if getattr(torch, name).is_available():
-                pytest.skip(f"{name} host: hiding CUDA leaves that accelerator selected")
+                pytest.skip(
+                    reason = f"{name} host: hiding CUDA leaves that accelerator selected, not the CPU route"
+                )
         except Exception:
             pass
     env = {
@@ -104,7 +106,9 @@ def test_checkpoint_skip_layers_on_the_cpu_route():
         (json.loads(x[6:]) for x in out.stdout.splitlines() if x.startswith("PROBE ")), None
     )
     if probe is None and "ROCm" in out.stderr:
-        pytest.skip("ROCm runtime host without a ROCm torch keeps its install hint")
+        pytest.skip(
+            reason = "ROCm runtime host without a ROCm torch stops at its install hint before the CPU route"
+        )
     assert probe is not None, out.stderr[-3000:]
     assert probe["device_type"] == "cpu"
     # Each value is {"calls": checkpoint replays per decoder layer, "lora_grads": LoRA tensors with a gradient}.
