@@ -192,44 +192,46 @@ def _pick(
     if not unit:
         return _walk(plain)
 
-    def _diverse_order(indices: list[int]) -> list[int]:
-        """Newest first, then least overlap with the requests already selected.
-        Break ties by recency. A run of near-identical follow-ups can still
-        fill spare slots, without displacing every other instruction.
-        """
-        terms: dict[int, set[str]] = {}
-        for index in indices:
-            entry = entries[index]
-            if entry is None or entry[1] > max_tokens:
+    def _recent_first(indices: list[int], newest: list[int]) -> list[int]:
+        """Defer older variants only after three requests vary in the same position."""
+        order = [i for i in indices if _takeable(i)]
+        if len(newest) + len(order) < 3:
+            return order
+
+        # Each sample is the newest request of its kind. Remember the first
+        # alternative per position. A pair alone could be independent rules.
+        samples: list[tuple[list[str], dict[int, tuple[str, str]]]] = []
+        deferred: set[str] = set()
+        for index in newest + order:
+            text = entries[index][0]
+            # Split out numbers even in scripts without spaces.
+            words = re.findall(r"\d+|[^\d\s]+", text.casefold())
+            if len(words) < 2:
                 continue
-            text = entry[0].casefold()
-            words = text.split()
-            # Character pairs also work for scripts without word separators.
-            if len(words) == 1 and len(text) > 1:
-                terms[index] = {text[i : i + 2] for i in range(len(text) - 1)}
-            else:
-                terms[index] = set(words)
-
-        overlap = dict.fromkeys(terms, 0.0)
-        order = []
-        while overlap and len(order) < max_items:
-            index = min(overlap, key = overlap.__getitem__)
-            order.append(index)
-            del overlap[index]
-            selected = terms[index]
-            for other in overlap:
-                common = len(selected & terms[other])
-                if not common:
+            for sample, alternatives in samples:
+                if len(sample) != len(words):
                     continue
-                # Jaccard similarity, without allocating the union.
-                similarity = common / (len(selected) + len(terms[other]) - common)
-                overlap[other] = max(overlap[other], similarity)
-        return order + list(overlap)
+                changes = [i for i, (a, b) in enumerate(zip(sample, words)) if a != b]
+                if not changes:
+                    break
+                if len(changes) != 1 or (len(words) == 2 and changes[0] == 0):
+                    continue
+                pos = changes[0]
+                value, earlier = alternatives.setdefault(pos, (words[pos], text))
+                if words[pos] != value:
+                    deferred.update((earlier, text))
+                break
+            else:
+                if len(samples) < max_items:
+                    samples.append((words, {}))
 
-    recent = _diverse_order([i for i in plain if i > unit[-1]])
+        # Stable partition preserves recency and lets _walk backfill spare slots.
+        return sorted(order, key = lambda i: entries[i][0] in deferred)
+
+    recent = _recent_first([i for i in plain if i > unit[-1]], [])
     if reserve_leading:
-        # Keep the prior block together if possible, with its opening last.
-        spend = _diverse_order(spend[:-1]) + spend[-1:]
+        # The newest fresh request can complete a series in the prior block.
+        spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
     fallback = recent + list(reversed(unit[1:]))
     # If the two highest-priority requests fit individually but not together,
     # avoid spending the remaining budget on a potentially stale opening.
@@ -294,7 +296,7 @@ def carried_forward_items(
     max_items: int = MAX_ITEMS,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
-    """Keep the newest request and a diverse set of earlier ones. Return oldest first."""
+    """Prefer recent requests, deferring repeated follow-ups. Return oldest first."""
     if not evicted or max_tokens <= 0 or max_items <= 0:
         return []
     return _select_items(

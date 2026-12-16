@@ -3342,19 +3342,65 @@ def test_an_unrelated_mention_of_instead_gets_no_special_priority():
     assert carried_forward_items(_user_turns(*requests), max_items = 5) == [*requests[:2], *fresh]
 
 
-def test_latest_correction_outranks_the_opening_when_space_is_tight():
-    old = "Write the report in French."
-    change = "Correction: write it in German."
-    newest = "Include the appendix."
+@pytest.mark.parametrize("distance", range(5))
+def test_recent_change_survives_a_followup_on_the_same_topic(distance):
+    opening = ["Use 2024 for the report.", "Round totals to dollars."]
+    other = ["Check spelling.", "Fix pagination.", "Audit refunds.", "Sort rows.", "Export CSV."]
+    update = ["Use 2026 for the report.", "Generate the report."]
+    recent = other[: 5 - distance] + update + other[5 - distance :]
+    items = carried_forward_items(_user_turns(*opening, *recent), max_items = 8)
+    assert items == opening + recent[-6:]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Include citations.", "Include the appendix."),
+        ("Use 2026.", "Use blue labels."),
+        ("Use German.", "Use metric."),
+        ("Use 2026 for the report.", "Use dollars for the report."),
+    ],
+)
+def test_independent_requests_keep_their_order_under_tight_caps(first, second):
     messages = _user_turns(
-        old, "Use a table.", "Actually use Spanish.", change, "Include citations.", newest
+        "Write the report in French.",
+        "Use a table.",
+        "Actually use Spanish.",
+        "Correction: write it in German.",
+        first,
+        second,
     )
-    assert carried_forward_items(messages, max_items = 2) == [change, newest]
-    assert carried_forward_items(messages, max_items = 1) == [newest]
+    assert carried_forward_items(messages, max_items = 1) == [second]
+    assert carried_forward_items(messages, max_items = 2) == [first, second]
     assert carried_forward_items(messages, max_tokens = 2, estimate_message = lambda _: 1) == [
-        change,
-        newest,
+        first,
+        second,
     ]
+
+
+def test_repeated_followups_do_not_displace_multiple_changes():
+    changes = ["Report year 2026.", "Write all text in French."]
+    messages = ["Use 2024.", "Use dollars.", *changes]
+    for i in range(12):
+        messages.extend([f"Prepare chart {i} for marketing.", f"Summarize invoice {i} in dollars."])
+    assert carried_forward_items(_user_turns(*messages), max_items = 6) == [
+        *messages[:4],
+        *messages[-2:],
+    ]
+
+
+def test_exact_copies_cannot_restore_deferred_followups():
+    changes = ["Use 2024.", "Use dollars.", "Report year 2026."]
+    charts = ["Plot May.", "Plot June.", "Plot July."]
+    items = carried_forward_items(_user_turns(*changes, *charts, *charts), max_items = 4)
+    assert items == [*changes, charts[-1]]
+
+
+def test_refitting_a_checkpoint_without_fresh_requests_keeps_its_newest_request():
+    prior = ["Original task.", "Add tables.", "Use 2026.", "Export the report."]
+    assert checkpoint._recap(
+        prior, max_tokens = 40, max_items = 8, carried = len(prior), estimate_message = lambda _: 32
+    ) == [prior[-1]]
 
 
 def test_opening_does_not_outlive_a_later_revision_that_cannot_fit_beside_the_newest():
