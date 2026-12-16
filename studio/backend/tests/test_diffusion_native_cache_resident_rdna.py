@@ -256,6 +256,12 @@ def test_plan_check_prices_the_whole_card_and_never_raises(monkeypatch):
         )
     assert seen["free_mib"] == 98304
 
+    # Whole card fits but the memory free now does not: the later replan would offload, so no read.
+    backend._seeded_pipeline_plan = lambda *a, **k: (
+        "offload" if k["device_memory_override"].free_mib == 1000 else "resident"
+    )
+    assert D.DiffusionBackend._native_resident_cache_plan_ok(backend, _fam(), ROCM, **kw) is False
+
     def boom(*a, **k):
         raise RuntimeError("no table")
 

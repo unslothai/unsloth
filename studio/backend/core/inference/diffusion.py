@@ -12879,6 +12879,7 @@ class DiffusionBackend:
                 native_streamed = False
                 # Set when an fp16-only card read its int8 DiT from the hosted ConvRot file (no at-load quantise).
                 hosted_native_scheme = None
+                native_resident_hit = False
 
                 def supply_vae(pipe_kwargs: dict[str, Any]) -> None:
                     if "vae" not in pipe_kwargs:
@@ -13379,6 +13380,7 @@ class DiffusionBackend:
                                     if resident_cached is not None:
                                         pipe_kwargs["transformer"] = resident_cached
                                         hosted_native_scheme = native_scheme
+                                        native_resident_hit = True
                                 if (
                                     pipeline_seed_scheme is None
                                     and not _has_active_lora(loras)
@@ -14284,7 +14286,14 @@ class DiffusionBackend:
                             if rdna_explicit_int8 is not None and not keeps_resident:
                                 # Measured resident only: an offloaded int8 DiT keeps the eager weight-only path.
                                 rdna_explicit_int8 = None
-                            if rdna_auto_w8a8 is not None and not keeps_resident:
+                            if native_resident_hit and not keeps_resident:
+                                # The dense DiT was never read: keep (and report) the cached int8 build.
+                                logger.info(
+                                    "diffusion.transformer_quant: the '%s' offload keeps the cached resident "
+                                    "int8 build",
+                                    plan.offload_policy,
+                                )
+                            elif rdna_auto_w8a8 is not None and not keeps_resident:
                                 # Measured resident only: AUTO keeps bf16 when even the int8 plan offloads.
                                 native_scheme = rdna_auto_w8a8 = None
                                 plan = bf16_plan
@@ -16482,25 +16491,28 @@ class DiffusionBackend:
         fetch_base: Optional[str],
         text_encoder_quant: Optional[str],
     ) -> bool:
-        """Whether the load's int8 plan keeps the denoiser resident on the whole card, as the hosted RDNA int8 read
-        checks before it replaces the dense DiT (the resident RDNA int8 tiers are measured resident only). Never
+        """Whether the load's int8 plan keeps the denoiser resident, priced on the whole card (as the hosted RDNA int8
+        read) and on the memory free now (the later in-place replan's view; a miss rebuilds as before). Never
         raises."""
         try:
             memory = snapshot_device_memory(target)
-            planned = self._seeded_pipeline_plan(
-                TQ_INT8,
-                target,
-                base or repo_id or "",
-                fam,
-                memory_mode,
-                cpu_offload,
-                repo_id = repo_id or "",
-                base_local_dir = base_local_dir,
-                fetch_base = fetch_base,
-                device_memory_override = replace(memory, free_mib = memory.total_mib),
-                text_encoder_quant = text_encoder_quant,
-            )
-            return planned is not None and bool(plan_keeps_transformer_resident(planned))
+            for override in (replace(memory, free_mib = memory.total_mib), memory):
+                planned = self._seeded_pipeline_plan(
+                    TQ_INT8,
+                    target,
+                    base or repo_id or "",
+                    fam,
+                    memory_mode,
+                    cpu_offload,
+                    repo_id = repo_id or "",
+                    base_local_dir = base_local_dir,
+                    fetch_base = fetch_base,
+                    device_memory_override = override,
+                    text_encoder_quant = text_encoder_quant,
+                )
+                if planned is None or not plan_keeps_transformer_resident(planned):
+                    return False
+            return True
         except Exception as exc:  # noqa: BLE001 - unanswerable: build at load, as before
             logger.info("diffusion.prequant_cache: resident native read skipped (%s)", exc)
             return False
