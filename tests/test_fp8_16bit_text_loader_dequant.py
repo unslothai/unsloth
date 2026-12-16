@@ -200,7 +200,10 @@ def test_dequantized_load_saves_and_reloads_16bit_weights(tmp_path, arch):
     model = AutoModelForCausalLM.from_pretrained(
         str(src), dtype = torch.bfloat16, device_map = "cuda", quantization_config = config
     )
-    assert _drop_fp8_dequantize_conversions(model) > 0
+    # transformers >= 5.27 deletes the conversions of a dequantizing load itself: nothing left to drop.
+    dropped = _drop_fp8_dequantize_conversions(model)
+    assert dropped > 0 or "_weight_conversions" not in vars(model)
+    assert getattr(model, "_unsloth_fp8_dequantized", False)
     before = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     model.save_pretrained(str(dst))
     for name in os.listdir(dst):

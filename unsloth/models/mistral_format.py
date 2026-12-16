@@ -476,19 +476,25 @@ def _link_shard_into_view(view, shard, source):
     root = os.path.abspath(view)
     if (
         os.path.isabs(name)
+        or os.path.splitdrive(name)[0]
         or name.split("/")[0] in ("", ".", "..")
         or os.path.commonpath([root, os.path.abspath(target)]) != root
     ):
         raise ValueError(f"Unsloth: shard name {shard!r} leaves the checkpoint view")
-    if os.path.lexists(target):
-        if os.path.realpath(target) == os.path.realpath(source):
+    # A relative symlink resolves against the view, not the CWD (relative cache_dir).
+    source = os.path.abspath(source)
+    try:
+        # samefile also matches the hard-link fallback, which realpath equality never does.
+        if os.path.samefile(target, source):
             return name
-        os.remove(target)
+    except OSError:
+        pass
     os.makedirs(os.path.dirname(target), exist_ok = True)
     link = f"{target}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-    for make in (os.symlink, os.link):
+    # os.replace swaps a stale entry atomically: ranks building one view never see the shard missing.
+    for make, link_source in ((os.symlink, source), (os.link, os.path.realpath(source))):
         try:
-            make(source, link)
+            make(link_source, link)
             os.replace(link, target)
             return name
         except OSError:

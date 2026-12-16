@@ -467,6 +467,47 @@ def test_link_into_view_refuses_names_outside_the_view(tmp_path, shard):
     assert (view / "sub" / "ok.safetensors").read_bytes() == b"weights"
 
 
+def test_link_into_view_resolves_a_relative_source(tmp_path, monkeypatch):
+    # A relative cache_dir gives relative snapshot paths; the link must not resolve against the view.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "shard.safetensors").write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    name = mf._link_shard_into_view(str(view), "shard.safetensors", "cache/shard.safetensors")
+    assert name == "shard.safetensors"
+    assert (view / "shard.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_keeps_a_hard_link_and_replaces_a_stale_entry(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    (view / "shard.safetensors").write_bytes(b"stale")
+    real_symlink = os.symlink
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+
+    def no_remove(path):
+        raise AssertionError(f"removed {path}")
+
+    # A second rank finds the hard link already in place and leaves it alone.
+    monkeypatch.setattr(mf.os, "remove", no_remove)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+    monkeypatch.setattr(mf.os, "symlink", real_symlink)
+
+
 def test_redirect_retries_with_the_view(monkeypatch):
     calls = []
 
