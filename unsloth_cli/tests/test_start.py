@@ -8832,6 +8832,27 @@ def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeyp
     assert (homes[2] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
 
 
+def test_hermes_concurrent_native_write_wins_during_migration(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    (home / "memories" / "USER.md").write_text("saved")
+    native = user / "memories" / "USER.md"
+    import_entry = start._import_hermes_entry
+
+    def write_before_import(source, destination, undo):
+        if destination == native:
+            native.write_text("live")
+        import_entry(source, destination, undo)
+
+    monkeypatch.setattr(start, "_import_hermes_entry", write_before_import)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert native.read_text() == "live"
+    assert (home / "memories.unsloth-old" / "USER.md").read_text() == "saved"
+
+
 def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -8840,7 +8861,7 @@ def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_pat
     (saved / "MEMORY.md").write_text("legacy memory")
     (saved / "other.md").write_text("second file")
     (saved / "USER.md").write_text("legacy memory")
-    rename = os.rename
+    link = os.link
     moved = []
 
     def fail_second(source, destination):
@@ -8848,9 +8869,9 @@ def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_pat
             moved.append(source)
             if len(moved) == 2:
                 raise PermissionError("cannot move")
-        return rename(source, destination)
+        return link(source, destination)
 
-    monkeypatch.setattr(os, "rename", fail_second)
+    monkeypatch.setattr(os, "link", fail_second)
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     assert "cannot move" in result.output

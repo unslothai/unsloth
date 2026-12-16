@@ -7256,9 +7256,28 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
     )
 
 
+def _publish_hermes_entry(source: Path, destination: Path) -> bool:
+    # A running session can create the destination after the launcher's initial check.
+    try:
+        if source.is_dir():
+            source.rename(destination)
+            return True
+        os.link(source, destination)
+    except FileExistsError:
+        return False
+    try:
+        source.unlink()
+    except OSError:
+        if destination.samefile(source):
+            destination.unlink()
+        raise
+    return True
+
+
 def _import_hermes_entry(source: Path, destination: Path, undo: contextlib.ExitStack) -> None:
     try:
-        source.rename(destination)
+        if not _publish_hermes_entry(source, destination):
+            return
     except OSError as exc:
         if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
             raise
@@ -7272,8 +7291,8 @@ def _import_hermes_entry(source: Path, destination: Path, undo: contextlib.ExitS
             shutil.copytree(source, pending, symlinks = True)
         else:
             shutil.copy2(source, pending, follow_symlinks = False)
-        pending.rename(destination)
-        undo.callback(_remove_overlay_entry, destination)
+        if _publish_hermes_entry(pending, destination):
+            undo.callback(_remove_overlay_entry, destination)
 
 
 def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
