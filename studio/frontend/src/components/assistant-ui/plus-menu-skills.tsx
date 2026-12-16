@@ -22,9 +22,11 @@ import {
 
 const MAX_SKILL_ROWS = 5;
 
+/** `browse` gates the no-query list on its own: it shows switched-off skills, so it ignores the Skills switch. */
 export function usePlusSkillMatches(
   query: string,
   enabled: boolean,
+  browse = enabled,
 ): { matches: SkillRecord[]; pending: boolean } {
   const { skills, loading } = useSkillsCatalog();
   const searching = enabled && query !== "";
@@ -43,8 +45,8 @@ export function usePlusSkillMatches(
   // An empty query lists the menu's Skills section: recently used or created first, switched off ones
   // included (picking one switches it on), then enabled ones in catalog order.
   const matches = useMemo(() => {
-    if (!enabled) return [];
-    if (query) return rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS);
+    if (query) return enabled ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS) : [];
+    if (!browse) return [];
     const usable = skills.filter((skill) => skill.valid && !skill.shadowed && skill.user_invocable !== false);
     const rank = (skill: SkillRecord) => {
       const at = recent.indexOf(skill.name);
@@ -55,7 +57,7 @@ export function usePlusSkillMatches(
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .slice(0, MAX_SKILL_ROWS)
       .map(({ skill }) => skill);
-  }, [enabled, query, skills, recent]);
+  }, [enabled, browse, query, skills, recent]);
   // A pending refresh may still bring the match.
   return { matches, pending: searching && (!settled || loading) };
 }
