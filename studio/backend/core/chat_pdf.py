@@ -96,7 +96,6 @@ def _webp_to_supported(match: re.Match[str]) -> str:
 def _without_code_ligatures(font: bytes) -> bytes:
     """MuPDF cannot map ligature-only glyphs back to their original text."""
     from fontTools.ttLib import TTFont
-
     with TTFont(io.BytesIO(font), recalcTimestamp = False) as face:
         if "GSUB" not in face:
             return font
