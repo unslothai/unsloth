@@ -3093,11 +3093,22 @@ def _llama3_rope_factors(
 
 
 def _read_gguf_rope_freqs(path):
+    shards = tuple(gguf_split_paths(path))
+    key = tuple(
+        (os.path.realpath(shard), os.stat(shard).st_size, os.stat(shard).st_mtime_ns)
+        for shard in shards
+    )
+    factors = _read_gguf_rope_freqs_of(key)
+    return None if factors is None else factors.clone()
+
+
+@functools.lru_cache(maxsize = 8)
+def _read_gguf_rope_freqs_of(key):
     # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
     import numpy as np
     from gguf import GGUFReader
 
-    for shard in gguf_split_paths(path):
+    for shard, _, _ in key:
         for tensor in GGUFReader(shard).tensors:
             if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
                 return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))
@@ -3179,10 +3190,11 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     peft_configs = getattr(model, "peft_config", None)
     if isinstance(peft_configs, dict) and peft_configs:
         # A saved adapter was named: the GGUF sits with its base, and `revision` is the adapter's.
-        base = getattr(next(iter(peft_configs.values())), "base_model_name_or_path", None)
+        adapter = next(iter(peft_configs.values()))
+        base = getattr(adapter, "base_model_name_or_path", None)
         if base:
             model_name = os.fspath(base)
-            hub_kwargs.pop("revision", None)
+            hub_kwargs["revision"] = getattr(adapter, "revision", None)
     theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
     found = _gguf_llama3_rope(model_name, gguf_file, theta, **hub_kwargs)
     if found is None:
