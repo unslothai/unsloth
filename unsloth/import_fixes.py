@@ -6592,6 +6592,23 @@ def _fused_head_backbone_attr(model):
     return "model"
 
 
+def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs):
+    # base_model_prefix points at the decoder only for the fused call, so checkpoint key handling keeps the class's.
+    if not kwargs.get("fused_lm_head", False):
+        return fused_forward(*args, **kwargs)
+    own = model.__dict__
+    missing = object()
+    before = own.get("base_model_prefix", missing)
+    own["base_model_prefix"] = backbone
+    try:
+        return fused_forward(*args, **kwargs)
+    finally:
+        if before is missing:
+            own.pop("base_model_prefix", None)
+        else:
+            own["base_model_prefix"] = before
+
+
 def fix_trl_fused_lm_head_backbone():
     # TRL's SFTTrainer computes its loss through add_fused_lm_head, whose fused forward runs `model.base_model`
     # and reads `.last_hidden_state`. Where base_model resolves to the causal LM itself (Llama4ForCausalLM), the
@@ -6607,28 +6624,18 @@ def fix_trl_fused_lm_head_backbone():
 
     @functools.wraps(original)
     def add_fused_lm_head(model, *args, **kwargs):
+        previous = model.__dict__.get("forward")
         result = original(model, *args, **kwargs)
         backbone = _fused_head_backbone_attr(model)
         fused_forward = model.__dict__.get("forward")
-        if backbone is None or fused_forward is None:
+        if backbone is None or fused_forward is None or fused_forward is previous:
             return result
-
-        @functools.wraps(fused_forward)
-        def forward(*f_args, **f_kwargs):
-            if not f_kwargs.get("fused_lm_head", False):
-                return fused_forward(*f_args, **f_kwargs)
-            own = model.__dict__
-            missing = object()
-            before = own.get("base_model_prefix", missing)
-            own["base_model_prefix"] = backbone
-            try:
-                return fused_forward(*f_args, **f_kwargs)
-            finally:
-                if before is missing:
-                    own.pop("base_model_prefix", None)
-                else:
-                    own["base_model_prefix"] = before
-
+        # A partial, not a closure: a deepcopy rebinds both the model and fused_forward to the copy.
+        forward = functools.update_wrapper(
+            functools.partial(_fused_head_backbone_forward, model, fused_forward, backbone),
+            fused_forward,
+            updated = (),
+        )
         # Without fused_lm_head it hands fused_forward's output back untouched (_unsloth_forward_returns_hidden_states).
         forward._unsloth_forward_delegate = (forward, fused_forward)
         model.forward = forward

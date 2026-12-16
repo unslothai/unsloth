@@ -55,3 +55,25 @@ def test_fused_lm_head_runs_the_llama4_decoder():
     # The decoder is only the backbone for the call: checkpoint key handling keeps the class prefix.
     assert "base_model_prefix" not in vars(model)
     assert model.base_model_prefix == "language_model" and model.base_model is model
+
+
+def test_fused_lm_head_wrapper_survives_deepcopy_and_reapplication():
+    import copy
+
+    model = _tiny_llama4()
+    ids = torch.randint(0, 64, (1, 8), generator = torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        stock = model(input_ids = ids, labels = ids).loss
+    tu.add_fused_lm_head(model)
+    clone = copy.deepcopy(model)
+    # The copy's forward runs the copy: a perturbed copy changes the copy's loss only.
+    with torch.no_grad():
+        clone.lm_head.weight.mul_(2.0)
+        fused = model(input_ids = ids, labels = ids, fused_lm_head = True).loss
+        cloned = clone(input_ids = ids, labels = ids, fused_lm_head = True).loss
+    torch.testing.assert_close(fused, stock, rtol = 1e-4, atol = 1e-4)
+    assert not torch.allclose(cloned, stock)
+    tu.add_fused_lm_head(model)
+    with torch.no_grad():
+        again = model(input_ids = ids, labels = ids, fused_lm_head = True).loss
+    torch.testing.assert_close(again, stock, rtol = 1e-4, atol = 1e-4)

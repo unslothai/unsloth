@@ -1224,7 +1224,11 @@ def _install_cpu_ademamix_layout_record():
         register = getattr(inner, "register_state_dict_post_hook", None)
         if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
             return save(self, *args, **kwargs)
-        handle = register(_import_without_triton("models.fsdp2_bnb_optim").ademamix_layout_hook)
+        # By file as well: _import_without_triton would import unsloth.models (see above) whenever Triton exists.
+        module = sys.modules.get(f"{__package__}.models.fsdp2_bnb_optim") or _load_by_file(
+            "_cpu_fsdp2_bnb_optim", "models", "fsdp2_bnb_optim.py"
+        )
+        handle = register(module.ademamix_layout_hook)
         try:
             return save(self, *args, **kwargs)
         finally:
