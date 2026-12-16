@@ -361,3 +361,13 @@ def test_aria_expanded_in_page_text_is_left_alone(main_content):
         _help_page("<p>Set aria-expanded to false.</p>"), main_content = main_content
     )
     assert "Set aria-expanded to false." in out and "Yes, within 30 days." in out
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_inline_disclosure_label_keeps_the_faq_open(main_content):
+    html = _help_page(
+        '<p>See <button aria-expanded="false" aria-controls="t">details</button> for terms.</p>'
+        '<div id="t" hidden><p>Terms text.</p></div>'
+    )
+    out = html_to_markdown(html, main_content = main_content)
+    assert "details" in out and "for terms." in out and "Yes, within 30 days." in out

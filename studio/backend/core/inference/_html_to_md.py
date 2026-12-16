@@ -3169,15 +3169,9 @@ def _short_decimal_ref(match: re.Match[str]) -> str:
 
 
 def _keeps_in_order(opened: str, closed: str) -> bool:
-    at = 0
-    for line in closed.split("\n"):
-        line = line.strip()
-        if line:
-            at = opened.find(line, at)
-            if at < 0:
-                return False
-            at += len(line)
-    return True
+    """every closed word appears in opened in order; inline labels may sit between them"""
+    words = iter(opened.split())
+    return all(word in words for word in closed.split())
 
 
 def _render_body(
