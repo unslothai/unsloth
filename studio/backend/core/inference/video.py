@@ -4208,6 +4208,36 @@ def _h3_device_capacity_bytes(device: str) -> Optional[int]:
         return None
 
 
+# "0" uploads MiniMax-H3's whole-set-resident pipeline straight from the private checkpoint mappings, as before.
+H3_SHARED_UPLOAD_ENV = "UNSLOTH_VIDEO_H3_SHARED_UPLOAD"
+
+
+def _h3_place_whole_set(
+    pipe: Any,
+    device: str,
+    log: Any = None,
+) -> None:
+    """``pipe.to(device)`` for MiniMax-H3's whole-set-resident placement.
+
+    This modular loader bypasses ``apply_memory_plan``, which on Linux ROCm first re-points clean MAP_PRIVATE
+    safetensors views at read-only shared views of the same file (``share_pipeline_mapped_weights``). Without it a
+    ROCm upload breaks copy-on-write on every copied page: the hosted INT8 denoiser and conditioner become anonymous
+    memory until each file's last tensor moves, and every page costs a fault plus a 4 KiB copy. CUDA, Windows and
+    macOS never engage (``shared_mapping_wanted``)."""
+    if (os.environ.get(H3_SHARED_UPLOAD_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        try:
+            from .rocm_shared_mapping import share_pipeline_mapped_weights
+            share_pipeline_mapped_weights(pipe, log if log is not None else logger)
+        except Exception:  # noqa: BLE001 - the private views upload as before
+            pass
+    pipe.to(device)
+
+
 def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Optional[int]) -> bool:
     """Pin the released denoiser only if free memory covers it plus co-resident work; a wrong pin is OOM."""
     if sizes is None or free_bytes is None:
@@ -15621,7 +15651,7 @@ class VideoBackend:
             )
             if whole_set_resident:
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
-                pipe.to(device)
+                _h3_place_whole_set(pipe, device, logger)
                 offload_policy = "none"
                 # Resident and hookless, which is the condition the regional compile needs.
                 denoiser_pinned = denoiser is not None
