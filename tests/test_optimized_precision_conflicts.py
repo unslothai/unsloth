@@ -130,6 +130,33 @@ def _gguf_load_module(path):
     return module
 
 
+def _stdlib_sibling_imports(tree, models_dir):
+    """What loader.py imports at module level from a sibling module needing only the standard library, loaded for
+    real: a helper moved out of loader.py into such a module (#23752 moved _fold_rope_parameters) keeps working."""
+    found = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+            continue
+        source = models_dir / f"{node.module.replace('.', '/')}.py"
+        if not source.exists():
+            continue
+        roots = set()
+        for top in ast.parse(source.read_text("utf-8")).body:
+            if isinstance(top, ast.Import):
+                roots.update(alias.name.split(".")[0] for alias in top.names)
+            elif isinstance(top, ast.ImportFrom):
+                roots.add(top.module.split(".")[0] if top.level == 0 and top.module else ".")
+        if not roots <= set(sys.stdlib_module_names):
+            continue
+        spec = importlib.util.spec_from_file_location(f"_unsloth_{node.module}_for_tests", source)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for alias in node.names:
+            if hasattr(module, alias.name):
+                found[alias.asname or alias.name] = getattr(module, alias.name)
+    return found
+
+
 def _module_definitions(tree):
     """loader.py's own top-level functions and literal constants, by name."""
     defined = {}
@@ -164,6 +191,13 @@ def _no_gguf_file_dense_switch(model_name, kwargs, **_):
     assert not kwargs.get(
         "gguf_file"
     ), "a gguf_file case needs the real gguf_dense_load_goes_packed"
+    return False
+
+
+def _no_packed_gguf_offload(model_name, kwargs, **_):
+    assert not (
+        kwargs.get("gguf_file") and kwargs.get("gguf_packed")
+    ), "a packed gguf_file case needs the real gguf_packed_offload_default"
     return False
 
 
@@ -265,9 +299,18 @@ def loader():
         ),
         # #21593: the host-RAM switch to packed returns False without a gguf_file, and no case passes one.
         gguf_dense_load_goes_packed = _no_gguf_file_dense_switch,
+        # #22330: only a packed GGUF load picks offload_layers = "auto" here, and no case passes one.
+        gguf_packed_offload_default = _no_packed_gguf_offload,
         resolve_inkling2_default_load = _not_inkling2_default_load,
+        resolve_inkling2_nf4_experts_only = _not_inkling2_default_load,
+        inkling2_resolver_target = lambda model_name, revision = None, **kwargs: (
+            model_name,
+            revision,
+        ),
         # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
         inkling2_default_load_device_map = lambda device_map: device_map,
+        # #23655: no case enables on-the-fly FP4, so offload requests never route through FastModel.
+        onthefly_fp4_active = lambda: None,
     )
     # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
     # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.
@@ -279,6 +322,9 @@ def loader():
         env.setdefault(name, RuntimeError if name[0].isupper() else (lambda *args, **kwargs: False))
     for name in _tiling_names(tree):
         env.setdefault(name, lambda *args, **kwargs: None)
+    # Real helpers loader.py imports from standard-library-only siblings (_rope_scaling, ...); every stub above wins.
+    for name, value in _stdlib_sibling_imports(tree, path.parent).items():
+        env.setdefault(name, value)
     # Real loader_utils helpers (e.g. the fp8 dequantize check from #14516) where no stub is given.
     env.setdefault("inspect", inspect)
     flags = __future__.annotations.compiler_flag  # annotations such as Union stay unevaluated

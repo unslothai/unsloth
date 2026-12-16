@@ -3473,3 +3473,50 @@ def test_search_grammar_uses_the_schemas_returned_by_the_worker(
         "mcp_tool_search",
         "mcp__srv1__ping",
     ]
+
+
+def test_restored_mcp_schemas_keep_the_newest_that_fit(tmp_path, monkeypatch):
+    from core.inference.tools import (
+        cached_mcp_tools,
+        mcp_restored_names,
+        set_mcp_listing_context_tokens,
+    )
+
+    old, new = _big_mcp_tool(), {**_big_mcp_tool(), "name": "query2"}
+    _cache_server_tools(tmp_path, monkeypatch, [_PING, old, new])
+    specs = {s["function"]["name"].rsplit("_", 1)[-1]: s for s in cached_mcp_tools()[0]}
+
+    def searched(i, spec):
+        call = {"id": f"s{i}", "function": {"name": "mcp_tool_search", "arguments": "{}"}}
+        return [
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"s{i}", "content": f"  schema: {json.dumps(spec)}"},
+        ]
+
+    messages = [
+        {"role": "user", "content": "rows"},
+        *searched(1, specs["query"]),
+        *searched(2, specs["query2"]),
+        *searched(3, specs["query"]),
+        {"role": "user", "content": "again"},
+    ]
+    tools = [{"type": "function", "function": {"name": "mcp_tool_search", "parameters": {}}}]
+    from core.inference.tools import _text_token_cost
+
+    cost = _text_token_cost(json.dumps(specs["query2"], separators = (",", ":")), 100_000)
+    both = int(cost * 3)
+    set_mcp_listing_context_tokens(both, "t1", messages)
+    try:
+        cached_mcp_tools()
+        assert mcp_restored_names(messages, tools, both) == (specs["query"]["function"]["name"],)
+        assert len(mcp_restored_names(messages, tools, None)) == 2
+    finally:
+        set_mcp_listing_context_tokens(None)
+    set_mcp_listing_context_tokens(both, None, messages)
+    try:
+        assert mcp_restored_names(messages, tools, both) == (specs["query"]["function"]["name"],)
+        assert mcp_restored_names(messages, [], both) == ()
+        listed = [*tools, specs["query"]]
+        assert mcp_restored_names(messages, listed, both) == (specs["query2"]["function"]["name"],)
+    finally:
+        set_mcp_listing_context_tokens(None)

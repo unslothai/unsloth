@@ -3,8 +3,9 @@
 
 """Bit-identical one-kernel RoPE for FLUX.3's eager attention; off via UNSLOTH_DIFFUSION_FLUX3_FUSED_ROPE=0.
 
-Reuses the FLUX.2 kernel (fp32 products and sum, no FMA contraction) on the fp32 Q / K norm outputs. Compiled blocks
-keep stock, so only eager renders change: before a deferred compile, with LoRA, and speed ``off``.
+Reuses the FLUX.2 kernel (fp32 products and sum, no FMA contraction) on the fp32 Q / K norm outputs, on CUDA and ROCm
+(where UNSLOTH_DIFFUSION_FUSED_ROPE=0 also turns it off). Compiled blocks keep stock, so only eager renders change:
+before a deferred compile, with LoRA, and speed ``off``.
 """
 
 from __future__ import annotations
@@ -51,9 +52,17 @@ def wanted(device: Any = "cuda") -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if not str(device).startswith("cuda") or is_rocm_torch(torch):
+    if not str(device).startswith("cuda"):
+        return False
+    # ROCm runs the same kernel FLUX.1 / FLUX.2 get there (diffusion_rocm_fused), under that switch too.
+    if is_rocm_torch(torch) and _rocm_rope_off():
         return False
     return _kernel() is not None
+
+
+def _rocm_rope_off() -> bool:
+    from .diffusion_rocm_fused import FUSED_ROPE_ENV, _mode
+    return _mode(FUSED_ROPE_ENV) == "off"
 
 
 def _eligible(
@@ -99,6 +108,33 @@ def _log_failed(exc: BaseException) -> None:
         pass
 
 
+def _is_oom(exc: BaseException) -> bool:
+    from .diffusion_batched import is_oom_error
+    from .diffusion_rocm_triton_conv3d import _hip_oom
+
+    # Triton's HIP launcher raises a plain RuntimeError, sometimes only "hipErrorOutOfMemory"
+    return is_oom_error(exc) or _hip_oom(exc)
+
+
+def _must_propagate(exc: BaseException) -> bool:
+    from .video_vae_multigpu import sticky_cuda_error
+    return sticky_cuda_error(exc) or _is_oom(exc)
+
+
+def _recover_from_oom() -> None:
+    """Clear the refusal Triton's launcher left pending and any kernel whose module load it interrupted, so the
+    caller's retry relaunches (and reloads) instead of raising the stale error or launching a null function."""
+    from .host_pinning import consume_cuda_error
+
+    consume_cuda_error()
+    try:
+        from .diffusion_rocm_triton_conv3d import reset_unloaded_kernels
+        from .triton_closure_globals import _kernels_in
+        reset_unloaded_kernels(_kernels_in(_kernel(), set()))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _fused_apply_rotary_emb(
     x,
     freqs_cis,
@@ -123,7 +159,16 @@ def _fused_apply_rotary_emb(
             _CALLS[0] += 1
             return out
         except Exception as exc:  # noqa: BLE001 -- never fail a render over the fast path
+            # OOM goes to the caller's memory recovery (stock allocates more), a poisoned context fails stock too.
+            if _must_propagate(exc):
+                if _is_oom(exc):
+                    _recover_from_oom()
+                raise
             _FAILED[0] = True
+            from .host_pinning import consume_cuda_error
+
+            # a failed HIP / CUDA launch can leave the error pending for stock's next launch
+            consume_cuda_error()
             _log_failed(exc)
     return stock(
         x,

@@ -99,6 +99,7 @@ export interface CachedInventoryResponse<Repo> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   inventory_id?: string | null;
   load_id?: string | null;
@@ -192,6 +193,7 @@ export interface ScanFolderInfo {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Opaque stand-in for `cache_path` under host-path redaction. */
@@ -638,6 +640,30 @@ export async function listGgufVariants(
     }
   });
   return withAbort(promise, signal);
+}
+
+/** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */
+export async function checkCheckpointUpdate(
+  repoId: string,
+  hfToken?: string,
+  loadId?: string | null,
+): Promise<boolean> {
+  const params = new URLSearchParams({ repo_id: repoId });
+  // A row loads a pinned snapshot when its load id is a path, not the repo id.
+  if (loadId && loadId.toLowerCase() !== repoId.toLowerCase()) {
+    params.set("load_path", loadId);
+  }
+  const result = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) =>
+      parseJsonOrThrow<{ update_available?: boolean }>(
+        await authFetch(`/api/hub/checkpoint-update?${params}`, {
+          headers: hubTokenHeader(hfToken),
+          signal,
+        }),
+      ),
+  );
+  return result.update_available === true;
 }
 
 export function invalidateGgufVariantsCache(repoId?: string): void {

@@ -54,6 +54,7 @@ import {
   useFileProjectInSection,
 } from "@/features/chat";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { useTimeZone } from "@/lib/time-format";
 import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -485,6 +486,8 @@ export function ChatsLibrary({
     [shownEntries, visibleChats, visibleCount],
   );
   const groupTime = prefs.dateField;
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: zone moves the date buckets.
   const groupingOptions = useMemo(
     () => ({
       time: groupTime,
@@ -492,7 +495,7 @@ export function ChatsLibrary({
       pinned: pinnedFirst && !ungrouped ? pinned : undefined,
       sectionOf,
     }),
-    [groupTime, prefs.sort, pinnedFirst, ungrouped, pinned, sectionOf],
+    [groupTime, prefs.sort, pinnedFirst, ungrouped, pinned, sectionOf, zone],
   );
   const groups = useMemo(
     () => groupChats(shownChats, groupBy, groupingOptions),

@@ -255,6 +255,24 @@ For an explicitly configured runtime, Studio checks NPU availability and backend
 readiness with Lemonade and lets it download the models. Unset both variables
 and restart Studio to return to automatic provisioning.
 
+## AMD ONNX (OGA) models on the NPU
+
+On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
+models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones:
+
+- `*-Hybrid` models (`amd/<name>-onnx-ryzenai-1.7-hybrid`) prefill the prompt on
+  the NPU and generate on the integrated Radeon GPU.
+- `*-NPU` models (`amd/<name>-onnx-ryzenai-npu`) run on the NPU alone.
+
+They need Studio's private Lemonade server. Where Studio runs FastFlowLM directly
+(the default on supported hosts), set `UNSLOTH_NPU_LEMONADE=1` in the environment
+that starts Studio, or use a custom Lemonade archive as above. Lemonade downloads them
+from Hugging Face into its own cache under the Studio home. The first load of one
+installs Lemonade's pinned `ryzenai-server`. FastFlowLM's advanced settings
+don't apply to them, and Auto context leaves the context to Lemonade's default.
+Lemonade's `*-CPU` ONNX builds aren't listed, since GGUF already covers the CPU.
+The engine is Windows only, so these models don't show up on Linux.
+
 ## Maintaining profiles
 
 Run from the repository root using uv. Seed each output file with `uv pip freeze`

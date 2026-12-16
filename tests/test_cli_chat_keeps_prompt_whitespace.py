@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import sys
 from types import SimpleNamespace
 
 from typer.testing import CliRunner
@@ -24,6 +25,8 @@ class _RecordingBackend:
 
 
 def _run_chat(monkeypatch, lines):
+    # The command puts studio/backend first on sys.path, whose tests/ package shadows the repo's.
+    monkeypatch.setattr(sys, "path", list(sys.path))
     backend = _RecordingBackend()
     monkeypatch.setattr(
         chat_command,

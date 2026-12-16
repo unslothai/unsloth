@@ -312,13 +312,17 @@ def run(page):
         checks.append(f"archive-request-after-search-{shelf}")
 
     reset(holdExport = True)
+    # Export chat history lives on the Import & export page since #21956: a search to another row of that
+    # page keeps the export in flight and the row saying so.
+    search_to(page, "Export chat history")
+    expect_search_hit(page, "Export chat history")
     export_row = page.locator('[data-settings-label="Export chat history"]')
     export_row.get_by_role("button", name = "Export", exact = True).click()
     # Export opens a format menu; JSON is the full backup this check holds in flight.
     page.get_by_role("menuitem", name = "JSON", exact = True).click()
     page.wait_for_function("typeof window.__dataFixture.releaseExport === 'function'")
-    search_to(page, "Chat sandbox files")
-    expect_search_hit(page, "Chat sandbox files")
+    search_to(page, "Import chats")
+    expect_search_hit(page, "Import chats")
     expect(export_row.get_by_role("button", name = "Exporting...", exact = True)).to_be_disabled()
     with page.expect_download():
         page.evaluate("window.__dataFixture.releaseExport()")

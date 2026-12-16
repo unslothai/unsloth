@@ -119,6 +119,10 @@ from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
+from utils.card_names import (
+    normalized_card_name as _normalized_card_name,
+    without_driver_tag as _without_driver_tag,
+)
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
@@ -330,31 +334,12 @@ def _apple_performance_cores() -> Optional[int]:
     return total or _sysctl("hw.perflevel0.physicalcpu") or _sysctl("hw.physicalcpu")
 
 
-def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[int]:
-    """Physical cores among the CPUs this process may run on: distinct ``thread_siblings_list`` sets over the affinity
-    mask, so a host without SMT counts every core and a taskset / container cpuset counts only its own. None when the
-    mask or the topology is unreadable."""
-    try:
-        allowed = os.sched_getaffinity(0)
-    except (AttributeError, OSError):
-        return None
-    cores: set[str] = set()
-    for cpu in allowed:
-        try:
-            with open(f"{sysfs}/cpu{cpu}/topology/thread_siblings_list", encoding = "utf-8") as f:
-                siblings = f.read().strip()
-        except OSError:
-            return None
-        if not siblings:
-            return None
-        cores.add(siblings)
-    return len(cores) or None
+from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch it here)
 
 
-# 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
+# 0 keeps one sd.cpp thread per physical core on a small SMT host (the default runs one per logical CPU there).
 SD_CPP_CPU_SMT_ENV = "UNSLOTH_DIFFUSION_CPU_SMT"
-# Many-core servers keep one thread per core: ggml's per-op barrier across many threads outweighs SMT gains.
-SD_CPP_CPU_SMT_MAX_CORES = 16
+SD_CPP_CPU_SMT_MAX_CORES = 4
 
 
 def _linux_hybrid_cpu(sysfs: str = "/sys/devices") -> bool:
@@ -428,9 +413,8 @@ def _smt_threads(physical: int, allowed: Optional[int], hybrid: bool, smt: bool)
 
 
 def _default_threads(smt: bool = True) -> int:
-    """``UNSLOTH_CPU_THREADS``, else macOS P-cores, else logical CPUs on a small non-hybrid SMT host, else physical
-    cores, else ``os.cpu_count() // 2``; capped by the cgroup quota. SMT measured 1.06-1.26x faster, pixel-identical,
-    on 2-4 core VMs; hybrid hosts keep the core count (ggml's even split would wait on E cores)."""
+    """Hybrid hosts keep one thread per core: ggml's even split would wait on E cores. SMT only pays up to
+    ``SD_CPP_CPU_SMT_MAX_CORES`` physical cores (measured 1.06-1.26x there, slower on 16 cores)."""
     try:
         configured = int(os.environ.get("UNSLOTH_CPU_THREADS") or 0)
     except ValueError:
@@ -1009,24 +993,6 @@ def sd_cpp_vulkan_device_is_uma(
 _GGML_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM", "VULKAN", "SYCL", "METAL", "OPENCL")
 
 
-_TRADEMARK_RE = re.compile(r"\((?:tm|r)\)|[\u2122\u00ae]", re.IGNORECASE)
-
-
-def _normalized_card_name(text: str) -> str:
-    """Letters and digits only, lowercased, trademark marks dropped (HIP's `AMD Radeon(TM) Graphics` is RADV's
-    `AMD Radeon Graphics`): `AMD Radeon RX 7900 XTX (RADV NAVI31)` then contains `AMD Radeon RX 7900 XTX`."""
-    text = _TRADEMARK_RE.sub(" ", text)
-    return "".join(character for character in text.lower() if character.isalnum())
-
-
-_DRIVER_TAG_RE = re.compile(r"\s*\([^()]*\)\s*$")
-
-
-def _without_driver_tag(text: str) -> str:
-    """The ICD's trailing driver tag removed, so the rest can be compared for EQUALITY: containment cannot, `RX 7600` is inside `RX 7600 XT`."""
-    return _DRIVER_TAG_RE.sub("", text).strip()
-
-
 # ROCR filters agents, then HIP (CUDA_VISIBLE_DEVICES) indexes the rest; GPU_DEVICE_ORDINAL is declined.
 _ROCR_MASK_VAR = "ROCR_VISIBLE_DEVICES"
 _HIP_MASK_VARS = ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
@@ -1437,7 +1403,7 @@ def _cuda_cpu_rung_applies() -> bool:
         return False
 
 
-# The sonames the upstream ROCm archive imports and does not ship.
+# Not shipped by the upstream ROCm archive: the host supplies them, on 7.x and 10.x alike.
 _ROCM_RUNTIME_SONAMES: tuple[str, ...] = (
     "libamdhip64.so.7",
     "libhipblas.so.3",
@@ -1515,21 +1481,21 @@ def accelerator_fallback_reason(accelerator: Optional[str]) -> str:
     if os.name == "nt":
         # The loader cannot be asked ahead of time on Windows; a missing DLL is exit 0xC0000135 with no output.
         return (
-            "the ROCm build needs the AMD HIP SDK 7.x runtime DLLs (amdhip64_7.dll, hipblas.dll, rocblas.dll) on "
+            "the ROCm build needs the AMD HIP SDK 7.x or 10.x runtime DLLs (amdhip64_7.dll, hipblas.dll, rocblas.dll) on "
             "PATH or under HIP_PATH; without them Windows stops it before it prints anything (exit 0xC0000135), or "
             "the card's gfx target is missing from the prebuilt"
         )
     missing = rocm_runtime_missing_sonames()
     if missing is None:
         return (
-            "the ROCm build listed no GPU (whether the host ROCm 7 runtime loads could not be checked here, so "
+            "the ROCm build listed no GPU (whether the host ROCm 7.x or 10.x runtime loads could not be checked here, so "
             "either it is missing or the card's gfx target is not in the prebuilt)"
         )
     if missing:
         return (
-            "the ROCm build needs the host ROCm 7 runtime and the loader cannot find "
+            "the ROCm build needs the host ROCm 7.x or 10.x runtime and the loader cannot find "
             + ", ".join(missing)
-            + " (install ROCm 7.x userspace or add /opt/rocm/lib to the loader path)"
+            + " (install ROCm 7.x or 10.x userspace or add /opt/rocm/lib to the loader path)"
         )
     return (
         "the ROCm build listed no GPU (the ROCm runtime loads, so the card's gfx target may be missing from the "
@@ -2360,7 +2326,7 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
             _windows_rocm_skip_logged = True
             logger.info(
                 "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
-                "build needs the AMD HIP SDK 7.x runtime (%s), found on neither PATH nor HIP_PATH. "
+                "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
                 "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
                 ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
                 _hip_sdk_url(),
@@ -2431,9 +2397,8 @@ def mirror_vulkan_preferred(
 
 
 def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
-    """Whether a Windows ROCm request for MiniMax-H3 video takes the mirror's Vulkan build: upstream lacks the H3
-    patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Linux keeps ROCm: upstream still runs H3 video there."""
-    return mirror_vulkan_preferred(accelerator, card, systems = ("Windows",))
+    """ROCm uses the mirror's Vulkan build: upstream's lacks H3 patches (leejet/stable-diffusion.cpp#1861-1863)."""
+    return mirror_vulkan_preferred(accelerator, card, systems = ("Windows", "Linux"))
 
 
 def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
@@ -2445,8 +2410,8 @@ def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
         _h3_mirror_vulkan_logged = True
         logger.info(
             "sd_cpp.h3_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for MiniMax-H3; the "
-            "pinned release has no Windows ROCm build, and the upstream one lacks the MiniMax-H3 fixes "
-            "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+            "pinned release has no ROCm build for this host, and the upstream one lacks the MiniMax-H3 fixes "
+            "(UNSLOTH_SD_CPP_H3_MIRROR_VULKAN=0 to use it anyway; on Windows also UNSLOTH_SD_CPP_WINDOWS_ROCM=1)"
         )
     return "vulkan"
 
@@ -3560,6 +3525,13 @@ class _SdLoading:
     downloaded_bytes: int = 0
     error: Optional[str] = None
     off_torch_device: Optional[str] = None
+    # (fetch repo, filename) -> (blob key, size) of each file still downloading; its ``*.incomplete`` bytes count
+    # until it lands, so several files moving together move the bar.
+    inflight_files: dict[tuple[str, str], tuple[str, int]] = field(default_factory = dict)
+    # Partials already on disk when the fetch began: a process-unique one counts only past these.
+    inflight_baseline: dict[str, int] = field(default_factory = dict)
+    # Highest count reported: a file's partial vanishes a moment before its full size is added.
+    reported_bytes: int = 0
 
 
 @dataclass
@@ -4772,7 +4744,10 @@ class SdCppDiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             if self._load_token != _load_token:
                 return
-            logger.error("sd_cpp.load_failed: %s", exc)
+            try:
+                logger.error("sd_cpp.load_failed: %s", exc)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 # Displaced pipeline: give its account back GPU residency, drop its records.
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
@@ -5019,10 +4994,13 @@ class SdCppDiffusionBackend:
     def _set_expected_bytes(
         self, assets: list[tuple[str, str, str]], hf_token: Optional[str]
     ) -> None:
-        """Best-effort total download size for the progress bar (0 if unknown)."""
+        """Best-effort total download size for the progress bar (0 if unknown), and the blob key of each file so
+        ``load_progress`` can count the bytes of files still downloading."""
         total = 0
+        inflight: dict[tuple[str, str], tuple[str, int]] = {}
         try:
             from huggingface_hub import HfApi
+            from core.inference.diffusion import _sibling_blob_key
 
             api = HfApi(token = hf_token)
             # Size from the fetch repo: a gated vendor id answers anonymous users with nothing.
@@ -5031,17 +5009,86 @@ class SdCppDiffusionBackend:
                 # Only the transformer can be a local path; others are always HF ids.
                 if kind == "diffusion_model" and Path(repo).expanduser().exists():
                     continue
+                source = fetch_repo.get(repo, repo)
                 try:
-                    info = api.get_paths_info(fetch_repo.get(repo, repo), paths = [fn], expand = False)
+                    info = api.get_paths_info(source, paths = [fn], expand = False)
                     for it in info:
-                        total += int(getattr(it, "size", 0) or 0)
+                        size = int(getattr(it, "size", 0) or 0)
+                        total += size
+                        key = _sibling_blob_key(it)
+                        if key and size:
+                            inflight[(source, fn)] = (key, size)
                 except Exception:  # noqa: BLE001 -- one missing size is non-fatal
                     continue
         except Exception:  # noqa: BLE001 -- estimate is best-effort
             total = 0
+            inflight = {}
+        baseline = self._inflight_partials({repo for repo, _fn in inflight}) if inflight else {}
         loading = self._loading
         if loading is not None:
+            loading.inflight_baseline = baseline
+            loading.inflight_files = inflight
             loading.expected_bytes = total
+
+    @staticmethod
+    def _inflight_partials(repos) -> dict[str, int]:
+        """``{path: bytes}`` of every ``blobs/*.incomplete`` of ``repos`` across cache roots; {} if unreadable."""
+        try:
+            from core.inference.diffusion import DiffusionBackend
+            return DiffusionBackend._incomplete_blob_sizes(repos)
+        except Exception:  # noqa: BLE001 -- progress is best-effort
+            return {}
+
+    @classmethod
+    def _inflight_bytes(cls, loading: "_SdLoading") -> int:
+        """Bytes written so far of the planned files still downloading, each capped at its size."""
+        # One atomic copy: downloads pop entries as they land.
+        files = tuple(loading.inflight_files.items())
+        if not files:
+            return 0
+        from hub.utils.hf_cache_state import incomplete_blob_hash
+
+        wanted = {(repo, key): size for (repo, _fn), (key, size) in files}
+        baseline = loading.inflight_baseline
+        by_key: dict[tuple[str, str], int] = {}
+        for repo in {repo for repo, _key in wanted}:
+            for path, size in cls._inflight_partials((repo,)).items():
+                name = Path(path).name
+                key = incomplete_blob_hash(name)
+                if (repo, key) not in wanted:
+                    continue
+                # ``<key>.incomplete`` is appended to on resume, so all of it is this file; a process-unique
+                # ``<key>.<8 hex>.incomplete`` from before this fetch is not.
+                if name != f"{key}.incomplete":
+                    size = max(0, size - baseline.get(path, 0))
+                by_key[(repo, key)] = max(
+                    by_key.get((repo, key), 0), min(size, wanted[(repo, key)])
+                )
+        # Landed but not yet returned (the download child still finishing): the blob is whole on disk, so count it
+        # now rather than hold the bar flat until the call returns and its size is added.
+        for repo, key in wanted:
+            for blob in cls._landed_blobs(repo, key):
+                try:
+                    landed = blob.stat().st_size
+                except OSError:
+                    continue
+                by_key[(repo, key)] = max(
+                    by_key.get((repo, key), 0), min(landed, wanted[(repo, key)])
+                )
+        return sum(by_key.values())
+
+    @staticmethod
+    def _landed_blobs(repo: str, key: str) -> list[Path]:
+        """``blobs/<key>`` of ``repo`` in every cache root that holds it; [] if unreadable."""
+        try:
+            from core.inference.diffusion import DiffusionBackend
+            return [
+                d / "blobs" / key
+                for d in DiffusionBackend._hub_cache_repo_dirs(repo)
+                if (d / "blobs" / key).is_file()
+            ]
+        except Exception:  # noqa: BLE001 -- progress is best-effort
+            return []
 
     def _fetch_assets(
         self,
@@ -5063,9 +5110,9 @@ class SdCppDiffusionBackend:
         # download_plan does, so the load pulls from the staged repo.
         fetch_repo = _fetch_repo_map(assets, hf_token)
         assets = [(fetch_repo[repo], fn, kind) for repo, fn, kind in assets]
-        for repo, fn, kind in assets:
-            if cancel.is_set():
-                raise SdCppCancelled("load cancelled")
+
+        def _fetch_one(repo: str, fn: str, kind: str, event: threading.Event) -> Optional[str]:
+            """One asset's local path, or None for a skipped optional projector; ``event`` stops its download."""
             local_root = Path(repo).expanduser()
             if kind == "diffusion_model" and local_root.exists():
                 path = str(resolve_local_gguf_child(local_root, fn))
@@ -5076,7 +5123,7 @@ class SdCppDiffusionBackend:
                         repo,
                         fn,
                         hf_token,
-                        cancel_event = cancel,
+                        cancel_event = event,
                         reuse_other_cache_root = True,
                         local_files_only = local_files_only,
                         gguf_header_delta = True,
@@ -5096,7 +5143,7 @@ class SdCppDiffusionBackend:
                             repo,
                             alternative,
                             hf_token,
-                            cancel_event = cancel,
+                            cancel_event = event,
                             reuse_other_cache_root = True,
                             local_files_only = True,
                             gguf_header_delta = True,
@@ -5110,21 +5157,37 @@ class SdCppDiffusionBackend:
                             logger.info(
                                 "sd_cpp.llm_vision_not_cached: %s/%s, editing unavailable", repo, fn
                             )
-                            continue
+                            return None
                         raise RuntimeError(
                             f"'{fn}' is not in the local cache for '{repo}', and this load may not "
                             f"download (it was not user-initiated). Open the model from the Images "
                             f"page to fetch it."
                         ) from exc
-            paths[kind] = path
-            if kind.endswith("_shard"):
-                shard_paths[fn.rsplit("/", 1)[-1]] = path
             with self._lock:
                 if self._loading is not None:
+                    # Landed: its partial no longer counts, its full size does.
+                    self._loading.inflight_files.pop((repo, fn), None)
                     try:
                         self._loading.downloaded_bytes += os.path.getsize(path)
                     except OSError:
                         pass
+            return path
+
+        from core.inference.diffusion_download_pool import download_workers, run_downloads
+
+        # Several files download together (cache lookups need no pool); results come back in asset order.
+        fetched = run_downloads(
+            [functools.partial(_fetch_one, repo, fn, kind) for repo, fn, kind in assets],
+            cancel = cancel,
+            cancelled = lambda: SdCppCancelled("load cancelled"),
+            workers = 1 if local_files_only else download_workers(len(assets)),
+        )
+        for (repo, fn, kind), path in zip(assets, fetched):
+            if path is None:
+                continue
+            paths[kind] = path
+            if kind.endswith("_shard"):
+                shard_paths[fn.rsplit("/", 1)[-1]] = path
         for kind, path in paths.items():
             _colocate_shards(path, shard_paths)
             _assert_shards_beside_index(kind, path)
@@ -5137,6 +5200,13 @@ class SdCppDiffusionBackend:
         if loading is None:
             return _progress("ready" if self._state is not None else None)
         downloaded = loading.downloaded_bytes
+        try:
+            downloaded += self._inflight_bytes(loading)
+        except Exception:  # noqa: BLE001 -- a cache scan must not break the progress poll
+            pass
+        # Never backwards: a landed file's partial is gone a moment before its full size is added.
+        downloaded = max(downloaded, loading.reported_bytes)
+        loading.reported_bytes = downloaded
         expected = loading.expected_bytes
         if expected > 0 and downloaded >= expected * 0.999:
             return _progress("finalizing", min(downloaded, expected), expected, 1.0)
@@ -6700,12 +6770,16 @@ def _progress(
 
 
 _sd_cpp_backend: Optional[SdCppDiffusionBackend] = None
+_sd_cpp_backend_lock = threading.RLock()
 
 
 def get_sd_cpp_backend() -> SdCppDiffusionBackend:
     global _sd_cpp_backend
     if _sd_cpp_backend is None:
-        _sd_cpp_backend = SdCppDiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _sd_cpp_backend_lock:
+            if _sd_cpp_backend is None:
+                _sd_cpp_backend = SdCppDiffusionBackend()
     return _sd_cpp_backend
 
 

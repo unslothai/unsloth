@@ -5,6 +5,8 @@ import { isLoopbackUrl } from "./address";
 import { browserPanelAvailable } from "./panel-availability";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { useBrowserPrefsStore } from "./prefs-store";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
+import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
 import { type FileViewMode, type OpenFileInput, useBrowserStore } from "./store";
 
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";
@@ -47,7 +49,7 @@ export {
   normalizeSitePattern,
 } from "./agent/permissions";
 
-export { browserPanelAvailable, setBrowserPanelAvailable } from "./panel-availability";
+export { browserPanelAvailable, setBrowserPanelAvailable, useBrowserPanelAvailable } from "./panel-availability";
 export { PinnedPageRow, usePinnedPages } from "./pinned-page-row";
 export type { PinnedPage } from "./pinned-pages-store";
 
@@ -69,25 +71,32 @@ export function filesOpenInBrowser(): boolean {
   return browserPanelAvailable() && useBrowserPrefsStore.getState().openFilesInBrowser;
 }
 
-export function openFileInBrowser(input: OpenFileInput): void {
+export function openFileInBrowser({ sandbox, ...input }: OpenFileInput & { sandbox?: SandboxHtmlTarget }): void {
+  if (sandbox) sandboxHtmlOrigins.set(input.blob, sandbox);
   useBrowserStore.getState().openFile(input);
 }
 
 const htmlOpenKey = (key: string) => `file:html:${key}`;
 
 export function openHtmlInBrowser({
+  sandbox,
   key,
   name,
   code,
   view = "preview",
+  diff,
 }: {
   key: string;
   name: string;
   code: string;
   view?: FileViewMode;
+  sandbox?: SandboxHtmlTarget;
+  diff?: string;
 }): void {
   const store = useBrowserStore.getState();
-  store.openFile({ blob: new Blob([code], { type: "text/html" }), name, contentType: "text/html", key: `html:${key}` });
+  const blob = new Blob([code], { type: "text/html" });
+  if (sandbox) sandboxHtmlOrigins.set(blob, sandbox);
+  store.openFile({ blob, name, contentType: "text/html", diff, key: `html:${key}` });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }

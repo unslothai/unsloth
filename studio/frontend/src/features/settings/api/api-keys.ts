@@ -18,7 +18,7 @@ export interface ApiKey {
 
 export type ApiKeyAccess = "full" | "inference";
 
-/** a refused create or revoke, carrying the server's own reason when it gave one */
+/** A refused key action, carrying the server's own reason when it gave one. */
 export class ApiKeyActionError extends Error {}
 
 async function actionError(res: Response): Promise<ApiKeyActionError> {
@@ -72,4 +72,14 @@ export async function revokeApiKey(keyId: number): Promise<void> {
     method: "DELETE",
   });
   if (!res.ok) throw await actionError(res);
+}
+
+export async function renameApiKey(keyId: number, name: string): Promise<ApiKey> {
+  const res = await authFetch(`/api/auth/api-keys/${keyId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) throw await actionError(res);
+  return res.json();
 }

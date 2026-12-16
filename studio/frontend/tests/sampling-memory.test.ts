@@ -91,8 +91,8 @@ test("the Sampling section ends with the footer, not a lone Save button", () => 
     "utf8",
   );
   const sampling = sheet.slice(
-    sheet.indexOf('<CollapsibleSection label="Sampling"'),
-    sheet.indexOf('<CollapsibleSection label="Tools"'),
+    sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.sampling")}'),
+    sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.tools")}'),
   );
   assert.match(
     sampling,
@@ -157,7 +157,7 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
   );
   assert.match(
     footer,
-    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
+    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,\s*status\.gguf_variant,?\s*\)\s*:\s*null;/,
   );
   assert.match(
     footer,

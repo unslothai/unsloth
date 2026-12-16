@@ -946,10 +946,10 @@ def _record_evicted(slots: list[dict], evicted: Optional[list], freed: list[str]
     except Exception:  # noqa: BLE001
         api_monitor = None
     arb.note_evictions(slots, evicted)
-    for slot in slots:
-        model = slot.get("model") or slot.get("kind") or ""
-        freed.append(model)
-        if api_monitor is not None:
+    for slot, shown in zip(slots, arb.public_slots(slots)):
+        freed.append(slot.get("model") or slot.get("kind") or "")
+        if api_monitor is not None and (shown["model"] or not slot.get("model")):
+            model = shown["model"] or shown["kind"]
             try:
                 api_monitor.record_lifecycle(event = "unload", model = model, reason = "evicted")
             except Exception:  # noqa: BLE001

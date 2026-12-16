@@ -37,12 +37,21 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { changedImageMappings } from "./api/mcp-image";
 import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutation-tracker";
 import {
   type McpImageInputMapping,
+  DEFAULT_MCP_OAUTH_CALLBACK_HOST,
+  type McpOauthCallbackHost,
   type McpServerConfig,
   createMcpServer,
   decodeMcpStdioCommand,
@@ -57,9 +66,11 @@ import {
 import {
   type McpStdioSnapshot,
   createMcpStdioSnapshot,
+  looksLikeCommandLine,
   resolveMcpStdioUrl,
 } from "./mcp-server-form";
 import { McpImageMappings } from "./mcp-image-mappings";
+import { McpOauthSignins } from "./mcp-oauth-signins";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 
 type HeaderRow = { id: string; key: string; value: string };
@@ -77,6 +88,7 @@ type FormState = {
   useOauth: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
+  oauthCallbackHost: McpOauthCallbackHost;
   imageInputMappings: McpImageInputMapping[];
 };
 
@@ -101,6 +113,7 @@ const EMPTY_FORM: FormState = {
   useOauth: false,
   oauthClientId: "",
   oauthClientSecret: "",
+  oauthCallbackHost: DEFAULT_MCP_OAUTH_CALLBACK_HOST,
   imageInputMappings: [],
 };
 
@@ -192,6 +205,7 @@ function oauthPayload(form: FormState, stdio: boolean) {
   return {
     useOauth: true,
     oauthClientId: form.oauthClientId.trim() || null,
+    oauthCallbackHost: form.oauthCallbackHost,
     ...(form.oauthClientSecret
       ? { oauthClientSecret: form.oauthClientSecret }
       : {}),
@@ -547,6 +561,8 @@ export function ChatMcpServersDialog({
       useOauth: server.use_oauth ?? false,
       oauthClientId: server.oauth_client_id ?? "",
       oauthClientSecret: "",
+      oauthCallbackHost:
+        server.oauth_callback_host ?? DEFAULT_MCP_OAUTH_CALLBACK_HOST,
       imageInputMappings: server.image_input_mappings ?? [],
     };
 
@@ -614,6 +630,28 @@ export function ChatMcpServersDialog({
     setCodecError(null);
     setView({ kind: "list" });
     setForm(EMPTY_FORM);
+  }
+
+  async function splitCommandLine() {
+    const generation = formGenerationRef.current;
+    setCodecPending(true);
+    try {
+      const decoded = await decodeMcpStdioCommand(form.url);
+      if (formGenerationRef.current !== generation) return;
+      setCodecError(null);
+      setForm((prev) => ({
+        ...prev,
+        url: decoded.command,
+        arguments: argumentsFromStrings(decoded.arguments ?? []),
+      }));
+    } catch (err) {
+      if (formGenerationRef.current !== generation) return;
+      toast.error("Could not split the command", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (formGenerationRef.current === generation) setCodecPending(false);
+    }
   }
 
   function handleOpenChange(next: boolean) {
@@ -901,6 +939,7 @@ export function ChatMcpServersDialog({
       const result = await refreshMcpServerTools(server.id);
       if (actionGenerationRef.current !== generation || !openRef.current)
         return;
+      void refresh();
       if (result.ok) {
         toast.success(
           `Refreshed "${server.display_name}" (${result.tool_count} tool${result.tool_count === 1 ? "" : "s"})`,
@@ -952,6 +991,7 @@ export function ChatMcpServersDialog({
           onChange={onImportFile}
           disabled={importing || formPending}
         />
+        <McpOauthSignins active={open} servers={servers} />
 
         {showForm ? (
           <div className="flex flex-col gap-4">
@@ -1025,6 +1065,26 @@ export function ChatMcpServersDialog({
                     ? "An http(s) URL for a remote server."
                     : "An http(s) URL for a remote server, or an executable for local stdio. Add local arguments in the Arguments rows."}
               </span>
+              {addressIsCommand &&
+                !decodingCommand &&
+                form.arguments.length === 0 &&
+                looksLikeCommandLine(form.url) && (
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3 py-2">
+                    <span className="text-xs text-muted-foreground">
+                      Pasted a full command line?
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      disabled={formPending}
+                      onClick={() => void splitCommandLine()}
+                    >
+                      Split into arguments
+                    </Button>
+                  </div>
+                )}
               {decodingCommand && (
                 <span
                   role="status"
@@ -1083,7 +1143,7 @@ export function ChatMcpServersDialog({
                   </Label>
                   <span className="text-xs text-muted-foreground">
                     For servers that require browser-based authentication
-                    (GitHub, Linear, etc.). A browser window will open on first
+                    (GitHub, Linear, etc.). A sign-in link appears here on first
                     connect.
                   </span>
                 </div>
@@ -1132,6 +1192,37 @@ export function ChatMcpServersDialog({
                     }
                     placeholder={oauthSecretPlaceholder()}
                   />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="mcp-oauth-callback-host">
+                    OAuth callback host
+                  </Label>
+                  <Select
+                    value={form.oauthCallbackHost}
+                    onValueChange={(value) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        oauthCallbackHost: value as McpOauthCallbackHost,
+                      }))
+                    }
+                  >
+                    <SelectTrigger
+                      id="mcp-oauth-callback-host"
+                      className="h-9 w-full text-sm"
+                      disabled={formPending}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="127.0.0.1">127.0.0.1</SelectItem>
+                      <SelectItem value="localhost">localhost</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <span className="text-xs text-muted-foreground">
+                    Sign-in returns to http://{form.oauthCallbackHost}
+                    :&lt;port&gt;/callback. Pick the host your server or
+                    registered client accepts.
+                  </span>
                 </div>
               </div>
             )}
@@ -1239,6 +1330,11 @@ export function ChatMcpServersDialog({
                       <div className="truncate text-xs text-muted-foreground">
                         {server.url}
                       </div>
+                      {server.probe_error ? (
+                        <div className="text-xs text-destructive">
+                          {server.probe_error}
+                        </div>
+                      ) : null}
                     </div>
                     <div className="flex items-center gap-1">
                       <Switch

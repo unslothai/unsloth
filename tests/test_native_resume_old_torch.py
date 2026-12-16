@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Native FSDP2 / TP resume must refuse torch.load of pickled checkpoint files on torch < 2.6
-(CVE-2025-32434), like transformers' check_torch_load_is_safe does on the Trainer's own paths."""
 
 import importlib.util
 import os
@@ -57,7 +55,7 @@ def old_torch(monkeypatch):
 def test_fsdp2_read_checkpoint_weights_refuses(tmp_path, old_torch):
     m = _load("unsloth.models.fsdp2_native")
     (tmp_path / "pytorch_model.bin").write_bytes(b"x")
-    with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+    with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
         m._read_checkpoint_weights(str(tmp_path))
     assert old_torch == []
 
@@ -66,7 +64,7 @@ def test_fsdp2_optimizer_refuses(tmp_path, old_torch):
     m = _load("unsloth.models.fsdp2_native")
     p = tmp_path / "optimizer.pt"
     p.write_bytes(b"x")
-    with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+    with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
         m.native_load_optimizer(None, None, str(p))
     assert old_torch == []
 
@@ -80,7 +78,7 @@ def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch):
     class T:
         pass
 
-    with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+    with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
         m._tp_resume_payload(T(), str(tmp_path))
     assert old_torch == []
 

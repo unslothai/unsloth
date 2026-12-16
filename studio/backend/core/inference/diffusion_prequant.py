@@ -2195,6 +2195,34 @@ def usable_prequant_source(
     return src
 
 
+def cached_prequant_stands_in(repo_id: str) -> bool:
+    """A Fast FP8/INT8 download keeps the denoiser in the prequant repo and only the companions in the base
+    snapshot. True when a cached prequant checkpoint for repo_id's family stands in for that denoiser."""
+    try:
+        from .diffusion_families import detect_family
+
+        fam = detect_family(repo_id)
+        if fam is None:
+            return False
+        # The schemes the family publishes a prequant repo for, as companion_assets reads them.
+        schemes = dict.fromkeys(
+            [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
+            + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
+        )
+        for scheme in schemes:
+            src = usable_prequant_source(fam, scheme, base_repo = repo_id, local_files_only = True)
+            # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
+            if (
+                src is not None
+                and src.kind == "repo"
+                and cached_checkpoint_path(src, names = candidate_filenames_of(src), online = False)
+            ):
+                return True
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    return False
+
+
 def cached_checkpoint_path(
     source: Any,
     *,
@@ -2473,10 +2501,6 @@ def load_prequantized_transformer(
                 config_subfolder = config_subfolder,
                 logger = logger,
             )
-            # ComfyUI files never pass through _load_prequant_checkpoint, which installs this for Studio's own.
-            from .diffusion_transformer_quant import _resolve_fast_accum
-
-            _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
             from .diffusion_convrot import declares_rotation, is_rotated_linear, warm_rotation_cache
 
             comfy_rotated = any(is_rotated_linear(m) for m in transformer.modules())
@@ -3172,11 +3196,30 @@ def _validate_checkpoint(
     # Reject quantised layers the runtime now excludes; a stale baked set crashes denoising.
     ckpt_excludes = meta.get("exclude_name_tokens")
     if ckpt_excludes is not None:
-        from .diffusion_transformer_quant import exclude_tokens_for_scheme
+        from .diffusion_transformer_quant import (
+            exclude_tokens_for_scheme,
+            fp8_accuracy_exclude_tokens,
+        )
 
         # Excludes depend on scheme and family; an artifact with older tokens is re-quantised, not loaded.
         expected = tuple(exclude_tokens_for_scheme(scheme, meta.get("family")))
-        if not isinstance(ckpt_excludes, (list, tuple)) or not set(expected) <= set(ckpt_excludes):
+        missing = (
+            set(expected) - set(ckpt_excludes) if isinstance(ckpt_excludes, (list, tuple)) else None
+        )
+        if (
+            missing
+            and scheme == "fp8"
+            and missing <= set(fp8_accuracy_exclude_tokens(meta.get("family")))
+            and (_LOCAL_FILES_ONLY.get() or hub_offline())
+        ):
+            # Offline, the dense shards a re-quantise needs may be absent: the older build still runs, as it did before.
+            if logger is not None:
+                logger.warning(
+                    "diffusion.prequant: fp8 checkpoint predates the fp8 keep-list %s; "
+                    "using it offline (online loads quantise the dense weights instead)",
+                    sorted(missing),
+                )
+        elif missing is None or missing:
             _warn(
                 logger,
                 scheme,

@@ -75,7 +75,7 @@ const contracts: Contract[] = [
     match: [["registration", /requestId: createNavigationNonce\(\),/],
       ["runtime", /load_request_id: loadRun\.requestId,/],
       ["cancel", /cancel_load_request_id: run\.requestId,/], ["cancel", /model_path: run\.loadAttemptPath,/],
-      ["runtime", /loadRun\.loadAttemptPath = loadPath;/]],
+      ["runtime", /loadRun\.loadAttemptPath = loadedPath;/]],
     absent: [["cancel", /await unloadModel\(\{ model_path: backendLoadModelId \}\)/]] },
   { name: "the winning selection reserves the slot for its own run",
     match: [["runtime", /const activeLoadRunRef = useRef<ActiveModelLoadRun \| null>\(null\)/],

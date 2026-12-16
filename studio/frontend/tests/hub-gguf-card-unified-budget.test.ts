@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { GgufVariantDetail } from "../src/features/hub/inventory/api.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 import {
   type StubElement,
@@ -35,6 +36,7 @@ type Card = {
 
 function loadCard(
   useState?: (initial: unknown) => [unknown, (next: unknown) => void],
+  variants: GgufVariantDetail[] = VARIANTS,
 ): Card {
   const noop = () => undefined;
   const anyExport = new Proxy({}, { get: () => noop });
@@ -64,7 +66,7 @@ function loadCard(
       "../lib/format": format,
       "./use-gguf-variant-fetch-state": {
         useGgufVariantFetchState: () => ({
-          variants: VARIANTS,
+          variants,
           loading: false,
           error: null,
           refreshError: null,
@@ -251,4 +253,25 @@ test("starting a download pins the recommended quant so a moving Metal budget ke
         (write as { userPicked?: boolean }).userPicked === true,
     ),
   );
+});
+
+test("the Hub offers a Strata table for download and hides Run once cached", () => {
+  const filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf";
+  function card(file: string, downloaded: boolean, companion: boolean) {
+    return elements(loadCard(undefined, [{ ...VARIANTS[1], filename: file, downloaded, is_strata_ple: companion }])
+      .GgufDownloadCard({
+        repoId: "strata-engine/Qwen4-35B-A3B-Strata",
+        preferredFile: file,
+        onRun: () => assert.fail("rendering must not load the file"),
+      }));
+  }
+  const download = card(filename, false, true).find(node => node.props["aria-label"] === "Download");
+  assert.ok(download);
+  assert.ok(!download.props.disabled);
+  for (const [file, companion] of [[filename, true], [filename, false], [VARIANTS[1].filename, false]] as const) {
+    const hasRun = card(file, true, companion).some(node =>
+      String(node.props.label ?? "").startsWith("Configure and run "),
+    );
+    assert.equal(hasRun, !companion);
+  }
 });

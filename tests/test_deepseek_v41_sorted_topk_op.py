@@ -27,7 +27,8 @@ def _scores(rows, width, seed):
 
 
 def _reference(score, k):
-    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+    # Lowest index among equal scores (the -inf ties past each row's visible keys included).
+    return score.sort(dim = -1, descending = True, stable = True).indices[..., :k].sort(dim = -1).values
 
 
 def _indexer_tail(score, k, lens, offset):

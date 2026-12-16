@@ -261,7 +261,7 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
     monkeypatch.setattr(
         llama_cpp,
         "_sticky_compaction_details",
-        lambda thread_id, *a, **k: (20 if thread_id else 0, False, False, False),
+        lambda thread_id, *a, **k: (20 if thread_id else 0, False, False),
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: False)
 
@@ -284,6 +284,46 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
     )
     assert sent["tools"]
     assert len(_long_chat()) - len(sent["messages"]) == 20
+
+
+def test_an_external_checkpoint_reset_restates_the_previous_reply(monkeypatch):
+    """Connections that reset epochs (local tools, managed engines) keep the reply a follow-up
+    points at, as GGUF chats do."""
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _thread_id: True)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_k: (0, False, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda fitted, *_a, **_k: dict(conversation = fitted, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+    messages = [*_long_chat()[:-1], *previous, followup]
+    payload = ChatCompletionRequest(
+        messages = messages,
+        provider_type = "openrouter",
+        model = "a-model",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        compaction_threshold = 6_000,
+        thread_id = "external-thread",
+        max_tokens = 256,
+    )
+
+    fitted, truncation, _ = ri._fit_external_context(messages, payload, can_reset = True)
+
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 1
+    assert [m for m in fitted if m["role"] != "system"] == [*previous, followup]
 
 
 def test_external_fit_reserves_image_embeddings():

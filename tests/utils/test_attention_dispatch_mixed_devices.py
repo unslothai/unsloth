@@ -333,3 +333,60 @@ def test_hf_fallback_reads_sdpa_support_of_every_tower(monkeypatch):
     model.tower = _Tower(PretrainedConfig())
     assert mu.fall_back_from_flash_attention_on_pre_ampere(model) is True
     assert model.config._attn_implementation == "eager"
+
+
+def _fake_xformers(monkeypatch, errors):
+    mask = SimpleNamespace(from_seqlens = lambda seqlens: None)
+    monkeypatch.setattr(
+        ad, "xformers", SimpleNamespace(attn_bias = SimpleNamespace(BlockDiagonalCausalMask = mask))
+    )
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *args, **kwargs: None)
+    calls = []
+
+    def attention(q, k, v, **kwargs):
+        calls.append(1)
+        error = errors.pop(0) if errors else None
+        if error is not None:
+            raise error
+        return q * 1.0
+
+    monkeypatch.setattr(ad, "xformers_attention", attention)
+    return calls
+
+
+def _lazy_probe_on_cpu(monkeypatch):
+    probe = ad._xformers_runs_on_device
+    monkeypatch.setattr(ad, "_xformers_runs_on_device", lambda device, **kw: probe("cpu", **kw))
+    monkeypatch.setattr(ad, "_XFORMERS_PROBED", {})
+    monkeypatch.setattr(ad, "_compiling", lambda: False)
+
+
+_OOM = (
+    torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB"),
+    RuntimeError("CUDA error: out of memory"),
+)
+
+
+@pytest.mark.parametrize("oom", _OOM, ids = ["OutOfMemoryError", "RuntimeError"])
+def test_xformers_probe_out_of_memory_latches_off(monkeypatch, oom):
+    _fake_xformers(monkeypatch, [oom])
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is False
+    _fake_xformers(monkeypatch, [])
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is True
+
+
+@pytest.mark.parametrize("oom", _OOM, ids = ["OutOfMemoryError", "RuntimeError"])
+def test_backend_stays_put_after_a_probe_out_of_memory(monkeypatch, oom):
+    _lazy_probe_on_cpu(monkeypatch)
+    calls = _fake_xformers(monkeypatch, [oom])
+    assert ad._xformers_runs_on(1) is False
+    assert ad._XFORMERS_PROBED == {1: False}
+    assert ad._xformers_runs_on(1) is False
+    assert ad._XFORMERS_PROBED == {1: False} and len(calls) == 1
+
+
+def test_persistent_probe_out_of_memory_probes_once(monkeypatch):
+    _lazy_probe_on_cpu(monkeypatch)
+    calls = _fake_xformers(monkeypatch, [_OOM[0]] * 4)
+    assert [ad._xformers_runs_on(1) for _ in range(4)] == [False] * 4
+    assert len(calls) == 1

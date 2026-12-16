@@ -50,6 +50,7 @@ import {
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create } from "zustand";
+import { useCreateImageStore } from "./create-image-store";
 import { getChatSettings } from "../api/chat-settings-api";
 import {
   type CpuFallbackReason,
@@ -88,9 +89,13 @@ import {
 } from "../utils/project-attachment-target";
 import {
   type ExternalReasoningCapabilities,
+  externalMaxOutputTokensAtWindow,
+  externalMaxTokensUnboundedAtMax,
   externalReasoningTakesEffort,
+  externalServedWindowPending,
   getExternalMaxOutputTokens,
   kimiSearchExcludesThinking,
+  providerHostsCodeExecution,
   resolveExternalReasoningEffort,
 } from "../provider-capabilities";
 import {
@@ -170,6 +175,13 @@ import {
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "./chat-runtime-keys";
 import { useExternalProvidersStore } from "./external-providers-store";
+import { ensureServedWindow } from "../served-window-refresh";
+import {
+  type ServedWindowChange,
+  servedWindowBaseUrl,
+  servedWindowFor,
+  subscribeServedWindows,
+} from "../served-windows";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   type EngineLaunchFields,
@@ -183,7 +195,6 @@ export {
 export const CHAT_REASONING_ENABLED_KEY = "unsloth_chat_reasoning_enabled";
 export const CHAT_TOOLS_ENABLED_KEY = "unsloth_chat_tools_enabled";
 export const CHAT_CODE_TOOLS_ENABLED_KEY = "unsloth_chat_code_tools_enabled";
-export const CHAT_IMAGE_TOOLS_ENABLED_KEY = "unsloth_chat_image_tools_enabled";
 export const CHAT_DEEP_RESEARCH_ENABLED_KEY =
   "unsloth_chat_deep_research_enabled";
 export const CHAT_DEEP_RESEARCH_WEBSITE_POLICY_KEY =
@@ -801,10 +812,6 @@ const MIRRORED_SETTINGS = {
     storageKey: CHAT_CODE_TOOLS_ENABLED_KEY,
     ...BOOLEAN_SETTING,
   },
-  imageToolsEnabled: {
-    storageKey: CHAT_IMAGE_TOOLS_ENABLED_KEY,
-    ...BOOLEAN_SETTING,
-  },
   webFetchToolsEnabled: {
     storageKey: CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
     ...BOOLEAN_SETTING,
@@ -1201,6 +1208,16 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
   );
 }
 
+let globalReasoningEffortSaved = false;
+
+export function reasoningEffortSaved(): boolean {
+  return (
+    globalReasoningEffortSaved ||
+    activeThreadScopedSettings?.reasoningEffort !== undefined ||
+    isHeldThreadScopedField("reasoningEffort")
+  );
+}
+
 function reasoningEffortOnRecord(): ReasoningEffort | undefined {
   return (
     activeThreadScopedSettings?.reasoningEffort ??
@@ -1213,7 +1230,6 @@ function reasoningEffortOnRecord(): ReasoningEffort | undefined {
 const CLAMPED_PILL_KEYS = [
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
 ] as const;
@@ -1347,9 +1363,6 @@ function isPillClampedOff(
   > = {
     toolsEnabled: state.supportsTools || state.supportsBuiltinWebSearch,
     codeToolsEnabled: state.supportsTools || state.supportsBuiltinCodeExecution,
-    // Capability, not readiness: the image model coming and going must not drop a chat's Images pref.
-    imageToolsEnabled:
-      state.supportsBuiltinImageGeneration || state.supportsTools,
     webFetchToolsEnabled: state.supportsBuiltinWebFetch,
   };
   return !capable[key];
@@ -1364,7 +1377,7 @@ type LocalMediaToolState = Pick<
 >;
 
 /**
- * The Images pill runs on the image or video model loaded in Unsloth: the chat
+ * Create image runs on the image or video model loaded in Unsloth: the chat
  * model calls Unsloth tools and one of them is resident. A hosted image model
  * keeps its own image_generation, so it wins.
  */
@@ -1376,23 +1389,11 @@ export function localImageTool(s: LocalMediaToolState): boolean {
   );
 }
 
-/** Whether the Images pill and + menu item show for this model. */
-export function imageToolAvailable(s: LocalMediaToolState): boolean {
-  return s.supportsBuiltinImageGeneration || localImageTool(s);
-}
-
-/** The local pill takes composer room only while it is on, like RAG; the hosted pill counts as before. */
-export function localImagePillCount(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
-): number {
-  return localImageTool(s) && s.imageToolsEnabled ? 1 : 0;
-}
-
 /** The local media tools a turn sends in enabled_tools; never the hosted "image_generation". */
 export function localMediaToolsForTurn(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
+  s: LocalMediaToolState & { createImageEnabled: boolean },
 ): string[] {
-  if (!s.imageToolsEnabled || !localImageTool(s)) return [];
+  if (!s.createImageEnabled || !localImageTool(s)) return [];
   return [
     ...(s.localImageModelReady ? ["generate_image"] : []),
     ...(s.localVideoModelReady ? ["generate_video"] : []),
@@ -2593,7 +2594,20 @@ export function codeToolsOn(
     (!state.codeToolsDeclinedUnderFullAccess &&
       state.permissionMode === "full" &&
       state.supportsTools &&
-      !isExternalModelId(state.params.checkpoint))
+      !connectionOwnsCodeSandbox(state.params.checkpoint))
+  );
+}
+
+/** Full access must not switch on a provider-hosted, billed sandbox; other connections get the local tools. */
+function connectionOwnsCodeSandbox(checkpoint: string): boolean {
+  const parsed = parseExternalModelId(checkpoint);
+  if (!parsed) return false;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === parsed.providerId);
+  return (
+    !provider ||
+    providerHostsCodeExecution(provider.providerType, provider.baseUrl, provider.apiType)
   );
 }
 
@@ -2770,11 +2784,13 @@ export function reconcilePersistedGpuIds(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): number[] | null {
   return reconcilePersistedGpuSelection(
     ids,
     savedIndexKind,
     forDiffusion,
+    forGguf,
   ).ids;
 }
 
@@ -2782,8 +2798,9 @@ export function reconcilePersistedGpuSelection(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): ReconciledGpuSelection {
-  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion);
+  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
 }
 
 export function requestedGpuIdsFromResponse(resp: {
@@ -3007,6 +3024,7 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   supportsTools: boolean;
@@ -3017,16 +3035,15 @@ type ChatRuntimeStore = {
   supportsBuiltinWebFetch: boolean;
   /** mirrors the backend Settings switch "Keep multiple models loaded". */
   keepModelsLoaded: boolean;
-  /** A text-to-image model is loaded in Unsloth, so the Images pill can offer generate_image. Not persisted. */
+  /** A text-to-image model is loaded in Unsloth, so Create image can offer generate_image. Not persisted. */
   localImageModelReady: boolean;
-  /** A video model is loaded in Unsloth, so the Images pill can offer generate_video. Not persisted. */
+  /** A video model is loaded in Unsloth, so Create image can offer generate_video. Not persisted. */
   localVideoModelReady: boolean;
   toolsEnabled: boolean;
   /** persisted Code preference; codeToolsOn() gives the effective value. */
   codeToolsEnabled: boolean;
   /** session-only Code opt-out under Full access; cleared on level changes. */
   codeToolsDeclinedUnderFullAccess: boolean;
-  imageToolsEnabled: boolean;
   deepResearchEnabled: boolean;
   researchWebsitePolicy: ResearchWebsitePolicy;
   researchModelTimeoutSeconds: number;
@@ -3133,6 +3150,7 @@ type ChatRuntimeStore = {
   mlxExpertOffloadReason: string | null;
   loadedMlxOffloadDiskBytes: number | null;
   loadedKvCacheDtype: string | null;
+  loadedEffectiveKvCacheDtype: string | null;
   speculativeType: string | null;
   loadedSpeculativeType: string | null;
   specFallbackReason: string | null;
@@ -3225,6 +3243,7 @@ type ChatRuntimeStore = {
   pendingImageEditReference: PendingImageEditReference | null;
   contextUsage: ContextUsageSnapshot | null;
   contextUsageByThreadId: Record<string, ContextUsageSnapshot>;
+  externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
   activeLoadId: string | null;
@@ -3328,7 +3347,6 @@ type ChatRuntimeStore = {
   setKeepModelsLoaded: (keep: boolean) => void;
   setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   setCodeToolsEnabled: (enabled: boolean) => void;
-  setImageToolsEnabled: (enabled: boolean) => void;
   /** `remember: false` for automatic switch-offs, not the user's pick for the model. */
   setDeepResearchEnabled: (enabled: boolean, options?: { remember?: boolean }) => void;
   setResearchWebsitePolicy: (policy: ResearchWebsitePolicy) => void;
@@ -3434,6 +3452,7 @@ type ChatRuntimeStore = {
     threadId: string,
     usage: ContextUsageSnapshot | null,
   ) => void;
+  setExternalContextWindow: (checkpoint: string, window: number | null, displayOnly: boolean) => void;
 };
 
 type PersistedChatSettings = Awaited<
@@ -3460,7 +3479,6 @@ type ScalarSettingKey =
   | "reasoningEnabled"
   | "toolsEnabled"
   | "codeToolsEnabled"
-  | "imageToolsEnabled"
   | "webFetchToolsEnabled"
   | "deepResearchEnabled"
   | "researchWebsitePolicy"
@@ -3513,7 +3531,6 @@ const SCALAR_SETTING_KEYS = [
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "researchWebsitePolicy",
@@ -4327,6 +4344,7 @@ function getHydratedSettingsState(
         value !== undefined &&
         scalarSettingMutationVersions[key] === versions.scalarSettings[key]
       ) {
+        if (key === "reasoningEffort") globalReasoningEffortSaved = true;
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;
@@ -4342,6 +4360,7 @@ function getHydratedSettingsState(
         nextState.deepResearchEnabled = false;
         continue;
       }
+      if (key === "reasoningEffort") globalReasoningEffortSaved = true;
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
@@ -4457,6 +4476,7 @@ function setScalarSettingVersion<K extends ScalarSettingKey>(
         reasoningEffort: value as ReasoningEffort,
       };
     }
+    if (key === "reasoningEffort") globalReasoningEffortSaved = true;
     scalarSettingMutationVersions[key] += 1;
     saveSettingsPatch({ [key]: value });
   };
@@ -5034,6 +5054,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   reasoningEffort: "medium",
   supportsReasoningOff: false,
   reasoningEffortLevels: ["low", "medium", "high"],
+  reasoningEffortDefault: null,
   lastOpenRouterChosenModel: null,
   supportsPreserveThinking: false,
   preserveThinking: false,
@@ -5048,7 +5069,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   localVideoModelReady: false,
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
-  imageToolsEnabled: loadBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false),
   deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
@@ -5103,7 +5123,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
-  toolCallTimeout: 5,
+  toolCallTimeout: 10,
   kvCacheDtype: null,
   mlxKvQuant: null,
   loadedMlxKvQuantRequested: null,
@@ -5131,6 +5151,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   mlxExpertOffloadReason: null,
   loadedMlxOffloadDiskBytes: null,
   loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: null,
   speculativeType: readPersistedSpeculativeType(),
   loadedSpeculativeType: null,
   specFallbackReason: null,
@@ -5209,6 +5230,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   pendingImageEditReference: null,
   contextUsage: null,
   contextUsageByThreadId: {},
+  externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
   activeLoadId: null,
@@ -5804,12 +5826,39 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               .getState()
               .providers.find((p) => p.id === parsed.providerId)
           : null;
-        // Only when the provider is known: the 32,768 fallback would lower a value permanently.
-        if (provider) {
+        // Max stays Max across windows, unless this model remembers its own value.
+        if (
+          provider &&
+          externalMaxTokensUnboundedAtMax(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+          ) &&
+          externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
+          !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
+        ) {
+          nextMaxTokens = getExternalMaxOutputTokens(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+            provider,
+          );
+        }
+        // Unresolved provider or unread window: the 32,768 fallback would lower it for good.
+        if (
+          provider &&
+          !externalServedWindowPending(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+            provider,
+          )
+        ) {
           const cap = getExternalMaxOutputTokens(
             provider.providerType,
             parsed?.modelId,
             provider.maxOutputTokens,
+            provider,
           );
           if (nextMaxTokens > cap) {
             nextMaxTokens = cap;
@@ -6161,6 +6210,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffortDefault: null,
       supportsPreserveThinking: false,
       supportsTools: false,
       supportsBuiltinWebSearch: false,
@@ -6169,7 +6219,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       supportsBuiltinWebFetch: false,
       toolsEnabled: pillPreference("toolsEnabled"),
       codeToolsEnabled: pillPreference("codeToolsEnabled"),
-      imageToolsEnabled: pillPreference("imageToolsEnabled"),
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
         !state.incognito && pillPreference("deepResearchEnabled"),
@@ -6200,6 +6249,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       mlxExpertOffloadReason: null,
       loadedMlxOffloadDiskBytes: null,
       loadedKvCacheDtype: null,
+      loadedEffectiveKvCacheDtype: null,
       speculativeType: readPersistedSpeculativeType(),
       loadedSpeculativeType: null,
       specFallbackReason: null,
@@ -6504,17 +6554,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
-  setImageToolsEnabled: (imageToolsEnabled) =>
-    set((state) => {
-      saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, imageToolsEnabled);
-      if (imageToolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(imageToolsEnabled
-          ? { imageToolsEnabled, deepResearchEnabled: false }
-          : { imageToolsEnabled }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
-    }),
   setDeepResearchEnabled: (deepResearchEnabled, options) =>
     set((state) => {
       if (
@@ -6532,7 +6571,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (deepResearchEnabled) {
         rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
-        saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
+        // Create image is global, not a chat pill, but Deep Research still turns it off.
+        useCreateImageStore.getState().setEnabled(false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_MCP_ENABLED_KEY, false);
         saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false);
@@ -6543,7 +6583,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             toolsEnabled: false,
             codeToolsEnabled: false,
             codeToolsDeclinedUnderFullAccess: false,
-            imageToolsEnabled: false,
             mcpEnabledForChat: false,
             webFetchToolsEnabled: false,
             bypassPermissions: false,
@@ -7303,6 +7342,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       }
       return { contextUsage: stamped, contextUsageByThreadId: next };
     }),
+  setExternalContextWindow: (checkpoint, window, displayOnly) =>
+    set((state) => {
+      const known = state.externalContextWindows[checkpoint];
+      if (window === null) {
+        if (!known) return state;
+        const { [checkpoint]: _cleared, ...rest } = state.externalContextWindows;
+        return { externalContextWindows: rest };
+      }
+      return known?.window === window && known.displayOnly === displayOnly
+        ? state
+        : {
+            externalContextWindows: {
+              ...state.externalContextWindows,
+              [checkpoint]: { window, displayOnly },
+            },
+          };
+    }),
   setThreadContextUsage: (threadId, usage) =>
     set((state) => {
       if (!usage) {
@@ -7426,12 +7482,117 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
   }
 }
 
+function externalAtMax(checkpoint: string, maxTokens: number): boolean {
+  const selection = parseExternalModelId(checkpoint);
+  const provider = selection
+    ? useExternalProvidersStore
+        .getState()
+        .providers.find((candidate) => candidate.id === selection.providerId)
+    : null;
+  if (!selection || !provider) return false;
+  return (
+    externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    ) &&
+    maxTokens >=
+      getExternalMaxOutputTokens(
+        provider.providerType,
+        selection.modelId,
+        provider.maxOutputTokens,
+        provider,
+      )
+  );
+}
+
+/** Max follows the server's window; a chosen value only comes down to fit. Not persisted. */
+export function followServedWindow(changes: readonly ServedWindowChange[]): void {
+  const state = useChatRuntimeStore.getState();
+  const selection = parseExternalModelId(state.params.checkpoint);
+  if (!selection) return;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === selection.providerId);
+  if (!provider) return;
+  const change = changes.find(
+    (candidate) =>
+      candidate.connectionId === provider.id &&
+      candidate.baseUrl === servedWindowBaseUrl(provider.baseUrl) &&
+      candidate.modelId === selection.modelId.trim(),
+  );
+  if (!change) return;
+  const capAt = (window: number | null) =>
+    externalMaxOutputTokensAtWindow(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+      window,
+    );
+  const current = state.params.maxTokens;
+  // First read: only the old top was Max; anything above it was chosen.
+  const atMax =
+    (change.previous === null ? current === capAt(null) : current >= capAt(change.previous)) &&
+    externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    );
+  // An unknown window is not a smaller one: a chosen value waits for the next read.
+  if (change.next === null && !atMax) return;
+  const maxTokens = atMax ? capAt(change.next) : Math.min(current, capAt(change.next));
+  if (maxTokens !== current) {
+    state.setParams({ ...state.params, maxTokens }, { persist: false });
+  }
+}
+
+/** On selection, exactly the old top (32,768) was Max; anything above it was chosen. */
+function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
+  const selected =
+    state.params.checkpoint !== prev.params.checkpoint ||
+    (state.settingsHydrated && !prev.settingsHydrated);
+  if (!selected) return;
+  const selection = parseExternalModelId(state.params.checkpoint);
+  if (!selection) return;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === selection.providerId);
+  if (!provider) return;
+  ensureServedWindow(provider);
+  const window = servedWindowFor(provider, selection.modelId);
+  if (
+    window === undefined ||
+    !externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    )
+  ) {
+    return;
+  }
+  const capAt = (served: number | null) =>
+    externalMaxOutputTokensAtWindow(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+      served,
+    );
+  const maxTokens = capAt(window);
+  if (state.params.maxTokens === capAt(null) && maxTokens !== state.params.maxTokens) {
+    state.setParams({ ...state.params, maxTokens }, { persist: false });
+  }
+}
+
+const unsubscribeServedWindows = subscribeServedWindows(followServedWindow);
+const unsubscribeServedWindowMax = useChatRuntimeStore.subscribe(maxOnSelectedServedWindow);
 const unsubscribeHfTokenMirror = mirrorHfTokenInto(useChatRuntimeStore);
 const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
 const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
 if (import.meta.hot) {
+  import.meta.hot.dispose(unsubscribeServedWindows);
+  import.meta.hot.dispose(unsubscribeServedWindowMax);
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
   import.meta.hot.dispose(unsubscribeModelPills);

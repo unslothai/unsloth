@@ -13,7 +13,7 @@ _DOCUMENT_OVERVIEW = re.compile(
     r"(?:these |the |my )?(?P<two>two) |"
     # A bare "the documents" may mean knowledge-base or project files.
     r"these |my |the (?=attached |attachments\b|project ))(?:attached )?(?P<project>project )?"
-    r"(?:files|docs|documents|attachments|pdfs|reports|(?P<sources>sources))\b"
+    r"(?P<noun>files?|docs?|documents?|attachments?|pdfs?|reports?|(?P<sources>sources?))\b"
     r"(?=\s*(?:[.!?]?\s*$|(?:on|about|regarding|in|with respect to|and)\b))"
     r"|^\s*what\s+are\s+(?:these|my|the attached)\s+"
     r"(?:files|docs|documents|attachments|pdfs|reports)\s+about\s*\??\s*$",
@@ -35,6 +35,9 @@ def requested_document_set_size(query: str, *, project: bool = False) -> int | N
     request = _DOCUMENT_OVERVIEW.match(query)
     if not request or _DOCUMENT_OVERVIEW_EXCLUSION.search(query):
         return None
+    noun, quantifier = request.group("noun"), (request.group("quantifier") or "").lower()
+    if noun and not noun.lower().endswith("s") and quantifier != "each":
+        return None
     if not project and (request.group("project") or request.group("sources")):
         return None
     if (
@@ -46,6 +49,6 @@ def requested_document_set_size(query: str, *, project: bool = False) -> int | N
         )
     ):
         return None
-    if request.group("two") or (request.group("quantifier") or "").lower() == "both":
+    if request.group("two") or quantifier == "both":
         return 2
     return 0

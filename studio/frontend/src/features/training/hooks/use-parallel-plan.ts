@@ -7,7 +7,11 @@ import {
   fetchParallelCapabilities,
   fetchParallelPlan,
 } from "../api/parallel-plan-api";
-import { parallelRequestFields, showsGpuSection } from "../lib/parallel-plan";
+import {
+  offloadForLayout,
+  parallelRequestFields,
+  showsGpuSection,
+} from "../lib/parallel-plan";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 import { useTrainingParallelStore } from "../stores/training-parallel-store";
 import type { ParallelOverride } from "../types/parallel";
@@ -46,7 +50,12 @@ export function buildParallelPlanRequest(
   const { capabilities } = useTrainingParallelStore.getState();
   const request: Record<string, unknown> = {};
   for (const field of PLAN_FIELDS) request[field] = payload[field];
-  return { ...request, ...parallelRequestFields(override, capabilities) };
+  const fields = parallelRequestFields(override, capabilities);
+  request.offload_layers = offloadForLayout(
+    request.offload_layers as number | "auto",
+    fields,
+  );
+  return { ...request, ...fields };
 }
 
 /** Reads the host's GPUs, then asks the backend how this run would use them. Only on a host where

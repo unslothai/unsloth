@@ -102,6 +102,210 @@ def test_create_with_working_folder_saves_identity_and_survives_reload(env):
     assert (env.repo / "main.py").is_file()
 
 
+def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    current_device = device
+    volume_uuid = "first-volume"
+
+    def apfs_identity(folder, device_inode):
+        assert folder == path
+        assert device_inode == (current_device, inode)
+        return f"apfs:{volume_uuid}:{inode}:creation-time"
+
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_stable_identity", apfs_identity, raising = False
+    )
+    saved = studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    assert saved["workingFolderIdentity"] == f"{device}:{inode}"
+
+    lstat = os.lstat
+
+    def remounted_lstat(folder, *args, **kwargs):
+        info = lstat(folder, *args, **kwargs)
+        if os.fspath(folder) != path:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = current_device, st_ino = info.st_ino)
+
+    monkeypatch.setattr(os, "lstat", remounted_lstat)
+    current_device += 1
+    reloaded = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.available_project_working_folder(reloaded) == path
+    assert reloaded["workingFolderStableIdentity"] == f"apfs:first-volume:{inode}:creation-time"
+
+    volume_uuid = "second-volume"
+    assert studio_db.project_working_folder_status(reloaded) == "replaced"
+    assert studio_db.available_project_working_folder(reloaded) is None
+
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder_identity = ? WHERE id = ?",
+            (f"{current_device}:{inode}", env.project["id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    reselected_on_older_build = studio_db.get_chat_project(env.project["id"])
+    assert reselected_on_older_build["workingFolderStableIdentity"] is None
+    assert studio_db.available_project_working_folder(reselected_on_older_build) == path
+
+
+@pytest.mark.skipif(not hasattr(os, "fstatvfs"), reason = "needs POSIX statvfs")
+def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
+    from utils.paths import project_folder_identity
+
+    path = str(env.repo)
+    device, inode = _identity(path)
+    shift = 0
+    fsid = 0xABC
+    lstat, fstat = os.lstat, os.fstat
+
+    def moved(info):
+        if info.st_ino != inode:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device + shift, st_ino = inode)
+
+    monkeypatch.setattr(project_folder_identity.sys, "platform", "linux")
+    monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
+    monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
+    monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = fsid))
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+
+    shift = 1
+    reloaded = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.project_working_folder_status(reloaded) == "ok"
+    assert studio_db.available_project_working_folder(reloaded) == path
+
+    fsid = 0xDEF
+    assert studio_db.project_working_folder_status(reloaded) == "replaced"
+    assert studio_db.available_project_working_folder(reloaded) is None
+
+    fsid, shift = 0, 0
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    shift = 1
+    without_fsid = studio_db.get_chat_project(env.project["id"])
+    assert without_fsid["workingFolderStableIdentity"] is None
+    assert studio_db.project_working_folder_status(without_fsid) == "replaced"
+
+
+def test_stable_identity_reads_the_real_filesystem(tmp_path):
+    from utils.paths.project_folder_identity import project_working_folder_stable_identity
+
+    st = os.stat(tmp_path)
+    got = project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino))
+    if sys.platform == "darwin":
+        assert got is not None and got.startswith("apfs:") and f":{st.st_ino}:" in got
+    elif sys.platform.startswith("linux") and os.statvfs(tmp_path).f_fsid:
+        assert got == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
+    else:
+        assert got is None
+    assert project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino + 1)) is None
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("hdiutil") is None, reason = "needs macOS hdiutil"
+)
+def test_real_apfs_remount_keeps_the_folder_and_another_volume_is_rejected(env, tmp_path):
+    def hdiutil(*args):
+        subprocess.run(["hdiutil", *map(str, args)], check = True, capture_output = True)
+
+    mount, other = tmp_path.resolve() / "vol", tmp_path.resolve() / "other"
+    mount.mkdir()
+    images = [tmp_path / "first.dmg", tmp_path / "second.dmg"]
+    for image in images:
+        hdiutil("create", "-size", "16m", "-fs", "APFS", "-volname", image.stem, image)
+    hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
+    try:
+        folder = mount / "repo"
+        folder.mkdir()
+        st = os.stat(folder)
+        studio_db.set_chat_project_working_folder(
+            env.project["id"], str(folder), (st.st_dev, st.st_ino)
+        )
+        hdiutil("detach", "-force", mount)
+        hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[1])
+        folder.mkdir()
+        project = studio_db.get_chat_project(env.project["id"])
+        assert studio_db.project_working_folder_status(project) == "replaced"
+        # Keep the second volume attached elsewhere so the first gets a new device number.
+        hdiutil("detach", "-force", mount)
+        other.mkdir()
+        hdiutil("attach", "-nobrowse", "-mountpoint", other, images[1])
+        hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
+        if os.stat(folder).st_dev == st.st_dev:
+            pytest.skip("the remount kept the device number")
+        assert studio_db.project_working_folder_status(project) == "ok"
+        assert studio_db.available_project_working_folder(project) == str(folder)
+    finally:
+        for mounted in (mount, other):
+            subprocess.run(["hdiutil", "detach", "-force", str(mounted)], capture_output = True)
+
+
+def _save_legacy_folder(project_id, path, identity):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
+            "working_folder_stable_identity = NULL WHERE id = ?",
+            (path, identity, project_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_folder_picked_by_an_older_build_gains_the_stable_identity(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    monkeypatch.setattr(
+        studio_db,
+        "project_working_folder_stable_identity",
+        lambda folder, device_inode: f"stable:{device_inode[1]}",
+    )
+
+    _save_legacy_folder(env.project["id"], path, f"{device}:{inode + 1}")
+    mismatched = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.project_working_folder_status(mismatched) == "replaced"
+    assert studio_db.get_chat_project(env.project["id"])["workingFolderStableIdentity"] is None
+
+    _save_legacy_folder(env.project["id"], path, f"{device}:{inode}")
+    legacy = studio_db.get_chat_project(env.project["id"])
+    assert legacy["workingFolderStableIdentity"] is None
+    assert studio_db.project_working_folder_status(legacy) == "ok"
+    upgraded = studio_db.get_chat_project(env.project["id"])
+    assert upgraded["workingFolderStableIdentity"] == f"stable:{inode}"
+
+    lstat = os.lstat
+
+    def rebooted_lstat(folder, *args, **kwargs):
+        info = lstat(folder, *args, **kwargs)
+        if os.fspath(folder) != path:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device + 1, st_ino = info.st_ino)
+
+    monkeypatch.setattr(os, "lstat", rebooted_lstat)
+    assert studio_db.project_working_folder_status(legacy) == "replaced"
+    assert studio_db.available_project_working_folder(upgraded) == path
+
+
+def test_failed_stable_probe_falls_back_to_the_device_check(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    probe = {"value": "fsid:abc:1"}
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_stable_identity", lambda *_: probe["value"]
+    )
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    saved = studio_db.get_chat_project(env.project["id"])
+    assert saved["workingFolderStableIdentity"] == "fsid:abc:1"
+
+    probe["value"] = None
+    assert studio_db.project_working_folder_status(saved) == "ok"
+    moved = {**saved, "workingFolderIdentity": f"{device + 1}:{inode}"}
+    assert studio_db.project_working_folder_status(moved) == "replaced"
+
+
 def test_create_cannot_change_an_existing_projects_folder(env):
     with pytest.raises(studio_db.ProjectWorkingFolderConflictError):
         studio_db.upsert_chat_project(
@@ -1246,3 +1450,67 @@ def test_route_refuses_a_bad_grant(env, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         chat_history.set_project_working_folder("p1", body, current_subject = "u")
     assert exc.value.status_code == 400
+
+
+class _PlannerCalled(Exception):
+    pass
+
+
+@pytest.mark.parametrize("sandboxed", [True, False], ids = ["keeps-sandbox", "host-folder"])
+def test_approved_host_path_call_in_a_sandboxed_project_stays_jailed(
+    env, repo_parent, monkeypatch, sandboxed
+):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    outside = repo_parent / "outside.txt"
+    outside.write_text("host-secret")
+    code = f"print(open({str(outside)!r}).read())"
+    seen = []
+
+    def planner(plan):
+        seen.append(plan)
+        raise _PlannerCalled()
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", planner)
+    plan = os_sandbox.ToolLaunchPlan(
+        argv = (sys.executable, "-c", code),
+        workdir = str(env.repo),
+        env = {},
+        requested_mode = "auto",
+        execution_kind = "python",
+    )
+    launch = lambda: env.tools._prepare_tool_launch(
+        plan,
+        host_access_approved = True,
+        user_folder = True,
+        host_paths = ("python", code),
+        folder_sandboxed = sandboxed,
+    )
+    if not sandboxed:
+        # A folder the owner did not ask to sandbox keeps running approved calls on the host.
+        prepared = launch()
+        assert prepared.execution_record.os_isolation is False
+        assert seen == []
+        return
+    # The owner asked for the sandbox here: approval grants paths, it never unjails the call.
+    with pytest.raises(os_sandbox.SandboxBuildError):
+        launch()
+    assert len(seen) == 1
+    assert seen[0].requested_mode == "required"
+
+
+def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda name: (True, "test"))
+    monkeypatch.setattr(env.tools, "_reaches_host_paths", lambda name, text: True)
+    monkeypatch.setattr(
+        env.tools, "_approved_host_grants", lambda name, text: (("/host/read",), (), ())
+    )
+    args = {"code": "print(open('/host/read').read())"}
+    assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
+    _keep_sandbox(env, True)
+    paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
+    assert paths is not None and paths["read"]
