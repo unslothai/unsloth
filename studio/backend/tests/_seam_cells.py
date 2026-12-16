@@ -441,9 +441,14 @@ def run_frame_cache(cell: Cell, mp: Any) -> Result:
     vae = build().to(b.dtype)
     if not FC.install(vae):
         return Result(None, skipped = "frame cache not installed on this class")
+    before = sum(FC.ENGAGED.values())
     out, dt, hits = _on_branch(b, mp, vae, z, lambda v, zz: _decode(v, zz, tiled = False))
+    # The route is bitwise stock, so parity cannot see a fallback to the cached path: count the uncached calls.
+    route = (
+        "frame_cache" if sum(FC.ENGAGED.values()) > before else "stock cached (no uncached call)"
+    )
     tol = 4 * base + EXACT_ABS * float(ref.abs().max())
-    return Result(H.check(out, ref, tol = tol), "frame_cache", dt, f"baseline {base:.3g}", hits)
+    return Result(H.check(out, ref, tol = tol), route, dt, f"baseline {base:.3g}", hits)
 
 
 def run_attn_chunked(cell: Cell, mp: Any) -> Result:
@@ -510,6 +515,30 @@ def _h3_image_vae():
     return vae
 
 
+def _overlap_add_fp64(tiles: list, y: tuple, x: tuple) -> torch.Tensor:
+    """Sum of w * tile over sum of w in float64, w the product of linear ramps: independent of the Canvas code."""
+    d = torch.float64
+
+    def ramp(lengths, overlaps, k):
+        w = torch.ones(lengths[k], dtype = d)
+        if k > 0:
+            w[: overlaps[k - 1]] = torch.arange(overlaps[k - 1], dtype = d) / overlaps[k - 1]
+        if k < len(lengths) - 1:
+            e = overlaps[k]
+            w[lengths[k] - e :] = 1 - torch.arange(e, dtype = d) / e
+        return w
+
+    (ys, yl, yov), (xs, xl, xov) = y, x
+    acc = torch.zeros((*tiles[0][0].shape[:-2], ys[-1] + yl[-1], xs[-1] + xl[-1]), dtype = d)
+    wsum = torch.zeros(acc.shape[-2:], dtype = d)
+    for i, row in enumerate(tiles):
+        for j, t in enumerate(row):
+            w = ramp(yl, yov, i).view(-1, 1) * ramp(xl, xov, j).view(1, -1)
+            acc[..., ys[i] : ys[i] + yl[i], xs[j] : xs[j] + xl[j]] += H.plain(t).double() * w
+            wsum[ys[i] : ys[i] + yl[i], xs[j] : xs[j] + xl[j]] += w
+    return acc / wsum
+
+
 def run_h3_canvas(cell: Cell, mp: Any) -> Result:
     from core.inference import diffusion_vae_canvas as C
 
@@ -538,12 +567,13 @@ def run_h3_canvas(cell: Cell, mp: Any) -> Result:
             ]
             for a, la in zip(ys, yl)
         ]
-        ref = C.oracle_stitch(tiles, plan[0], plan[1]).float()
+        ref = _overlap_add_fp64(tiles, plan[0], plan[1]).float()
     vae.enable_tiling()
     C.install(vae, "cuda" if b.device == "cuda" else "cpu", speed = True, half = False)
     out, dt, hits = _on_branch(b, mp, vae, z, lambda v, zz: _decode(v, zz, tiled = True))
     scale = float(ref.abs().max())
-    tol = EXACT_ABS * scale * (1 if b.dtype == torch.float32 else 300)
+    # Half dtypes: the canvas accumulates in the tile dtype, two roundings off the fp64 oracle.
+    tol = EXACT_ABS * scale if b.dtype == torch.float32 else 2 * torch.finfo(b.dtype).eps * scale
     stats = vae.__dict__.get("_unsloth_canvas_stats") or {}
     return Result(
         H.check(out, ref, tol = tol, line_tol = tol),
