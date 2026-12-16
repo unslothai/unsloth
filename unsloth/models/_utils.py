@@ -8387,7 +8387,15 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             ep = ep,
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
-    check_layout(layout, type(trainer), model, training_args, cp_backend = backend)
+    # Trainer builds this class after sharding. It overrides both optim and optim_args.
+    optimizer_cls = None
+    if getattr(layout, "ep", 1) > 1:
+        override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+        if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
+            optimizer_cls = override[0]
+    check_layout(
+        layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
+    )
     from ..parallel_capabilities import refuse_ep_shard_unaware_optimizer
 
     # A prebuilt Muon / Adafactor would step this rank's expert slices as whole parameters.
