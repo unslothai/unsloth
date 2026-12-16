@@ -621,7 +621,7 @@ html.client-mac {
    Flavor themes (Theme > More themes). Each sets --th-* seeds per mode; the
    block below maps them onto the --*-base tokens, so contrast and custom
    colors still apply. */
-:root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"])[data-palette] {
+:root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="santa-hat"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="tinsel"], [data-palette="wrapped"], [data-palette="snowfall"], [data-palette="glacier"], [data-palette="northern-lights"], [data-palette="frost-night"], [data-palette="fireside"])[data-palette] {
 	--background: var(--th-bg);
 	--foreground-base: var(--th-fg);
 	--action-base: var(--foreground);
@@ -671,17 +671,17 @@ html.client-mac {
 }
 
 /* Attribute specificity only, so html[data-contrast-adjust] still wins. */
-[data-palette]:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"]) {
+[data-palette]:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="santa-hat"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="tinsel"], [data-palette="wrapped"], [data-palette="snowfall"], [data-palette="glacier"], [data-palette="northern-lights"], [data-palette="frost-night"], [data-palette="fireside"]) {
 	--muted-foreground: var(--th-muted);
 }
 
-:root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"])[data-palette].dark
+:root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="santa-hat"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="tinsel"], [data-palette="wrapped"], [data-palette="snowfall"], [data-palette="glacier"], [data-palette="northern-lights"], [data-palette="frost-night"], [data-palette="fireside"])[data-palette].dark
 	:is(.chat-composer-surface, .unsloth-composer-surface, .unsloth-files-panel) {
 	background-color: color-mix(in srgb, var(--card), var(--th-fg) 4%);
 }
 
 /* Collapsed rail takes the page color, as it does in dark mode. */
-:root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"])[data-palette]:not(.dark)
+:root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="santa-hat"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="tinsel"], [data-palette="wrapped"], [data-palette="snowfall"], [data-palette="glacier"], [data-palette="northern-lights"], [data-palette="frost-night"], [data-palette="fireside"])[data-palette]:not(.dark)
 	[data-collapsible="icon"] [data-sidebar="sidebar"] {
 	--sidebar-surface: var(--background);
 }
@@ -1586,6 +1586,382 @@ html.client-mac {
 	--control-accent: #d17dff;
 	--control-accent-foreground: #100716;
 	--nav-icon-idle-base: #a361c8;
+}
+
+/* Christmas and winter themes (Settings > Theme > Christmas themes / Winter themes, in season only). */
+:root[data-palette="evergreen"]:not(.dark) {
+	--th-bg: #f3f8f1;
+	--th-surface: #e5f1e1;
+	--th-raised: #dce9d9;
+	--th-hover: #d6e3d3;
+	--th-border: #b8c2b7;
+	--th-fg: #0f2a12;
+	--th-muted: #586c59;
+	--th-subtle: #8c9b8d;
+	--th-accent: #1f7a2c;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #1f7a2c;
+	--th-chart-2: #c0281f;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="evergreen"].dark {
+	--th-bg: #0d1a10;
+	--th-surface: #13241a;
+	--th-raised: #1e2e24;
+	--th-hover: #26372d;
+	--th-border: #344137;
+	--th-fg: #e6f5e8;
+	--th-muted: #a1afa3;
+	--th-subtle: #6f7d71;
+	--th-accent: #3ec95a;
+	--th-accent-fg: #0d1a10;
+	--th-chart-1: #3ec95a;
+	--th-chart-2: #ff5a4d;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="santa-hat"]:not(.dark) {
+	--th-bg: #fff6f4;
+	--th-surface: #ffe7e3;
+	--th-raised: #f7deda;
+	--th-hover: #f1d8d4;
+	--th-border: #ccb9b7;
+	--th-fg: #3a0b08;
+	--th-muted: #795654;
+	--th-subtle: #a68c8a;
+	--th-accent: #b8231b;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #b8231b;
+	--th-chart-2: #1f7a2c;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="santa-hat"].dark {
+	--th-bg: #1c0807;
+	--th-surface: #29100e;
+	--th-raised: #341b19;
+	--th-hover: #3c2422;
+	--th-border: #453230;
+	--th-fg: #fff0ec;
+	--th-muted: #b6a6a3;
+	--th-subtle: #82706e;
+	--th-accent: #ff5247;
+	--th-accent-fg: #1c0807;
+	--th-chart-1: #ff5247;
+	--th-chart-2: #3ec95a;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="candy-cane"]:not(.dark) {
+	--th-bg: #fff7f8;
+	--th-surface: #ffe8ec;
+	--th-raised: #f7dfe3;
+	--th-hover: #f1d8dd;
+	--th-border: #ccb8bc;
+	--th-fg: #3a0610;
+	--th-muted: #79535a;
+	--th-subtle: #a68b90;
+	--th-accent: #c8102e;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #c8102e;
+	--th-chart-2: #0f8a6a;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="candy-cane"].dark {
+	--th-bg: #1d0b0e;
+	--th-surface: #2a1116;
+	--th-raised: #351c21;
+	--th-hover: #3d252a;
+	--th-border: #463437;
+	--th-fg: #fff0f2;
+	--th-muted: #b7a7a9;
+	--th-subtle: #837275;
+	--th-accent: #ff5268;
+	--th-accent-fg: #1d0b0e;
+	--th-chart-1: #ff5268;
+	--th-chart-2: #5fe0b8;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="gingerbread"]:not(.dark) {
+	--th-bg: #fdf6ee;
+	--th-surface: #f5e7d6;
+	--th-raised: #eddfce;
+	--th-hover: #e7d9c8;
+	--th-border: #c7bcb2;
+	--th-fg: #2e1808;
+	--th-muted: #705f52;
+	--th-subtle: #a09287;
+	--th-accent: #8f4f1e;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #8f4f1e;
+	--th-chart-2: #c0281f;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="gingerbread"].dark {
+	--th-bg: #1b120b;
+	--th-surface: #281a10;
+	--th-raised: #33251b;
+	--th-hover: #3b2d23;
+	--th-border: #433a32;
+	--th-fg: #fbeee2;
+	--th-muted: #b3a89d;
+	--th-subtle: #80756c;
+	--th-accent: #e3a271;
+	--th-accent-fg: #1b120b;
+	--th-chart-1: #e3a271;
+	--th-chart-2: #ff5a4d;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="tinsel"]:not(.dark) {
+	--th-bg: #fffbec;
+	--th-surface: #fff1c9;
+	--th-raised: #f7e9c1;
+	--th-hover: #f0e3bb;
+	--th-border: #c9c3af;
+	--th-fg: #2e2400;
+	--th-muted: #71694c;
+	--th-subtle: #a19a82;
+	--th-accent: #7f5f00;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #7f5f00;
+	--th-chart-2: #1f7a2c;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="tinsel"].dark {
+	--th-bg: #16130a;
+	--th-surface: #221d0e;
+	--th-raised: #2d2818;
+	--th-hover: #363120;
+	--th-border: #403c2f;
+	--th-fg: #fff7d6;
+	--th-muted: #b4ae95;
+	--th-subtle: #7f7a66;
+	--th-accent: #ffcc1a;
+	--th-accent-fg: #16130a;
+	--th-chart-1: #ffcc1a;
+	--th-chart-2: #3ec95a;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="wrapped"]:not(.dark) {
+	--th-bg: #fff4fa;
+	--th-surface: #ffe4f3;
+	--th-raised: #f7dbeb;
+	--th-hover: #f1d5e5;
+	--th-border: #cab7c4;
+	--th-fg: #33082a;
+	--th-muted: #74546d;
+	--th-subtle: #a38a9c;
+	--th-accent: #ad1d7e;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #ad1d7e;
+	--th-chart-2: #1f6fc4;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="wrapped"].dark {
+	--th-bg: #1a0b18;
+	--th-surface: #261124;
+	--th-raised: #311c2f;
+	--th-hover: #3a2537;
+	--th-border: #433440;
+	--th-fg: #ffeef8;
+	--th-muted: #b6a5b0;
+	--th-subtle: #81717d;
+	--th-accent: #ff62c3;
+	--th-accent-fg: #1a0b18;
+	--th-chart-1: #ff62c3;
+	--th-chart-2: #4aa8ff;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="snowfall"]:not(.dark) {
+	--th-bg: #f4f9fe;
+	--th-surface: #e4f1fb;
+	--th-raised: #dbe9f3;
+	--th-hover: #d5e2ed;
+	--th-border: #b8c1c9;
+	--th-fg: #0d2133;
+	--th-muted: #576674;
+	--th-subtle: #8c98a3;
+	--th-accent: #1d67a3;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #1d67a3;
+	--th-chart-2: #6a7f95;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="snowfall"].dark {
+	--th-bg: #0c1620;
+	--th-surface: #14212e;
+	--th-raised: #1f2c38;
+	--th-hover: #273441;
+	--th-border: #343e48;
+	--th-fg: #eaf6ff;
+	--th-muted: #a3aeb8;
+	--th-subtle: #707b84;
+	--th-accent: #8fd2fb;
+	--th-accent-fg: #0c1620;
+	--th-chart-1: #8fd2fb;
+	--th-chart-2: #d7e6f2;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="glacier"]:not(.dark) {
+	--th-bg: #f1fbfd;
+	--th-surface: #ddf2f7;
+	--th-raised: #d4eaef;
+	--th-hover: #cee4e9;
+	--th-border: #b4c5c8;
+	--th-fg: #062a33;
+	--th-muted: #516d74;
+	--th-subtle: #879da2;
+	--th-accent: #0b6b85;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #0b6b85;
+	--th-chart-2: #6d5bd0;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="glacier"].dark {
+	--th-bg: #08191e;
+	--th-surface: #0e252c;
+	--th-raised: #193037;
+	--th-hover: #21383f;
+	--th-border: #304247;
+	--th-fg: #e6fcff;
+	--th-muted: #9fb3b7;
+	--th-subtle: #6c7f83;
+	--th-accent: #67e8f9;
+	--th-accent-fg: #08191e;
+	--th-chart-1: #67e8f9;
+	--th-chart-2: #c4b5fd;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="northern-lights"]:not(.dark) {
+	--th-bg: #f1fbf8;
+	--th-surface: #ddf3ed;
+	--th-raised: #d4ebe5;
+	--th-hover: #cee5df;
+	--th-border: #b4c3c0;
+	--th-fg: #06251f;
+	--th-muted: #516964;
+	--th-subtle: #879b96;
+	--th-accent: #0a7565;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #0a7565;
+	--th-chart-2: #6b4fd6;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="northern-lights"].dark {
+	--th-bg: #081512;
+	--th-surface: #0f211c;
+	--th-raised: #1a2c27;
+	--th-hover: #223530;
+	--th-border: #2f3f3b;
+	--th-fg: #e3fff7;
+	--th-muted: #9db4ae;
+	--th-subtle: #6b7e79;
+	--th-accent: #34e3b8;
+	--th-accent-fg: #081512;
+	--th-chart-1: #34e3b8;
+	--th-chart-2: #a48bff;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="frost-night"]:not(.dark) {
+	--th-bg: #f3f6ff;
+	--th-surface: #e4e9ff;
+	--th-raised: #dbe0f7;
+	--th-hover: #d5daf1;
+	--th-border: #b7bbca;
+	--th-fg: #0b1433;
+	--th-muted: #555c74;
+	--th-subtle: #8b90a3;
+	--th-accent: #2a47a6;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #2a47a6;
+	--th-chart-2: #5b6b8a;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="frost-night"].dark {
+	--th-bg: #090e1f;
+	--th-surface: #11192e;
+	--th-raised: #1c2438;
+	--th-hover: #242c41;
+	--th-border: #313647;
+	--th-fg: #e8edff;
+	--th-muted: #a1a6b7;
+	--th-subtle: #6d7284;
+	--th-accent: #86a2ff;
+	--th-accent-fg: #090e1f;
+	--th-chart-1: #86a2ff;
+	--th-chart-2: #cfd8ea;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
+}
+:root[data-palette="fireside"]:not(.dark) {
+	--th-bg: #fff7f0;
+	--th-surface: #ffe9d8;
+	--th-raised: #f7e0d0;
+	--th-hover: #f0dac9;
+	--th-border: #c9bcb3;
+	--th-fg: #2e1406;
+	--th-muted: #715d51;
+	--th-subtle: #a19187;
+	--th-accent: #a8420b;
+	--th-accent-fg: #ffffff;
+	--th-chart-1: #a8420b;
+	--th-chart-2: #6b3f1d;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #b88a00;
+}
+:root[data-palette="fireside"].dark {
+	--th-bg: #1a0f09;
+	--th-surface: #26170e;
+	--th-raised: #312219;
+	--th-hover: #3a2b21;
+	--th-border: #433831;
+	--th-fg: #fff1e6;
+	--th-muted: #b6a99f;
+	--th-subtle: #81756c;
+	--th-accent: #ff8a3d;
+	--th-accent-fg: #1a0f09;
+	--th-chart-1: #ff8a3d;
+	--th-chart-2: #e8b48a;
+	--th-chart-3: #e545a8;
+	--th-chart-4: #3a9fe8;
+	--th-chart-5: #ffcc00;
 }
 
 /* --------------------------------------------------------------------------- */
@@ -9306,4 +9682,34 @@ html[data-glass][data-glass][data-glass] {
 }
 html[data-glass] :is(*, ::before, ::after) {
   --tw-shadow: 0 0 #0000;
+}
+
+/* Holiday theme (features/holiday). Snow on the composer's top edge: one static image, no script.
+   Present only while the season's snow setting is on (holiday-snow.tsx sets the attribute). */
+:root[data-holiday-snow] .unsloth-composer-surface::before {
+	content: "";
+	position: absolute;
+	inset-inline: 26px;
+	top: -13px;
+	height: 26px;
+	z-index: 2;
+	pointer-events: none;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 30' preserveAspectRatio='none'%3E%3Cpath d='M104 17 Q 108 26 112 17Z' fill='%23d6eaf8' opacity='.9'/%3E%3Cpath d='M368 17 Q 372 23 376 17Z' fill='%23d6eaf8' opacity='.9'/%3E%3Cpath d='M494 17 Q 498 28 502 17Z' fill='%23d6eaf8' opacity='.9'/%3E%3Cpath d='M0 18 C 8 12, 18 2, 40 6 S 70 3.9, 100 4.6 S 130 5.9, 160 4.3 S 190 5.2, 220 5.5 S 250 2.3, 280 6.0 S 310 2.2, 340 5.7 S 370 2.4, 400 4.4 S 430 4.5, 460 7.3 S 490 2.7, 520 4.9 S 550 5.8, 560 7.8 S 592 4, 600 18 Z' fill='%23eaf4fc' stroke='%239cc6e4' stroke-width='1.2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+:root.dark[data-holiday-snow] .unsloth-composer-surface::before {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 30' preserveAspectRatio='none'%3E%3Cpath d='M104 17 Q 108 26 112 17Z' fill='%23e2f1fc' opacity='.9'/%3E%3Cpath d='M368 17 Q 372 23 376 17Z' fill='%23e2f1fc' opacity='.9'/%3E%3Cpath d='M494 17 Q 498 28 502 17Z' fill='%23e2f1fc' opacity='.9'/%3E%3Cpath d='M0 18 C 8 12, 18 2, 40 6 S 70 3.9, 100 4.6 S 130 5.9, 160 4.3 S 190 5.2, 220 5.5 S 250 2.3, 280 6.0 S 310 2.2, 340 5.7 S 370 2.4, 400 4.4 S 430 4.5, 460 7.3 S 490 2.7, 520 4.9 S 550 5.8, 560 7.8 S 592 4, 600 18 Z' fill='%23eef6fc'/%3E%3C/svg%3E");
+	filter: drop-shadow(0 1px 0 rgb(0 0 0 / 0.35));
+}
+/* String-of-lights twinkle: opacity only, so it stays on the compositor. */
+.holiday-bulb-glow {
+	opacity: 0.25;
+	animation: holiday-twinkle 1.6s ease-in-out infinite;
+}
+@keyframes holiday-twinkle {
+	0%, 100% { opacity: 0.12; }
+	50% { opacity: 0.5; }
+}
+:root.force-reduced-motion .holiday-bulb-glow { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+	:root:not(.force-motion) .holiday-bulb-glow { animation: none; }
 }
