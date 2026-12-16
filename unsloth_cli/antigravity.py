@@ -225,8 +225,6 @@ def _gemini_stream(lines, remember = None):
                 yield _candidate([{"text": text}])
             for call in delta.get("tool_calls", []):
                 slot = calls.setdefault(call["index"], {"name": "", "arguments": ""})
-                if call.get("id"):
-                    slot["id"] = call["id"]
                 fn = call.get("function", {})
                 slot["name"] += fn.get("name") or ""
                 slot["arguments"] += fn.get("arguments") or ""
@@ -239,7 +237,8 @@ def _gemini_stream(lines, remember = None):
             function = {
                 "name": call["name"],
                 "args": json.loads(call["arguments"] or "{}"),
-                "id": call.get("id") or f"call_{secrets.token_hex(12)}",
+                # Upstream IDs can repeat across replies and overwrite cached reasoning.
+                "id": f"call_{secrets.token_hex(12)}",
             }
             parts.append({"functionCall": function})
         if parts and thoughts and remember:
