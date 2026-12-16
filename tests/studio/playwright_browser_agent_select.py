@@ -384,6 +384,7 @@ def test_typing_into_a_textinput_editor_reaches_its_model_once(form, start):
     assert run("press", key = "Enter")["ok"]
     assert model() == "secon\n"
 
+
 @pytest.mark.parametrize("start", ["", "Hello world"])
 def test_typing_into_a_contenteditable_fires_one_edit(form, start):
     page, run, refs = form(
@@ -394,7 +395,10 @@ def test_typing_into_a_contenteditable_fires_one_edit(form, start):
     )
     assert run("type", ref = refs["Notes"], text = "first")["ok"]
     assert page.locator("#ed").inner_text() == "first"
-    assert page.evaluate("window.events") == ["beforeinput insertText first", "input insertText first"]
+    assert page.evaluate("window.events") == [
+        "beforeinput insertText first",
+        "input insertText first",
+    ]
 
 
 if __name__ == "__main__":
