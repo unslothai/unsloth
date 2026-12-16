@@ -118,22 +118,24 @@ def test_stands_in_is_false_for_an_unknown_family(probes, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "module",
+    "module, guard",
     [
-        "hub/services/models/cache_inventory.py",
-        "hub/services/models/local_inventory.py",
-        "routes/models.py",
+        (
+            "hub/services/models/cache_inventory.py",
+            "not (identity.load_id == cached_id and _prequant_stands_in(",
+        ),
+        ("hub/services/models/local_inventory.py", "not (active_cache and _prequant_stands_in("),
+        ("routes/models.py", "not (model_load_id is None and cached_prequant_stands_in("),
     ],
 )
-def test_every_listing_lets_a_cached_prequant_stand_in_for_the_denoiser(module):
-    """A Fast download's base is listed complete, so the pickers show it on device and the Hub offers no resume."""
+def test_a_row_loaded_by_snapshot_path_keeps_its_denoiser_less_snapshot_partial(module, guard):
+    """/images/load validates a snapshot path as a local pipeline, so only a load by repo id may use the prequant."""
+    import ast
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[1] / module).read_text()
-    import re
-
-    # The listing condition itself, not the helper that wraps it.
-    assert re.search(r"and not _?(?:cached_)?prequant_stands_in\(", src)
+    tree = ast.parse((Path(__file__).resolve().parents[1] / module).read_text())
+    conditions = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.BoolOp)]
+    assert any(guard in condition for condition in conditions)
 
 
 def test_stands_in_tries_only_the_schemes_the_family_publishes(probes, monkeypatch):
