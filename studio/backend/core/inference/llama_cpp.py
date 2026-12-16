@@ -9823,16 +9823,12 @@ _MOE_UB_CACHE_ROOM_ENV = "UNSLOTH_MOE_UB_CACHE_ROOM"
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
-# Spilled Qwen4 UD-Q4_K_XL on one 10 GB card behind PCIe 3: skip the 1536 partial raise and keep 1024. RTX 3080 10 GB
-# (PCIe 3 x16), 32K Auto, same box and build: 8K prefill 1417 tok/s at -ub 1024 vs 930 at 1536 (A/A +2.5%), decode
-# equal. 1536 only started to fit there with #23590's KQ mask repricing. Cards with 11 GiB or more free (the 12 GB
-# 3060 / 3080 Ti / 4070 plans) keep 1536, and so does UD-IQ3_XXS (its 1536 x 3072 prompt groups measured faster on the
-# same 3080). UNSLOTH_QWEN4_10GB_UBATCH=0 keeps 1536 on the 10 GB card too.
+# Skip 1536 for spilled Qwen4 UD-Q4_K_XL on a 10 GB PCIe 3 x16 card: 8K prefill 1417 tok/s at 1024 vs 930 at 1536.
+# Cards with 11 GiB+ free and UD-IQ3_XXS (measured faster at 1536) keep 1536.
 _QWEN4_10GB_UBATCH_ENV = "UNSLOTH_QWEN4_10GB_UBATCH"
 _QWEN4_10GB_UBATCH_QUANT = "ud-q4_k_xl"
 _QWEN4_10GB_UBATCH_SKIP = 1536
 _QWEN4_10GB_UBATCH_MAX_FREE_MIB = 11264
-# PCIe 3 x16; PCIe 4 links (a 10 GB card on Gen4) are unmeasured and keep 1536.
 _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 
 
@@ -17818,8 +17814,7 @@ class LlamaCppBackend:
         tensor_parallel: bool,
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
-        """Whether the spilled partial raise skips 1536 for Qwen4 UD-Q4_K_XL on one sub-11 GiB NVIDIA card on PCIe 3;
-        an unreadable link or card keeps 1536."""
+        """Whether the spilled partial raise skips 1536; an unreadable link or card keeps 1536."""
         if (
             architecture != "qwen4exp"
             or _QWEN4_10GB_UBATCH_QUANT not in os.path.basename(model_path or "").lower()

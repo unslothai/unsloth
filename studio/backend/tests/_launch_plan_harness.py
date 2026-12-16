@@ -88,10 +88,7 @@ PROFILES = {
         "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
-    # Text-only load on a 16-thread desktop, on a CUDA build with the QSA K/V row lists and a recorded SM list
-    # (the RTX 3080 10 GB / 4070 12 GB Vast boxes): Studio prices the KQ mask the way llama.cpp allocates it.
     "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
-    # The same on a 12 GB card with #23732's measured free VRAM (RTX 3060 11,931 MiB): its 48K window plan at -ub 1536.
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -770,7 +767,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     if prof.get("qsa_rows"):
-        # ggml-org/llama.cpp#33007 row lists in libllama and the prebuilt's supported_sms (Turing to Ada).
+        # Stub llama.cpp#33007 as present: QSA row lists, Turing-to-Ada SMs.
         L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
