@@ -5951,8 +5951,8 @@ def _move_aside_lora_adapter(save_directory):
     from ._gguf_load import ADAPTER_GGUF_RECORD
 
     moved = []
-    # The GGUF record names the base a GGUF-trained adapter loads onto, so it travels with the adapter.
-    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD,):
+    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
+    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))

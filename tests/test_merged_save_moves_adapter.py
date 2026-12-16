@@ -52,6 +52,7 @@ def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch)
     out = tmp_path / "out"
     model.save_pretrained(out)
     (out / ADAPTER_GGUF_RECORD).write_text(json.dumps({"gguf_file": "m.gguf"}))
+    (out / "mtp_head.safetensors").write_bytes(b"head")
     adapter = (out / "adapter_model.safetensors").read_bytes()
 
     unsloth_save.unsloth_generic_save(
@@ -62,7 +63,12 @@ def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch)
     assert not getattr(merged, "_hf_peft_config_loaded", False)
     torch.testing.assert_close(logits, live, rtol = 1e-4, atol = 1e-4)
     moved = out / "lora_adapter_before_merge"
-    for name in ("adapter_config.json", "adapter_model.safetensors", ADAPTER_GGUF_RECORD):
+    for name in (
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        ADAPTER_GGUF_RECORD,
+        "mtp_head.safetensors",
+    ):
         assert not (out / name).exists(), name
         assert (moved / name).is_file(), name
     assert (moved / "adapter_model.safetensors").read_bytes() == adapter
