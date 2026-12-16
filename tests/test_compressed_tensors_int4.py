@@ -1095,8 +1095,6 @@ def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
 @needs_ct
 @pytest.mark.parametrize("out_f", [256, 4096])  # split-K (atomics) and single-pass GEMV grids
 def test_decode_gemv_traces_inside_torch_compile(out_f):
-    # Unsloth's compiled decoder modules inline Int4PackedLinear at decode (one row, no grad): the GEMV launch
-    # must not read data_ptr / cached launchers there, or every compiled region graph-breaks per layer.
     import torch._dynamo.utils as dynamo_utils
     from unsloth.kernels.int4_packed import int4_matmul
     from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
