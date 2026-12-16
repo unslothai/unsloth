@@ -134,7 +134,7 @@ export function CreateImagePill() {
         else useCreateImagePickerStore.getState().setOpen(true);
       }}
       className="composer-pill-btn"
-      data-pill-label="Create image"
+      data-pill-label="Image"
       data-active={disabled ? "false" : "true"}
       aria-label={hosted ? offLabel : "Choose the image model for Create image"}
     >
@@ -157,7 +157,7 @@ export function CreateImagePill() {
         <HugeiconsIcon icon={ImageIcon} className="size-3.5" strokeWidth={2} />
         <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
       </span>
-      <span>Create image</span>
+      <span>Image</span>
     </button>
   );
 }
