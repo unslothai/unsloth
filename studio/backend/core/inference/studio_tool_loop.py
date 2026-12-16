@@ -2024,7 +2024,7 @@ async def _stream_with_studio_tools(
                 break
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
-            # A turn that only thought leaves a blank reply (#23890): nudged once, like the local loops' post-tool stall.
+            # A turn that only thought leaves a blank reply (#23890): nudged once.
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
             # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
