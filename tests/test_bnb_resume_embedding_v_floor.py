@@ -19,10 +19,10 @@ OWN = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 _PKG = "_unsloth_resume_v_floor_models"
 
 
-def _load(path, name):
+def _load(monkeypatch, path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
     return module
 
@@ -35,12 +35,15 @@ def modules(monkeypatch):
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = [MODELS]
     monkeypatch.setitem(sys.modules, _PKG, pkg)
-    resume = _load(os.path.join(MODELS, "portable_resume.py"), _PKG + ".portable_resume")
-    own = _load(OWN, "_unsloth_resume_v_floor_own_8bit")
+    resume = _load(
+        monkeypatch, os.path.join(MODELS, "portable_resume.py"), _PKG + ".portable_resume"
+    )
+    own = _load(monkeypatch, OWN, "_unsloth_resume_v_floor_own_8bit")
     # fsdp2_bnb_optim._v_floor_module reads the floor marks from this module name.
     monkeypatch.setitem(sys.modules, "unsloth.optimizers.own_8bit", own)
     monkeypatch.setattr(own, "_param_on_own_kernel_device", lambda p: True)
-    return resume, own
+    yield resume, own
+    sys.modules.pop(_PKG + ".fsdp2_bnb_optim", None)
 
 
 def _optimizer(monkeypatch, own):
