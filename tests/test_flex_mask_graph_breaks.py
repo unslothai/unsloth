@@ -167,3 +167,20 @@ def test_old_flex_mask_builder_is_left_alone():
     original = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS["flex_attention"]
     fix_transformers_flex_mask_graph_breaks()
     assert masking_utils.ALL_MASK_ATTENTION_FUNCTIONS["flex_attention"] is original
+
+
+@needs_new_signature
+def test_patch_installs_from_the_stock_builder():
+    """transformers 5.2x requires torch >= 2.6 and no longer defines `_is_torch_greater_or_equal_than_2_6`."""
+    fix_transformers_flex_mask_graph_breaks()
+    interface = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS
+    registered = interface["flex_attention"]
+    original = registered
+    while getattr(original, _FLEX_MASK_PATCH_FLAG, False):
+        original = original.__wrapped__
+    interface.register("flex_attention", original)
+    try:
+        fix_transformers_flex_mask_graph_breaks()
+        assert getattr(interface["flex_attention"], _FLEX_MASK_PATCH_FLAG, False)
+    finally:
+        interface.register("flex_attention", registered)
