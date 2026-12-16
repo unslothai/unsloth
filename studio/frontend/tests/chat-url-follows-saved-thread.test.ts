@@ -12,7 +12,11 @@ const endMarker = "}, [active, navigate, unroutedThreadId]);";
 const end = page.indexOf(endMarker, start);
 
 type Search = Record<string, string | undefined>;
-type Navigation = { to: string; search: (prev: Search) => Search; replace?: boolean };
+type Navigation = {
+  to: string;
+  search: (prev: Search) => Search;
+  replace?: boolean;
+};
 
 function openChat({
   view,
@@ -31,7 +35,10 @@ function openChat({
   projectChatShownId?: string | null;
   stored?: string[];
 }) {
-  assert.ok(start >= 0 && end > start, "chat page routes a saved chat to its thread URL");
+  assert.ok(
+    start >= 0 && end > start,
+    "chat page routes a saved chat to its thread URL",
+  );
   const rows = new Set(stored);
   const listeners = new Set<(detail: { thread?: { id: string } }) => void>();
   const navigations: Navigation[] = [];
@@ -70,7 +77,9 @@ function openChat({
     navigations,
     save(id: string) {
       rows.add(id);
-      for (const listener of [...listeners]) listener({ thread: { id } });
+      for (const listener of [...listeners]) {
+        listener({ thread: { id } });
+      }
     },
     leave: () => cleanup?.(),
   };
@@ -90,7 +99,10 @@ test("a new chat's URL becomes its thread once the first message is saved", asyn
   const [navigation] = chat.navigations;
   assert.equal(navigation.to, "/chat");
   assert.equal(navigation.replace, true);
-  assert.deepEqual(navigation.search({ new: "n1" }), { new: undefined, thread: "t1" });
+  assert.deepEqual(navigation.search({ new: "n1" }), {
+    new: undefined,
+    thread: "t1",
+  });
 });
 
 test("the first chat on a bare /chat gets its thread URL when it is saved", async () => {
@@ -107,7 +119,10 @@ test("the first chat on a bare /chat gets its thread URL when it is saved", asyn
   chat.save("t3");
   await settle();
   assert.equal(chat.navigations.length, 1);
-  assert.deepEqual(chat.navigations[0].search({}), { new: undefined, thread: "t3" });
+  assert.deepEqual(chat.navigations[0].search({}), {
+    new: undefined,
+    thread: "t3",
+  });
   assert.equal(chat.navigations[0].replace, true);
 });
 
@@ -157,11 +172,17 @@ test("unsaved, temporary, hidden and already routed chats keep their URL", async
     }),
   ];
   await settle();
-  for (const chat of cases) assert.equal(chat.navigations.length, 0);
+  for (const chat of cases) {
+    assert.equal(chat.navigations.length, 0);
+  }
 });
 
 test("leaving the chat before its first save stops the URL update", async () => {
-  const chat = openChat({ view: { mode: "single" }, search: {}, activeThreadId: "t7" });
+  const chat = openChat({
+    view: { mode: "single" },
+    search: {},
+    activeThreadId: "t7",
+  });
   chat.leave();
   chat.save("t7");
   await settle();
