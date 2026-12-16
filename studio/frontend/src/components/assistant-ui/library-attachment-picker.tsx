@@ -196,6 +196,8 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
       for (const item of picked) {
         current = item;
         if (!(await attach.current?.(item)) || !valid()) return;
+        // Off the selection once attached, so a retry after a later failure cannot add it twice.
+        setChosen((ids) => ids.filter((id) => id !== item.id));
       }
       onClose();
     } catch (cause) {

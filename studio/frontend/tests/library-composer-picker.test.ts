@@ -195,3 +195,16 @@ test("Enter on a grid card reaches the card instead of cmdk's root handler", asy
   const grid = src.slice(src.indexOf('view === "grid"'), src.indexOf("<ItemCard"));
   assert.match(grid, /onKeyDown=\{\(e\) => \{\s*if \(e\.key === "Enter"\) e\.stopPropagation\(\);/);
 });
+
+test("a file attached before a later failure leaves the selection, so a retry does not add it twice", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  const loop = src.slice(src.indexOf("for (const item of picked) {\n        current = item;\n        if (!(await"));
+  assert.match(
+    loop.slice(0, 400),
+    /await attach\.current\?\.\(item\)[\s\S]*setChosen\(\(ids\) => ids\.filter\(\(id\) => id !== item\.id\)\)/,
+  );
+});
