@@ -122,6 +122,12 @@ PROFILES = {
     },
     # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
     "igpu": {"igpu": True},
+    # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
+    "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
+    "np3": {"n_parallel": 3},
+    "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
+    "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
+    "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
 }
 
 # --help blocks a profile's build adds to the fixture help text.
@@ -233,6 +239,13 @@ def cells(full = None):
                 add("cuda-linux", model, vram, 3, ram, "txt16_kvr")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 128, "txt16_kvr_pw_off")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 3, 128, "txt16_kvr")
+    ink_ds = "inkling2_mini_q4kxl_dspark"
+    for ram in (32, 64):
+        add("rocm-linux", ink_ds, 24, 4, ram)
+    for profile in ("w1_off", "np3", "no_mainline", "no_old", "rx7900xt"):
+        add("rocm-linux", ink_ds, 24, 4, 32, profile)
+    for group in ("rocm-win", "vulkan-linux", "cuda-linux", "cuda-win"):
+        add(group, ink_ds, 24, 4, 32)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -446,7 +459,7 @@ def fake_gpu(cell):
         name, cc = CUDA_CARDS[S]
         spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (name, total, free, cc, cell["gen"], width)
     else:
-        name = AMD_CARDS[S]
+        name = PROFILES[cell["profile"]].get("card", AMD_CARDS[S])
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
     return vendor, spec, total, free
 
@@ -786,6 +799,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     manifest = load_manifest()
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
+    if prof.get("hide"):
+        # Same folder minus the hidden sidecars: hard links in this cell's own folder.
+        src = os.path.dirname(model_path)
+        dst = os.path.join(
+            os.path.dirname(out or models_dir),
+            "hide_" + cell["id"].replace("|", "_"),
+            os.path.basename(src),
+        )
+        os.makedirs(dst, exist_ok = True)
+        for name in os.listdir(src):
+            if name not in prof["hide"] and not os.path.exists(os.path.join(dst, name)):
+                os.link(os.path.join(src, name), os.path.join(dst, name))
+        model_path = os.path.join(dst, os.path.basename(model_path))
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
@@ -803,6 +829,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "n_parallel" in prof:
+        req_kw["n_parallel"] = prof["n_parallel"]
     if "load_mode" in prof:
         req_kw["load_mode"] = prof["load_mode"]
     if prof.get("disable_vision"):
@@ -914,6 +942,17 @@ def summary(row, models_dir = None):
     ]
     if flag(a, "--kv-resident"):
         parts.append("kvr=%s" % flag(a, "--kv-resident"))
+    if spec.startswith("dspark") and isinstance(flag(a, "-md", "--model-draft"), str):
+        parts.append("md=%s" % os.path.basename(flag(a, "-md", "--model-draft")))
+    if flag(a, "-otd", "--override-tensor-draft", "--spec-draft-override-tensor"):
+        parts.append(
+            "otd=%s td=%s tbd=%s"
+            % (
+                flag(a, "-otd", "--override-tensor-draft", "--spec-draft-override-tensor"),
+                flag(a, "-td", "--threads-draft", "--spec-draft-threads") or "-",
+                flag(a, "-tbd", "--threads-batch-draft", "--spec-draft-threads-batch") or "-",
+            )
+        )
     env = {
         k: v
         for k, v in (row.get("env_added") or {}).items()

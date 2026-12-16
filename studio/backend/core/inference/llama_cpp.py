@@ -7431,6 +7431,80 @@ _LOOP_VISIT_ARCHS = frozenset({"inkling2"})
 _INKLING2_ARCHS = frozenset({"inkling2", "inkling2_loop"})
 
 
+# Inkling-2-Mini UD-Q4_K_XL with both DSpark sidecars on one RX 7900 XTX (Linux ROCm): the mainline head
+# with its 256 x 200,058 BF16 W1 row table on the CPU (W2 stays on the card) beat the _Old head by +6.0%
+# greedy / +5.6% sampled pooled decode (A/A max 1.7%) at the same 142,336 context and 4 slots, greedy text
+# identical. Only the measured launch takes it; UNSLOTH_INKLING_HIP_W1=0 keeps the _Old plan.
+_INKLING_HIP_W1_ENV = "UNSLOTH_INKLING_HIP_W1"
+_INKLING_HIP_W1_MODEL = "Inkling-2-Mini-UD-Q4_K_XL.gguf"
+_INKLING_DSPARK_OLD = "dspark-Inkling-2-Mini-Q8_0_Old.gguf"
+_INKLING_DSPARK_MAINLINE = "dspark-Inkling-2-Mini-Q8_0.gguf"
+_INKLING_DSPARK_MAINLINE_BYTES = 503_889_952
+_INKLING_DSPARK_W1_BYTES = 256 * 200_058 * 2  # 102,429,696
+_INKLING_HIP_W1_FLAGS = (
+    "--spec-draft-override-tensor",
+    "^markov_w1[.]weight$=CPU",
+    # A draft tensor override turns off llama.cpp's single-thread draft default; keep the measured one.
+    "--spec-draft-threads",
+    "1",
+    "--spec-draft-threads-batch",
+    "1",
+)
+
+
+def _inkling_hip_w1_launch_matches(
+    *,
+    env: Mapping[str, str],
+    platform: str,
+    draft_path: Optional[str],
+    model_path: Optional[str],
+    architecture: Optional[str],
+    spec_requested: Optional[str],
+    spec_effective: Optional[str],
+    draft_engages: bool,
+    n_parallel: Optional[int],
+    draft_n_max: Optional[int],
+    explicit_draft_n_max: Optional[int],
+    ubatch: Optional[int],
+    kv_unified: bool,
+    flash_attn: bool,
+    gpu_memory_mode: Optional[str],
+    tensor_parallel: bool,
+    extra_args: Optional[Sequence[str]],
+    n_gpus: int,
+    backend: Optional[str],
+    caps: Mapping[str, object],
+) -> bool:
+    """The launch-plan half of the 7900 XTX W1 gate (the card and file checks need the backend)."""
+    return bool(
+        str(env.get(_INKLING_HIP_W1_ENV, "")).strip() != "0"
+        and platform.startswith("linux")
+        and draft_path
+        and Path(draft_path).name == _INKLING_DSPARK_OLD
+        and model_path
+        and Path(model_path).name == _INKLING_HIP_W1_MODEL
+        and architecture == "inkling2_loop"
+        and spec_requested == "auto"
+        and spec_effective == "dspark"
+        and draft_engages
+        and n_parallel == 4
+        and draft_n_max == 2
+        and explicit_draft_n_max is None
+        and ubatch == 512
+        and kv_unified
+        and flash_attn
+        and gpu_memory_mode == "auto"
+        and not tensor_parallel
+        and not extra_args
+        and not any(k.startswith("LLAMA_ARG_") for k in env)
+        and n_gpus == 1
+        and backend == "rocm"
+        and caps.get("supports_dspark")
+        and caps.get("supports_draft_row_placement")
+        and caps.get("supports_spec_draft_n_ubatch")
+    )
+
+
 def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
     """DSpark draft depth when nothing names one. Inkling 2 drafts 2: on B200 it decodes 1.15-1.28x vs 1.04-1.13x
     at 3 (both Studio sampling defaults, UD-Q4_K_XL and UD-IQ1_S), since the third token is rarely accepted."""
@@ -13029,6 +13103,8 @@ class LlamaCppBackend:
         self._mtp_draft_suppressed_path: Optional[str] = None
         # Only 'unloadable' judges the contents, so only it reloads on repair.
         self._mtp_draft_suppressed_reason: Optional[str] = None
+        # The _Old Inkling DSpark sidecar the request named when the 7900 XTX W1 launch ran the mainline one.
+        self._inkling_hip_w1_old_path: Optional[str] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
         # Auto dropped the gemma-4 MTP drafter for the expert cache (_GEMMA_SPILL_MTP_CACHE_ENV).
@@ -14805,6 +14881,9 @@ class LlamaCppBackend:
                 requested_draft = Path(intent_draft).resolve() if intent_draft else None
                 # A drafter dropped on purpose counts as launched, else this reloads forever.
                 _loaded = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                # The W1 launch runs the mainline sidecar for a request naming _Old.
+                if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
+                    _loaded = self._inkling_hip_w1_old_path
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
             except OSError:
                 return False
@@ -15628,6 +15707,7 @@ class LlamaCppBackend:
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
                 "supports_spec_draft_adaptive": False,
+                "supports_draft_row_placement": False,
                 "supports_spec_draft_n_ubatch": False,
                 "supports_kv_resident": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
@@ -15711,6 +15791,7 @@ class LlamaCppBackend:
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
         supports_spec_draft_adaptive = False
+        supports_draft_row_placement = False
         supports_spec_draft_n_ubatch = False
         supports_kv_resident = False
         supports_trace_verbosity = False
@@ -15921,6 +16002,12 @@ class LlamaCppBackend:
                 )
             )
             supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
+            supports_draft_row_placement = bool(
+                probe_ok
+                and _is_real("--spec-draft-override-tensor")
+                and _is_real("--spec-draft-threads")
+                and _is_real("--spec-draft-threads-batch")
+            )
             supports_spec_draft_n_ubatch = bool(probe_ok and _is_real("--spec-draft-n-ubatch"))
             # unslothai/llama.cpp#628; a build without it exits on the flag, so fail closed.
             supports_kv_resident = bool(probe_ok and _is_real("--kv-resident"))
@@ -16075,6 +16162,7 @@ class LlamaCppBackend:
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
+            "supports_draft_row_placement": supports_draft_row_placement,
             "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
             "supports_kv_resident": supports_kv_resident,
             "supports_no_context_shift": supports_no_context_shift,
@@ -16578,6 +16666,45 @@ class LlamaCppBackend:
             result = None
         self._gguf_tensor_scan_cache = (key, result)
         return result
+
+    def _inkling_hip_w1_mainline(
+        self, binary: Optional[str], old_path: Optional[str]
+    ) -> Optional[str]:
+        """The mainline Inkling DSpark sidecar beside the selected _Old one, when the one card is an
+        RX 7900 XTX and the file is the measured one (size, W1 and W2 tables); else None."""
+        try:
+            if not old_path or Path(old_path).name != _INKLING_DSPARK_OLD:
+                return None
+            main = Path(old_path).with_name(_INKLING_DSPARK_MAINLINE)
+            if not main.is_file() or main.stat().st_size != _INKLING_DSPARK_MAINLINE_BYTES:
+                return None
+            names = [str(c.get("name") or "") for c in self.hip_device_inventory(binary)]
+            if not names and self._host_torch_is_rocm():
+                import torch
+
+                # get_device_properties creates no HIP context.
+                names = [
+                    str(getattr(torch.cuda.get_device_properties(i), "name", "") or "")
+                    for i in range(torch.cuda.device_count())
+                ]
+            if len(names) != 1 or "7900 XTX" not in names[0].upper():
+                return None
+            table = self._gguf_tensor_table(str(main)) or {}
+            if (
+                table.get("markov_w1.weight") != _INKLING_DSPARK_W1_BYTES
+                or table.get("markov_w2.weight") != _INKLING_DSPARK_W1_BYTES
+            ):
+                return None
+        except Exception as e:  # unreadable file or failed probe: keep _Old
+            logger.debug("Inkling HIP DSpark W1 check failed (%s)", e)
+            return None
+        logger.info(
+            "Inkling HIP DSpark W1: mainline sidecar %s with W1 on the host (%s=0 keeps %s)",
+            main.name,
+            _INKLING_HIP_W1_ENV,
+            _INKLING_DSPARK_OLD,
+        )
+        return str(main)
 
     def _gguf_tensor_table(self, model_path: Optional[str]) -> "Optional[dict[str, int]]":
         """Bytes of every tensor in the files llama-server reads, by name; cached per file
@@ -32827,6 +32954,8 @@ class LlamaCppBackend:
         gguf_path = intent.gguf_path
         mmproj_path = intent.mmproj_path
         mtp_draft_path = intent.mtp_draft_path
+        _ink_w1_host = 0
+        _ink_old_path: Optional[str] = None
         dspark_draft_path = intent.dspark_draft_path
         dflash_draft_path = intent.dflash_draft_path
         hf_repo = intent.hf_repo
@@ -33723,6 +33852,7 @@ class LlamaCppBackend:
                 self._mtp_draft_path = None
                 self._mtp_draft_suppressed_path = None
                 self._mtp_draft_suppressed_reason = None
+                self._inkling_hip_w1_old_path = None
                 # Clear the no-drafter verdict here too, as _build_speculative_flags does; a stale
                 # one would relaunch on every Apply via the dedupe rules.
                 self._spec_fallback_reason = None
@@ -35014,6 +35144,34 @@ class LlamaCppBackend:
                         )
                     # A spill keeps main's depth: 3 lost to 2 under every spill measured.
                     _mtp_spill_n_max = _QWEN4_MTP_DRAFT_N_MAX if _mtp_new_head else _mtp_eff_n_max
+                    # Measured 7900 XTX launch: the mainline Inkling head with W1 on the host replaces _Old.
+                    if _inkling_hip_w1_launch_matches(
+                        env = os.environ,
+                        platform = sys.platform,
+                        draft_path = mtp_draft_path,
+                        model_path = model_path,
+                        architecture = getattr(self, "_architecture", None),
+                        spec_requested = _spec_canon_requested,
+                        spec_effective = _mtp_effective,
+                        draft_engages = _mtp_will_engage,
+                        n_parallel = n_parallel,
+                        draft_n_max = _mtp_eff_n_max,
+                        explicit_draft_n_max = spec_draft_n_max,
+                        ubatch = _effective_ubatch or self._DEFAULT_N_UBATCH,
+                        kv_unified = planned_kv_unified,
+                        flash_attn = planned_flash_attn,
+                        gpu_memory_mode = gpu_memory_mode,
+                        tensor_parallel = bool(tensor_parallel),
+                        extra_args = extra_args,
+                        n_gpus = len(_detected_gpus or ()),
+                        backend = self._mtp_draft_gpu_backend(binary),
+                        caps = server_caps,
+                    ):
+                        _ink_main = self._inkling_hip_w1_mainline(binary, mtp_draft_path)
+                        if _ink_main:
+                            _ink_old_path = mtp_draft_path
+                            mtp_draft_path = _ink_main
+                            _ink_w1_host = _INKLING_DSPARK_W1_BYTES
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
                     _cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})
                     _studio_draft_for_budget = (
@@ -35150,6 +35308,12 @@ class LlamaCppBackend:
                             _mtp_draft_weights = self._get_gguf_size_bytes(_mtp_draft_for_budget)
                         except Exception:
                             _mtp_draft_weights = 0
+                    if _ink_w1_host:
+                        if _mtp_draft_for_budget == mtp_draft_path:
+                            # W1 loads into host RAM (--spec-draft-override-tensor), not on the card.
+                            _mtp_draft_weights = max(0, _mtp_draft_weights - _ink_w1_host)
+                        else:
+                            _ink_w1_host = 0
                     # Draft K/V types per axis as the child resolves them: extras, then the
                     # emitted field or mirror (argv), then inherited env; f16 when none.
                     _mtp_draft_ck, _mtp_draft_cv = _extra_args_draft_cache_types(extra_args, {})
@@ -40560,6 +40724,8 @@ class LlamaCppBackend:
                         env = _fit_env,
                         lazy_read_bytes = _fit_lazy_bytes,
                     )
+                    if _ink_w1_host:
+                        _fit_load_mode_kwargs["host_only_bytes"] += _ink_w1_host
                     _resident_inputs = max(0, _host_input_embd - _fit_lazy_bytes)
                     if _resident_inputs and _fit_load_mode_kwargs["model_size"]:
                         _fit_load_mode_kwargs["model_size"] = max(
@@ -42579,6 +42745,14 @@ class LlamaCppBackend:
                     )
                     if _block_ub and _block_ub < _named_batch_sizes(_launch_args)[1]:
                         spec_flags.extend(["--spec-draft-n-ubatch", str(_block_ub)])
+                if (
+                    _ink_w1_host
+                    and self._speculative_type == "draft-dspark"
+                    and "--model-draft" in spec_flags
+                    and spec_flags[spec_flags.index("--model-draft") + 1] == _mtp_draft_for_budget
+                ):
+                    spec_flags.extend(_INKLING_HIP_W1_FLAGS)
+                    logger.info("Inkling HIP DSpark W1: host tensors=1 bytes=%d", _ink_w1_host)
                 _no_backend_draft = _draft_backend_sampling_off(
                     spec_flags, server_caps, self._vocab_size, self._is_vulkan_backend(binary)
                 )
@@ -45916,6 +46090,9 @@ class LlamaCppBackend:
                     self._mtp_draft_path = launch_mtp_draft_path
                     self._mtp_draft_suppressed_path = _suppressed_draft_path
                     self._mtp_draft_suppressed_reason = _suppressed_draft_reason
+                    self._inkling_hip_w1_old_path = (
+                        _ink_old_path if launch_mtp_draft_path == mtp_draft_path else None
+                    )
                     logger.warning(
                         "llama-server loaded successfully on CPU after the "
                         "auto-selected Vulkan backend %s. GPU acceleration "
@@ -45953,6 +46130,9 @@ class LlamaCppBackend:
                 self._mtp_draft_path = launch_mtp_draft_path
                 self._mtp_draft_suppressed_path = _suppressed_draft_path
                 self._mtp_draft_suppressed_reason = _suppressed_draft_reason
+                self._inkling_hip_w1_old_path = (
+                    _ink_old_path if launch_mtp_draft_path == mtp_draft_path else None
+                )
                 if hf_variant:
                     self._hf_variant = hf_variant
                 elif gguf_path:
@@ -48560,6 +48740,7 @@ class LlamaCppBackend:
             self._mtp_draft_path = None
             self._mtp_draft_suppressed_path = None
             self._mtp_draft_suppressed_reason = None
+            self._inkling_hip_w1_old_path = None
             self._spec_fallback_reason = None
 
             self._mmproj_fallback_reason = None
