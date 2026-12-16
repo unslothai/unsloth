@@ -113,7 +113,6 @@ def x264_frame(
 
 
 def reference_x264_frame(frame: Any, reformatter: Any) -> Any:
-    """Apply the reference matrix to an RGB frame, preserving its timestamps."""
     if reformatter is None:
         frame = frame.reformat(format = "yuv420p", dst_colorspace = _BT709)
     else:
