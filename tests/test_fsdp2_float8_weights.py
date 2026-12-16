@@ -100,8 +100,7 @@ def test_models_without_float8_are_not_refused():
 
 
 def test_accelerate_prepare_hook_refuses_float8_under_the_policy_it_installs(monkeypatch):
-    # mixed_precision="no" with bf16 + float32 trainables: unify_trainable_dtypes installs a bf16 gather
-    # policy, which would gather the frozen float8 weight as bf16 without its scale.
+    # mixed_precision="no" + bf16/float32 trainables: the bf16 gather policy is installed after the first check.
     import accelerate.accelerator as accelerator_module
 
     calls = []

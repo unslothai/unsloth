@@ -713,7 +713,7 @@ def install_fsdp2_prepare_hook():
         with fsdp2_qlora_wrap(model, original, shard_absmax = shard_absmax) as qlora:
             fill_fsdp2_mixed_precision(accelerator)
             refuse_float8_weights(accelerator, model)
-            # With mixed_precision="no" this can install a 16-bit gather policy: check float8 weights against it.
+            # Can install a 16-bit gather policy (mixed_precision="no"): recheck float8 against it.
             if unify_trainable_dtypes(accelerator, model):
                 refuse_float8_weights(accelerator, model)
             unify_frozen_dtypes(accelerator, model)
