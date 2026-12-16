@@ -79,6 +79,20 @@ test("an Eject during the generator read wins; a Loaded-panel eject clears the p
   const loaded = readSrc("features/loaded-models/loaded-models-api.ts");
   assert.match(loaded, /if \(source === "image"\) clearCreateImageGeneratorFor\(\[entry\.name, entry\.label\]\);/);
   assert.match(loaded, /names\.some\(\(name\) => name && modelIdsMatch\(repo, name\)\)/);
+  assert.match(loaded, /const repo = store\.generator \? generatorRepo\(store\.generator\) : null;/);
+});
+
+test("a generator's repo half keeps a Windows drive path whole", async () => {
+  const { generatorName, generatorRepo } = await import(
+    "../src/features/chat/stores/create-image-store.ts"
+  );
+  assert.equal(generatorRepo(generatorName("org/repo", "model-Q4_K_M.gguf")), "org/repo");
+  assert.equal(generatorRepo("org/repo"), "org/repo");
+  assert.equal(generatorRepo("D:\\Models\\Z-Image-Turbo"), "D:\\Models\\Z-Image-Turbo");
+  assert.equal(generatorRepo(generatorName("D:\\Models\\flux", "flux-Q8_0.gguf")), "D:\\Models\\flux");
+  assert.equal(generatorRepo("/models/flux:flux-Q8_0.gguf"), "/models/flux");
+  assert.equal(generatorRepo(generatorName("org/image-GGUF", "Q4_K_M/model.gguf")), "org/image-GGUF");
+  assert.equal(generatorRepo(generatorName("D:\\Models\\flux", "Q8_0/flux.gguf")), "D:\\Models\\flux");
 });
 
 test("paused tool calls show in the existing notice, and the MCP path asks for its hint", () => {

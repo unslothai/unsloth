@@ -63,6 +63,7 @@ def probes(monkeypatch):
         online = None,
     ):
         state["checked_roots"].append(cache_dir)
+        assert prequant._LOCAL_FILES_ONLY.get() is True
         return "/cache/fp8/file" if state["cached"] else None
 
     monkeypatch.setattr(prequant, "cached_checkpoint_path", cached)

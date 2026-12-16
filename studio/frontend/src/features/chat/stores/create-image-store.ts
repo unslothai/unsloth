@@ -11,6 +11,12 @@ export function generatorName(repoId: string, filename?: string | null): string 
   return filename ? `${repoId}:${filename}` : repoId;
 }
 
+/** generatorName's repo half: a repo id has no colon, and a Windows drive path keeps its own. */
+export function generatorRepo(generator: string): string {
+  const colon = generator.indexOf(":", /^[A-Za-z]:[\\/]/.test(generator) ? 2 : 0);
+  return colon < 0 ? generator : generator.slice(0, colon);
+}
+
 export interface CreateImageState {
   enabled: boolean;
   generator: string | null;
