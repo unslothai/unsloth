@@ -1336,7 +1336,7 @@ def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
 def _default_device_probe():
     # torch.set_default_device("cuda") places every device-less factory call on the card. The merge's CPU tensors
     # (row permutations, llama3 RoPE factors) then met card tensors and the GGUF export aborted. Records those
-    # calls made in gguf_stream_merge while everything still runs on the CPU.
+    # calls made in the merge and its requant / dequant helpers while everything still runs on the CPU.
     import sys
     from torch.overrides import TorchFunctionMode
     from torch.utils._device import _device_constructors
@@ -1356,7 +1356,7 @@ def _default_device_probe():
             kwargs = kwargs or {}
             if func in _device_constructors() and kwargs.get("device") is None:
                 code = sys._getframe(1).f_code
-                if code.co_filename == sm.__file__:
+                if code.co_filename in (sm.__file__, rq.__file__, ref.__file__):
                     self.hits.append(f"{code.co_name}: {func.__name__}")
             return func(*args, **kwargs)
 
@@ -1373,6 +1373,8 @@ def test_rotary_merge_names_its_devices_under_a_default_device(tmp_path, monkeyp
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is not None, reason
     plain = _write(plan, tmp_path / "plain.gguf")
+    # An empty table cache, so the dequant lookup tables are built under the probe too.
+    monkeypatch.setattr(ref, "_TABLES", {})
     probe = _default_device_probe()
     with probe:
         probed_plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
