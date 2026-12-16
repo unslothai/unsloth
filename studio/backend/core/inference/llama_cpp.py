@@ -10067,6 +10067,9 @@ _LM_GROUP_TOKENS = 8192
 _LM_GROUP_MAX_UBATCHES = 10
 _LM_GROUP_VRAM_MIB = (11776, 16896)
 _LM_GROUP_HOST_SPARE_MIB = 4096
+# -ub 2048 groups: pp8k +8% on a 16 GB RTX 5060 Ti, but flat at 12 GB and pp16k -3 to -9% on a 15 GB T4.
+_LM_WIDE_UBATCH = 2048
+_LM_WIDE_UBATCH_MIN_MIB = 16000
 
 
 def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
@@ -10117,6 +10120,8 @@ def _moe_layer_major_batch_env(
     if not moe or moe.strip() == "0":
         return None
     n_batch = max(n_batch, n_ubatch)  # llama.cpp raises -b to -ub
+    if n_ubatch >= _LM_WIDE_UBATCH and (total_mib or 0) < _LM_WIDE_UBATCH_MIN_MIB:
+        return None
     batch = _lm_group_batch(n_batch, n_ubatch, n_ctx)
     if batch is None:
         return None

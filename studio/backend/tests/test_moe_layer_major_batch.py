@@ -71,6 +71,9 @@ def test_studio_plans_get_one_group_per_8k(lib):
     assert _env(lib, env = env) == {"A": "1", "LLAMA_MOE_LAYER_MAJOR_BATCH": "8960"}
     assert env == {"A": "1"}
     assert _env(lib, _GEMMA_16, total_mib = 16311)["LLAMA_MOE_LAYER_MAJOR_BATCH"] == "8192"
+    # -ub 2048 below 16 GB (a 15 GB T4, a 12 GB vision launch) keeps the library default.
+    assert _env(lib, _GEMMA_16, total_mib = 15360) is None
+    assert _env(lib, _GEMMA_16, total_mib = 12282) is None
     assert _env(lib, _B2048_U1024, total_mib = 12288)["LLAMA_MOE_LAYER_MAJOR_BATCH"] == "8192"
     for on in ("1", "on", "auto", ""):
         assert _env(lib, switch_env = {"UNSLOTH_MOE_GROUPS": on}) is not None
