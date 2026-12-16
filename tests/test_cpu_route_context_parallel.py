@@ -300,11 +300,15 @@ ds = Dataset.from_list([
     {"input_ids": torch.randint(10, vocab, (n,), generator = gen).tolist()} for n in (35, 29, 25, 20)
 ])
 packed = MODE == "bfd"
+prepacked = MODE == "prepacked"
+if prepacked:
+    from trl.data_utils import pack_dataset
+    ds = pack_dataset(ds, seq_length = 64, strategy = "bfd")
 cfg = trl.SFTConfig(
-    output_dir = OUT, max_steps = 2, per_device_train_batch_size = 2 if packed else 4,
+    output_dir = OUT, max_steps = 2, per_device_train_batch_size = 2 if packed or prepacked else 4,
     learning_rate = 1e-3, report_to = "none", logging_steps = 1, save_strategy = "no",
     dataset_num_proc = 1, max_length = 64 if packed else 128, packing = packed, packing_strategy = "bfd",
-    padding_free = not packed, ddp_find_unused_parameters = False,
+    padding_free = MODE == "padding_free", ddp_find_unused_parameters = False,
 )
 cfg.context_parallel_size = 2
 cfg.context_parallel_backend = "ulysses"
@@ -319,8 +323,12 @@ if not cpu_packing_supported():
     raise SystemExit(0)
 rows = [trainer.train_dataset[i] for i in range(len(trainer.train_dataset))]
 # BFD at max_length 64 packs two rows (35 + 29, 25 + 20): a two-row batch.
-assert len(rows) == (2 if packed else 4), len(rows)
+assert len(rows) == (2 if packed or prepacked else 4), len(rows)
 batch = trainer.data_collator(rows)
+if prepacked:
+    # This collator can also receive ordinary examples from the other split.
+    plain = trainer.data_collator([{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}])
+    assert plain["input_ids"].shape == (2, 3) and "packed_seq_lengths" not in plain
 lengths = batch.get("packed_seq_lengths")
 error = None
 try:
@@ -338,7 +346,7 @@ print("RESULT " + json.dumps({
 """
 
 
-@pytest.mark.parametrize("mode", ["bfd", "padding_free"])
+@pytest.mark.parametrize("mode", ["bfd", "padding_free", "prepacked"])
 def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
     # TRL flattens BFD packs and padding-free batches into one row with restarting position_ids;
     # Ulysses needs the document lengths, else it refuses the batch before the first update.
