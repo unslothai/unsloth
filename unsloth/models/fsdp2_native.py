@@ -1342,8 +1342,32 @@ def _is_params4bit(p):
     return any(c.__name__ == "Params4bit" for c in type(p).__mro__)
 
 
+def _bf16_stored_weight_ids(model):
+    """Weights of the CPU route's Bf16StoredLinear: frozen projections stored in bfloat16 but upcast per call
+    to the float32 activations, so they say nothing about the compute dtype."""
+    return {
+        id(m.weight)
+        for m in model.modules()
+        if type(m).__name__ == "Bf16StoredLinear" and getattr(m, "weight", None) is not None
+    }
+
+
 def _compute_dtype(model):
     """bfloat16 / float16 the model computes in (its config / most common 16-bit weight)."""
+    stored = _bf16_stored_weight_ids(model)
+    if stored:
+        # CPU route (float32 compute over a bfloat16 checkpoint): the config keeps the checkpoint dtype and the
+        # stored projections hold most 16-bit elements, yet compute is float32. A bfloat16 gather would round
+        # the float32 LoRA / head / embedding weights and hand the head bfloat16 beside float32 hidden states.
+        counts = {}
+        for p in model.parameters():
+            if (
+                id(p) not in stored
+                and p.dtype in (torch.bfloat16, torch.float16)
+                and not _is_params4bit(p)
+            ):
+                counts[p.dtype] = counts.get(p.dtype, 0) + p.numel()
+        return max(counts, key = counts.get) if counts else None
     for attr in ("config",):
         cfg = getattr(model, attr, None)
         for key in ("torch_dtype", "dtype"):
