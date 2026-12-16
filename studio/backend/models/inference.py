@@ -3437,6 +3437,14 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    create_image_server: Optional[str] = Field(
+        None,
+        min_length = 1,
+        description = (
+            "The Unsloth tools MCP server, when the user's Create image switch is on for this "
+            "turn; its generate_image tool gets the Create image hint."
+        ),
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (

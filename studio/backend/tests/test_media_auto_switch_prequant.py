@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A Fast FP8/INT8 download stages only the base's companions: the chat swap must load it by repo id."""
+
+from types import SimpleNamespace
+
+import pytest
+
+import core.inference.diffusion_families as families
+import core.inference.diffusion_prequant as prequant
+import core.inference.media_auto_switch as mas
+import hub.utils.inventory_scan as inventory_scan
+from core.inference.gpu_arbiter import DIFFUSION
+from core.inference.media_model_index import IMAGE_TASK, MediaModelPick
+
+BASE = "unsloth/Z-Image-Turbo"
+SNAPSHOT = "/cache/models--unsloth--Z-Image-Turbo/snapshots/abc"
+
+
+class _Source:
+    kind = "repo"
+    location = "unsloth/Z-Image-Turbo-FP8"
+    filename = "Z-Image-Turbo-INT8-ConvRot.safetensors"
+    fallback_filename = None
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    state = {"missing_denoiser": True, "cached": True, "schemes": []}
+    monkeypatch.setattr(
+        mas,
+        "resolve_local_media_model",
+        lambda name, task: MediaModelPick(BASE, SNAPSHOT) if name == BASE else None,
+    )
+    monkeypatch.setattr(
+        inventory_scan, "snapshot_pipeline_missing_denoiser", lambda path: state["missing_denoiser"]
+    )
+    fam = SimpleNamespace(
+        prequant_repos = (
+            ("int8", "unsloth/Z-Image-Turbo-FP8"),
+            ("fp8", "unsloth/Z-Image-Turbo-FP8"),
+        ),
+        prequant_variant_repos = (),
+    )
+    monkeypatch.setattr(families, "detect_family", lambda repo_id, override = None: fam)
+
+    def usable(fam, scheme, **kwargs):
+        state["schemes"].append(scheme)
+        assert kwargs == {"base_repo": BASE, "local_files_only": True}
+        return _Source()
+
+    monkeypatch.setattr(prequant, "usable_prequant_source", usable)
+    monkeypatch.setattr(
+        prequant,
+        "cached_checkpoint_path",
+        lambda src, names = None, online = None: "/cache/fp8/file" if state["cached"] else None,
+    )
+    return state
+
+
+def test_companion_only_base_with_a_cached_prequant_loads_by_repo_id(probes):
+    pick = mas._resolve_pick(DIFFUSION, BASE, IMAGE_TASK)
+    assert pick == MediaModelPick(BASE, BASE, None, "pipeline")
+    assert probes["schemes"] == ["int8"]
+
+
+def test_no_cached_prequant_keeps_the_local_snapshot(probes):
+    probes["cached"] = False
+    assert mas._resolve_pick(DIFFUSION, BASE, IMAGE_TASK) == MediaModelPick(BASE, SNAPSHOT)
+    assert probes["schemes"] == ["int8", "fp8"]
+
+
+def test_a_complete_snapshot_is_not_probed(probes):
+    probes["missing_denoiser"] = False
+    assert mas._resolve_pick(DIFFUSION, BASE, IMAGE_TASK) == MediaModelPick(BASE, SNAPSHOT)
+    assert probes["schemes"] == []
+
+
+def test_gguf_and_video_picks_are_unchanged(probes, monkeypatch):
+    gguf = MediaModelPick(BASE, "/cache/z.gguf", "z-Q4_K_M.gguf", "gguf")
+    assert mas._prequant_base_as_repo(gguf) is gguf
+    assert mas._resolve_pick("video", BASE, IMAGE_TASK) == MediaModelPick(BASE, SNAPSHOT)
+    assert probes["schemes"] == []
+
+
+def test_a_failed_probe_keeps_the_pick(probes, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(families, "detect_family", boom)
+    assert mas._resolve_pick(DIFFUSION, BASE, IMAGE_TASK) == MediaModelPick(BASE, SNAPSHOT)
+
+
+def test_stands_in_needs_the_prequant_file_on_disk(probes):
+    assert prequant.cached_prequant_stands_in(BASE) is True
+    probes["cached"] = False
+    assert prequant.cached_prequant_stands_in(BASE) is False
+
+
+def test_stands_in_is_false_for_an_unknown_family(probes, monkeypatch):
+    monkeypatch.setattr(families, "detect_family", lambda repo_id, override = None: None)
+    assert prequant.cached_prequant_stands_in(BASE) is False
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "hub/services/models/cache_inventory.py",
+        "hub/services/models/local_inventory.py",
+        "routes/models.py",
+    ],
+)
+def test_every_listing_lets_a_cached_prequant_stand_in_for_the_denoiser(module):
+    """A Fast download's base is listed complete, so the pickers show it on device and the Hub offers no resume."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / module).read_text()
+    assert "prequant_stands_in(" in src
+
+
+def test_stands_in_tries_only_the_schemes_the_family_publishes(probes, monkeypatch):
+    monkeypatch.setattr(
+        families,
+        "detect_family",
+        lambda repo_id, override = None: SimpleNamespace(
+            prequant_repos = (), prequant_variant_repos = ()
+        ),
+    )
+    assert prequant.cached_prequant_stands_in(BASE) is False
+    assert probes["schemes"] == []

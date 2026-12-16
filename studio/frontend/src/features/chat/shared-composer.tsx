@@ -65,7 +65,11 @@ import { MicIcon } from "@/lib/mic-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "./create-image-toggle";
 import { CreateImageModelPicker } from "./create-image-model-picker";
-import { useCreateImagePickerStore } from "./stores/create-image-store";
+import {
+  createImagePillCount,
+  useCreateImagePickerStore,
+  useCreateImageStore,
+} from "./stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
 import { useSurfaceRef } from "@/lib/surface-registry";
@@ -156,7 +160,6 @@ import {
   Attachment01Icon,
   CodeIcon,
   Download01Icon,
-  ImageIcon,
   LayoutTwoColumnIcon,
   McpServerIcon,
   Scroll01Icon,
@@ -287,8 +290,6 @@ import {
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
-  localImagePillCount,
-  localImageTool,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -923,10 +924,7 @@ export function SharedComposer({
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
   const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
-  const imageToolsEnabled = useChatRuntimeStore((s) => s.imageToolsEnabled);
-  const setImageToolsEnabled = useChatRuntimeStore(
-    (s) => s.setImageToolsEnabled,
-  );
+  const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setMcpEnabledForChat = useChatRuntimeStore(
     (s) => s.setMcpEnabledForChat,
@@ -1022,18 +1020,11 @@ export function SharedComposer({
   );
   // Gemini rejects codeExecution alongside image modalities.
   const isExternalGemini = isGeminiApiProviderType(selectedExternalProvider?.providerType);
-  // The image or video model loaded in Unsloth, reached through generate_image / generate_video.
-  const localImageToolHere = useChatRuntimeStore((s) =>
-    localImageTool({ ...s, supportsBuiltinImageGeneration }),
-  );
-  const localImagePills = useChatRuntimeStore((s) =>
-    localImagePillCount({ ...s, supportsBuiltinImageGeneration }),
-  );
-  const imageDisabled =
-    !modelLoaded || !(supportsBuiltinImageGeneration || localImageToolHere);
+  // The Create image pill counts only while it is on, like RAG.
+  const createImagePills = useCreateImageStore(createImagePillCount);
   const imageModeDisablesCode =
     isExternalGemini &&
-    imageToolsEnabled &&
+    createImageEnabled &&
     modelLoaded &&
     supportsBuiltinImageGeneration;
   // Image-tier Gemini models always reject codeExecution and reject web_search on older ids, so gate
@@ -1065,10 +1056,6 @@ export function SharedComposer({
   const codeDisabled =
     (modelLoaded && (isGeminiImageTier || !canRunCode)) ||
     imageModeDisablesCode;
-  // Images pill: the provider's own image generation on OpenAI cloud Responses-API models and the
-  // Gemini Nano Banana family, else the image or video model loaded in Unsloth when the chat
-  // model calls Unsloth tools.
-  const showImagePill = supportsBuiltinImageGeneration || localImageToolHere;
   // Fetch pill: Anthropic-only (web_fetch_20250910 / web_fetch_20260209).
   const webFetchDisabled = !modelLoaded || !supportsBuiltinWebFetch;
   const showWebFetchPill = supportsBuiltinWebFetch;
@@ -1080,8 +1067,7 @@ export function SharedComposer({
   const isMobile = useIsMobile();
   const pillCount =
     4 +
-    (supportsBuiltinImageGeneration ? 1 : 0) +
-    localImagePills +
+    createImagePills +
     (showRagPill && ragEnabled ? 1 : 0) +
     (showWebFetchPill ? 1 : 0) +
     (mcpEnabledForChat ? 1 : 0);
@@ -2832,33 +2818,6 @@ export function SharedComposer({
                   </DropdownMenuItem>
       ),
     },
-    images: {
-      after: "tools",
-      on: showImagePill,
-      node: (
-                  <DropdownMenuItem
-                    disabled={imageDisabled}
-                    className={
-                      imageToolsEnabled && !imageDisabled
-                        ? "text-primary font-medium"
-                        : undefined
-                    }
-                    onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
-                  >
-                    <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-                    <PlusItemText
-                      label={t("chatComposer.images")}
-                      description={
-                        imageDisabled
-                          ? t("composerModelPicker.foot.loadFirst")
-                          : imageToolsEnabled
-                            ? plusOffText("Images")
-                            : PLUS_ITEM_DESCRIPTIONS.images
-                      }
-                    />
-                  </DropdownMenuItem>
-      ),
-    },
   };
   const panelNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
     ...plusMenuNodes,
@@ -3207,32 +3166,6 @@ export function SharedComposer({
             <CreateImagePill />
             <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
-            {showImagePill && (
-              <button
-                type="button"
-                disabled={imageDisabled}
-                onClick={() => setImageToolsEnabled(!imageToolsEnabled)}
-                className="composer-pill-btn"
-                data-pill-label="Images"
-                data-active={
-                  imageToolsEnabled && !imageDisabled ? "true" : "false"
-                }
-                aria-label={
-                  imageToolsEnabled
-                    ? t("chatComposer.disableImages")
-                    : t("chatComposer.enableImages")
-                }
-              >
-                <PillGlyph>
-                  <HugeiconsIcon
-                    icon={ImageIcon}
-                    className="size-3.5"
-                    strokeWidth={2}
-                  />
-                </PillGlyph>
-                <span>{t("chatComposer.images")}</span>
-              </button>
-            )}
             {showRagPill && <KnowledgeBaseComposerButton side="top" hasFilesPanel={false} />}
             {showWebFetchPill && (
               <button

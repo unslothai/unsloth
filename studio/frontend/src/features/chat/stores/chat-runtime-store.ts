@@ -50,6 +50,7 @@ import {
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create } from "zustand";
+import { useCreateImageStore } from "./create-image-store";
 import { getChatSettings } from "../api/chat-settings-api";
 import {
   type CpuFallbackReason,
@@ -194,7 +195,6 @@ export {
 export const CHAT_REASONING_ENABLED_KEY = "unsloth_chat_reasoning_enabled";
 export const CHAT_TOOLS_ENABLED_KEY = "unsloth_chat_tools_enabled";
 export const CHAT_CODE_TOOLS_ENABLED_KEY = "unsloth_chat_code_tools_enabled";
-export const CHAT_IMAGE_TOOLS_ENABLED_KEY = "unsloth_chat_image_tools_enabled";
 export const CHAT_DEEP_RESEARCH_ENABLED_KEY =
   "unsloth_chat_deep_research_enabled";
 export const CHAT_DEEP_RESEARCH_WEBSITE_POLICY_KEY =
@@ -812,10 +812,6 @@ const MIRRORED_SETTINGS = {
     storageKey: CHAT_CODE_TOOLS_ENABLED_KEY,
     ...BOOLEAN_SETTING,
   },
-  imageToolsEnabled: {
-    storageKey: CHAT_IMAGE_TOOLS_ENABLED_KEY,
-    ...BOOLEAN_SETTING,
-  },
   webFetchToolsEnabled: {
     storageKey: CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
     ...BOOLEAN_SETTING,
@@ -1234,7 +1230,6 @@ function reasoningEffortOnRecord(): ReasoningEffort | undefined {
 const CLAMPED_PILL_KEYS = [
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
 ] as const;
@@ -1368,9 +1363,6 @@ function isPillClampedOff(
   > = {
     toolsEnabled: state.supportsTools || state.supportsBuiltinWebSearch,
     codeToolsEnabled: state.supportsTools || state.supportsBuiltinCodeExecution,
-    // Capability, not readiness: the image model coming and going must not drop a chat's Images pref.
-    imageToolsEnabled:
-      state.supportsBuiltinImageGeneration || state.supportsTools,
     webFetchToolsEnabled: state.supportsBuiltinWebFetch,
   };
   return !capable[key];
@@ -1385,7 +1377,7 @@ type LocalMediaToolState = Pick<
 >;
 
 /**
- * The Images pill runs on the image or video model loaded in Unsloth: the chat
+ * Create image runs on the image or video model loaded in Unsloth: the chat
  * model calls Unsloth tools and one of them is resident. A hosted image model
  * keeps its own image_generation, so it wins.
  */
@@ -1397,23 +1389,11 @@ export function localImageTool(s: LocalMediaToolState): boolean {
   );
 }
 
-/** Whether the Images pill and + menu item show for this model. */
-export function imageToolAvailable(s: LocalMediaToolState): boolean {
-  return s.supportsBuiltinImageGeneration || localImageTool(s);
-}
-
-/** The local pill takes composer room only while it is on, like RAG; the hosted pill counts as before. */
-export function localImagePillCount(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
-): number {
-  return localImageTool(s) && s.imageToolsEnabled ? 1 : 0;
-}
-
 /** The local media tools a turn sends in enabled_tools; never the hosted "image_generation". */
 export function localMediaToolsForTurn(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
+  s: LocalMediaToolState & { createImageEnabled: boolean },
 ): string[] {
-  if (!s.imageToolsEnabled || !localImageTool(s)) return [];
+  if (!s.createImageEnabled || !localImageTool(s)) return [];
   return [
     ...(s.localImageModelReady ? ["generate_image"] : []),
     ...(s.localVideoModelReady ? ["generate_video"] : []),
@@ -3055,16 +3035,15 @@ type ChatRuntimeStore = {
   supportsBuiltinWebFetch: boolean;
   /** mirrors the backend Settings switch "Keep multiple models loaded". */
   keepModelsLoaded: boolean;
-  /** A text-to-image model is loaded in Unsloth, so the Images pill can offer generate_image. Not persisted. */
+  /** A text-to-image model is loaded in Unsloth, so Create image can offer generate_image. Not persisted. */
   localImageModelReady: boolean;
-  /** A video model is loaded in Unsloth, so the Images pill can offer generate_video. Not persisted. */
+  /** A video model is loaded in Unsloth, so Create image can offer generate_video. Not persisted. */
   localVideoModelReady: boolean;
   toolsEnabled: boolean;
   /** persisted Code preference; codeToolsOn() gives the effective value. */
   codeToolsEnabled: boolean;
   /** session-only Code opt-out under Full access; cleared on level changes. */
   codeToolsDeclinedUnderFullAccess: boolean;
-  imageToolsEnabled: boolean;
   deepResearchEnabled: boolean;
   researchWebsitePolicy: ResearchWebsitePolicy;
   researchModelTimeoutSeconds: number;
@@ -3368,7 +3347,6 @@ type ChatRuntimeStore = {
   setKeepModelsLoaded: (keep: boolean) => void;
   setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   setCodeToolsEnabled: (enabled: boolean) => void;
-  setImageToolsEnabled: (enabled: boolean) => void;
   /** `remember: false` for automatic switch-offs, not the user's pick for the model. */
   setDeepResearchEnabled: (enabled: boolean, options?: { remember?: boolean }) => void;
   setResearchWebsitePolicy: (policy: ResearchWebsitePolicy) => void;
@@ -3501,7 +3479,6 @@ type ScalarSettingKey =
   | "reasoningEnabled"
   | "toolsEnabled"
   | "codeToolsEnabled"
-  | "imageToolsEnabled"
   | "webFetchToolsEnabled"
   | "deepResearchEnabled"
   | "researchWebsitePolicy"
@@ -3554,7 +3531,6 @@ const SCALAR_SETTING_KEYS = [
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "researchWebsitePolicy",
@@ -5093,7 +5069,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   localVideoModelReady: false,
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
-  imageToolsEnabled: loadBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false),
   deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
@@ -6244,7 +6219,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       supportsBuiltinWebFetch: false,
       toolsEnabled: pillPreference("toolsEnabled"),
       codeToolsEnabled: pillPreference("codeToolsEnabled"),
-      imageToolsEnabled: pillPreference("imageToolsEnabled"),
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
         !state.incognito && pillPreference("deepResearchEnabled"),
@@ -6580,17 +6554,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
-  setImageToolsEnabled: (imageToolsEnabled) =>
-    set((state) => {
-      saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, imageToolsEnabled);
-      if (imageToolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(imageToolsEnabled
-          ? { imageToolsEnabled, deepResearchEnabled: false }
-          : { imageToolsEnabled }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
-    }),
   setDeepResearchEnabled: (deepResearchEnabled, options) =>
     set((state) => {
       if (
@@ -6608,7 +6571,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (deepResearchEnabled) {
         rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
-        saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
+        // Create image is global, not a chat pill, but Deep Research still turns it off.
+        useCreateImageStore.getState().setEnabled(false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_MCP_ENABLED_KEY, false);
         saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false);
@@ -6619,7 +6583,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             toolsEnabled: false,
             codeToolsEnabled: false,
             codeToolsDeclinedUnderFullAccess: false,
-            imageToolsEnabled: false,
             mcpEnabledForChat: false,
             webFetchToolsEnabled: false,
             bypassPermissions: false,

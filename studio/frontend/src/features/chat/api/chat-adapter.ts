@@ -321,18 +321,15 @@ import {
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
-import {
-  useCreateImagePickerStore,
-  useCreateImageStore,
-} from "../stores/create-image-store";
+import { useCreateImageStore } from "../stores/create-image-store";
 import {
   createImageGeneratorForTurn,
   createImageModelReady,
   localCreateImageSwapAllowed,
 } from "../create-image-ready";
 import {
+  createImageTurnTools,
   ensureUnslothToolsServer,
-  withCreateImageToolChoice,
   withLocalCreateImage,
 } from "../create-image-mode";
 import {
@@ -2537,7 +2534,10 @@ export async function buildLocalTokenCountExtras(
   );
   const browserTools = browserAgentToolsForTurn();
   const computerTools = computerUseToolsForTurn();
-  const localMediaTools = localMediaToolsForTurn(state);
+  const localMediaTools = localMediaToolsForTurn({
+    ...state,
+    createImageEnabled: useCreateImageStore.getState().enabled,
+  });
   if (
     !toolsEnabled &&
     !codeToolsEnabled &&
@@ -5586,7 +5586,6 @@ export function createOpenAIStreamAdapter(
       const {
         supportsTools,
         toolsEnabled,
-        imageToolsEnabled,
         mcpEnabledForChat: mcpPillOn,
         confirmToolCalls,
         bypassPermissions,
@@ -5647,48 +5646,6 @@ export function createOpenAIStreamAdapter(
       const supportsStudioToolsForThisTurn = isExternalRequest
         ? externalUsesStudioTools
         : supportsTools;
-      let createImageServerId: string | null = null;
-      let createImageGenerator: string | null = null;
-      const createImageOn =
-        useCreateImageStore.getState().enabled && supportsStudioToolsForThisTurn;
-      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
-        createImageGenerator = await createImageGeneratorForTurn();
-        if (!createImageGenerator) {
-          toast.error("Select and load an image model to create an image");
-          useCreateImagePickerStore.getState().setOpen(true);
-          clearSelectedImageEditReference();
-          throw new Error("Create image needs an image model. Select and load one first.");
-        }
-      } else if (createImageOn) {
-        if ((await createImageModelReady()) === false) {
-          toast.error("Select and load an image model to create an image");
-          useCreateImagePickerStore.getState().setOpen(true);
-          clearSelectedImageEditReference();
-          throw new Error("Create image needs an image model. Select and load one first.");
-        }
-        try {
-          createImageServerId = await ensureUnslothToolsServer({
-            list: () => listMcpServers(),
-            create: (payload) => createMcpServer(payload),
-            enable: (id) => updateMcpServer(id, { isEnabled: true }),
-          });
-        } catch (error) {
-          toast.error("Couldn't turn on the built-in MCP server for Create image", {
-            description: error instanceof Error ? error.message : String(error),
-          });
-          clearSelectedImageEditReference();
-          throw error;
-        }
-      }
-      const mcpEnabledForChat = mcpPillOn || createImageServerId !== null;
-      const selectedModelSummary = runtime.models.find(
-        (model) => model.id === params.checkpoint,
-      );
-      const externalApiKey =
-        externalRouting.kind === "external" ? externalRouting.apiKey : "";
-      const externalModelId =
-        externalRouting.kind === "external" ? externalRouting.modelId : "";
-
       // Image-generation flag; computed first so Gemini image mode can suppress Search/Code.
       const hostedImageGenerationForThisTurn = Boolean(
         externalProvider &&
@@ -5700,20 +5657,85 @@ export function createOpenAIStreamAdapter(
             externalProvider.apiType,
           ),
       );
+      let createImageServerId: string | null = null;
+      let createImageGenerator: string | null = null;
+      // Create image is the one image switch, global like the image model it runs on. A hosted image
+      // model keeps its own image_generation; otherwise generate_image is offered and the chat model
+      // decides when to call it.
+      // Deep Research runs its own tools, so it wins, as it did over the Images pill.
+      let createImageEnabled =
+        (queuedRunSettings?.createImageEnabled ?? useCreateImageStore.getState().enabled) &&
+        !deepResearchArmed;
+      const createImageOn =
+        createImageEnabled &&
+        supportsStudioToolsForThisTurn &&
+        !hostedImageGenerationForThisTurn;
+      // Nothing to render on: answer in text and say why rather than block the send, since the tool
+      // is never forced. A resident video model still renders, through generate_video.
+      let createImageModelMissing = false;
+      const createImageHasNoModel = () => {
+        createImageModelMissing = true;
+        if (runtime.localVideoModelReady) return;
+        toast.info("No image model is loaded for Create image", {
+          description: "This reply is text only. Pick one from + > Create image.",
+        });
+      };
+      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
+        createImageGenerator = await createImageGeneratorForTurn();
+        // An Eject during the read turned Create image off: offer no media tools for a model being unloaded.
+        if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+        else if (!createImageGenerator) createImageHasNoModel();
+      } else if (createImageOn) {
+        if ((await createImageModelReady()) === false) {
+          createImageHasNoModel();
+        } else {
+          try {
+            createImageServerId = await ensureUnslothToolsServer({
+              list: () => listMcpServers(),
+              create: (payload) => createMcpServer(payload),
+              enable: (id) => updateMcpServer(id, { isEnabled: true }),
+            });
+          } catch (error) {
+            toast.error("Couldn't turn on the built-in MCP server for Create image", {
+              description: error instanceof Error ? error.message : String(error),
+            });
+            clearSelectedImageEditReference();
+            throw error;
+          }
+          // An Eject during the setup wins here too: no MCP image tool for a model being unloaded.
+          if (!useCreateImageStore.getState().enabled) {
+            createImageEnabled = false;
+            createImageServerId = null;
+          }
+        }
+      }
+      const mcpEnabledForChat = mcpPillOn || createImageServerId !== null;
+      const selectedModelSummary = runtime.models.find(
+        (model) => model.id === params.checkpoint,
+      );
+      const externalApiKey =
+        externalRouting.kind === "external" ? externalRouting.apiKey : "";
+      const externalModelId =
+        externalRouting.kind === "external" ? externalRouting.modelId : "";
+
+      // An image edit renders on its own turn without turning the global switch on.
       const imageGenerationEnabledForThisTurn =
-        imageToolsEnabled && hostedImageGenerationForThisTurn;
-      // Otherwise the Images pill renders on the image or video model loaded in Unsloth.
-      const pillMediaTools = localMediaToolsForTurn({
-        imageToolsEnabled,
+        (createImageEnabled || selectedImageEditReference !== null) &&
+        hostedImageGenerationForThisTurn &&
+        !deepResearchArmed;
+      // Otherwise Create image renders on the image or video model loaded in Unsloth.
+      const residentMediaTools = localMediaToolsForTurn({
+        createImageEnabled,
         supportsBuiltinImageGeneration: hostedImageGenerationForThisTurn,
         supportsTools: supportsStudioToolsForThisTurn,
         localImageModelReady: runtime.localImageModelReady,
         localVideoModelReady: runtime.localVideoModelReady,
       });
-      const localMediaTools =
-        createImageGenerator && !pillMediaTools.includes("generate_image")
-          ? [...pillMediaTools, "generate_image"]
-          : pillMediaTools;
+      const localMediaTools = createImageTurnTools(residentMediaTools, {
+        serverId: createImageServerId,
+        modelMissing: createImageModelMissing,
+        generator: createImageGenerator,
+      });
       // Per-model Search/Code allowances live in providerSupportsBuiltin*; this flag only signals image-mode.
       const geminiImageModeForThisTurn =
         isGeminiApiProviderType(externalProvider?.providerType) &&
@@ -7776,10 +7798,11 @@ export function createOpenAIStreamAdapter(
                 retriedWithRefreshedKey,
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
-              if (createImageServerId) {
-                requestPayload = withCreateImageToolChoice(requestPayload, createImageServerId);
-              } else if (createImageGenerator) {
+              if (createImageGenerator) {
                 requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
+              } else if (createImageServerId !== null) {
+                // The MCP generate_image gets the same Create image hint the owner's tool does.
+                requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
