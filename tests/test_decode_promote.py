@@ -322,11 +322,15 @@ def test_kv_bytes_reads_per_layer_head_dim_of_heterogeneous_configs(mod):
     transformers = pytest.importorskip("transformers")
     cls = getattr(transformers, "Gemma4TextConfig", None)
     if cls is None:
-        pytest.skip("no Gemma 4 in this transformers")
+        pytest.skip(
+            reason = "Gemma 4 configs arrive in transformers 5.x; older releases have no per-layer head_dim to read"
+        )
     config = cls()
     per_layer = getattr(config, "per_layer_config", None)
     if per_layer is None:
-        pytest.skip("this transformers has no per-layer configs")
+        pytest.skip(
+            reason = "per_layer_config arrived after the first Gemma 4 releases; nothing heterogeneous to read here"
+        )
     want = sum(
         2 * per_layer[i].num_key_value_heads * per_layer[i].head_dim * 2 * 100
         for i in range(config.num_hidden_layers)

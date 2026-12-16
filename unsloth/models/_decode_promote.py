@@ -98,7 +98,6 @@ def _kv_bytes(model, rows, tokens):
     if config is None:
         return 0
     layers = int(getattr(config, "num_hidden_layers", 0) or 0)
-    # Heterogeneous configs (Gemma 4) keep head_dim / kv heads per layer.
     per_layer = _config_attr(config, "per_layer_config")
 
     def per_token(layer):
