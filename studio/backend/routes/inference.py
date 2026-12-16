@@ -37977,7 +37977,7 @@ async def produce_openai_chat_completions(
                 # A call parked on approval or a running tool gives its slot back, else unanswered
                 # prompts and long tools hold every slot while the model idles.
                 _parked = False
-                _tools_running = 0
+                _tools_running: set = set()
 
                 _reclaim_task = None
                 _reclaim_stop = asyncio.Event()
@@ -38174,14 +38174,19 @@ async def produce_openai_chat_completions(
                             _tool_decode_finished = True
                             break
 
-                        if event["type"] == "tool_start":
-                            _tools_running += 1
+                        # A provisional card opens while the model still writes the call's
+                        # arguments: only the start that runs the tool releases the slot.
+                        running_start = event["type"] == "tool_start" and not (
+                            (event.get("provenance") or {}).get("provisional")
+                        )
+                        if running_start:
+                            _tools_running.add(event.get("tool_call_id"))
                         elif event["type"] == "tool_end":
-                            _tools_running = max(0, _tools_running - 1)
+                            _tools_running.discard(event.get("tool_call_id"))
                         # The slot is taken back for the model's next turn: not while a tool of
                         # this round still runs, and not for the context meter sent before a wait.
                         if not (
-                            event["type"] == "tool_start"
+                            running_start
                             or event["type"] == "context_usage"
                             or (
                                 event["type"] == "skill_load"
@@ -38250,7 +38255,8 @@ async def produce_openai_chat_completions(
                                 reasoning_extractor = _new_chat_reasoning_extractor()
                                 # Yielded just before the loop blocks on the user or the tool:
                                 # either way the model idles, so another chat may use the slot.
-                                await _park_admission(True)
+                                if running_start:
+                                    await _park_admission(True)
                                 approval_flush_pending = bool(event.get("awaiting_confirmation"))
                             if _ui_events:
                                 yield f"data: {json.dumps(event)}\n\n"

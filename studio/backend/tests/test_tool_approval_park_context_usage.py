@@ -138,6 +138,15 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
             return {}
 
         def generate_chat_completion_with_tools(self, **kwargs):
+            # A provisional card while the model still writes the arguments, then the real start.
+            yield {
+                "type": "tool_start",
+                "tool_name": "terminal",
+                "tool_call_id": "call_1",
+                "arguments": {},
+                "provenance": {"provisional": True},
+            }
+            lease_log.append("writing-arguments")
             for call in ("call_1", "call_2"):
                 yield {
                     "type": "tool_start",
@@ -186,10 +195,12 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
         headers = {"X-Unsloth-Events": "1"},
     )
     assert response.status_code == 200, response.text
-    running, left, writes = (
-        lease_log.index(mark) for mark in ("tools-running", "one-tool-left", "model-writes")
+    writing, running, left, writes = (
+        lease_log.index(mark)
+        for mark in ("writing-arguments", "tools-running", "one-tool-left", "model-writes")
     )
-    assert lease_log[:running] == ["park"], lease_log
+    assert lease_log[: writing + 1] == ["writing-arguments"], "parked while the model wrote"
+    assert lease_log[writing + 1 : running] == ["park"], lease_log
     assert "unpark" not in lease_log[running:left], "taken back while a tool ran: " + repr(
         lease_log
     )
