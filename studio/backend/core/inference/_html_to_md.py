@@ -1901,7 +1901,7 @@ class _MarkdownRenderer(HTMLParser):
             self._close_rendered_tag(name)
 
     def _release_aria_wrappers(self, target: int) -> None:
-        # a native table directly inside an ARIA grid or rowgroup is the real table, not one nested in a cell
+        # a native table directly in an ARIA grid is the table itself, not one nested in a cell
         i = len(self._aria_table_at)
         while i and self._aria_table_at[i - 1][0] > target:
             depth, part = self._aria_table_at[i - 1]
@@ -1913,7 +1913,7 @@ class _MarkdownRenderer(HTMLParser):
             i -= 1
 
     def _take_table_link(self) -> str | None:
-        # an anchor wrapping a row or cell links the first cell, else its text would land outside the cells
+        # Markdown cannot link a row, so a wrapping anchor links the first cell
         if not self._in_link:
             return None
         cell, table_depth = self._link_open_state[4:6]
@@ -2231,7 +2231,6 @@ class _MarkdownRenderer(HTMLParser):
             self._finish_cell()
             self._finish_row()
             self._in_row = True
-            # a row anchor links its first cell, as Markdown cannot link a whole row
             self._row_link = anchor_href or taken
 
         elif tag in ("thead", "tbody", "tfoot"):
