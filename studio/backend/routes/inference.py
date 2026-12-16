@@ -20739,6 +20739,15 @@ async def load_model_gated(
             sink_token = eviction_sink.set(evicted_slots)
             replaced_token = _replaced_primary_sink.set(replaced_slots)
             # Check after waiting: another account's accepted load may now be resident.
+            if request.expected_resident is not None:
+                # Read the same account-visible identity as the picker, after waiting for the
+                # load gate. Keep status routing local to its task.
+                current = await asyncio.create_task(get_status(current_subject))
+                if (current.model_identifier, current.gguf_variant) != request.expected_resident:
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "The loaded model changed. Reopen the model picker and try again.",
+                    )
             if request.require_idle:
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.

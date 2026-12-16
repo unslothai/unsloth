@@ -335,7 +335,7 @@ def chat(
         err.print(f"Error: {exc}", style = "red", markup = False)
         raise typer.Exit(code = 1)
 
-    require_idle = False
+    picker_guard = {}
     if model is None:
         if is_mlx_distributed:
             if should_print:
@@ -346,10 +346,17 @@ def chat(
                 )
             raise typer.Exit(code = 1)
         studio_status = None if no_server else studio_chat_status()
+        status = studio_status or {}
+        if status.get("loading") or status.get("load_in_flight"):
+            err.print("Studio is loading a model. Wait for it to finish and try again.")
+            raise typer.Exit(code = 1)
         model = _pick_model(console, studio_status)
-        require_idle = studio_status is not None and not any(
-            studio_status.get(field)
-            for field in ("load_in_flight", "loaded", "loading", "active_model")
+        # Even if Studio only appeared while the picker was open, never replace an unseen model.
+        resident = status.get("model_identifier") if status.get("yours") is not False else None
+        picker_guard = (
+            {"expected_resident": (resident, status.get("gguf_variant"))}
+            if resident
+            else {"require_idle": True}
         )
     from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
 
@@ -423,7 +430,7 @@ def chat(
             model,
             **server_load_opts(ctx, load_opts),
             **({"image_generator": image_generator} if image_generator else {}),
-            **({"require_idle": True} if require_idle else {}),
+            **picker_guard,
         )
     )
     server_mode = chat_backend is not None

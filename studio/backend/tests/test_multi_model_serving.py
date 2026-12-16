@@ -2433,3 +2433,21 @@ def test_when_they_fit_keeps_the_gguf_only_while_ram_holds_the_npu_model(
     assert inf._primary_stays_beside_npu(request, _npu_model(size_gb = 4.0)) is kept
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
     assert inf._primary_stays_beside_npu(request, _npu_model()) is False
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "Q8_0"])
+def test_pick_is_rechecked_under_the_load_gate(backends, monkeypatch, variant):
+    async def current(subject):
+        return InferenceStatusResponse(model_identifier = "org/A-GGUF", gguf_variant = variant)
+
+    monkeypatch.setattr(inf, "get_status", current)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/A-GGUF", expected_resident = ("org/A-GGUF", "Q4_K_M"))
+    if variant == "Q4_K_M":
+        assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(inf.load_model_gated(request, None, "bob"))
+        assert exc.value.status_code == 409
+        load.assert_not_awaited()

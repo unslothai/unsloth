@@ -1352,6 +1352,7 @@ class HttpChatBackend:
         llama_extra_args: Optional[List[str]] = None,
         trust_remote_code: bool = False,
         require_idle: bool = False,
+        expected_resident: Optional[tuple[str, Optional[str]]] = None,
     ) -> None:
         typer.echo(f"Loading {model} on the Unsloth server", err = True)
         status = self._inference_status()
@@ -1372,6 +1373,17 @@ class HttpChatBackend:
             payload["trust_remote_code"] = trust_remote_code
         if require_idle:
             payload["require_idle"] = True
+        if expected_resident is not None:
+            current = status or {}
+            if (
+                current.get("load_in_flight")
+                or current.get("loading")
+                or current.get("yours") is False
+                or (current.get("model_identifier"), current.get("gguf_variant")) != expected_resident
+            ):
+                typer.echo("Studio changed while the picker was open. Run unsloth chat again.", err = True)
+                raise typer.Exit(code = 1)
+            payload["expected_resident"] = expected_resident
         resident = self._serves(model, status)
         resident_variant = (
             status.get("gguf_variant")
@@ -1654,6 +1666,7 @@ def connect_studio_server(
     trust_remote_code: bool = False,
     image_generator: Optional[str] = None,
     require_idle: bool = False,
+    expected_resident: Optional[tuple[str, Optional[str]]] = None,
 ):
     """Backend on a running Unsloth server, or None (caller loads locally)."""
     base_url = find_studio_server()
@@ -1718,6 +1731,7 @@ def connect_studio_server(
         llama_extra_args = llama_extra_args,
         trust_remote_code = trust_remote_code,
         require_idle = require_idle,
+        expected_resident = expected_resident,
     )
     return backend
 

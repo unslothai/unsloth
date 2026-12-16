@@ -110,6 +110,7 @@ def test_enter_keeps_the_model_studio_has_loaded(studio):
 
     assert result.exit_code == 0, result.output
     assert [load["model_path"] for load in studio["loads"]] == [LOADED]
+    assert studio["loads"][0]["expected_resident"] == [LOADED, "Q4_K_M"]
     assert "Switching" not in result.output
 
 
@@ -173,3 +174,20 @@ def test_unsloth_start_load_refusal_says_why():
     exc = urllib.error.HTTPError("http://127.0.0.1/api/inference/load", 409, "Conflict", {}, body)
 
     assert start._http_error_detail(exc) == ACTIVE_GENERATIONS["message"]
+
+
+@pytest.mark.parametrize("change", [{"model_identifier": "other/repo"}, {"gguf_variant": "Q8_0"}, {"loading": ["other"]}])
+def test_picker_rejects_a_stale_default(studio, monkeypatch, change):
+    monkeypatch.setattr(chatmod, "studio_chat_status", lambda: BUSY)
+    studio["status"].update(change)
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 1
+    assert "Studio changed" in result.output
+    assert not studio["loads"]
+
+
+def test_picker_does_not_replace_a_pending_load(studio):
+    studio["status"] = {**IDLE, "load_in_flight": True}
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 1
+    assert not studio["loads"]
