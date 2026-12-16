@@ -475,6 +475,7 @@ export function createSettingsSearchIndex({
       ...(menuBarIcon ? (["settings.general.startup.menuBarIcon"] as const) : []),
       "settings.general.power.sectionTitle",
       "settings.general.power.keepAwake",
+      "settings.general.desktopApp.serverPort",
       // Desktop only, like the row itself: DesktopRepairControl renders nothing without a
       // Tauri repair controller, so indexing it on the web build would scroll to a row
       // that is not there. Worth indexing at all because the capability message for a host

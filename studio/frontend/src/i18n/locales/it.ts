@@ -2432,6 +2432,10 @@ export const it = {
       },
       desktopApp: {
         sectionTitle: "App desktop",
+        serverPort: "Porta del server",
+        serverPortDescription: "Porta del server locale dell'app. Lascia vuoto per usare {port}. Se la porta è occupata, viene usata la successiva libera.",
+        serverPortEnvOverride: "Impostata su {port} da {name} nell'ambiente di avvio.",
+        serverPortInvalid: "Inserisci una porta da 1024 a 65515 consentita dai browser.",
       },
       transfers: {
         sectionTitle: "Download e caricamenti",

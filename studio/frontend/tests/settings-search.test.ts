@@ -112,6 +112,7 @@ test("model memory rows are reachable by the terms the feature is about", () => 
 const DESKTOP_STARTUP_ENTRIES = [
   "settings.general.startup.sectionTitle",
   "settings.general.startup.launchAtLogin",
+  "settings.general.desktopApp.serverPort",
 ] as const;
 const CLOSE_TO_TRAY_ENTRY = "settings.general.startup.closeToTray";
 const CURRENT_DATE_ENTRY = "settings.chat.currentDate.label";
