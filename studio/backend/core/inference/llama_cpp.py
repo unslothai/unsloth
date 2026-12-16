@@ -1793,8 +1793,7 @@ def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> lis
 
 
 def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> list[dict]:
-    """``conversation`` as a ``keep_sent`` recall resends it, each turn with the block it was sent
-    with; the same list when no block applies."""
+    """``conversation`` itself when no sent block applies: callers test identity."""
     if not thread_id or not _stored_recall_prefixes(thread_id):
         return conversation
     try:
@@ -2417,8 +2416,7 @@ def _archive_and_recall(
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
-    ``keep_sent`` resends every block a turn was sent with and recalls only into the room they leave:
-    the caller priced them (`_with_sent_recall`), so the budget is for new passages alone."""
+    ``keep_sent``: the caller priced sent blocks (`_with_sent_recall`); the budget is new room."""
     result = {
         "conversation": conversation,
         "events": [],

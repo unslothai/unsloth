@@ -32749,7 +32749,7 @@ def _clip_turn_tool_results(
 
 
 def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
-    """``conversation`` priced with the recall blocks its turns were sent with; 0 when none apply."""
+    """0 when no sent recall block applies."""
     from core.inference.llama_cpp import _with_sent_recall
 
     resent = _with_sent_recall(conversation, thread_id)
@@ -32766,10 +32766,7 @@ def _recall_room(
     keep_sent: bool,
     reply_returns: bool,
 ) -> int:
-    """Room for new recalled passages. ``keep_sent`` resends the blocks earlier turns went out with
-    (``sent_tokens`` prices them in, 0 when none apply) all epoch, so new passages get a lookup's
-    worth (the recall reserve) and, past it, only what the growth headroom can spare: else the next
-    compaction comes turns sooner."""
+    """Sent blocks stay all epoch: past the reserve, new passages leave the growth headroom."""
     from core.inference.context_window import prompt_budget, retrieval_budget
     from core.inference.llama_cpp import _effective_headroom_ratio
     from core.rag import config as rag_config
@@ -32904,8 +32901,7 @@ def _fit_external_context(
             return 0
         return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
 
-    # The provider caches the prompt it read, so a block a turn was sent with goes out again: one
-    # dropped re-reads everything after it, and near the ceiling the room drops one every turn.
+    # Never drop a sent block: the provider re-reads everything after it, at the ceiling every turn.
     target = prompt_budget(context_length, max_tokens)
     fitted, truncation = fit(sticky)
     sent_tokens = resent_tokens(fitted, truncation)
@@ -33044,7 +33040,7 @@ def _plan_external_compaction(
         else messages
     )
     plan.cut = plan.covered
-    # The recall blocks its turns were sent with go out again, so they count toward the next summary.
+    # Sent recall blocks go out again, so they count toward the next summary.
     over = (
         plan.budget is not None
         and (_sent_recall_tokens(plan.current, thread_id, count) or count(plan.current))
@@ -33251,7 +33247,7 @@ async def _finish_external_compaction(
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         sent_tokens = _sent_recall_tokens(current, thread_id, count)
-        # The plan priced the blocks a turn was sent with, so they go out again while they fit.
+        # The plan priced the sent blocks, so they go out again while they fit.
         keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,

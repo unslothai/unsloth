@@ -1284,8 +1284,6 @@ def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offere
 def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
-    """Every turn recalls inline here, and a provider caches the prompt it read: a turn keeps the
-    block it was sent with, so each prompt only grows until the next summary."""
     _client_stays(monkeypatch)
     thread = "thread-summary-recall-resent"
     chat = _recall_chat(thread)
@@ -1317,7 +1315,7 @@ def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
     for before, after in zip(sent, sent[1:]):
         assert "<recalled_conversation>" in json.dumps(before)
         assert after[: len(before)] == before
-    # The blocks the turns keep bring the next summary on, rather than one being dropped.
+    # Kept blocks bring the next summary on instead of being dropped.
     assert summaries
 
 

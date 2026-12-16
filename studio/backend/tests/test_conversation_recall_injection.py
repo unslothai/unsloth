@@ -1808,7 +1808,7 @@ def test_keep_sent_resends_every_block_and_recalls_only_into_the_room_left(stick
             keep_sent = True,
         )["conversation"]
 
-    # The caller priced the sent block, so a budget with no room for it still resends it.
+    # The caller priced the sent block, so a budget with no room still resends it.
     full = send(10)
     assert full[: len(first)] == first
     assert "passage about and who wrote it" not in _text(full[-1])

@@ -106,8 +106,6 @@ def test_the_evicting_fit_recalls_the_document_into_the_latest_turn(archive_read
 def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
     archive_ready, monkeypatch
 ):
-    """A provider's prefix cache survives only a prompt that grows: a turn sent with a recall block
-    goes out with it again until the boundary moves, and running out of room moves the boundary."""
     import collections
 
     from core.inference import llama_cpp
@@ -144,7 +142,7 @@ def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
     for before, after in kept:
         assert "<recalled_conversation>" in json.dumps(before)
         assert after[: len(before)] == before
-    # The blocks outgrew the room: the boundary moved rather than one being dropped.
+    # Out of room, the boundary moves rather than a block being dropped.
     assert len(kept) < len(pairs)
 
 
