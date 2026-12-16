@@ -84,8 +84,7 @@ def embedding_numels(model):
             pass
     counts = []
     for module in found:
-        # PEFT trainable_token_indices builds a merged .weight via index_copy. Outside
-        # FSDP2 forward its weights are still sharded. Only the base shape is needed.
+        # Base shape only: PEFT's merged .weight is built from sharded rows and fails outside FSDP2 forward.
         adapter = getattr(module, "token_adapter", None)
         weight = getattr(getattr(adapter, "base_layer", module), "weight", None)
         if weight is not None:

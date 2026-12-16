@@ -1202,8 +1202,7 @@ def _embedding_weight_ids(model):
     ids = set()
 
     def add_weight(module):
-        # A PEFT token adapter's .weight is a freshly merged tensor, never the
-        # parameter we step. Merging also fails outside FSDP2's unsharded forward.
+        # Token adapter .weight is a merged copy, not the stepped param; merging fails outside FSDP2 forward.
         if getattr(module, "token_adapter", None) is not None:
             return
         weight = getattr(module, "weight", None)

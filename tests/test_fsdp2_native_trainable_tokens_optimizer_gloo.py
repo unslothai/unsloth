@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks) LoRA with PEFT trainable_token_indices on both untied tables, under
-AdamW4bit and Muon. Optimizer construction read the token wrapper's merged .weight, which PEFT builds with
-index_copy on the sharded table outside forward and aborted before step 1 with "got mixed torch.Tensor and
-DTensor". Now training starts, the token rows are stepped, and a resume from the step-2 checkpoint
-reproduces the uninterrupted run bit for bit."""
+"""Regression: FSDP2 optimizer build must not merge sharded PEFT token rows ("mixed torch.Tensor and DTensor")."""
 
 from __future__ import annotations
 
@@ -176,7 +172,6 @@ def test_native_fsdp2_trainable_token_rows_train_and_resume(tmp_path, optim, fmt
         res = json.loads(f.read_text())
         print(rank, json.dumps(res))
         assert res["error"] is None and res["resume_error"] is None, (rank, res)
-        # both token-row deltas (embed_tokens and lm_head) were stepped
         assert len(res["moved"]) == 2, (rank, res)
         assert res["steps"] == [3, 4], (rank, res)
         assert all(not names for names in res["differ"].values()), (rank, res)
