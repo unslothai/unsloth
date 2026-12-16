@@ -3521,6 +3521,28 @@ def test_periodic_sync_waits_for_ocr_before_retrying_unchanged_scan(
         assert store.search_lexical(conn, folder["scope"], "zebra", 5)
 
 
+def test_recent_scan_failure_keeps_its_retry_window_when_ocr_comes_and_goes():
+    import json
+
+    from core.rag import pdf_ocr
+
+    error = str(pdf_ocr.unreadable_pages_error([2]))
+    entry = {"sig": [1, 2, 3, 4], "at": time.time(), "error": error}
+    folder = {"failed_files": json.dumps({"scan.pdf": entry})}
+
+    unavailable = folder_sync._load_failed(folder, lambda: False)
+    assert unavailable == {"scan.pdf": entry}
+    folder["failed_files"] = json.dumps(unavailable)
+    assert folder_sync._load_failed(folder, lambda: True) == {"scan.pdf": entry}
+
+    expired = {**entry, "at": time.time() - folder_sync._FAILED_RETRY_S - 1}
+    folder["failed_files"] = json.dumps({"scan.pdf": expired})
+    waiting = folder_sync._load_failed(folder, lambda: False)
+    assert waiting == {"scan.pdf": {**expired, "waiting_for_ocr": True}}
+    folder["failed_files"] = json.dumps(waiting)
+    assert folder_sync._load_failed(folder, lambda: True) == {}
+
+
 def test_an_unlink_cancel_only_reaches_its_own_account():
     from utils.account_context import AccountContext, run_as
 

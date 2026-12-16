@@ -1637,10 +1637,10 @@ def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, d
         # A pending embedder download can recover at the next sync.
         if embeddings.is_download_required_error(error):
             continue
-        if pdf_ocr.is_unreadable_pages_error(error) and not ocr_available():
-            failed[rel] = {**entry, "waiting_for_ocr": True}
-        elif not entry.get("waiting_for_ocr") and entry["at"] > cutoff:
+        if not entry.get("waiting_for_ocr") and entry["at"] > cutoff:
             failed[rel] = entry
+        elif pdf_ocr.is_unreadable_pages_error(error) and not ocr_available():
+            failed[rel] = {**entry, "waiting_for_ocr": True}
     return failed
 
 
