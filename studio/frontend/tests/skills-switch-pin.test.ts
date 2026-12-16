@@ -81,6 +81,7 @@ function harness(initial: Skill[]) {
       "../utils/refresh-context-usage": {
         refreshContextUsage: async () => undefined,
       },
+      "./recent-skills": { noteRecentSkills: () => undefined },
       "./skill-tools": { SKILL_MENTION_PATTERN: /@x/g },
     },
   );

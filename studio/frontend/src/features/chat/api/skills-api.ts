@@ -7,6 +7,7 @@ import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { useEffect, useSyncExternalStore } from "react";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
+import { noteRecentSkills } from "./recent-skills";
 import { SKILL_MENTION_PATTERN } from "./skill-tools";
 
 export { SKILL_MENTION_PATTERN } from "./skill-tools";
@@ -223,6 +224,7 @@ export async function createSkill(draft: SkillDraft): Promise<SkillRecord> {
     body: JSON.stringify(draft),
   });
   const created = await parseResponse<SkillRecord>(response);
+  noteRecentSkills([created.name]);
   await skillsMutated();
   return created;
 }
@@ -281,6 +283,8 @@ const SETTLE_TIMEOUT_MS = 3000;
 
 // Finish any in-flight fetch and re-read when the text names an unknown skill (pasted @mentions never refreshed).
 export async function settleSkillsForText(text: string): Promise<void> {
+  // Later mentions are the more recent ones.
+  noteRecentSkills(Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2] ?? "").filter(Boolean).reverse());
   const deadline = new Promise<void>((resolve) =>
     setTimeout(resolve, SETTLE_TIMEOUT_MS),
   );
