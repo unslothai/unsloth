@@ -57,7 +57,7 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp", "unsloth_studio"})
-# /models owned_by -> the connection type whose fields that server takes; SGLang also documents both flags.
+# SGLang also documents both continuation flags, which the set above leaves out.
 _SERVED_AS_OWNERS = {"llamacpp": "llama_cpp", "vllm": "vllm", "sglang": "sglang"}
 
 # Custom may reject include_usage, so it is left out (request_usage opts in).
@@ -958,7 +958,6 @@ def _vllm_takes_full_effort(version: Any) -> bool:
 
 
 def _served_as_kind(props: Any, owner: Any) -> Optional[str]:
-    """llama-server answers /props with its slot defaults; vLLM and SGLang stamp owned_by on /models."""
     if isinstance(props, dict) and isinstance(props.get("default_generation_settings"), dict):
         return "llama_cpp"
     return _SERVED_AS_OWNERS.get(owner) if isinstance(owner, str) else None
@@ -2080,7 +2079,7 @@ class ExternalProviderClient:
         ):
             await self.served_engine(model)
         served_kind = self._served_as or self.provider_type
-        # Continuing rejects a requested generation prompt; strict endpoints 400 on unknown fields.
+        # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
         _continue_body = (
             {"continue_final_message": True, "add_generation_prompt": False}
             if continue_final_message
@@ -8122,7 +8121,6 @@ class ExternalProviderClient:
         }
 
     async def _served_owner(self, model: str) -> Optional[str]:
-        """owned_by of the served model, from the /models read the context window already makes."""
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_owners.get(key)
         if cached is None or cached[0] <= time.monotonic():
@@ -8131,7 +8129,6 @@ class ExternalProviderClient:
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
-        """(engine, chat template) of a custom server, cached for a minute; sets self._engine and self._served_as."""
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
         from core.inference.engine_specs import SERVER_ENGINES, identify
