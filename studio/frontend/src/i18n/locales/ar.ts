@@ -1243,10 +1243,10 @@ export const ar = {
         copied: "تم النسخ",
       },
       kinds: {
-        chats: "الدردشة",
-        projects: "المشروع",
+        chats: "دردشة",
+        projects: "مشروع",
         files: "ملف",
-        models: "النموذج",
+        models: "نموذج",
       },
     },
     notFound: {
