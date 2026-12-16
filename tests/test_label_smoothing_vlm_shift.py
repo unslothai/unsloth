@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""label_smoothing_factor on a decoder-only VLM outside MODEL_FOR_CAUSAL_LM_MAPPING_NAMES (Qwen2.5-VL): Trainer
-hands LabelSmoother unshifted labels, so each logit was scored against its own input token. The compute_loss
-wrapper forces the shift when the model's own labelled loss is the causal (shifted) one."""
 
 import importlib.util
 import pathlib
@@ -98,7 +95,6 @@ def test_vlm_label_smoothing_scores_next_tokens(monkeypatch):
     got = _loss(trainer, model, inputs)
     assert got == pytest.approx(_oracle(model, inputs, True), abs = 1e-5)
     assert got != pytest.approx(_oracle(model, inputs, False), abs = 1e-4)
-    # The proxy is gone after the call.
     assert type(trainer.label_smoother) is LabelSmoother
 
 
@@ -146,15 +142,13 @@ def test_causal_lm_and_encoder_decoder_are_left_alone(monkeypatch):
             num_key_value_heads = 1,
         )
     )
-    assert not fls._shift_missed(_trainer(llama), llama)  # Trainer already shifts
+    assert not fls._shift_missed(_trainer(llama), llama)
     t5 = _t5()
-    assert not fls._shift_missed(_trainer(t5), t5)  # decoder logits align with unshifted labels
+    assert not fls._shift_missed(_trainer(t5), t5)
 
 
 def test_agrees_with_the_native_fsdp2_rename(monkeypatch):
-    # fully_shard renames the class to FSDP<Name>; native FSDP2 renames the instance back
-    # (fsdp2_native._native_causal_label_smoothing). Before that rename the shift is forced here, after it Trainer
-    # shifts on its own, so the two never both apply.
+    # Mirrors fsdp2_native._native_causal_label_smoothing (instance renamed back): Trainer shifts itself, never both.
     import functools
 
     from transformers import LlamaConfig, LlamaForCausalLM

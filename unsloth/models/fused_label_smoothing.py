@@ -190,10 +190,7 @@ _CAUSAL_LM_NAMES = None
 
 
 def _shift_missed(trainer, model):
-    """Trainer shifts LabelSmoother's targets only for class names in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES. Decoder-only
-    VLMs outside it (Qwen2.5-VL, Qwen3-VL, Qwen3.5, Llama 4, Mistral 3) compute their own labelled loss as the shifted
-    causal CE, so the smoother scored each logit against its own input token. UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT=0
-    disables."""
+    """Trainer shifts only for MODEL_FOR_CAUSAL_LM_MAPPING_NAMES; causal VLMs outside it miss the shift."""
     if os.environ.get("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", "1") == "0":
         return False
     global _CAUSAL_LM_NAMES
@@ -204,8 +201,7 @@ def _shift_missed(trainer, model):
             return False
         _CAUSAL_LM_NAMES = frozenset(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.values())
     try:
-        # accelerator.unwrap_model's peel (DDP / DeepSpeed `.module`, torch.compile `_orig_mod`), without its
-        # per-call cost: this runs every labelled step while label smoothing is on.
+        # Inlined accelerator.unwrap_model peel to avoid its per-call cost; runs every labelled step.
         root = model
         for _ in range(8):
             children = root._modules
@@ -213,7 +209,7 @@ def _shift_missed(trainer, model):
             if not isinstance(inner, torch.nn.Module):
                 break
             root = inner
-        # Trainer's own unwrap: a PEFT model is named by its base_model.model.
+        # Name a PEFT model by its base_model.model, as Trainer does.
         if _PeftModels and isinstance(root, _PeftModels):
             root = root.base_model.model
         name = root._get_name()
@@ -222,8 +218,7 @@ def _shift_missed(trainer, model):
     if name in _CAUSAL_LM_NAMES:
         return False
     config = getattr(root, "config", None)
-    # Encoder-decoders (Whisper, T5, a T5 backed BLIP-2) score unshifted labels against decoder logits; a custom
-    # loss is unknown.
+    # Encoder-decoders score unshifted labels against decoder logits; a custom loss is unknown.
     if config is None or "_loss_function" in vars(root):
         return False
     configs = [config]
