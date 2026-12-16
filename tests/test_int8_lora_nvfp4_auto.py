@@ -190,3 +190,29 @@ def test_apply_keeps_scales_and_an_offloaded_master(monkeypatch):
     assert out is base and base.weight_packed is packed and not restored
     assert base.weight_scale.dtype == torch.float8_e4m3fn
     assert base.weight_global_scale.dtype == torch.float32
+
+
+def test_merge_dequantize_detaches_the_int8_base():
+    import types as _types
+
+    base, _ = _nvfp4_linear(out = 256, inp = 256)
+    dense = nvfp4_dequantize(
+        base.weight_packed, base.weight_scale, base.weight_global_scale, torch.bfloat16
+    )
+    state = int8_lora.Int8NVFP4BaseState(base.weight)
+    # What attach_int8_nf4_base installs (it refuses a CPU weight, so by hand here).
+    base.__dict__["_unsloth_fp8_lora"] = state
+    base.forward = _types.MethodType(int8_lora._int8_nf4_base_forward, base)
+    base._apply = _types.MethodType(int8_lora._nvfp4_base_apply, base)
+    base.__dict__["_unsloth_fp8_lora_load_hook"] = base.register_load_state_dict_post_hook(
+        int8_lora._nf4_requantize_after_load
+    )
+    from unsloth.models.loader_utils import _dequantize_routed_linear_
+
+    _dequantize_routed_linear_(base)
+    # A PEFT merge leaves a dense layer: no int8 state left to re-quantize it as NVFP4 codes.
+    for key in ("_unsloth_fp8_lora", "_unsloth_fp8_lora_load_hook", "forward", "_apply"):
+        assert key not in base.__dict__
+    assert type(base) is torch.nn.Linear and torch.equal(base.weight.data, dense)
+    x = torch.randn(3, 256, dtype = torch.bfloat16)
+    torch.testing.assert_close(base(x), x @ dense.t())
