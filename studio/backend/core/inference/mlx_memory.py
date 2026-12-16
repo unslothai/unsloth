@@ -548,7 +548,7 @@ def _declines_to_chunk(model_class, model) -> bool:
         return True
     if _DROPS_VISION.get():
         return False
-    # mlx-vlm >= 0.8.5 Gemma 3's tower prefills an image prompt whole through its chunked_prefill_policy.
+    # mlx-vlm >= 0.8.5 Gemma 3 prefills image prompts whole; its chunked_prefill_policy returns False for them.
     for host in (model, getattr(model, "language_model", None)):
         policy = getattr(host, "chunked_prefill_policy", None)
         try:

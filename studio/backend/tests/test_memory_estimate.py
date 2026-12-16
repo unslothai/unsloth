@@ -6179,7 +6179,7 @@ class TestPricingALoad:
         assert [price(off) // mm._runtime_dtype().size for off in (False, True)] == [6240, 4160]
         assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
 
-        class Drops(nn.Module):  # as mlx-vlm drops vision tensors for a model without a tower
+        class Drops(nn.Module):
             def sanitize(self, weights):
                 return {
                     k: v

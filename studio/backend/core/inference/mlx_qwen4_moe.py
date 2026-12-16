@@ -339,8 +339,7 @@ def _from_mlx_lm_layout(model, weights):
     out, derived = {}, []
     for k, v in weights.items():
         if k.startswith(_PASSTHROUGH_PREFIXES):
-            # Not in mlx-lm's layout; mlx-vlm maps or drops these itself. Mapped here as mlx-vlm 0.8.5 maps them,
-            # since converting first hides them from it: the tower mlx-lm nests under model, dropped without one.
+            # Mapped as mlx-vlm 0.8.5 maps them: converting first would hide them from it.
             if k.startswith("mtp."):
                 out[k] = v
             elif hasattr(model, "vision_tower"):
