@@ -368,7 +368,9 @@ def test_hip_refusal_in_module_load_reloads_the_shared_kernel(monkeypatch):
     tc = pytest.importorskip("triton.compiler.compiler")
     real_launch = diffusion_flux2_rope._kernel()
     if real_launch is None:
-        pytest.skip("needs Triton")
+        pytest.skip(
+            "Triton not installed: no FLUX.2 _rope_fwd kernel to put a half-loaded CompiledKernel in"
+        )
     rope = [k for k in _kernels_in(real_launch, set()) if k.fn.__name__ == "_rope_fwd"]
     assert len(rope) == 1
     monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: None)
