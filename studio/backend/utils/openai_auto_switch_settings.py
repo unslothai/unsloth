@@ -1000,6 +1000,7 @@ def resolve_override_for_load(
 
 
 def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The picked .gguf whose saved row a load of this folder's quant falls back to, for the owner."""
     if (
         not variant
         or not is_owner_context()

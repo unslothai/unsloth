@@ -2847,7 +2847,8 @@ def _bare_model_id(model_id: str) -> Optional[str]:
 
 
 def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> Optional[str]:
-    """The picked file's key when no other row shadows it (``ignoring`` aside), else None."""
+    """The picked file's key when this folder quant's load reads that file's row (with the row stored
+    under ``ignoring`` set aside), else None: any row of the folder's own is read first."""
     from utils.openai_auto_switch_settings import (
         folder_quant_fallback_key,
         get_model_override,
@@ -2879,7 +2880,9 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
 
 
 def _fallback_supplies_extra_args(model_id: str, target_id: str) -> bool:
+    """A quant's cleared flags only stick if it has its own row, or a fallback row's flags apply."""
     from utils.openai_auto_switch_settings import get_model_override
+
     for candidate in (
         _bare_model_id(model_id),
         _legacy_standalone_gguf_key(model_id),

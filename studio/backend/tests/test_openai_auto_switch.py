@@ -297,6 +297,7 @@ def test_already_loaded_does_not_reload(monkeypatch):
 
 
 def _picked_file(tmp_path, folder):
+    """A .gguf the picker loads by its file path, while a scan root lists its folder."""
     weights = tmp_path / folder / "abliterated-Q6_K.gguf"
     weights.parent.mkdir(parents = True)
     weights.write_bytes(b"GGUF" + b"\0" * 64)
