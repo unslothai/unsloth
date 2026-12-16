@@ -307,7 +307,7 @@ def _request(**overrides):
         drafter = None,
     )
     values.update(overrides)
-    # The real request model, so a field added later (use_pissa, #24022) arrives with its default.
+    # The real request model, so fields added later get their defaults (#24022).
     from models.training import TrainingStartRequest
 
     return TrainingStartRequest.model_construct(**values)
