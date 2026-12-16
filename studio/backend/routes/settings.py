@@ -2846,13 +2846,35 @@ def _bare_model_id(model_id: str) -> Optional[str]:
     return split[0] if split is not None else None
 
 
+def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> Optional[str]:
+    """The picked file's key when this folder quant's load reads that file's row (with the row stored
+    under ``ignoring`` set aside), else None: any row of the folder's own is read first."""
+    from utils.openai_auto_switch_settings import (
+        folder_quant_fallback_key,
+        get_model_override,
+        override_lookup_candidates,
+        split_quant_suffix,
+    )
+
+    split = split_quant_suffix(model_id)
+    file_id = folder_quant_fallback_key(*split) if split is not None else None
+    if not file_id or not get_model_override(file_id):
+        return None
+    folder, variant = split
+    for key in override_lookup_candidates(folder, None, variant):
+        if (resolve_model_override_key(key) or key) != ignoring and get_model_override(key):
+            return None
+    return file_id
+
+
 def _fallback_supplies_extra_args(model_id: str, target_id: str) -> bool:
-    """A quant's cleared flags only stick if it has its own row; the bare repo row is the fallback."""
+    """A quant's cleared flags only stick if it has its own row, or a fallback row's flags apply."""
     from utils.openai_auto_switch_settings import get_model_override
 
     for candidate in (
         _bare_model_id(model_id),
         _legacy_standalone_gguf_key(model_id),
+        _folder_fallback_file_key(model_id, ignoring = target_id),
     ):
         if (
             candidate
@@ -2874,6 +2896,7 @@ def _fallback_supplies_reasoning_flag(model_id: str, target_id: str) -> bool:
     for candidate in (
         _bare_model_id(model_id),
         _legacy_standalone_gguf_key(model_id),
+        _folder_fallback_file_key(model_id, ignoring = target_id),
     ):
         if not candidate or candidate == target_id:
             continue
@@ -3071,6 +3094,11 @@ def update_openai_auto_switch_override(
                     if legacy_id:
                         requested_extra_args = get_model_override(legacy_id).get("llama_extra_args")
                 if requested_extra_args is None:
+                    # A folder's quant loads with its picked file's flags until it has its own row.
+                    file_id = _folder_fallback_file_key(payload.model_id)
+                    if file_id:
+                        requested_extra_args = get_model_override(file_id).get("llama_extra_args")
+                if requested_extra_args is None:
                     # Cached repo's other spelling is retired by this save; its flags have nowhere else to live.
                     for alias_id in cached_repo_alias_keys(payload.model_id):
                         requested_extra_args = get_model_override(alias_id).get("llama_extra_args")
@@ -3131,6 +3159,7 @@ def update_openai_auto_switch_override(
                 _bare_model_id(payload.model_id),
                 _legacy_standalone_gguf_key(payload.model_id),
                 *cached_repo_alias_keys(payload.model_id),
+                _folder_fallback_file_key(payload.model_id),
             ):
                 if _candidate and _candidate not in _alias_ids:
                     _alias_ids.append(_candidate)
