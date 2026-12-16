@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""H3 video VAE int8 blocks: SwiGLU fused into the ConvRot act quant producer (CPU, hermetic)."""
-
 from __future__ import annotations
 
 import types
@@ -136,11 +134,9 @@ def test_fused_swiglu_int8_linear_wires_producer_and_matches_reference(monkeypat
     assert seen["call"][0] is None
     assert seen["call"][1] == (24, 512)
     assert seen["call"][2] == (24, 512)
-    # Reads strided halves directly from proj without contiguous copy
     assert seen["call"][3] == (1024, 1) and seen["call"][4] == (1024, 1)
     assert seen["call"][5] == 256 and seen["call"][6] is True
 
-    # Verify exact match with separate _swiglu -> rotquant -> int8 gemm
     activated = H._swiglu(proj)
     xq, xs = _ref_rotquant_v2(activated.reshape(-1, 512), 256)
     wq, ws = down._unsloth_int8
@@ -160,7 +156,6 @@ def test_fast_block_stack_skips_swiglu_on_int8_block(monkeypatch):
     cos = torch.ones(batch, seq, 48, dtype = torch.bfloat16)
     sin = torch.zeros(batch, seq, 48, dtype = torch.bfloat16)
 
-    # First run with kill switch OFF (baseline: _swiglu runs for both block 0 and block 1)
     monkeypatch.setenv(H.H3_VAE_INT8_SWIGLU_ENV, "0")
     monkeypatch.setitem(H._FUSED_DEVICES, None, True)
     monkeypatch.setattr(cq, "convrot_act_quant", lambda x2, group, v2: _ref_rotquant_v2(x2, group))
@@ -178,7 +173,6 @@ def test_fast_block_stack_skips_swiglu_on_int8_block(monkeypatch):
         ref_out = H._fast_block_stack(decoder, hidden.clone(), cos, sin, torch.bfloat16)
     assert swiglu_calls_off[0] == 2
 
-    # Now enable fused SwiGLU producer (and simulate CUDA gate true so _fast_block_stack invokes it)
     monkeypatch.delenv(H.H3_VAE_INT8_SWIGLU_ENV)
     producer_calls = [0]
 
@@ -190,7 +184,6 @@ def test_fast_block_stack_skips_swiglu_on_int8_block(monkeypatch):
         return _ref_rotquant_v2(prod, group)
 
     monkeypatch.setattr(cq, "convrot_producer_act_quant", fake_producer)
-    # Test the exact real call site in _fast_block_stack (the device gate is faked so CPU tensors engage)
     swiglu_calls_on = [0]
 
     def counted_swiglu_on(x):

@@ -1505,8 +1505,7 @@ def _fused_swiglu_device_ok(proj: Any) -> bool:
 
 
 def _fused_swiglu_int8_linear(linear: Any, proj: Any, out_dtype: Any) -> Optional[Any]:
-    """Fused ``ff[2](_swiglu(proj))``: reads value / gate halves directly into ``convrot_producer_act_quant``
-    and feeds the fused-dequant int8 GEMM without materialising the intermediate SwiGLU tensor."""
+    """Fused ``ff[2](_swiglu(proj))`` on the int8 path; returns None when ineligible."""
     import torch
 
     if (
@@ -1542,7 +1541,7 @@ def _fused_swiglu_int8_linear(linear: Any, proj: Any, out_dtype: Any) -> Optiona
     p2 = proj.reshape(rows, width)
     if p2.stride(-1) != 1:
         p2 = p2.contiguous()
-    # _swiglu(proj): first half is value (hidden), second half is gate -> value * silu(gate).
+    # Same split as _swiglu: first half is value, second half is gate.
     value = p2[:, :half]
     gate = p2[:, half:]
     from . import diffusion_int8_gemm as gemm
