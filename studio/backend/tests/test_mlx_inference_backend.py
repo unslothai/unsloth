@@ -5601,7 +5601,7 @@ def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget
     def _apply_chat_template(_processor, _config, messages, **kwargs):
         controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
         rendered.append({k: v for k, v in kwargs.items() if k in controls})
-        replayed.append([m.get("reasoning_content") for m in messages])
+        replayed.append([(m.get("reasoning_content"), m.get("thinking")) for m in messages])
         return "P<audio>" + opens[0]
 
     prompt_utils = types.ModuleType("mlx_vlm.prompt_utils")
@@ -5638,7 +5638,8 @@ def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget
         dict(prompt_n = 5, max_tokens = 64, limit = 64, enable_thinking = None),
     ]
     assert rendered == [{"enable_thinking": True}, controls]
-    assert replayed[-1][-3:] == [None, "because", None]
+    # Also as `thinking`, the only field LFM3-Audio's template replays a thought from.
+    assert replayed[-1][-3:] == [(None, None), ("because", "because"), (None, None)]
     assert streamed["max_tokens"] == 64 and streamed["logits_processors"] == [budget]
 
     # An effort the rendering template rejects is fitted as chat fits it; here that template is the
@@ -5736,7 +5737,10 @@ def test_mlx_spoken_reply(monkeypatch, samples, cancel_at, reply):
 
         return _Result()
 
-    render = lambda processor, model, messages, **kwargs: messages[0]["content"]
+    def render(processor, model, messages, **kwargs):
+        seen["messages"] = messages
+        return messages[0]["content"]
+
     monkeypatch.setattr(mlx_inference, "_render_registered_vlm_prompt", render)
     generate = SimpleNamespace(generate_audio = _generate_audio)
     monkeypatch.setitem(sys.modules, "mlx_vlm.generate", generate)
@@ -5753,6 +5757,14 @@ def test_mlx_spoken_reply(monkeypatch, samples, cancel_at, reply):
     assert "stream_slots" not in vars(backend._model)
     assert (seen["generation_mode"], seen["audio"]) == ("interleaved", [[0.1]])
     assert seen["prompt"] == "Respond with interleaved text and audio.\n\nBe brief."
+    # With no user turn the clip still opens one rather than going unheard.
+    cancel.clear()
+    args["messages"] = [{"role": "assistant", "content": "Hi."}]
+    list(backend.generate_audio_input_response(**args))
+    assert seen["messages"][-1] == {
+        "role": "user",
+        "content": [{"type": "audio", "audio": [0.1]}, {"type": "text", "text": ""}],
+    }
 
 
 @pytest.mark.parametrize(

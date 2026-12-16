@@ -68,10 +68,11 @@ def local(x):
 
 
 def trial(tag, kind, ckpt = None, legacy = False):
+    os.environ["UNSLOTH_TP_VOCAB_PARALLEL"] = "1" if kind == "vocab8" else "0"
     torch.manual_seed(601)
     model, tok = FastLanguageModel.from_pretrained(
         str(fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
-        full_finetuning = kind == "full", use_gradient_checkpointing = False, local_files_only = True,
+        full_finetuning = kind != "lora", use_gradient_checkpointing = False, local_files_only = True,
     )
     if kind == "lora":
         model = FastLanguageModel.get_peft_model(
@@ -83,6 +84,7 @@ def trial(tag, kind, ckpt = None, legacy = False):
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
         optim = "adamw_4bit_unsloth", max_steps = 5,
+        optim_args = "embedding_bits=8" if kind == "vocab8" else None,
         per_device_train_batch_size = 2, gradient_accumulation_steps = 2, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-3, weight_decay = 0.01, report_to = "none", logging_steps = 1,
         save_strategy = "steps" if ckpt is None else "no", save_steps = 2, disable_tqdm = True,
@@ -135,7 +137,7 @@ def trial(tag, kind, ckpt = None, legacy = False):
 
 
 results = {}
-for kind in ("full", "lora"):
+for kind in ("full", "lora", "vocab8"):
     src = f"{kind}_save"
     results[src] = trial(src, kind)
     ck = out / src / "checkpoint-2"
@@ -221,7 +223,7 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
         res = json.loads(f.read_text())
         for tag, r in res.items():
             assert "error" not in r, (rank, tag, r)
-        for kind in ("full", "lora"):
+        for kind in ("full", "lora", "vocab8"):
             save = res[f"{kind}_save"]
             summary = {
                 "rank_bytes": save["rank_bytes"],
@@ -262,6 +264,8 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
                         summary["resume_diff"],
                     )
                 )
-            if summary["opt_bytes"] * 4 > summary["trainable_bytes"] * 2:
+            # The vocab-parallel head keeps 8-bit moments dense (decoded) in the rank file; the restore
+            # must still reproduce them exactly (a negative block peak used to shrink its scale).
+            if kind != "vocab8" and summary["opt_bytes"] * 4 > summary["trainable_bytes"] * 2:
                 failures.append((rank, kind, "dense moments in rank file", summary["opt_bytes"]))
     assert not failures, failures

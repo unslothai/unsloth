@@ -34,8 +34,12 @@ def _host(tmp_path, monkeypatch):
     for k in (
         "CUDA_VISIBLE_DEVICES",
         "LLAMA_ARG_DEVICE",
+        "LLAMA_ARG_RPC",
+        "LLAMA_ARG_N_GPU_LAYERS",
+        "LLAMA_ARG_FIT",
         "LLAMA_ARG_SPLIT_MODE",
         "LLAMA_ARG_FIT_TARGET",
+        "UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB",
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
@@ -112,6 +116,125 @@ def test_a_large_card_launch_is_unchanged(tmp_path):
     assert cmd[cmd.index("--fit") + 1] == "on"
     # llama.cpp's own default, left unspelled as before.
     assert _fit_target(cmd) is None
+
+
+@pytest.fixture
+def windows_cuda(monkeypatch):
+    from utils.hardware import nvidia
+
+    monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
+    monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(B, "_SMI_UUID_ROWS", [(0, "GPU-0")])
+    monkeypatch.setattr(B, "_SMI_MIG_INDICES", frozenset())
+    monkeypatch.setattr(B, "_WINDOWS_COMMIT_FREE_MIB", {})
+    monkeypatch.setattr(B, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {})
+    monkeypatch.setattr(nvidia, "get_cuda_free_mib", lambda: [15037])
+    return nvidia
+
+
+@pytest.mark.parametrize("available", [1, 512, 1024, 1535, 1536, 1537, 4096])
+@pytest.mark.parametrize("pending", [0, 768])
+def test_windows_fit_leaves_room_for_placement(windows_cuda, available, pending):
+    extra = lc._windows_cuda_fit_extra_mib(16303, available, 1024, [], pending)
+    target = 2048 + pending + extra
+    assert 15037 - target == max(512, available - 1024 - pending)
+
+
+def test_windows_fit_prices_the_free_memory_gap_once(tmp_path, monkeypatch, windows_cuda):
+    # Qwen4 on a 5070 Ti. The CUDA child saw 15037 MiB, nvidia-smi saw 13273.
+    # Unallocated media headroom is a planner reservation, not a WDDM allocation.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(B, "_media_unallocated_vram_mib", staticmethod(lambda: {0: 512}))
+    _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
+    assert _fit_target(cmd) == "2788"  # 1024 + (15037 - 13273)
+
+
+@pytest.mark.parametrize(
+    "reading", [None, [], [None], ["15037"], [0], [17000], [15037, 15037], [14100]]
+)
+def test_windows_fit_keeps_floor_without_a_larger_reliable_gap(
+    tmp_path, monkeypatch, windows_cuda, reading
+):
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: reading)
+    _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
+    assert _fit_target(cmd) == "2048"
+
+
+@pytest.mark.parametrize("override, want", [("off", None), ("2304", "2304")])
+def test_windows_fit_honours_explicit_reserve_under_pressure(
+    tmp_path, monkeypatch, windows_cuda, override, want
+):
+    monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", override)
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: pytest.fail("unexpected probe"))
+    _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
+    assert _fit_target(cmd) == want
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-ngl", "4"],
+        ["--fit", "off"],
+        ["--fit-target", "2304"],
+        ["--device", "CUDA0"],
+        ["--rpc", "localhost:50052"],
+    ],
+)
+def test_windows_fit_leaves_explicit_placement_alone(monkeypatch, windows_cuda, args):
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: pytest.fail("unexpected probe"))
+    assert lc._windows_cuda_fit_extra_mib(16303, 13273, 1024, args) == 0
+
+
+@pytest.mark.parametrize(
+    "scenario", ["resident", "small", "masked", "torch", "mig", "unknown", "multi", "fixed", "idle"]
+)
+def test_windows_fit_skips_the_probe_outside_a_busy_single_card(
+    tmp_path, monkeypatch, windows_cuda, scenario
+):
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: pytest.fail("unexpected probe"))
+    if scenario == "unknown":
+        monkeypatch.setattr(B, "_SMI_MIG_INDICES", None)
+    if scenario == "multi":
+        monkeypatch.setattr(B, "_SMI_UUID_ROWS", [(0, "GPU-0"), (1, "GPU-1")])
+    if scenario == "fixed":
+        monkeypatch.setenv("LLAMA_ARG_N_GPU_LAYERS", "4")
+    if scenario == "masked":
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+        monkeypatch.setattr(B, "_SMI_UUID_ROWS", [(0, "GPU-0"), (1, "GPU-1")])
+    if scenario == "torch":
+        monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
+    if scenario == "mig":
+        monkeypatch.setattr(B, "_SMI_MIG_INDICES", frozenset({0}))
+    memory = {"small": (0, 8000, 12282), "idle": (0, 15800, 16303)}
+    _b, cmd = _launch(
+        tmp_path,
+        [memory.get(scenario, (0, 13273, 16303))],
+        (1 if scenario == "resident" else 25) * GIB,
+    )
+    assert _fit_target(cmd) == (None if scenario in ("resident", "small") else "2048")
+
+
+def test_windows_fit_does_not_charge_the_slider_twice(tmp_path, monkeypatch, windows_cuda):
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.88)
+    _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
+    assert _fit_target(cmd) == "2788"
+
+
+def test_windows_fit_keeps_a_larger_slider_under_pressure(tmp_path, monkeypatch, windows_cuda):
+    monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.80)
+    _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
+    assert _fit_target(cmd) == str(int(1024 + 0.17 * 16303))
+
+
+def test_windows_fit_skips_a_commit_capped_row(tmp_path, monkeypatch, windows_cuda):
+    reads = []
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: reads.append(1) or [15037])
+    monkeypatch.setattr(B, "_WINDOWS_COMMIT_FREE_MIB", {0: 13273})
+    monkeypatch.setattr(B, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {0: 500})
+    _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
+    assert _fit_target(cmd) == str(2048 + 15037 - 13273)
+    assert reads == [1]
 
 
 def test_windows_sysmem_fallback_keeps_the_default_margin_on_8gb(tmp_path, monkeypatch):
@@ -281,3 +404,12 @@ def test_equal_per_card_deltas_keep_the_default_unspelled():
         1, True, False, 0, 0, dict(CAPS), fit_target_delta_by_idx = {0: -512.0, 1: 0.0}
     )
     assert flags[flags.index("--fit-target") + 1] == "1024"
+
+
+def test_windows_fit_keeps_the_sidecar_reserve_within_cuda_free(tmp_path, windows_cuda):
+    from . import _sidecar_fit_helpers as h
+
+    backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 8192, 16303)])
+    cmd = h.dspark(backend, gguf, tmp_path)
+    assert h.last(cmd, "--model-draft")
+    assert h.FLOOR <= h.margin(cmd) <= 15037 - 512

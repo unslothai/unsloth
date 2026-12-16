@@ -82,7 +82,14 @@ def embedding_numels(model):
             found.append(getattr(model, name)())
         except Exception:
             pass
-    return tuple(m.weight.numel() for m in found if m is not None and hasattr(m, "weight"))
+    counts = []
+    for module in found:
+        # Base shape only: PEFT's merged .weight is built from sharded rows and fails outside FSDP2 forward.
+        adapter = getattr(module, "token_adapter", None)
+        weight = getattr(getattr(adapter, "base_layer", module), "weight", None)
+        if weight is not None:
+            counts.append(weight.numel())
+    return tuple(counts)
 
 
 def _token_row_ids(model):
@@ -155,10 +162,32 @@ def _dequantize_8bit(codes, absmax, code):
     return out
 
 
+def _recover_signed_8bit(padded, code, mids, normed, q, absmax):
+    """Undo the signed map's missing -1 when restoring decoded first moments."""
+    # A negative peak was stored as code[0] * scale. Taking its magnitude as the
+    # new scale shrinks that block again. Undo the multiply, allowing one ulp of
+    # rounding. Only replace a block if every decoded float is reproduced.
+    negative = (absmax > 0) & (padded.amin(1) == -absmax)
+    guess = absmax / -code[0]
+    other = torch.searchsorted(mids, normed * -code[0], out_int32 = True).view_as(padded)
+    levels = code[other]
+    exact = torch.zeros_like(negative)
+    for scale in (
+        guess,
+        torch.nextafter(guess, torch.zeros_like(guess)),
+        torch.nextafter(guess, torch.full_like(guess, float("inf"))),
+    ):
+        match = negative & ~exact & (levels * scale[:, None] == padded).all(1)
+        absmax = torch.where(match, scale, absmax)
+        exact |= match
+    return torch.where(exact[:, None], other, q.view_as(padded)).reshape(-1), absmax
+
+
 def _quantize_8bit(
     x,
     code,
     floor = False,
+    recover_signed = False,
 ):
     """(uint8 codes, float32 absmax per 256) of flat float32 x: nearest map value of x / absmax. floor: positive
     values keep the smallest positive code (v: a zero code under a live m makes the update m / eps)."""
@@ -174,6 +203,8 @@ def _quantize_8bit(
     mids = (code[1:] + code[:-1]) * 0.5
     normed = normed.reshape(-1).contiguous()
     q = torch.searchsorted(mids, normed)
+    if recover_signed:
+        q, absmax = _recover_signed_8bit(padded, code, mids, normed, q, absmax)
     if floor:
         q = torch.where((normed > 0) & (q == 0), torch.ones_like(q), q)
     return q[:n].to(torch.uint8), absmax
@@ -184,8 +215,16 @@ def _chunks_8bit(n):
     return [(e0, min(n, e0 + _CHUNK_8BIT)) for e0 in range(0, n, _CHUNK_8BIT)]
 
 
-def _store_8bit(st, key, x, e0, e1, code):
-    codes, absmax = _quantize_8bit(x, code, floor = key == "2")
+def _store_8bit(
+    st,
+    key,
+    x,
+    e0,
+    e1,
+    code,
+    recover_signed = False,
+):
+    codes, absmax = _quantize_8bit(x, code, floor = key == "2", recover_signed = recover_signed)
     st["state" + key].view(-1)[e0:e1].copy_(codes)
     st["absmax" + key][e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].copy_(absmax)
 
@@ -1362,7 +1401,9 @@ class AdamW4bit(torch.optim.Optimizer):
                 value = value.reshape(-1)
                 for e0, e1 in _chunks_8bit(local.numel()):
                     chunk = value[e0:e1].to(local.device, torch.float32)
-                    _store_8bit(st, key, chunk, e0, e1, st["qmap" + key].float())
+                    _store_8bit(
+                        st, key, chunk, e0, e1, st["qmap" + key].float(), recover_signed = key == "1"
+                    )
             _floor_8bit_v(st)
             return st
         if bits == 32:

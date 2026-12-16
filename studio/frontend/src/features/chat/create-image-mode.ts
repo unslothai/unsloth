@@ -77,9 +77,7 @@ export function deferImageLoadToTurn(
   );
 }
 
-/** The media tools a Create image turn sends. The MCP path brings its own generate_image and a turn
- * with no image model is text only, so both drop the built-in one; the swap path adds it before the
- * image model is resident. A resident video model's generate_video always stays. */
+/** The MCP path and a turn with no image model drop the built-in generate_image; the swap path adds it. */
 export function createImageTurnTools(
   resident: readonly string[],
   turn: { serverId: string | null; modelMissing: boolean; generator: string | null },
@@ -89,8 +87,7 @@ export function createImageTurnTools(
   return [...resident];
 }
 
-/** Names the picked generator so the swap can load it; the chat model still decides whether to
- * call generate_image (never a forced tool_choice), like Gemini's image mode. */
+/** Names the picked generator for the swap; generate_image is offered, never forced. */
 export function withLocalCreateImage<
   T extends {
     enable_tools?: boolean | null;
@@ -139,8 +136,7 @@ export function imageModelChoices(
         name: row?.name ?? group.displayName,
         tags: row?.tags ?? [],
         description: group.description,
-        // The artifact's own count, as the Images selector reads it (curatedTotalParamsFor): a GGUF's
-        // quantized transformer is not its group's full pipeline.
+        // The artifact's own: a GGUF's quantized transformer is not its group's full pipeline.
         totalParams: artifact.totalParams,
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,
@@ -192,8 +188,4 @@ export function imageQuantRows(
         ]
       : [],
   );
-}
-
-export function stagingBytes(entries: readonly { bytes: number }[]): number {
-  return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
 }

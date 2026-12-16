@@ -1020,7 +1020,6 @@ export function SharedComposer({
   );
   // Gemini rejects codeExecution alongside image modalities.
   const isExternalGemini = isGeminiApiProviderType(selectedExternalProvider?.providerType);
-  // The Create image pill counts only while it is on, like RAG.
   const createImagePills = useCreateImageStore(createImagePillCount);
   const imageModeDisablesCode =
     isExternalGemini &&
@@ -2900,7 +2899,12 @@ export function SharedComposer({
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
     .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
     .filter((group) => group.rows.length > 0);
-  const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(query, supportsTools && skillsSwitchOn);
+  const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
+    query,
+    // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
+    skillsSwitchOn && (supportsTools || !modelLoaded),
+    supportsTools || !modelLoaded,
+  );
   const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
@@ -3088,8 +3092,9 @@ export function SharedComposer({
                     ))}
                   </PlusMenuGroup>
                 ))}
-                {skillMatches.length > 0 ? (
+                {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
                   <PlusMenuGroup>
+                    {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
                     <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
                   </PlusMenuGroup>
                 ) : null}

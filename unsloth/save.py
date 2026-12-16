@@ -935,6 +935,32 @@ def _detach_hf_quantizers(model):
     return detached
 
 
+@contextmanager
+def _gguf_dense_load_saveable(model):
+    """Detach a dense GGUF load's quantizer and config: save_pretrained refuses one, the converter doesn't know the other."""
+    from unsloth.models.gguf_packed import is_gguf_dense_load
+
+    if not is_gguf_dense_load(model):
+        yield
+        return
+    detached = _detach_hf_quantizers(model)
+    config = model.config
+    popped = []
+    for cfg in {
+        id(config): config,
+        id(config.get_text_config()): config.get_text_config(),
+    }.values():
+        if "quantization_config" in vars(cfg):
+            popped.append((cfg, vars(cfg).pop("quantization_config")))
+    try:
+        yield
+    finally:
+        for cfg, value in popped:
+            cfg.quantization_config = value
+        for owner, quantizer in detached:
+            owner.hf_quantizer = quantizer
+
+
 def _merge_needs_cache_purge(model, *directories):
     """True unless every directory (the destination and the spill location, which may sit on
     different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
@@ -4679,9 +4705,10 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
     if _attached_mtp_head(model) is not None:
         return False
     # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
-    from unsloth.models.gguf_packed import is_gguf_packed_model
+    # A dense GGUF load keeps its weights only in memory: its folder has no safetensors.
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
-    if is_gguf_packed_model(model):
+    if is_gguf_packed_model(model) or is_gguf_dense_load(model):
         return False
     # A ModelScope load keeps its snapshot here, since `_name_or_path` holds the repo id (#3726).
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
@@ -5736,7 +5763,7 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    with _internal_mtp_save():
+                    with _internal_mtp_save(), _gguf_dense_load_saveable(self):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -5948,8 +5975,11 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._gguf_load import ADAPTER_GGUF_RECORD
+
     moved = []
-    for name in _LORA_ADAPTER_FILES:
+    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
+    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
@@ -8508,6 +8538,14 @@ def unsloth_generic_save(
 
     if save_method in ("merged_4bit_forced", "forced_merged_4bit"):
         save_method = "merged_4bit"
+
+    if (
+        not push_to_hub
+        and not _is_adapter_save_method(save_method)
+        and is_main_process
+        and _is_main_rank()
+    ):
+        _move_aside_lora_adapter(save_directory)
 
     # Full-finetuned models have no adapters to merge, so fall back to save_pretrained, mirroring the torchao and GGUF save paths.
     _is_peft = isinstance(model, PeftModel)

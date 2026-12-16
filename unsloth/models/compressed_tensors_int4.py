@@ -448,7 +448,35 @@ def patch_peft_merge_for_int4_packed_linears() -> bool:
             return original_save(self, *args, **kwargs)
 
     PeftModel.save_pretrained = save_pretrained
+    _patch_peft_dequantize_for_int4_packed_linears()
     return True
+
+
+def _patch_peft_dequantize_for_int4_packed_linears():
+    # PEFT's dequantize_module_weight lacks packed int4 and DoRA imports it by name: wrap both bindings.
+    try:
+        from peft.utils import integrations as peft_integrations
+        from peft.tuners.lora import dora as peft_dora
+    except Exception:
+        return
+    for owner in (peft_integrations, peft_dora):
+        original = getattr(owner, "dequantize_module_weight", None)
+        if original is None or getattr(original, "_unsloth_int4_patched", False):
+            continue
+
+        @functools.wraps(original)
+        def dequantize_module_weight(
+            module,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            if isinstance(module, Int4PackedLinear):
+                return module.dequantize_weight()
+            return _original(module, *args, **kwargs)
+
+        dequantize_module_weight._unsloth_int4_patched = True
+        owner.dequantize_module_weight = dequantize_module_weight
 
 
 patch_peft_merge_for_int4_packed_linears()

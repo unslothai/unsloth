@@ -62,14 +62,13 @@ import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildProjectsTourSteps } from "./tour";
 import { EditProjectDialog } from "./components/edit-project-dialog";
 import { NewProjectDialog } from "./components/new-project-dialog";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ArchiveIcon,
   Download01Icon,
   Edit03Icon,
   PencilEdit02Icon,
   PinIcon,
-  PinOffIcon,
   PlusSignIcon,
   Search01Icon,
   Upload01Icon,
@@ -1011,7 +1010,7 @@ export function ProjectsPage({
                 className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
               >
                 <HugeiconsIcon
-                  icon={pinned ? PinOffIcon : PinIcon}
+                  icon={pinned ? PinSolidIcon : PinIcon}
                   strokeWidth={1.75}
                   className="size-4"
                 />
@@ -1141,7 +1140,7 @@ export function ProjectsPage({
                           )}
                         >
                           <HugeiconsIcon
-                            icon={chatPinned ? PinOffIcon : PinIcon}
+                            icon={chatPinned ? PinSolidIcon : PinIcon}
                             strokeWidth={1.75}
                             className="size-4"
                           />

@@ -126,8 +126,10 @@ move actors and save a separate level for each chat.
 
 A server can expose dozens of tools with long descriptions and deeply nested
 parameter schemas: Notion's catalog alone is about 65,000 tokens. Every tool is
-listed in full while the catalog takes at most a tenth of the loaded local model's
-context window. External providers always get the full listing.
+listed in full while the catalog takes at most a tenth of the model's context
+window. An external connection is sized against the smaller of its configured and
+served windows, or its provider catalog's; with no known window, and on a ChatGPT
+subscription, it gets the full listing.
 
 Past that, Unsloth searches tools the way Claude Code and Codex do. The model gets
 `mcp_tool_search`, whose description names every tool with a one-line summary,
