@@ -46,6 +46,8 @@ def _first_tensor(output):
 
 
 def _nonfinite_flag(tensor):
+    if callable(getattr(tensor, "to_local", None)):
+        tensor = tensor.to_local()  # DTensor: this rank's shard, no collective
     if not tensor.is_floating_point() or tensor.numel() == 0:
         return None
     with torch.no_grad():
@@ -81,10 +83,16 @@ class NonFiniteTracker:
             is_leaf = next(module.children(), None) is None
             self.handles.append(module.register_forward_hook(self._make_hook(name, is_leaf)))
 
+    # Inside a compiled region the hooks are traced: Python state updates there break fullgraph, so compiled
+    # regions report at their boundary.
     def _root_pre(self, module, args):
+        if torch.compiler.is_compiling():
+            return
         self.root_depth += 1
 
     def _root_post(self, module, args, output):
+        if torch.compiler.is_compiling():
+            return
         # The root's own output last: a loss computed in the root (fused CE, no lm_head call) has no child.
         if self.root_depth == 1 and not self.reported and self.model.training:
             tensor = _first_tensor(output)
@@ -95,6 +103,8 @@ class NonFiniteTracker:
 
     def _make_hook(self, name, is_leaf):
         def hook(module, args, output):
+            if torch.compiler.is_compiling():
+                return
             if self.reported or self.root_depth == 0 or not self.model.training:
                 return
             tensor = _first_tensor(output)

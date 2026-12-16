@@ -300,3 +300,32 @@ def test_healthy_train_removes_hooks_and_retrain_reattaches(monkeypatch, tmp_pat
 def nfd_callback_base():
     from transformers import TrainerCallback
     return TrainerCallback
+
+
+def test_fullgraph_compiled_region_reports_at_its_boundary():
+    # Unsloth compiles decoder-layer / MLP forwards with fullgraph=True; the submodules they call are traced
+    # with the tracker's hooks, which must not break the compile.
+    torch._dynamo.reset()
+    model = _tiny_llama()
+    for layer in model.model.layers:
+        layer.mlp.forward = torch.compile(layer.mlp.forward, backend = "eager", fullgraph = True)
+    tracker = nfd.NonFiniteTracker(model)
+    loss = _step(model)
+    assert not torch.isfinite(loss)
+    report = tracker.resolve(step = 3)
+    # The poisoned down_proj runs inside the compiled MLP forward, so the MLP (its boundary) is reported.
+    assert report == {"phase": "forward", "step": 3, "module": "model.layers.2.mlp", "leaf": None}
+    torch._dynamo.reset()
+
+
+def test_whole_model_fullgraph_compile_with_the_tracker():
+    torch._dynamo.reset()
+    model = torch.nn.Sequential(
+        torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), torch.nn.Linear(8, 2)
+    ).train()
+    nfd.NonFiniteTracker(model)
+    compiled = torch.compile(model, backend = "eager", fullgraph = True, dynamic = True)
+    x = torch.randn(3, 8, requires_grad = True)
+    compiled(x).sum().backward()
+    assert x.grad is not None
+    torch._dynamo.reset()
