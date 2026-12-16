@@ -219,6 +219,10 @@ const MATH_COMMANDS: Record<string, string> = {
   dots: "dots",
   "%": "percent",
   "&": "and",
+  "|": "norm",
+  Vert: "norm",
+  lVert: "norm",
+  rVert: "norm",
 };
 const MATH_LIMITS: Record<string, [string, string]> = {
   sum: ["sum", "from"],
@@ -357,7 +361,7 @@ function mathToSpeech(tex: string): string {
       if (power === "2") return " squared ";
       if (power === "3") return " cubed ";
       if (power === "circ") return " degrees ";
-      if (/^(prime\s*)+$/.test(power)) return ` ${power} `;
+      if (/^(prime\s*)+$|^(plus|minus)$/.test(power)) return ` ${power} `;
       return ` to the power of ${power} `;
     }
     if (char === "_") return ` sub ${group()} `;
