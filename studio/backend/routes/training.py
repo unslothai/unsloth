@@ -1537,7 +1537,6 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
 
 
 def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwargs: dict) -> None:
-    """PiSSA rewrites the base into its residual, so it needs dense 16-bit weights; LoRA+ needs LoRA B matrices."""
     if request.use_pissa:
         if request.is_embedding:
             raise HTTPException(

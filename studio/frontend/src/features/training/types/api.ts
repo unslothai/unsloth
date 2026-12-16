@@ -90,7 +90,6 @@ export interface TrainingStartRequest {
   use_loftq: boolean;
   use_dora: boolean;
   use_pissa: boolean;
-  /** null = LoRA+ off. */
   loraplus_lr_ratio: number | null;
   train_on_completions: boolean;
   finetune_vision_layers: boolean;

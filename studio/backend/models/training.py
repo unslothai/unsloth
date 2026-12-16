@@ -640,7 +640,6 @@ class TrainingStartRequest(BaseModel):
         "Must be in (0, 1). Should be 2-10x smaller than the main learning rate.",
     )
 
-    # LoRA+: lora_B trains at learning_rate * this ratio. Unset trains every parameter at learning_rate.
     loraplus_lr_ratio: Optional[float] = Field(
         None,
         gt = 0,

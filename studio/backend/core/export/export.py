@@ -1021,7 +1021,7 @@ def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict
     return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
 
 
-# Inits Unsloth rebuilds from the base weight on load (its RESIDUAL_INIT_LORA_WEIGHTS; LoftQ keeps its own path).
+# Inits Unsloth rebuilds from the base on load (its RESIDUAL_INIT_LORA_WEIGHTS; LoftQ is separate).
 _RESIDUAL_LORA_INITS = ("pissa", "olora", "corda", "lora_ga")
 
 
@@ -1040,9 +1040,7 @@ def _download_adapter_config(checkpoint_path, revision, token) -> Optional[str]:
         return hf_hub_download(
             checkpoint_path, "adapter_config.json", revision = revision, token = token
         )
-    except (
-        Exception
-    ) as exc:  # not an adapter repo, no access, offline: keep the requested precision
+    except Exception as exc:
         logger.debug("No adapter_config.json for %s: %s", checkpoint_path, exc)
         return None
 
@@ -1053,9 +1051,7 @@ def adapter_rewrites_base(
     fetch: bool = False,
     hf_token = None,
 ) -> bool:
-    """PEFT re-runs a residual init (PiSSA, ...) on the base when the adapter loads, and Unsloth refuses that on
-    4-bit weights, so such an adapter has to load (and merge) onto a 16-bit base. A Hub adapter's config is
-    fetched (fetch) when not cached, since the export's own download comes after this choice."""
+    """Residual inits (PiSSA, ...) re-run on the base at load; Unsloth refuses that on 4-bit, so use a 16-bit base."""
     init = _adapter_config(checkpoint_path, revision, fetch, hf_token).get("init_lora_weights")
     return isinstance(init, str) and init.lower().split("_niter_")[0] in _RESIDUAL_LORA_INITS
 

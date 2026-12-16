@@ -478,7 +478,6 @@ export function buildTrainingStartPayload(
     use_loftq: loraVariants && config.loraVariant === "loftq",
     use_dora: loraVariants && config.loraVariant === "dora",
     use_pissa: loraVariants && config.loraVariant === "pissa",
-    // Text, vision and audio LoRA only: embedding and decision runs train without LoRA+.
     loraplus_lr_ratio:
       loraVariants && !isEmbedding ? config.loraPlusRatio : null,
     // CPT always trains on full sequences (no chat format masking)

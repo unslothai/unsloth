@@ -550,7 +550,6 @@ def create_early_stopping_callback(
 
 
 def early_stopping_summary(callback) -> str:
-    """One status line on what early stopping did; empty when it was off."""
     if callback is None:
         return ""
     summary = (

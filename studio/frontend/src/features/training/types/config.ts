@@ -125,7 +125,6 @@ export interface TrainingConfigState {
   loraAlpha: number;
   loraDropout: number;
   loraVariant: LoraVariant;
-  /** LoRA+ ratio: lora_B learns at learningRate times this; null = LoRA+ off. */
   loraPlusRatio: number | null;
   batchSize: number;
   gradientAccumulation: number;

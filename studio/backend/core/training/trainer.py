@@ -570,8 +570,7 @@ def _loftq_peft_kwargs(use_loftq, use_pissa = False) -> dict:
     if use_loftq:
         return {"init_lora_weights": "loftq", "loftq_config": {"loftq_bits": 4, "loftq_iter": 1}}
     if use_pissa:
-        # Unsloth's fast PiSSA (randomized SVD); it records the algorithm so a reload or merged export
-        # rebuilds the same residual base.
+        # Recorded as init_lora_weights so a reload or merged export rebuilds the same residual base.
         return {"init_lora_weights": "pissa", "loftq_config": None}
     return {"loftq_config": None}
 
@@ -583,9 +582,7 @@ PISSA_NEEDS_16BIT = (
 
 
 def _route_loraplus(trainer, ratio) -> None:
-    """LoRA+ on a trainer whose arguments class has no loraplus_lr_ratio (plain transformers Trainer /
-    Seq2SeqTrainer / DiffusionConfig): set it on the args and build the optimizer through Unsloth's, which
-    puts lora_B in its own group at learning_rate * ratio. Unsloth's TRL configs take it directly."""
+    """LoRA+ for trainers whose args lack loraplus_lr_ratio: set it, then build the optimizer through Unsloth's."""
     if ratio is None:
         return
     args = trainer.args
@@ -5357,7 +5354,6 @@ class UnslothTrainer:
                 "gradient_checkpointing": bool(self._use_gradient_checkpointing),
             }
             if training_args.get("loraplus_lr_ratio") is not None:
-                # Unsloth's TRL configs and UnslothTrainingArguments take it; unset keeps one learning rate.
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
             if training_args.get("enable_tensorboard", False):
                 config_args["logging_dir"] = str(
@@ -5640,7 +5636,6 @@ class UnslothTrainer:
                     if eval_dataset is not None:
                         trainer_kwargs["eval_dataset"] = eval_dataset
                     self.trainer = DiffusionTrainer(**trainer_kwargs)
-                    # DiffusionConfig may not declare loraplus_lr_ratio, so the filter above drops it.
                     _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                     logger.info(
                         f"Text-diffusion trainer: {type(self.trainer).__name__} "

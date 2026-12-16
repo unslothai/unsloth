@@ -6893,7 +6893,6 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         )
         # disable_tqdm only swaps ProgressCallback for PrinterCallback, both to stdout.
         _drop_hf_stdout_callbacks(trainer)
-        # The same eval-loss early stopping as the LLM paths; off (None) without patience or evaluation.
         early_stopping = attach_early_stopping(
             trainer,
             config.get("early_stopping_patience"),

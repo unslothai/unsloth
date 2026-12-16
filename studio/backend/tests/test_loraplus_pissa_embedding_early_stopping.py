@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA+ ratio and PiSSA init reach Core from the training API; embedding training honors early stopping.
-
-Each field is followed from the request model through the route's values, the worker config and the worker's
-calls into the trainer, down to the TRL config / get_peft_model keywords.
-"""
+"""LoRA+ ratio and PiSSA init reach Core from the training API; embedding training honors early stopping."""
 
 from __future__ import annotations
 
@@ -69,9 +65,6 @@ def _is_config_get(node, key):
     )
 
 
-# ---------------------------------------------------------------- request model
-
-
 def _request(**kw):
     kw.setdefault("training_type", "LoRA/QLoRA")
     kw.setdefault("format_type", "auto")
@@ -106,9 +99,6 @@ def test_full_finetuning_refuses_lora_only_settings(field):
         _request(training_type = "Full Finetuning", **field)
 
 
-# ---------------------------------------------------------------- route -> worker config
-
-
 def _load_route():
     spec = importlib.util.spec_from_file_location(
         "training_route_module_loraplus_pissa", _BACKEND / "routes" / "training.py"
@@ -141,7 +131,6 @@ def _start(request):
         patch.object(route.asyncio, "to_thread", new = _inline_to_thread),
         patch.object(route, "_remote_untrainable_model_format", return_value = None),
         patch.object(route, "load_model_defaults", return_value = {}),
-        # The host's own platform gate (no GPU here refuses embedding runs) is not under test.
         patch.object(route, "_validate_training_platform", return_value = None),
         patch(
             "core.inference.get_inference_backend",
@@ -212,9 +201,6 @@ def test_embedding_runs_refuse_pissa_and_loraplus():
         assert "embedding" in detail
 
 
-# ---------------------------------------------------------------- worker -> trainer
-
-
 def test_worker_passes_pissa_to_every_lora_preparation():
     tree = _tree(_WORKER)
     run = _function(tree, "run_training_process")
@@ -248,16 +234,12 @@ def test_trainer_puts_loraplus_on_the_trl_config():
     source = _function(_tree(_TRAINER), "_train_worker")
     text = ast.unparse(source)
     assert "config_args['loraplus_lr_ratio'] = float(training_args['loraplus_lr_ratio'])" in text
-    # Every trainer whose arguments class lacks the field gets it routed: CSM, SNAC, Whisper and diffusion.
     routed = [
         n
         for n in ast.walk(source)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_route_loraplus"
     ]
     assert len(routed) == 4
-
-
-# ---------------------------------------------------------------- PiSSA init kwargs
 
 
 def test_peft_kwargs_for_each_init():
@@ -342,9 +324,6 @@ def test_pissa_on_quantized_weights_fails_clearly(monkeypatch):
     assert any("PiSSA" in e and "16-bit" in e for e in errors)
 
 
-# ---------------------------------------------------------------- LoRA+ on plain HF trainers
-
-
 def _route_loraplus(monkeypatch):
     calls = []
 
@@ -421,9 +400,6 @@ def test_a_real_hf_training_arguments_takes_the_ratio(monkeypatch, tmp_path):
     assert trainer.create_optimizer() == "unsloth-optimizer"
 
 
-# ---------------------------------------------------------------- export of a PiSSA adapter
-
-
 def _adapter(tmp_path, init):
     folder = tmp_path / str(init)
     folder.mkdir()
@@ -476,7 +452,6 @@ def test_export_fetches_an_uncached_hub_adapter_config(tmp_path, monkeypatch):
     assert calls == []
     assert export.adapter_rewrites_base("someone/pissa-adapter", fetch = True, hf_token = False)
     assert calls == [("someone/pissa-adapter", "adapter_config.json", False)]
-    # A missing local folder is never sent to the Hub.
     assert not export.adapter_rewrites_base(str(tmp_path / "missing"), fetch = True)
     assert len(calls) == 1
 
@@ -488,9 +463,6 @@ def test_export_fetches_an_uncached_hub_adapter_config(tmp_path, monkeypatch):
     monkeypatch.setattr(utils.utils, "hf_env_offline", lambda: True)
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
     assert not export.adapter_rewrites_base("someone/pissa-adapter", fetch = True)
-
-
-# ---------------------------------------------------------------- embedding early stopping
 
 
 def test_embedding_training_attaches_early_stopping():
@@ -505,7 +477,6 @@ def test_embedding_training_attaches_early_stopping():
     assert isinstance(call.args[0], ast.Name) and call.args[0].id == "trainer"
     assert _is_config_get(call.args[1], "early_stopping_patience")
     text = ast.unparse(run)
-    # The best weights are copied back before the save, then freed.
     assert "early_stopping.release_best_weights()" in text
 
 

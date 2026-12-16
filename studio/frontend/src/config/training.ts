@@ -173,7 +173,6 @@ export const DEFAULT_HYPERPARAMS = {
   loraAlpha: 32,
   loraDropout: 0,
   loraVariant: "lora" as const,
-  // null = LoRA+ off (one learning rate for every LoRA matrix).
   loraPlusRatio: null as number | null,
   batchSize: 4,
   gradientAccumulation: 8,

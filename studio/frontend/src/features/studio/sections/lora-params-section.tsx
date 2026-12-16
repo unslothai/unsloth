@@ -278,7 +278,6 @@ export function LoraParamsSection(): ReactElement | null {
                   },
                 ] as const
               )
-                // Embedding training has no PiSSA path.
                 .filter(
                   (option) => option.value !== "pissa" || !store.isEmbedding,
                 )
@@ -291,7 +290,6 @@ export function LoraParamsSection(): ReactElement | null {
                     );
                   const needsVisionOff =
                     option.value === "dora" && doraNeedsVisionOff;
-                  // PiSSA rewrites the base weights, so it cannot run on a 4-bit (QLoRA) load.
                   const needs16bit =
                     option.value === "pissa" &&
                     store.trainingMethod === "qlora";
