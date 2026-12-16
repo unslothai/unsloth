@@ -188,14 +188,12 @@ def test_engine_rate_replaces_the_delta_count_across_tool_rounds(monkeypatch):
     monitor = ApiMonitor()
     entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
 
-    # Round 1: 10 visible deltas in 1 s while the engine decodes 120 tok/s (speculative bursts).
     for step in range(10):
         monitor.append_reply(entry_id, "b")
         clock["now"] += 0.1
         monitor.set_perf(entry_id, tok_per_sec = 120.0, decode_ms = (step + 1) * 100.0)
     assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(120.0)
 
-    # A tool runs for 5 s, then round 2 reads its prompt: no stale or gap-diluted figure.
     clock["now"] += 5.0
     monitor.set_prompt_progress(entry_id, total = 500, processed = 100, cached = 0, time_ms = 50)
     monitor.set_perf(entry_id, tok_per_sec = 0.0, decode_ms = 0.0)

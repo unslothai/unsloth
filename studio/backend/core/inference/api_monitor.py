@@ -39,7 +39,6 @@ _PREVIEW_CHARS = 360
 _MAX_STREAM_TOOL_CALLS = 64
 _MAX_STREAM_TOOL_FIELD_CHARS = 501
 _MAX_DECODE_MS = 24 * 60 * 60 * 1000
-# Below this the engine's rate is the first token's noise.
 _LIVE_RATE_MIN_MS = 250.0
 # Far above any real context window; larger means a broken upstream payload.
 _MAX_TOKEN_COUNT = 1 << 40
@@ -225,8 +224,7 @@ class ApiMonitorEntry:
     prompt_tok_per_sec: Optional[float] = None
     # timings.predicted_ms; set only from engine timings, so its presence marks a rateable row.
     decode_ms: Optional[float] = None
-    # The engine's rate for the decode pass in flight: what its log prints, unlike stream_deltas,
-    # which spans every tool round and misses tokens a stream never shows.
+    # The engine's in-flight decode rate, as its log prints it; stream_deltas spans tool rounds and misses tokens never streamed.
     live_engine_tok_per_sec: Optional[float] = None
     engine_live_rate: bool = False
     stop_reason: Optional[str] = None

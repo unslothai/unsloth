@@ -176,7 +176,6 @@ function phasesSeen(
   return seen;
 }
 
-/** A reply finished between polls adds its final decode rate, and its prefill rate if no poll saw it. */
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
