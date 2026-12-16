@@ -521,12 +521,19 @@ def request_errors_enabled() -> bool:
     return (os.environ.get(REQUEST_ERRORS_ENV) or "").strip().lower() not in _OFF
 
 
+# The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
+_TYPED_REQUEST_ERRORS = {
+    "ImageActivationShortfallError": ".diffusion_memory",
+    "LoraReloadRequiredError": ".diffusion_lora",
+}
+
+
 def _request_error(name: str, message: str) -> ValueError:
-    """The child's ValueError as the parent's: the route's memory refusal keeps its type (400 + "Generate anyway")."""
-    if name == "ImageActivationShortfallError":
+    module = _TYPED_REQUEST_ERRORS.get(name)
+    if module:
         try:
-            from .diffusion_memory import ImageActivationShortfallError
-            return ImageActivationShortfallError(message)
+            import importlib
+            return getattr(importlib.import_module(module, __package__), name)(message)
         except Exception:  # noqa: BLE001 -- still a 400
             pass
     return ValueError(message)

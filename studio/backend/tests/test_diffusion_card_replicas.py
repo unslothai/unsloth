@@ -1260,6 +1260,9 @@ def _shortfall_child(**kw):
     if kw.get("prompt") == "lora":
         from core.inference.diffusion_lora import LoraSelectionError
         raise LoraSelectionError("unknown adapter")
+    if kw.get("prompt") == "reload":
+        from core.inference.diffusion_lora import LoraReloadRequiredError
+        raise LoraReloadRequiredError("needs a reload")
     return {"images": [f"img:{kw['prompt']}"]}
 
 
@@ -1277,6 +1280,11 @@ def test_a_memory_refusal_on_a_replica_keeps_its_type_and_is_not_a_replica_failu
         with pytest.raises(ValueError, match = "unknown adapter") as info:
             lane._generate_impl(prompt = "lora")
         assert not isinstance(info.value, cr.ReplicaFailure)
+        from core.inference.diffusion_lora import LoraReloadRequiredError
+
+        with pytest.raises(LoraReloadRequiredError, match = "needs a reload") as info:
+            lane._generate_impl(prompt = "reload")
+        assert info.value.refusal == LoraReloadRequiredError.refusal
         assert lane._generate_impl(prompt = "after")["images"] == ["img:after"]
     finally:
         server.stop()
