@@ -524,6 +524,7 @@ async function recoverRun(
     yieldOnce?: boolean;
     hidden?: boolean;
     status?: string;
+    researchSettings?: Record<string, unknown>;
     context?: Record<string, unknown>;
   } = {},
 ) {
@@ -561,6 +562,7 @@ async function recoverRun(
     status: options.status ?? (options.stallBefore ? "running" : "completed"),
     lastEventSeq: options.stallBefore ?? payloads.length,
     requestPayload: {
+      research_handoff: options.researchSettings,
       model: "claude-test",
       provider_id: "provider-a",
       provider_type: "anthropic",
@@ -1000,22 +1002,31 @@ test("a research handoff replayed after a reload starts its research run", async
     { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
     { choices: [{ delta: { content: "I'm looking into it." } }] },
   ];
-  for (const status of ["completed", "cancelled"]) {
+  const settings = {
+    inferenceRequest: { model: "claude-test", provider_id: "provider-a" },
+    instructions: "original instructions",
+    websitePolicy: { allowedDomains: ["example.org"], blockedDomains: [] },
+  };
+  for (const status of ["completed", "cancelled", "failed", "missing", "race"]) {
     const created: Record<string, unknown>[] = [];
     const result = await recoverRun([], handoff, {
-      status,
+      status: ["missing", "race"].includes(status) ? "completed" : status,
+      researchSettings: status === "missing" ? undefined : settings,
       context: {
-        getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
-        deepResearchRunSettings: async () => ({
-          inferenceRequest: { model: "local-model" },
+        getResearchThreadState: async () => ({
+          activeRun: status === "race" && created.length
+            ? { id: "research", assistantMessageId: "msg", userMessageId: "user", lastEventSeq: 1 }
+            : null,
+          hasRun: false,
         }),
         createResearchRun: async (input: Record<string, unknown>) => {
           created.push(structuredClone(input));
+          if (status === "race") throw new Error("Claimed in another tab");
           return { id: "research", assistantMessageId: "msg", lastEventSeq: 1 };
         },
       },
     });
-    if (status === "cancelled") {
+    if (!["completed", "race"].includes(status)) {
       assert.deepEqual(created, []);
       continue;
     }
@@ -1025,7 +1036,8 @@ test("a research handoff replayed after a reload starts its research run", async
         userMessageId: "user",
         assistantMessageId: "msg",
         question: "Research this",
-        inferenceRequest: { model: "local-model" },
+        recoveredGenerationId: "run",
+        ...settings,
       },
     ]);
     assert.deepEqual(result.content, []);

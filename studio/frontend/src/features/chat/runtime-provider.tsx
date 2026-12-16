@@ -52,7 +52,6 @@ import { StudioSpeechSynthesisAdapter } from "./adapters/studio-speech-synthesis
 import {
   ThreadAutosaveHandle,
   createOpenAIStreamAdapter,
-  deepResearchRunSettings,
   hasUncountableChatAudio,
   hasUncountableChatVideo,
   messagesContainImage,
@@ -71,7 +70,7 @@ import {
   selectCodeToolNames,
   selectedToolsRunInStudio as selectToolsRunInStudio,
 } from "./api/code-tool-placement";
-import { createResearchRun, getResearchThreadState } from "./api/research-api";
+import { cancelResearchRun, createResearchRun, getResearchThreadState } from "./api/research-api";
 import {
   cancelChatGenerationRun,
   type ChatGenerationRun,
@@ -1647,7 +1646,9 @@ function scheduleGenerationRecovery(
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "quote_cut";
     let currentMetadata = { ...metadata };
+    let stopped = false;
     const serverCancel = () => {
+      stopped = true;
       void cancelChatGenerationRun(runId).catch(() => {});
     };
     const runtime = useChatRuntimeStore.getState();
@@ -1802,6 +1803,7 @@ function scheduleGenerationRecovery(
         })) {
           if (!identityValidated) {
             if (
+              update.run.id !== runId ||
               update.run.threadId !== threadId ||
               update.run.assistantMessageId !== storedMessage.id
             ) {
@@ -2035,27 +2037,42 @@ function scheduleGenerationRecovery(
       }
       if (
         researchQuestion !== null &&
-        lastRun &&
-        isTerminalChatGenerationRun(lastRun) &&
-        lastRun.status !== "cancelled"
+        !followStalled && !stopped &&
+        lastRun?.status === "completed" &&
+        !lastRun.cancelRequested &&
+        lastRun.id === runId && lastRun.threadId === threadId &&
+        lastRun.assistantMessageId === storedMessage.id &&
+        cursor >= lastRun.lastEventSeq
       ) {
         try {
           const state = await getResearchThreadState(threadId);
-          let researchRun =
-            state.activeRun?.assistantMessageId === storedMessage.id
-              ? state.activeRun
-              : null;
-          if (!researchRun && !state.hasRun) {
-            researchRun = await createResearchRun({
-              threadId,
-              userMessageId: lastRun.userMessageId,
-              assistantMessageId: storedMessage.id,
-              ...(researchQuestion ? { question: researchQuestion } : {}),
-              ...(await deepResearchRunSettings(
-                useChatRuntimeStore.getState(),
+          const matches = (active: typeof state.activeRun) =>
+            active?.assistantMessageId === storedMessage.id &&
+            active.userMessageId === lastRun?.userMessageId ? active : null;
+          let researchRun = matches(state.activeRun);
+          if (!researchRun && !state.hasRun && !state.activeRun && !stopped) {
+            const saved = lastRun.requestPayload.research_handoff;
+            if (!saved?.inferenceRequest) {
+              throw new Error("The original research settings are unavailable. Please resend the question.");
+            }
+            try {
+              researchRun = await createResearchRun({
+                ...saved,
+                recoveredGenerationId: runId,
                 threadId,
-              )),
-            });
+                userMessageId: lastRun.userMessageId,
+                assistantMessageId: storedMessage.id,
+                ...(researchQuestion ? { question: researchQuestion } : {}),
+              });
+              if (stopped) {
+                await cancelResearchRun(researchRun.id);
+                return;
+              }
+            } catch (error) {
+              // Another follower may have claimed this exact handoff first.
+              researchRun = matches((await getResearchThreadState(threadId)).activeRun);
+              if (!researchRun) throw error;
+            }
           }
           if (researchRun) {
             ingestResearchUpdate(researchRun);

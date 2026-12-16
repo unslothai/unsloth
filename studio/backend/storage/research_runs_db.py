@@ -304,7 +304,7 @@ def _unbind_assistant_locked(
 def _stopped_run_locked(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
     """The claim owner's latest run, when stopped and available for a new question."""
     run = conn.execute(
-        """SELECT r.id, r.status, r.owner_subject, r.plan_revision, r.assistant_message_id
+        """SELECT r.id, r.status, r.owner_subject, r.plan_revision, r.assistant_message_id, r.completed_at
            FROM research_thread_claims AS c
            JOIN research_runs AS r
              ON r.thread_id=c.thread_id AND r.owner_subject=c.owner_subject
@@ -332,6 +332,7 @@ def research_spent(thread_id: str) -> bool:
 
 def rebind_cancelled(
     *,
+    recovered_generation_id: str | None = None,
     thread_id: str,
     user_message_id: str,
     assistant_message_id: str | None,
@@ -343,6 +344,20 @@ def rebind_cancelled(
         conn.execute("BEGIN IMMEDIATE")
         run = _stopped_run_locked(conn, thread_id)
         if run is None:
+            conn.commit()
+            return None
+        # A late follower cannot undo Stop. Only a genuinely newer generation
+        # can reuse this claim. Check under the same lock as the rebind.
+        if recovered_generation_id is not None and (
+            run["assistant_message_id"] == assistant_message_id
+            or not conn.execute(
+                """SELECT 1 FROM chat_generation_runs
+                   WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
+                     AND status='completed' AND cancel_requested=0 AND created_at > ?""",
+                (recovered_generation_id, thread_id, user_message_id,
+                 assistant_message_id, run["completed_at"]),
+            ).fetchone()
+        ):
             conn.commit()
             return None
         message = conn.execute(

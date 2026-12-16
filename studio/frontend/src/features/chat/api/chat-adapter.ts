@@ -4927,14 +4927,14 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
   }
 }
 
-export async function deepResearchRunSettings(
+async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
     CreateResearchRunInput,
-    "threadId" | "userMessageId" | "assistantMessageId" | "question"
+    "threadId" | "userMessageId" | "assistantMessageId" | "question" | "recoveredGenerationId"
   >
 > {
   const { params } = runtime;
@@ -5282,6 +5282,7 @@ export function createOpenAIStreamAdapter(
                 },
               })
           : withResolvedModel(sendTimeRuntime);
+        const { params } = runtime;
         if (!resolvedThreadId) throw new Error("Research requires a saved chat.");
         if (!unstable_assistantMessageId) {
           throw new Error(
@@ -5314,7 +5315,7 @@ export function createOpenAIStreamAdapter(
         };
         runtime.registerThreadServerCancel(threadKey, researchServerCancel);
         releaseCurrentPreStreamRun();
-        void persistRunModel(runtime.params.checkpoint, runtime.activeGgufVariant);
+        void persistRunModel(params.checkpoint, runtime.activeGgufVariant);
         runtime.setThreadRunning(threadKey, true, {
           owner: researchServerCancel,
         });
@@ -6375,7 +6376,7 @@ export function createOpenAIStreamAdapter(
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
         releaseCurrentPreStreamRun();
-        void persistRunModel(runtime.params.checkpoint, runtime.activeGgufVariant);
+        void persistRunModel(params.checkpoint, runtime.activeGgufVariant);
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
           // Group rounds read the speaker and plan off the reply, audio ones included.
@@ -7900,6 +7901,12 @@ export function createOpenAIStreamAdapter(
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
                         requestPayload,
+                        // Bind the policy to this generation before the server can run the tool.
+                        ...(deepResearchArmed
+                          ? { researchSettings: await deepResearchRunSettings(
+                              runtime, resolvedThreadId!, readThreadRecord,
+                            ) }
+                          : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,

@@ -542,3 +542,21 @@ test("Stop before admission resolves still reaches the server", () => {
     postLegacyCancel: false,
   });
 });
+
+test("recovery rereads hidden research events preceding a saved cursor", async () => {
+  const snapshot = run("completed", 2);
+  snapshot.requestPayload.research_handoff = { inferenceRequest: { model: "local" } };
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return sse([frame(1, "chunk", {}), frame(2, "chunk", {})]);
+  };
+  const seen: number[] = [];
+  for await (const update of followChatGenerationRun(snapshot.id, {
+    initialRun: snapshot, replayFrom: 1,
+  })) {
+    if (update.event) seen.push(update.event.seq);
+  }
+  assert.match(urls[0], /after=0$/);
+  assert.deepEqual(seen, [1, 2]);
+});

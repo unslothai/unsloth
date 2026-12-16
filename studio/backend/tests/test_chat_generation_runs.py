@@ -1254,3 +1254,14 @@ def test_a_speaker_cannot_overwrite_the_run_fields(chat_home):
     )
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["generationRunId"] == "run-1"
+
+
+def test_research_handoff_is_bound_to_armed_generation():
+    from fastapi import HTTPException
+
+    request = _model(deep_research_armed = True)
+    request.researchSettings = {"inferenceRequest": {"model": "local"}}
+    assert _sanitize_request(request)["research_handoff"] == request.researchSettings
+    request.researchSettings = {"inferenceRequest": {"api_key": "must not be saved"}}
+    with pytest.raises(HTTPException, match = "Invalid research"):
+        _sanitize_request(request)

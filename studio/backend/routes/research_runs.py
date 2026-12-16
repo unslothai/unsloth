@@ -88,6 +88,7 @@ class CreateResearchRun(BaseModel):
     websitePolicy: dict[str, list[str]] | None = None
     instructions: str | None = Field(default = None, max_length = 32_000)
     question: str | None = Field(default = None, max_length = 2000)
+    recoveredGenerationId: str | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py). Stored in the config, so a retry and a restart keep it.
     stopWhenUnattended: bool = False
@@ -533,6 +534,7 @@ def create_research_run(
         if db.has_thread_claim(payload.threadId):
             # A stopped run is re-pointed at this question instead of refusing every later message in the chat.
             run = db.rebind_cancelled(
+                recovered_generation_id = payload.recoveredGenerationId,
                 thread_id = payload.threadId,
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,

@@ -4842,3 +4842,13 @@ def test_insert_server_chat_message_indexes_entries_like_a_rebuild():
     finally:
         conn.close()
     assert _inventory_snapshot() == (0, rows)
+
+
+def test_stale_recovery_cannot_reopen_cancelled_research(research_home):
+    _create()
+    _cancel_run()
+    assert research_db.rebind_cancelled(
+        thread_id = "thread-1", user_message_id = "user-1",
+        assistant_message_id = "assistant-1", recovered_generation_id = "stale", config = {},
+    ) is None
+    assert research_db.get_run("run-1")["status"] == "cancelled"

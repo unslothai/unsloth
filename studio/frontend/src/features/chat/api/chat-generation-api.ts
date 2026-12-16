@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ResearchHandoffSettings } from "../types/research";
 import type { CharacterReplyMeta } from "@/features/characters";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
@@ -27,7 +28,9 @@ export interface ChatGenerationRun {
   userMessageId: string;
   assistantMessageId: string;
   requestHash: string;
-  requestPayload: OpenAIChatCompletionsRequest;
+  requestPayload: OpenAIChatCompletionsRequest & {
+    research_handoff?: ResearchHandoffSettings;
+  };
   status: ChatGenerationStatus;
   cancelRequested: boolean;
   lastEventSeq: number;
@@ -41,6 +44,7 @@ export interface ChatGenerationRun {
 }
 
 export interface CreateChatGenerationRunInput {
+  researchSettings?: ResearchHandoffSettings;
   runId: string;
   threadId: string;
   userMessageId: string;
@@ -532,7 +536,11 @@ export async function* followChatGenerationRun(
     }
     if (!run || signal.aborted) return;
     let currentRun = run;
-    let cursor = replayFrom ?? run.lastEventSeq;
+    // A hidden research call can straddle the saved cursor. Replay its start
+    // and end together. The recovery consumer skips already rendered deltas.
+    let cursor = replayFrom !== undefined && run.requestPayload?.research_handoff
+      ? 0
+      : replayFrom ?? run.lastEventSeq;
     yield { run, source: "snapshot" };
     if (isTerminalChatGenerationRun(run) && replayFrom === undefined) {
       settled = true;
