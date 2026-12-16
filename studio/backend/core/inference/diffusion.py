@@ -12250,7 +12250,6 @@ class DiffusionBackend:
                     and native_scheme is None
                     and getattr(target, "device", None) == "cuda"
                 )
-                # A resident ROCm RDNA int8 build (quantised on the card at load) is cached too: its act flag, else None.
                 native_resident_act = _native_resident_cache_act(
                     target,
                     native_scheme,
@@ -13359,8 +13358,7 @@ class DiffusionBackend:
                                         text_encoder_quant = text_encoder_quant,
                                     )
                                 ):
-                                    # The resident RDNA int8 build of an earlier load: read it, not the dense DiT, and
-                                    # skip the at-load quantise exactly as a hosted native read does.
+                                    # A hit skips the at-load quantise, as a hosted native read does.
                                     resident_cached = self._native_quant_from_cache(
                                         fam,
                                         transformer_cls,
