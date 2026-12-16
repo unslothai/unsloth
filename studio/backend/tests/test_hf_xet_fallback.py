@@ -1448,9 +1448,14 @@ def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_p
     def stopped_mid_transfer(repo_id, **kwargs):
         peer.write_bytes(b"other transfer")
         with subprocess.Popen(
-            [sys.executable, "-c",
-             "import sys,time; files=[open(p,'wb') for p in sys.argv[1:]]; "
-             "print('ready',flush=True); time.sleep(30)", str(stopped), str(resumable)],
+            [
+                sys.executable,
+                "-c",
+                "import sys,time; files=[open(p,'wb') for p in sys.argv[1:]]; "
+                "print('ready',flush=True); time.sleep(30)",
+                str(stopped),
+                str(resumable),
+            ],
             stdout = subprocess.PIPE,
         ) as child:
             try:
@@ -1497,6 +1502,9 @@ def test_direct_http_preparation_spares_fresh_nonce_without_marker(tmp_path):
     nonce.write_bytes(b"busy")
     legacy.write_bytes(b"unknown transport")
     shim._studio_prepare_for_http(
-        "model", DL_REPO, cache_dir = str(tmp_path), protect_recent_nonces = True,
+        "model",
+        DL_REPO,
+        cache_dir = str(tmp_path),
+        protect_recent_nonces = True,
     )
     assert nonce.exists() and not legacy.exists()

@@ -750,7 +750,10 @@ def prepare_cache_for_transport(
             # A matching marker vouches for provenance, which is only worth something while something can still append to the partial it vouches for. When nothing can, what survives is dead weight that holds the disk the refetch needs and, carrying the etag of the blob being refetched, pins the bar to its own stale high-water mark until the new attempt overtakes it. Sweep it, but only once abandoned.
             if _read_marker(entry, variant) != mode:
                 main_purge = _purge_incomplete_blobs(
-                    entry, only_blob_hashes, protected, protect_recent_nonces = protect_recent_nonces,
+                    entry,
+                    only_blob_hashes,
+                    protected,
+                    protect_recent_nonces = protect_recent_nonces,
                 )
             else:
                 main_purge = _purge_incomplete_blobs(

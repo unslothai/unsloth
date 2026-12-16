@@ -923,7 +923,6 @@ class _DownloadCancellation:
             return True
         try:
             from hub.utils.hf_cache_state import partial_is_process_unique
-
             if worker.is_running():
                 for handle in worker.open_files():
                     path = Path(handle.path)
@@ -946,7 +945,6 @@ class _DownloadCancellation:
                 incomplete_blob_hash,
                 iter_destructive_repo_cache_dirs,
             )
-
             root = Path(cache_dir) if cache_dir else None
             for entry in iter_destructive_repo_cache_dirs(repo_type, repo_id, root = root):
                 if entry.is_symlink() or (entry / "blobs").is_symlink():
@@ -1062,7 +1060,9 @@ def hf_hub_download_with_xet_fallback(
                 force_download = force_download,
                 cache_dir = cache_dir,
                 prepare_for_http_fn = partial(
-                    _studio_prepare_for_http, cache_dir = cache_dir, protect_recent_nonces = True,
+                    _studio_prepare_for_http,
+                    cache_dir = cache_dir,
+                    protect_recent_nonces = True,
                 ),
             ),
             token,
