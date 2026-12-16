@@ -2863,6 +2863,8 @@ _MAIN_START = re.compile(r"<main", re.IGNORECASE)
 # absent text = no generated span cells, so a pass needs no span-free scoring re-render
 _SPAN_ATTR = re.compile(r"(?:col|row)span", re.IGNORECASE)
 _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
+# a page whose only text is disclosure labels still falls back to its noscript copy
+_ARIA_EXPANDED = re.compile(r"\baria-expanded\b", re.IGNORECASE)
 # html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
@@ -2873,19 +2875,9 @@ def _short_decimal_ref(match: re.Match[str]) -> str:
     return "&#" + (digits if len(digits) < 8 else "65533")
 
 
-def html_to_markdown(
-    source_html: str,
-    *,
-    main_content: bool = False,
-    site_links: SiteLinks | None = None,
-    max_span_chars: int | None = None,
+def _render_body(
+    source_html: str, main_content: bool, site_links: SiteLinks | None, span_limit: int
 ) -> str:
-    """convert HTML to Markdown; main_content prefers a dominant article or main subtree, site_links records same-site links without changing output, and max_span_chars limits generated table cells."""
-    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
-    source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
-    span_limit = 2 * len(source_html)
-    if max_span_chars is not None:
-        span_limit = min(span_limit, max_span_chars)
     rendered = ""
     full_rendered = ""
     if main_content:
@@ -2925,7 +2917,33 @@ def html_to_markdown(
             rendered = full_rendered
     else:
         rendered = _render(source_html, None, site_links = site_links, span_char_limit = span_limit)
-    if not rendered.strip() and _NOSCRIPT_TAG.search(source_html):
+    return rendered
+
+
+def html_to_markdown(
+    source_html: str,
+    *,
+    main_content: bool = False,
+    site_links: SiteLinks | None = None,
+    max_span_chars: int | None = None,
+) -> str:
+    """convert HTML to Markdown; main_content prefers a dominant article or main subtree, site_links records same-site links without changing output, and max_span_chars limits generated table cells."""
+    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
+    source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
+    span_limit = 2 * len(source_html)
+    if max_span_chars is not None:
+        span_limit = min(span_limit, max_span_chars)
+    rendered = _render_body(source_html, main_content, site_links, span_limit)
+    if _NOSCRIPT_TAG.search(source_html) and (
+        not rendered.strip()
+        or (
+            _visible_chars(rendered) < _MIN_MAIN_CONTENT_CHARS
+            and _ARIA_EXPANDED.search(source_html) is not None
+            and not _render_body(
+                _ARIA_EXPANDED.sub("data-expanded", source_html), main_content, None, span_limit
+            ).strip()
+        )
+    ):
         # read whole: scoped, a link card's <article> inside one post would stand in for the thread
         exposed = _NOSCRIPT_TAG.sub(r"<\1div", source_html)
         if main_content:

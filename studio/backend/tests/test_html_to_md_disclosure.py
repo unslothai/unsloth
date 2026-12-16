@@ -109,3 +109,14 @@ def test_unclosed_hidden_trigger_keeps_following_content(main_content):
         "<p>After the buttons.</p></main>"
     )
     assert "After the buttons." in html_to_markdown(html, main_content = main_content)
+
+
+@pytest.mark.parametrize("panel", ["<nav", "<div"])
+@pytest.mark.parametrize("main_content", [True, False])
+def test_menu_toggle_does_not_block_the_noscript_fallback(panel, main_content):
+    html = (
+        '<html><body><button aria-expanded="false" aria-controls="navigation">Menu</button>'
+        f'{panel} id="navigation" hidden><nav><a href="/">Home</a></nav></{panel[1:]}>'
+        f'<div id="root"></div><noscript><article><p>{_INTRO}</p></article></noscript></body></html>'
+    )
+    assert "Pricing sentence 7" in html_to_markdown(html, main_content = main_content)
