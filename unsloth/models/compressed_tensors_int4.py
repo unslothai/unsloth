@@ -368,6 +368,10 @@ def _densify(module, stash_packed = True):
     }
     if stash_packed:
         module.__dict__[_PACKED_STATE] = saved
+    else:
+        # Kept only to restore the packed layer; its kernel launchers cannot be deep-copied.
+        module.__dict__.pop("_int4_quant_state", None)
+        module.__dict__.pop("_int4_layout", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 
