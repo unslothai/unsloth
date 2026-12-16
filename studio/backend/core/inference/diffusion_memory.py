@@ -7413,7 +7413,9 @@ def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
                 max(0, free) >> 20,
             )
         else:
-            logger.debug("diffusion.memory: a CUDA graph is recording; re-pinning without a cache release")
+            logger.debug(
+                "diffusion.memory: a CUDA graph is recording; re-pinning without a cache release"
+            )
     return bool(released)
 
 

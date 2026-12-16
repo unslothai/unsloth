@@ -28,7 +28,14 @@ _ENV = "UNSLOTH_DIFFUSION_DECODE_REPIN_FREE_CACHE"
 class _Card:
     """A 4 GB card: the release frees the lent groups, the decode fills the cache, the restore pins them back."""
 
-    def __init__(self, monkeypatch, *, free_mib: int, decode_cache_mib: int, capture_idle: bool = True):
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        free_mib: int,
+        decode_cache_mib: int,
+        capture_idle: bool = True,
+    ):
         self.free_mib = free_mib
         self.cache_mib = 0
         self.decode_cache_mib = decode_cache_mib
