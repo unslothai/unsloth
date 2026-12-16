@@ -88,12 +88,12 @@ _has_sub211_cap=$([ "$_count" -ge 1 ] && echo "yes" || echo "no")
 assert_eq "gfx906 reroute caps torch below 2.11 for the rocm6.3 index" "yes" "$_has_sub211_cap"
 
 # Companions must always be bounded: torchaudio 2.11 dropped its exact torch pin, so a bare
-# companion beside a <2.11 torch resolves a mismatched build.
+# companion beside a <2.11 torch resolves a mismatched build. An exact == pin counts as bounded.
 _total=$(grep -cE '^[[:space:]]*TORCHVISION_CONSTRAINT="' "$INSTALL_SH" || true)
-_bounded=$(grep -cE '^[[:space:]]*TORCHVISION_CONSTRAINT="torchvision>=[0-9][0-9.]*,<([0-9][0-9.]*|[$][{]_TORCHVISION_CEILING[}])"$' "$INSTALL_SH" || true)
+_bounded=$(grep -cE '^[[:space:]]*TORCHVISION_CONSTRAINT="torchvision(>=[0-9][0-9.]*,<([0-9][0-9.]*|[$][{]_TORCHVISION_CEILING[}])|==[$]_AMD_WHL_NEXT_TORCHVISION)"$' "$INSTALL_SH" || true)
 assert_eq "every torchvision constraint is upper-bounded" "$_total" "$_bounded"
 _total=$(grep -cE '^[[:space:]]*TORCHAUDIO_CONSTRAINT="' "$INSTALL_SH" || true)
-_bounded=$(grep -cE '^[[:space:]]*TORCHAUDIO_CONSTRAINT="torchaudio>=[0-9][0-9.]*,<([0-9][0-9.]*|[$][{]_TORCHAUDIO_CEILING[}])"$' "$INSTALL_SH" || true)
+_bounded=$(grep -cE '^[[:space:]]*TORCHAUDIO_CONSTRAINT="torchaudio(>=[0-9][0-9.]*,<([0-9][0-9.]*|[$][{]_TORCHAUDIO_CEILING[}])|==[$]_AMD_WHL_NEXT_TORCHAUDIO)"$' "$INSTALL_SH" || true)
 assert_eq "every torchaudio constraint is upper-bounded" "$_total" "$_bounded"
 
 _count=$(grep -c '^TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"$' "$INSTALL_SH" || true)
