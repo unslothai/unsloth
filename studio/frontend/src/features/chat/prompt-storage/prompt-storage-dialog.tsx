@@ -657,7 +657,11 @@ async function loadConversationForHtml(
             : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown"),
         ),
         images,
-        model: msg.role === "assistant" ? replyModelLabel(msg) : undefined,
+        // Stored records hold what the live message keeps under metadata.custom.
+        model:
+          msg.role === "assistant"
+            ? replyModelLabel({ ...msg, metadata: { custom: msg.metadata } })
+            : undefined,
       };
     })),
   };

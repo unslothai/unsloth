@@ -44,6 +44,7 @@ const TURNS = [
     parentId: "u1",
     role: "assistant",
     content: [{ type: "text", text: "The y axis starts at 50." }],
+    metadata: { responseDetails: { modelId: "unsloth/Qwen3-8B-GGUF", modelLabel: "Qwen3-8B-GGUF" } },
   },
   {
     id: "u2",
@@ -61,6 +62,7 @@ const TURNS = [
       { type: "image", image: PNG },
       { type: "image", image: "https://example.com/remote.png" },
     ],
+    metadata: { modelStamp: { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF", label: "orpheus-3b-0.1-ft" } },
   },
 ].map((turn, index) => ({ ...turn, threadId: "t", createdAt: index + 1 }));
 
@@ -140,5 +142,13 @@ test("HTML and PDF chat exports keep the pictures in the chat", async () => {
     assert.ok(document.includes("Here it is again:"));
     assert.doesNotMatch(document, /<img src="https/);
     assert.equal(document.split("[image attachment]").length - 1, 1);
+  }
+});
+
+test("saved replies name their model in HTML and PDF exports", async () => {
+  const { html, pdf } = await exportedBodies();
+  for (const document of [html, pdf]) {
+    assert.ok(document.includes('Assistant <span class="response-model">Qwen3-8B-GGUF</span>'));
+    assert.ok(document.includes('Assistant <span class="response-model">orpheus-3b-0.1-ft</span>'));
   }
 });
