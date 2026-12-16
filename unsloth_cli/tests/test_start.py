@@ -8449,11 +8449,7 @@ def _seed_hermes_user_home(monkeypatch, tmp_path):
 
 
 def _fake_hermes_run(seen):
-    def run(
-        command,
-        env = None,
-        **kwargs,
-    ):
+    def run(command, env, **kwargs):
         home = Path(env["HERMES_HOME"])
         seen.append(
             {
@@ -8468,7 +8464,7 @@ def _fake_hermes_run(seen):
         (home / "memories").mkdir(exist_ok = True)
         with (home / "memories" / "USER.md").open("a") as handle:
             handle.write(f"fact {len(seen)}\n")
-        return SimpleNamespace(returncode = 0)
+        return 0
 
     return run
 
@@ -8479,10 +8475,8 @@ def test_hermes_session_uses_and_keeps_the_users_memories_soul_and_skills(
 ):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
-    monkeypatch.setattr(start, "_managed_node_tools", lambda: None)
-    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/hermes")
     seen = []
-    monkeypatch.setattr(start.subprocess, "run", _fake_hermes_run(seen))
+    monkeypatch.setattr(start, "_launch", _fake_hermes_run(seen))
     argv = ["hermes", "--persist"] if persist else ["hermes"]
     for _ in range(2):
         result = CliRunner().invoke(start.start_app, argv)
@@ -8621,6 +8615,31 @@ def test_hermes_does_not_import_edited_copies_into_another_profile(
     assert not (other / "SOUL.md").exists()
     assert (home / "skills.unsloth-old" / skill).read_text() == "edited\n"
     assert (home / "SOUL.md.unsloth-old").read_text() == "first profile\n"
+
+
+@pytest.mark.parametrize("switch_profile", [False, True])
+def test_hermes_session_created_soul_stays_with_its_profile(
+    fake_studio, tmp_path, monkeypatch, switch_profile
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (user / "SOUL.md").unlink()
+    home = tmp_path / "agents" / "hermes"
+    argv = ["hermes", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, argv).exit_code == 0
+    (home / "SOUL.md").write_text("session personality\n")
+    if switch_profile:
+        other = tmp_path / "other"
+        other.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(other))
+
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    if switch_profile:
+        assert not (other / "SOUL.md").exists()
+        assert (home / "SOUL.md.unsloth-old").read_text() == "session personality\n"
+    else:
+        assert (user / "SOUL.md").read_text() == "session personality\n"
 
 
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):

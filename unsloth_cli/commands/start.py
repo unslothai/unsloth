@@ -7311,9 +7311,13 @@ def _link_hermes_user_files(home: Path) -> None:
     if found is None:
         return
     manifest = home / _HERMES_USER_FILES_MANIFEST
-    copies = _read_json_object(manifest) or {}
+    state = _read_json_object(manifest) or {}
+    source = found[0].resolve(strict = False)
+    previous = state.get("source")
+    switched = isinstance(previous, str) and Path(previous) != source
+    state["source"] = str(source)
     for name in _HERMES_USER_FILES:
-        entry = (found[0] / name).resolve(strict = False)
+        entry = (source / name).resolve(strict = False)
         target = home / name
         try:
             if name != "SOUL.md":
@@ -7322,16 +7326,17 @@ def _link_hermes_user_files(home: Path) -> None:
                 continue
             if target.is_symlink() or _is_junction(target):
                 _remove_overlay_entry(target)
-            elif name in copies and os.path.lexists(target):
-                # An edited copy may belong to a different profile.
+            elif (switched or name in state) and os.path.lexists(target):
+                # Session-created files, like a new SOUL.md, have no copy digest.
                 unchanged = False
-                with contextlib.suppress(OSError):
-                    unchanged = _hermes_copy_digest(target) == copies[name]
+                if name in state:
+                    with contextlib.suppress(OSError):
+                        unchanged = _hermes_copy_digest(target) == state[name]
                 if unchanged:
                     _remove_overlay_entry(target)
                 else:
                     _backup_hermes_entry(target, entry)
-            copies.pop(name, None)
+            state.pop(name, None)
             if name == "memories":
                 _link_hermes_memories(target, entry)
                 continue
@@ -7342,10 +7347,10 @@ def _link_hermes_user_files(home: Path) -> None:
             if not _link_codex_entry(entry, target):
                 raise OSError("no symlink or junction")
             if not target.is_symlink() and not _is_junction(target):
-                copies[name] = _hermes_copy_digest(target)
+                state[name] = _hermes_copy_digest(target)
         except OSError as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
-    _write_private_json(manifest, copies)
+    _write_private_json(manifest, state)
 
 
 def _hermes_env_key(line: str) -> str:
