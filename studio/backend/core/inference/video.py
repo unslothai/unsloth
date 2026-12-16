@@ -172,6 +172,7 @@ from .diffusion_memory import (
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
+    OFFLOAD_SEQUENTIAL,
     OFFLOAD_STREAMING,
     apply_memory_plan,
     estimate_gguf_resident_mib,
@@ -14477,6 +14478,15 @@ class VideoBackend:
                         speed_optims += ("vae_wide_tiles",)
                 except Exception as exc:  # noqa: BLE001 - keep the stock tiled decode
                     logger.warning("video.vae_wide_tiles: not installed: %s", exc)
+                try:
+                    from .video_vae_seamfree_tiles import install as install_video_seamfree_tiles
+                    install_video_seamfree_tiles(
+                        getattr(pipe, "vae", None),
+                        logger,
+                        low_memory = offload_policy == OFFLOAD_SEQUENTIAL,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("video.vae_seamfree_tiles: not installed: %s", exc)
             if vae_tiling and fam.name in COSMOS3_FAMILIES:
                 from .video_cosmos3 import install_untiled_encode
                 install_untiled_encode(pipe, logger = logger)
