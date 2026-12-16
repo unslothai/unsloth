@@ -11531,6 +11531,9 @@ _PEFT_MOE_CONVERSION_PATTERNS = {
     "glm4v_moe": "qwen2_moe",
     "glm_moe_dsa": "qwen2_moe",
     "hunyuan_v1_moe": "qwen2_moe",
+    # transformers (main, December 2026) maps these to bienenelfe1 / bienenelfe1_1, copies of qwen2_moe.
+    "kolibri1": "qwen2_moe",
+    "kolibri1_1": "qwen2_moe",
     "longcat_flash": "qwen2_moe",
     # Registered by unsloth/models/longcat_lsa.py, so the snapshot must agree with the live map.
     "longcat_flash_lsa": "qwen2_moe",
