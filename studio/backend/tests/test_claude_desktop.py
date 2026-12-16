@@ -64,9 +64,30 @@ def test_disconnect_keeps_a_profile_list_that_became_unreadable(library):
     desktop.connect(BASE, "key", "model", key_id = 7)
     (library / "_meta.json").write_text("{ not json", encoding = "utf-8")
 
-    assert desktop.disconnect()["key_id"] == 7
+    with pytest.raises(OSError):
+        desktop.disconnect()
     assert (library / "_meta.json").read_text(encoding = "utf-8") == "{ not json"
-    assert not (library / f"{desktop.PROFILE_ID}.json").exists()
+    assert desktop.state()["key_id"] == 7
+
+
+def test_locked_library_preserves_previous_selection_for_retry(client, library, monkeypatch):
+    http, calls = client
+    library.mkdir(parents = True)
+    meta = library / "_meta.json"
+    original = {"entries": [OTHER], "appliedId": OTHER["id"]}
+    meta.write_text(json.dumps(original), encoding = "utf-8")
+    assert http.post("/claude-desktop/connect").status_code == 200
+
+    def locked(path):
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desktop, "_library", locked)
+        assert http.post("/claude-desktop/disconnect").status_code == 409
+    assert calls["revoked"] == [9]
+    assert desktop.state()["previous"] == OTHER["id"]
+    assert http.post("/claude-desktop/disconnect").status_code == 200
+    assert _json(meta) == original
 
 
 def test_disconnect_leaves_no_files_when_claude_had_no_profiles(library):
@@ -153,11 +174,12 @@ def client(library, monkeypatch):
     monkeypatch.setattr(
         route.storage, "revoke_api_key", lambda username, key_id: calls["revoked"].append(key_id)
     )
-    monkeypatch.setattr(
-        route.storage,
-        "revoke_named_api_key",
-        lambda key_id, name: calls["revoked"].append((key_id, name)),
-    )
+
+    def revoke_matching(key_id, key):
+        calls["revoked"].append(key_id)
+        return True
+
+    monkeypatch.setattr(route.storage, "revoke_matching_api_key", revoke_matching)
     return TestClient(app, base_url = BASE), calls
 
 
@@ -365,7 +387,7 @@ DEAD = {"pid": 2**22 + 7, "started": 1.0}
     "record,revoked",
     [
         ({"studio": DEAD, "key_id": 9, "username": "owner"}, [9]),
-        ({"owner": DEAD, "key_id": 7}, [(7, "Claude Desktop")]),
+        ({"owner": DEAD, "key_id": 7}, [7]),
         ({"owner": DEAD, "key_id": None}, []),
     ],
 )
@@ -489,7 +511,7 @@ def test_recovery_leaves_a_switch_made_while_claude_was_quitting(client, monkeyp
 
     assert desktop.connected()
     assert desktop.state()["key_id"] == 4
-    assert calls["revoked"] == []
+    assert calls["revoked"] == [3]
 
 
 def test_the_desktop_model_name_reaches_the_main_model_like_an_omitted_one():
@@ -520,8 +542,24 @@ def test_the_key_is_revoked_even_when_the_profile_cannot_be_restored(client, mon
     if path == "recover":
         with pytest.raises(PermissionError):
             route.recover()
-        assert calls["revoked"] == [(3, desktop.KEY_NAME)]
+        assert calls["revoked"] == [3]
     else:
-        with pytest.raises(PermissionError):
-            http.post("/claude-desktop/disconnect")
+        assert http.post("/claude-desktop/disconnect").status_code == 409
         assert calls["revoked"] == [9]
+
+
+def test_recovery_leaves_another_installations_session(client, monkeypatch):
+    desktop.connect(BASE, "foreign", "model", key_id = 3, studio = DEAD)
+    monkeypatch.setattr(route.storage, "revoke_matching_api_key", lambda *args: False)
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout: pytest.fail("foreign session"))
+    route.recover()
+    assert desktop.connected()
+
+
+def test_recovery_revokes_before_waiting_for_quit(client, monkeypatch):
+    _, calls = client
+    desktop.connect(BASE, "key", "model", key_id = 3, owner = DEAD)
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout: False)
+    route.recover()
+    assert calls["revoked"] == [3]
+    assert desktop.connected()

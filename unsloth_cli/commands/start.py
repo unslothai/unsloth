@@ -8180,13 +8180,30 @@ def _same_app_config(path: Path, text: str, other: str) -> bool:
         return False
 
 
-def _revoke_app_key(base: str, key_id: object) -> bool:
+def _revoke_app_key(
+    base: str,
+    key_id: object,
+    *,
+    expected_key: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> bool:
     if not is_loopback_url(base) or not verify_studio_identity(base):
         return False
     token = _studio_token()
     if token is None:
         return False
     try:
+        if expected_key is not None:
+            # A restarted server at this address may use a different database.
+            listed = _http_json("GET", f"{base}/api/auth/api-keys", token).get("api_keys", [])
+            prefix = expected_key[len("sk-unsloth-") :][:8]
+            if len(prefix) != 8 or not any(
+                row.get("id") == key_id
+                and row.get("key_prefix") == prefix
+                and (created_at is None or row.get("created_at") == created_at)
+                for row in listed
+            ):
+                return False
         _http_json("DELETE", f"{base}/api/auth/api-keys/{int(key_id)}", token)
     except urllib.error.HTTPError as exc:
         return exc.code == 404
@@ -8524,7 +8541,11 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
 
 def _quit_claude_desktop(ask: bool) -> bool:
     try:
-        if ask and _claude_desktop.pids() and sys.stdin.isatty():
+        if ask and _claude_desktop.pids():
+            if not sys.stdin.isatty():
+                _fail(
+                    "Claude Desktop is open. Quit it before running this command non-interactively."
+                )
             if not typer.confirm("Claude Desktop is open. Quit it to continue?", default = True):
                 _fail("Left Claude Desktop as is.")
         return _claude_desktop.quit_app()
@@ -8579,7 +8600,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             "pass the key for that server with --api-key."
         )
     record = _refuse_a_live_desktop_owner()
-    key, key_id = explicit_key, None
+    key, key_id, created_at = explicit_key, None, None
     if key is None:
         token = _studio_token() if verify_studio_identity(base) else None
         if token is None:
@@ -8595,12 +8616,39 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             error = "Couldn't create an API key",
         )
         key, key_id = answer["key"], answer["api_key"]["id"]
+        created_at = answer["api_key"].get("created_at")
+
+    def revoke_session_key() -> None:
+        if key_id is not None and not _revoke_app_key(
+            base, key_id, expected_key = key, created_at = created_at
+        ):
+            typer.echo(
+                "Could not revoke the Claude Desktop key. Check Unsloth → Settings → API.", err = True
+            )
+
     try:
         if not _quit_claude_desktop(ask = True):
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
         if record.get("key_id") is not None:
-            _revoke_app_key(record.get("base", ""), record["key_id"])
-        _claude_desktop.connect(base, key, entry["id"], key_id = key_id, owner = _codex_app_owner())
+            previous_key = _claude_desktop.profile_key()
+            if not previous_key or not _revoke_app_key(
+                record.get("base", ""),
+                record["key_id"],
+                expected_key = previous_key,
+                created_at = record.get("key_created_at"),
+            ):
+                _fail(
+                    "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
+                )
+        _claude_desktop.connect(
+            base,
+            key,
+            entry["id"],
+            key_id = key_id,
+            key_created_at = created_at,
+            owner = _codex_app_owner(),
+        )
+        _claude_desktop.open_app()
     except BaseException as exc:
         # connect() records this command as the owner before touching the profiles.
         try:
@@ -8608,15 +8656,12 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
                 with contextlib.suppress(OSError):
                     _claude_desktop.disconnect()
         finally:
-            if key_id is not None:
-                _revoke_app_key(base, key_id)
+            revoke_session_key()
         _shutdown_auto_served()
         if isinstance(exc, OSError):
             _fail(f"Couldn't switch Claude Desktop: {exc}")
         raise
     try:
-        with contextlib.suppress(OSError):
-            _claude_desktop.open_app()
         typer.echo(
             f"Claude Desktop is on {entry['id']} from Unsloth at {base} until this command exits "
             "(Ctrl+C). If this command is killed instead, run it again or use Disconnect in "
@@ -8633,12 +8678,14 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             if held:
                 with contextlib.suppress(SystemExit, typer.Exit):
                     closed = _quit_claude_desktop(ask = False) and owned()
-            if closed:
-                try:
+            try:
+                revoke_session_key()
+                if closed:
                     _claude_desktop.disconnect()
-                finally:
-                    revoked = key_id is None or _revoke_app_key(base, key_id)
-            _shutdown_auto_served()
+            except OSError as exc:
+                _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
+            finally:
+                _shutdown_auto_served()
             with contextlib.suppress(OSError):
                 if held and not closed:
                     typer.echo(
@@ -8649,11 +8696,6 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
                     typer.echo(
                         "Switched Claude Desktop back; open it again to use your usual Claude."
                     )
-                    if not revoked:
-                        typer.echo(
-                            "Couldn't reach Unsloth to revoke the app's key; delete 'Claude Desktop' "
-                            "in Unsloth → Settings → API."
-                        )
         finally:
             signal.signal(signal.SIGINT, previous_sigint)
 

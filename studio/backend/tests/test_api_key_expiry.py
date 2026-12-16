@@ -89,15 +89,18 @@ def test_revoked_key_rejected():
     assert storage.validate_api_key(raw) is None
 
 
-def test_a_key_is_revoked_by_name_only_when_the_name_matches():
+def test_recovery_requires_the_matching_credential_even_for_the_same_name():
     seed_user()
     raw, row = storage.create_api_key(
         username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
     )
 
-    assert not storage.revoke_named_api_key(int(row["id"]), "Coding agents")
+    other, _ = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+    assert not storage.revoke_matching_api_key(int(row["id"]), other)
     assert storage.validate_api_key(raw) is not None
-    assert storage.revoke_named_api_key(int(row["id"]), "Claude Desktop")
+    assert storage.revoke_matching_api_key(int(row["id"]), raw)
     assert storage.validate_api_key(raw) is None
 
 

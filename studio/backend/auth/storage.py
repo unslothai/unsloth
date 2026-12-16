@@ -2131,12 +2131,15 @@ def revoke_api_key(
         conn.close()
 
 
-def revoke_named_api_key(key_id: int, name: str) -> bool:
+def revoke_matching_api_key(key_id: int, raw_key: str) -> bool:
+    """A desktop profile is shared across installations. Row IDs alone are local to one DB."""
+    candidates = _hash_candidates(_pbkdf2_api_key(raw_key))
     conn = get_connection()
     try:
         cursor = conn.execute(
-            "UPDATE api_keys SET is_active = 0 WHERE id = ? AND name = ? AND is_internal = 0",
-            (key_id, name),
+            f"UPDATE api_keys SET is_active = 0 WHERE id = ? AND is_internal = 0 "
+            f"AND key_hash {_FENCED_HASH_SQL}",
+            (key_id, *candidates),
         )
         if cursor.rowcount:
             _revoke_key_copy(conn, key_id)

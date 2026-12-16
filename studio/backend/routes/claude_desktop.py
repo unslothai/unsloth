@@ -100,15 +100,11 @@ def _quit(allowed: bool) -> None:
         _fail("Claude Desktop did not quit. Quit it completely, then try again.")
 
 
-def _revoke(record: dict, username: Optional[str] = None) -> None:
+def _revoke(record: dict) -> bool:
     if record.get("key_id") is None:
-        return
-    username = record.get("username") or username
-    if username:
-        storage.revoke_api_key(username, int(record["key_id"]))
-    else:
-        # `unsloth start claude --app` records no username.
-        storage.revoke_named_api_key(int(record["key_id"]), desktop.KEY_NAME)
+        return True
+    key = desktop.profile_key()
+    return bool(key and storage.revoke_matching_api_key(int(record["key_id"]), key))
 
 
 def _this_studio() -> dict:
@@ -127,33 +123,20 @@ def _alive(holder: object) -> bool:
         return False
 
 
-def _restore_and_revoke(username: Optional[str] = None) -> None:
-    record = desktop.state()
-    try:
-        desktop.disconnect()
-    finally:
-        _revoke(record, username)
-
-
 def _holder(record: dict) -> Optional[dict]:
     return record.get("studio") or record.get("owner")
 
 
-def _switch_back(timeout: float, holder: Optional[dict] = None) -> bool:
-    if not desktop.quit_app(timeout):
-        return False
-    # `unsloth start claude --app` doesn't take _lock and may have switched meanwhile.
-    if holder is not None and _holder(desktop.state()) != holder:
-        return False
-    _restore_and_revoke()
-    return True
-
-
 def recover() -> None:
-    """Switch Claude Desktop back after a Studio or `unsloth start claude --app` that died."""
+    """Clean up only a dead session whose generated key belongs to this installation."""
     with _lock:
-        holder = _holder(desktop.state())
-        if holder and not _alive(holder) and _switch_back(30, holder):
+        record = desktop.state()
+        holder = _holder(record)
+        if not holder or _alive(holder) or not _revoke(record):
+            return
+        # Revoke before waiting for Claude. The CLI may take over while it quits.
+        if desktop.quit_app(30) and desktop.state() == record:
+            desktop.disconnect()
             logger.info("Switched Claude Desktop back from an Unsloth session that did not exit.")
 
 
@@ -165,7 +148,8 @@ def shutdown() -> None:
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
         # First, so the key never outlives this Studio even when Claude Desktop will not close.
-        _revoke(record)
+        if not _revoke(record):
+            return
         # The desktop shell kills a backend still quitting after 5 seconds; Claude takes longer.
         if os.name == "nt":
             # A child process dies with this one there, and only a forced close quits Claude.
@@ -194,7 +178,10 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             "Reload the model with a larger context length."
         )
     _quit(quit)
-    _revoke(desktop.state(), username)
+    if not _revoke(desktop.state()):
+        _fail(
+            "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
+        )
     try:
         key, row = storage.create_api_key(
             username = username,
@@ -210,6 +197,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             key,
             model["id"],
             key_id = int(row["id"]),
+            key_created_at = row.get("created_at"),
             username = username,
             studio = _this_studio(),
         )
@@ -222,9 +210,16 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
         _fail(f"Couldn't switch Claude Desktop: {exc}")
 
 
-def _disconnect(username: str, quit: bool) -> None:
+def _disconnect(quit: bool) -> None:
     _quit(quit)
-    _restore_and_revoke(username)
+    if not _revoke(desktop.state()):
+        _fail(
+            "Could not verify the Claude Desktop key. Disconnect from its original Unsloth installation."
+        )
+    try:
+        desktop.disconnect()
+    except OSError as exc:
+        _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
 
 
 def _locked(operation, *args) -> None:
@@ -259,11 +254,9 @@ async def connect_claude_desktop(
 
 @router.post("/disconnect", response_model = ClaudeDesktopStatus)
 async def disconnect_claude_desktop(
-    request: Request,
-    switch: Optional[Switch] = None,
-    current_subject: str = Depends(get_current_subject),
+    request: Request, switch: Optional[Switch] = None
 ) -> ClaudeDesktopStatus:
     _require_local(request)
     quit = bool(switch and switch.quit)
-    await asyncio.to_thread(_locked, _disconnect, current_subject, quit)
+    await asyncio.to_thread(_locked, _disconnect, quit)
     return await asyncio.to_thread(_status, request)

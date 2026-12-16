@@ -63,7 +63,7 @@ def studio(tmp_path, monkeypatch):
         if url.split("?")[0].endswith("/api/inference/status"):
             return {"is_gguf": True, "model_identifier": MODEL["id"]}
         if url.endswith("/api/auth/api-keys") and method == "GET":
-            return {"api_keys": [{"key_prefix": CLI_KEY[11:19]}]}
+            return {"api_keys": [{"key_prefix": CLI_KEY[11:19]}, *server.get("desktop_keys", [])]}
         if url.endswith("/api/auth/api-keys") and method == "POST":
             if payload["name"].startswith("Coding agents"):
                 return {"key": CLI_KEY, "api_key": {"id": 1}}
@@ -1256,6 +1256,7 @@ def test_vscode_warns_when_the_context_is_too_small_for_agent_mode(
 
 @pytest.fixture
 def claude_desktop(studio, monkeypatch):
+    studio["desktop_keys"] = [{"id": 7, "key_prefix": APP_KEY[11:19]}]
     desktop = start._claude_desktop
     root = studio["home"] / "Claude-3p"
     monkeypatch.setattr(desktop, "root", lambda: root)
@@ -1298,12 +1299,13 @@ def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_de
     assert "still open" in result.output
     assert desktop.connected()
     assert desktop.state()["key_id"] == 7
-    assert not any(call[0] == "DELETE" for call in studio["calls"])
+    assert APP_KEY not in studio["keys"]
 
 
 def test_claude_app_takes_over_a_switch_that_never_switched_back(studio, claude_desktop):
+    studio["desktop_keys"].append({"id": 3, "key_prefix": "12345678"})
     start._claude_desktop.connect(
-        BASE, "stale", "old", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0}
+        BASE, "sk-unsloth-12345678", "old", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0}
     )
 
     result = CliRunner().invoke(start.start_app, ["claude", "--app"])
@@ -1598,7 +1600,7 @@ def test_claude_app_revokes_its_key_even_when_the_profile_cannot_be_restored(
     desktop = start._claude_desktop
     revoked = []
     monkeypatch.setattr(
-        start, "_revoke_app_key", lambda base, key_id: revoked.append(key_id) or True
+        start, "_revoke_app_key", lambda base, key_id, **kwargs: revoked.append(key_id) or True
     )
 
     def locked():
@@ -1609,3 +1611,43 @@ def test_claude_app_revokes_its_key_even_when_the_profile_cannot_be_restored(
     CliRunner().invoke(start.start_app, ["claude", "--app"])
 
     assert revoked == [7]
+
+
+def test_claude_app_refuses_noninteractive_quit(studio, claude_desktop, monkeypatch):
+    desktop = start._claude_desktop
+    monkeypatch.setattr(desktop, "pids", lambda: [123])
+    monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("quit without consent"))
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"], input = "n\n")
+    assert result.exit_code != 0
+    assert "Quit it" in result.output
+    assert APP_KEY not in studio["keys"]
+
+
+def test_claude_app_launch_error_rolls_back(studio, claude_desktop, monkeypatch):
+    def fail():
+        raise FileNotFoundError("launch failed")
+
+    desktop = start._claude_desktop
+    monkeypatch.setattr(desktop, "open_app", fail)
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    assert result.exit_code != 0
+    assert "launch failed" in result.output
+    assert not desktop.connected()
+    assert APP_KEY not in studio["keys"]
+
+
+@pytest.mark.parametrize("prefix", ["abcdefgh", "12345678"])
+def test_claude_app_does_not_delete_a_reused_id(studio, claude_desktop, prefix):
+    studio["desktop_keys"].append({"id": 3, "key_prefix": prefix, "created_at": "new"})
+    start._claude_desktop.connect(
+        BASE,
+        "sk-unsloth-12345678",
+        "old",
+        key_id = 3,
+        key_created_at = "old",
+        owner = {"pid": 2**22 + 7, "started": 1.0},
+    )
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    assert result.exit_code != 0
+    assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) not in studio["calls"]
+    assert start._claude_desktop.state()["key_id"] == 3

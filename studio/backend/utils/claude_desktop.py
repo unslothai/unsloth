@@ -126,6 +126,10 @@ def state() -> dict:
     return _read(_paths()[2])
 
 
+def profile_key() -> Optional[str]:
+    return _read(_paths()[0]).get("inferenceGatewayApiKey")
+
+
 def connected() -> bool:
     return _read(_paths()[1]).get("appliedId") == PROFILE_ID
 
@@ -159,23 +163,20 @@ def connect(base: str, key: str, label: str, **record) -> None:
 def disconnect() -> dict:
     profile, meta_path, state_path = _paths()
     record = state()
-    try:
-        meta = _library(meta_path)
-    except OSError:
-        meta = None
-    if meta is not None:
-        entries = _others(meta)
-        if meta.get("appliedId") == PROFILE_ID:
-            previous = record.get("previous")
-            if any(isinstance(e, dict) and e.get("id") == previous for e in entries):
-                meta["appliedId"] = previous
-            else:
-                meta.pop("appliedId")
-        if entries or "appliedId" in meta:
-            _write(meta_path, {**meta, "entries": entries})
+    # Keep both the profile and the previous selection until the library is writable again.
+    meta = _library(meta_path)
+    entries = _others(meta)
+    if meta.get("appliedId") == PROFILE_ID:
+        previous = record.get("previous")
+        if any(isinstance(e, dict) and e.get("id") == previous for e in entries):
+            meta["appliedId"] = previous
         else:
-            with contextlib.suppress(FileNotFoundError):
-                _retry(meta_path.unlink)
+            meta.pop("appliedId")
+    if entries or "appliedId" in meta:
+        _write(meta_path, {**meta, "entries": entries})
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            _retry(meta_path.unlink)
     for path in (profile, state_path):
         with contextlib.suppress(FileNotFoundError):
             _retry(path.unlink)
