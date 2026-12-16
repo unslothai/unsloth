@@ -37734,7 +37734,7 @@ async def produce_openai_chat_completions(
         gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
-            # Priced so the fit and the thinking budget count the clip, as they count images.
+            # Priced so the fit and the thinking budget count the clip.
             tokens = await asyncio.to_thread(llama_backend.audio_tokens, audio_b64, audio_format)
             _inject_audio_part(gguf_messages, audio_b64, audio_format, tokens)
         if video_b64:

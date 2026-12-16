@@ -1202,7 +1202,6 @@ def test_an_audio_chat_prices_its_clip_at_the_servers_count(monkeypatch, server_
     assert response.status_code == 200, response.text
     (part,) = [p for p in sent[0][-1]["content"] if p.get("type") == "input_audio"]
     assert part.get("studio_audio_tokens") == server_count
-    # The counting copy the fit and the thinking budget read charges exactly that many tokens.
     from core.inference.llama_cpp import LlamaCppBackend
 
     (countable,) = LlamaCppBackend()._countable_messages(sent[0][-1:])

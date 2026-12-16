@@ -13243,8 +13243,6 @@ class LlamaCppBackend:
         return counts[(width, height)]
 
     def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
-        """One clip's prompt tokens as llama-server counts them; None if it cannot say."""
-
         def tokens(client, content) -> Optional[int]:
             reply = client.post(
                 f"{self.base_url}/v1/chat/completions/input_tokens",
@@ -13264,7 +13262,7 @@ class LlamaCppBackend:
             ) as client:
                 base = tokens(client, [text])
                 count = tokens(client, [text, clip]) if base is not None else None
-        except Exception as exc:  # noqa: BLE001 -- the clip then stays unpriced, as before
+        except Exception as exc:  # noqa: BLE001
             logger.debug("audio token count failed: %s", exc)
             return None
         return None if count is None or count <= base else count - base
