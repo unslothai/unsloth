@@ -239,16 +239,48 @@ def ltx25_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[
 # trip; LTX2ConditionPipeline then applies the CRF and fits the result to each stage's canvas (bilinear cover + centre
 # crop), in that order.
 LTX25_FIRST_FRAME_LONG_EDGE = 1536
+LTX25_COVER_MAX_BYTES = 1 << 30
 
 
-def prepare_ltx25_first_frame(image: Any) -> Any:
+def _ltx25_fit_size(width: int, height: int) -> tuple[int, int]:
+    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def ltx25_cover_bytes(size: tuple[int, int], width: int, height: int) -> Optional[int]:
+    """Float32 RGB cover-resize bytes; None if the CRF's even floor leaves a zero edge (H.264 can't encode it)."""
+    import math
+
+    w, h = size[0] // 2 * 2, size[1] // 2 * 2
+    if not w or not h:
+        return None
+    scale = max(height / h, width / w)
+    return math.ceil(h * scale) * math.ceil(w * scale) * 3 * 4
+
+
+def prepare_ltx25_first_frame(
+    image: Any,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Any:
     """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept, not yet cropped to the canvas."""
+    aspect kept."""
     from PIL import Image
 
-    source_w, source_h = image.size
-    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(source_w, source_h)
-    size = (max(1, round(source_w * scale)), max(1, round(source_h * scale)))
+    size = _ltx25_fit_size(*image.size)
+    if width and height:
+        cover = ltx25_cover_bytes(size, width, height)
+        if cover is None or cover > LTX25_COVER_MAX_BYTES:
+            source_w, source_h = image.size
+            if source_w * height > source_h * width:
+                keep = max(1, min(source_w, round(source_h * width / height)))
+                left = (source_w - keep) // 2
+                image = image.crop((left, 0, left + keep, source_h))
+            else:
+                keep = max(1, min(source_h, round(source_w * height / width)))
+                top = (source_h - keep) // 2
+                image = image.crop((0, top, source_w, top + keep))
+            size = _ltx25_fit_size(*image.size)
     return image if size == image.size else image.resize(size, Image.LANCZOS)
 
 
@@ -2428,7 +2460,7 @@ def _render(
 
     import torch
 
-    from .video_ltx2 import ltx23_verbatim_sigmas
+    from .video_ltx2 import ltx2_audio_timing, ltx23_verbatim_sigmas
 
     # Batched clips (video_batch): one start frame per row, the first one the job's own.
     images = list(image) if isinstance(image, (list, tuple)) else None
@@ -2530,22 +2562,11 @@ def _render(
         scheduler.keep_tokens = (per_frame, per_frame * latent_frames)
 
     frames = int(kwargs.get("num_frames") or 121)
-    if (
-        frames == 1
-        and "motion_speed" in call_params
-        and base.get("frame_rate")
-        and os.environ.get("UNSLOTH_LTX25_MIN_AUDIO", "1") != "0"
-    ):
-        # At >= 50 fps diffusers rounds audio tokens to 0, breaking audio RoPE; motion_speed keeps video timing.
-        fps = float(base["frame_rate"])
-        audio_rate = (
-            runner.audio_sampling_rate
-            / runner.audio_hop_length
-            / runner.audio_vae_temporal_compression_ratio
-        )
-        if round(1.0 / fps * audio_rate) == 0:
-            base["frame_rate"] = audio_rate
-            base["motion_speed"] = base.get("motion_speed", 1.0) * audio_rate / fps
+
+    def _call(params: dict[str, Any]) -> Any:
+        with ltx2_audio_timing(runner, params, call_params):
+            return runner(**params)
+
     if dev:
         call = dict(base, width = width, height = height, num_inference_steps = steps)
         call.update(_conditions(1.0))
@@ -2565,7 +2586,7 @@ def _render(
             decision = fused_decision if isinstance(fused_decision, dict) else None,
             separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
         ):
-            return runner(**call)
+            return _call(call)
 
     distilled_sigmas = steps == len(LTX25_STAGE1_SIGMAS)
     guidance_off = _guidance_off(call_params)
@@ -2581,7 +2602,7 @@ def _render(
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
         with ltx23_verbatim_sigmas(pipe):
-            return runner(**call)
+            return _call(call)
 
     if upsampler is None:
         raise RuntimeError(
@@ -2612,7 +2633,7 @@ def _render(
         # The connectors and the upsampler run before the DiT is needed again.
         companions = (getattr(pipe, "connectors", None), upsampler)
         with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
-            video_latents, audio_latents = runner(**stage1)
+            video_latents, audio_latents = _call(stage1)
         if cancel is not None and cancel.is_set():
             from .video_families import VIDEO_CANCELLED_MSG
             raise RuntimeError(VIDEO_CANCELLED_MSG)
@@ -2662,4 +2683,4 @@ def _render(
             stage2["callback_on_step_end"] = cb
         _keep(half_w * 2, half_h * 2, frames)
         with ltx23_verbatim_sigmas(pipe):
-            return runner(**stage2)
+            return _call(stage2)

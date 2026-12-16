@@ -460,6 +460,21 @@ test("the pill's glyph ejects like the MCP pill's, and stays visible when pills 
   );
 });
 
+test("picker rows inset the format dot as far as the chevron sits from the right", () => {
+  // 10.5px + the dot box's 2.5px matches 8px + the chevron glyph's side bearing.
+  assert.match(
+    readSrc("features/chat/create-image.css"),
+    /:is\(\.create-image-row, \.create-image-quant\) \{\s+padding-inline: calc\(10\.5px \* var\(--ui-space-scale, 1\)\) calc\(8px \* var\(--ui-space-scale, 1\)\) !important;/,
+  );
+  // The dot box and the quant rows' spacer stay the same width, so quants line up under names.
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(
+    picker,
+    /className="flex size-\[calc\(10px\*var\(--ui-space-scale,1\)\)\] shrink-0 items-center justify-center"/,
+  );
+  assert.match(picker, /className="w-\[calc\(10px\*var\(--ui-space-scale,1\)\)\] shrink-0"/);
+});
+
 test("the picker has a back button to the + menu", () => {
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /aria-label="Back to the menu"/);

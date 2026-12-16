@@ -25,6 +25,7 @@ from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
 from .qwen3 import FastQwen3Model
@@ -43,7 +44,7 @@ from .inkling2_default_load import (
     resolve_inkling2_nf4_experts_only,
     inkling2_resolver_target,
 )
-from .onthefly_quant import onthefly_lowbit_load
+from .onthefly_quant import onthefly_fp4_active, onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
@@ -286,20 +287,6 @@ for _mt in _FORCE_FLOAT32_FALLBACK:
 
 global DISABLE_COMPILE_MODEL_NAMES
 # Must be alphabetically sorted for each entry.
-
-
-def _fold_rope_parameters(rope_scaling, kwargs):
-    """transformers v5 and TRL's model_init_kwargs spell the RoPE override `rope_parameters`.
-    Read it as `rope_scaling`, else FastLanguageModel ignores it (and its auto linear scaling
-    replaces a YaRN request) and FastModel passes it to the model constructor, which fails."""
-    rope_parameters = kwargs.pop("rope_parameters", None)
-    if rope_parameters is None:
-        return rope_scaling
-    if rope_scaling is not None and dict(rope_scaling) != dict(rope_parameters):
-        raise ValueError(
-            "Unsloth: `rope_scaling` and `rope_parameters` were both given and differ; pass one."
-        )
-    return rope_parameters
 
 
 def _strip_unsloth_bnb_4bit_suffix(model_name: str) -> str:
@@ -1861,11 +1848,18 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
-        _gguf_packed_offload = _gguf_packed and bool(
-            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
-        )
-        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
+        # The llama path reads offloaded layers from safetensors as dense or bnb 4-bit; FastModel loads packed
+        # GGUF and on-the-fly FP4 layers through load_layers_to_host so every layer keeps its quantized format.
+        _offload_requested = bool(kwargs.get("offload_layers") or kwargs.get("block_swap_layers"))
+        _gguf_packed_offload = _gguf_packed and _offload_requested
+        _onthefly_fp4_offload = bool(onthefly_fp4_active()) and _offload_requested
+        if (
+            load_in_8bit
+            or full_finetuning
+            or qat_scheme is not None
+            or _gguf_packed_offload
+            or _onthefly_fp4_offload
+        ):
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,
@@ -1903,7 +1897,7 @@ class FastLanguageModel(FastLlamaModel):
                 **_gguf_dense,
                 **kwargs,
             )
-            if _gguf_packed_offload and not (
+            if (_gguf_packed_offload or _onthefly_fp4_offload) and not (
                 load_in_8bit or full_finetuning or qat_scheme is not None
             ):
                 # FastBaseModel.get_peft_model would leave the tokenizer left padded.

@@ -223,6 +223,14 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
+def _plain_repo_filename(name):
+    """A repo-relative file name: no drive, root, share prefix or `..` under POSIX or Windows rules."""
+    if not isinstance(name, str) or not name or ":" in name:
+        return False
+    parts = name.replace("\\", "/").split("/")
+    return parts[0] != "" and ".." not in parts
+
+
 def _complete_in_cache(
     repo_id,
     cache_dir = None,
@@ -248,7 +256,10 @@ def _complete_in_cache(
             return cached("model.safetensors") is not None
         with open(index, encoding = "utf-8") as f:
             shards = set(json.load(f)["weight_map"].values())
-        return bool(shards) and all(isinstance(s, str) and cached(s) is not None for s in shards)
+        # Shard names come from the repo; probing a share path on Windows signs in to that host.
+        if not all(_plain_repo_filename(s) for s in shards):
+            return False
+        return bool(shards) and all(cached(s) is not None for s in shards)
     except Exception:
         return False
 
@@ -5459,7 +5470,6 @@ def _index_weight_map(path):
 def _bin_dtypes(path):
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
 
-    # torch < 2.6 can run code from the pickle even with weights_only (CVE-2025-32434).
     refuse_pickle_checkpoint_on_old_torch(path)
     # mmap + weights_only reads the pickle and storage metadata, not the tensor bytes.
     state_dict = torch.load(path, map_location = "cpu", mmap = True, weights_only = True)

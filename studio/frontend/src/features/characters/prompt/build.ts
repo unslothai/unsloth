@@ -59,9 +59,21 @@ export interface BuildInput {
   options?: CharacterPromptOptions;
 }
 
+export type PromptSource =
+  | "builtIn"
+  | "cardInstructions"
+  | "card"
+  | "assistantCard"
+  | "lorebook"
+  | "persona"
+  | "chatScenario"
+  | "cardScenario"
+  | "examples";
+
 export interface PromptSection {
   label: string;
   text: string;
+  source: PromptSource;
 }
 
 export interface BuiltPrompt {
@@ -272,15 +284,18 @@ function systemSections(args: {
   sections.push({
     label: "Instructions",
     text: override ? expand(override, { original: defaultFrame }).trim() : defaultFrame,
+    source: override ? "cardInstructions" : "builtIn",
   });
-  if (lore.before.length) sections.push({ label: "Lore", text: lore.before.join("\n\n") });
+  if (lore.before.length) sections.push({ label: "Lore", text: lore.before.join("\n\n"), source: "lorebook" });
   for (const member of cast) {
     const body = characterSection(member, (value) => expand(value, { char: member.name }));
-    if (body) sections.push({ label: member.name, text: body });
+    if (body) sections.push({ label: member.name, text: body, source: member.assistant ? "assistantCard" : "card" });
   }
-  if (lore.after.length) sections.push({ label: "More lore", text: lore.after.join("\n\n") });
+  if (lore.after.length) sections.push({ label: "More lore", text: lore.after.join("\n\n"), source: "lorebook" });
   const personaText = expand(args.persona.description, { char: steadyChar }).trim();
-  if (personaText) sections.push({ label: user === args.personaName ? `${user} (you)` : user, text: personaText });
+  if (personaText) {
+    sections.push({ label: user === args.personaName ? `${user} (you)` : user, text: personaText, source: "persona" });
+  }
   const sceneOverride = args.scene.scenario?.trim();
   const scenario = sceneOverride
     ? expand(sceneOverride, { char: steadyChar })
@@ -289,7 +304,7 @@ function systemSections(args: {
         .filter(Boolean)
         .filter((value, index, all) => all.indexOf(value) === index)
         .join("\n\n");
-  if (scenario) sections.push({ label: "Scenario", text: scenario });
+  if (scenario) sections.push({ label: "Scenario", text: scenario, source: sceneOverride ? "chatScenario" : "cardScenario" });
   const examples = (args.examples === "never" ? [] : cast)
     .map((member) => {
       const block = exampleBlock(member.mesExample, (value) => expand(value, { char: member.name }));
@@ -299,6 +314,7 @@ function systemSections(args: {
   if (examples.length) {
     sections.push({
       label: "Example dialogue",
+      source: "examples",
       text: `These examples show how ${group ? "the characters speak" : `${speaker.name} speaks`}. They are not part of the story.\n\n${examples.join("\n\n")}`,
     });
   }

@@ -132,15 +132,38 @@ def test_grpo_patch_preserves_grad_checkpointing_block(generated_grpo_source):
     )
 
 
+def _live_ref_adapter_lines(source: str) -> list:
+    """Ref-adapter lines neither removed (peft_pattern, TRL 1.4-1.x) nor under rl.py's `if False:` guard (TRL main)."""
+    lines = source.splitlines()
+    live = []
+    for i, line in enumerate(lines):
+        stripped = line.lstrip()
+        if stripped.startswith("#") or not (
+            'add_adapter("ref"' in line or "ref_param.data.copy_(param.data)" in line
+        ):
+            continue
+        depth = len(line) - len(stripped)
+        for above in reversed(lines[:i]):
+            indent = len(above) - len(above.lstrip())
+            if not above.strip() or indent >= depth:
+                continue
+            depth = indent
+            if above.strip().startswith("if False:  # Unsloth: no frozen ref adapter"):
+                break
+            if indent == 0:
+                live.append(stripped)
+                break
+    return live
+
+
 def test_grpo_patch_neutralizes_ref_adapter_and_qlora_cast(generated_grpo_source):
     """On TRL >= 1.7.0, generated trainers must lack the ref-adapter copy and QLoRA bf16 cast."""
     from packaging.version import Version
 
     if _trl_version() < Version("1.7.0"):
         pytest.skip("targets the TRL >= 1.7.0 PEFT / _is_quantized_model shapes")
-    assert (
-        "ref_param.data.copy_(param.data)" not in generated_grpo_source
-    ), "TRL's PEFT ref-adapter init survived; rl.py peft_pattern re.sub no-oped"
+    live = _live_ref_adapter_lines(generated_grpo_source)
+    assert not live, f"TRL's PEFT ref-adapter init survived outside Unsloth's `if False:`: {live}"
     assert (
         "if _is_quantized_model:" not in generated_grpo_source
     ), "TRL's hardcoded QLoRA bf16 cast survived; rl.py neutralization no-oped"
