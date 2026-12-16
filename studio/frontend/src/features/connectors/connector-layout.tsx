@@ -182,23 +182,22 @@ export function CopyField({ id, value }: { id: string; value: string }) {
 }
 
 const SVG_LOGO_IDS = new Set([
-  "linear", "notion", "github", "atlassian", "huggingface", "sentry", "microsoft-learn", "jam", "vercel",
-  "cloudflare", "supabase", "neon", "prisma", "posthog", "netlify", "airtable", "clickup", "intercom", "webflow",
+  "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
+  "webflow", "stripe", "paypal", "square",
 ]);
 
 const PNG_LOGO_IDS = new Set([
-  "canva", "context7", "granola", "monday",
+  "canva", "granola", "monday",
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
 ]);
 
-const DARK_INVERT = new Set(["notion", "github", "vercel", "posthog", "netlify", "prisma"]);
+const DARK_INVERT = new Set(["notion", "github", "square"]);
 
-const DARK_LIGHTEN = new Set(["sentry"]);
+const DARK_LIGHTEN = new Set(["paypal"]);
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
-  if (connectorId === "unsloth-docs") return `${base}rounded-512.png`;
   if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg` : undefined;
@@ -230,7 +229,6 @@ export function ConnectorLogo({ connectorId, name, className }: {
         "size-5 shrink-0 object-contain",
         connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
         connectorId && DARK_LIGHTEN.has(connectorId) && "dark:invert dark:hue-rotate-180",
-        connectorId === "unsloth-docs" && "rounded-full",
         className,
       )}
     />

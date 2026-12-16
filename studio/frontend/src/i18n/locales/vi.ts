@@ -1488,7 +1488,6 @@ export const vi = {
       remove: "Xóa trình kết nối",
       confirm: "Thông tin đăng nhập đã lưu sẽ bị xóa và các cuộc trò chuyện sẽ không thể dùng những công cụ này nữa.",
       work: "Công việc và kinh doanh",
-      developer: "Công cụ phát triển",
       apps: "Ứng dụng",
       personal: "Thiết lập Google cho mục đích cá nhân",
       personalAccount: "Trong chế độ cá nhân, hãy đăng nhập bằng tài khoản Google đã tạo ứng dụng khách OAuth.",

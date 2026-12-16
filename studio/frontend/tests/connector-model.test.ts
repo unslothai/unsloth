@@ -33,8 +33,8 @@ function server(patch: Partial<McpServerConfig> = {}): McpServerConfig {
   return {
     id: "s1",
     builtin_id: null,
-    display_name: "Linear",
-    url: "https://mcp.linear.app/mcp",
+    display_name: "Notion",
+    url: "https://mcp.notion.com/mcp",
     headers: {},
     is_enabled: true,
     use_oauth: true,
@@ -47,11 +47,11 @@ function server(patch: Partial<McpServerConfig> = {}): McpServerConfig {
 
 function entry(patch: Partial<ConnectorEntry> = {}): ConnectorEntry {
   return {
-    id: "linear",
-    name: "Linear",
-    description: "Issues and projects.",
+    id: "notion",
+    name: "Notion",
+    description: "Pages and databases.",
     category: "popular",
-    url: "https://mcp.linear.app/mcp",
+    url: "https://mcp.notion.com/mcp",
     auth: "oauth",
     docs_url: null,
     token_header: null,
@@ -65,30 +65,30 @@ function entry(patch: Partial<ConnectorEntry> = {}): ConnectorEntry {
 }
 
 test("a server matches its catalog entry by id, else by address", () => {
-  const catalog = [entry(), entry({ id: "context7", url: "https://mcp.context7.com/mcp" })];
-  assert.equal(connectorForServer(server({ connector_id: "linear" }), catalog)?.id, "linear");
+  const catalog = [entry(), entry({ id: "zapier", url: "https://mcp.zapier.com/api/v1/connect" })];
+  assert.equal(connectorForServer(server({ connector_id: "notion" }), catalog)?.id, "notion");
   assert.equal(
-    connectorForServer(server({ url: "https://MCP.context7.com/mcp/" }), catalog)?.id,
-    "context7",
+    connectorForServer(server({ url: "https://MCP.zapier.com/api/v1/connect/" }), catalog)?.id,
+    "zapier",
   );
   assert.equal(connectorForServer(server({ url: "https://other.example/mcp" }), catalog), undefined);
-  assert.equal(connectorForServer(server({ connector_id: "linear", use_oauth: false }), catalog), undefined);
+  assert.equal(connectorForServer(server({ connector_id: "notion", use_oauth: false }), catalog), undefined);
 });
 
 test("the + menu lists remote connectors in order with a short description, or the host", () => {
-  const catalog = [entry({ description: "Track issues. No sign-in." })];
+  const catalog = [entry({ description: "Search pages. Edit databases." })];
   const servers = [
     server({ id: "c", display_name: "Mine", url: "https://mcp.example.com/mcp", use_oauth: false }),
     server({ id: "b", builtin_id: "blender", url: "http://127.0.0.1:9876/mcp" }),
-    server({ id: "l", connector_id: "linear" }),
+    server({ id: "l", connector_id: "notion" }),
     server({ id: "t", url: "studio:tools" }),
   ];
   const rows = menuConnectors(servers, catalog);
   assert.deepEqual(rows.map((row) => [row.server.id, row.description]), [
     ["c", "mcp.example.com"],
-    ["l", "Track issues"],
+    ["l", "Search pages"],
   ]);
-  assert.deepEqual(menuConnectors(servers, catalog, "TRACK lin").map((row) => row.server.id), ["l"]);
+  assert.deepEqual(menuConnectors(servers, catalog, "SEARCH not").map((row) => row.server.id), ["l"]);
   assert.deepEqual(menuConnectors(servers, catalog, "example").map((row) => row.server.id), ["c"]);
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
 });
@@ -123,7 +123,7 @@ test("status walks off, sign-in, failure and connected", () => {
 });
 
 test("only http(s) sign-in pages are opened", () => {
-  assert.equal(isSafeAuthorizationUrl("https://linear.app/oauth/authorize?x=1"), true);
+  assert.equal(isSafeAuthorizationUrl("https://www.notion.so/install-integration?x=1"), true);
   assert.equal(isSafeAuthorizationUrl("javascript:alert(1)"), false);
   assert.equal(isSafeAuthorizationUrl(null), false);
 });

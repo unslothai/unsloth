@@ -1498,7 +1498,6 @@ export const pl = {
       remove: "Usuń łącznik",
       confirm: "Zapisane dane logowania zostaną usunięte i czaty utracą dostęp do tych narzędzi.",
       work: "Praca i biznes",
-      developer: "Narzędzia programistyczne",
       apps: "Aplikacje",
       personal: "Skonfiguruj Google do użytku osobistego",
       personalAccount: "W trybie osobistym zaloguj się na konto Google użyte do utworzenia klienta OAuth.",

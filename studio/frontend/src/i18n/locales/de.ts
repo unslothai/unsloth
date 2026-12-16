@@ -1391,7 +1391,6 @@ export const de = {
       remove: "Konnektor entfernen",
       confirm: "Die gespeicherten Zugangsdaten werden entfernt. Chats können diese Tools nicht mehr nutzen.",
       work: "Arbeit und Geschäft",
-      developer: "Entwicklertools",
       apps: "Apps",
       personal: "Google für die persönliche Nutzung einrichten",
       personalAccount: "Melde dich im persönlichen Modus mit dem Google-Konto an, mit dem du den OAuth-Client erstellt hast.",

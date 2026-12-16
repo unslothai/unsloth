@@ -68,11 +68,7 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
   }
   return groups.map((group) => {
     const title =
-      group.id === "popular"
-        ? t("settings.connectors.popular")
-        : group.id === "developer"
-          ? t("settings.connectors.developer")
-          : t("settings.connectors.work");
+      group.id === "popular" ? t("settings.connectors.popular") : t("settings.connectors.work");
     return (
       <section key={group.id} data-settings-label={title} className="flex flex-col gap-3">
         <h2 className="font-heading text-base font-semibold">{title}</h2>

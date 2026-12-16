@@ -14,7 +14,7 @@ import type {
 
 export const CONNECTOR_CALLBACK_PATH = "/api/mcp/servers/oauth/callback";
 
-const CATEGORY_ORDER: ConnectorCategory[] = ["popular", "developer", "work"];
+const CATEGORY_ORDER: ConnectorCategory[] = ["popular", "work"];
 
 function parseUrl(value: string): URL | null {
   try {

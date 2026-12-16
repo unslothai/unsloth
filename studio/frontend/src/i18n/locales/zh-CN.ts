@@ -1381,7 +1381,6 @@ export const zhCN = {
       remove: "移除连接器",
       confirm: "这将移除已保存的凭据，聊天将无法再使用这些工具。",
       work: "工作与商务",
-      developer: "开发者工具",
       apps: "应用",
       personal: "设置 Google 供个人使用",
       personalAccount: "在个人模式下，请使用创建 OAuth 客户端的 Google 账号登录。",

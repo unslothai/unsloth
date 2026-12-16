@@ -272,6 +272,52 @@ def test_full_web_sign_in_lists_tools_and_saves_the_account(studio, oauth_server
     assert "signed in as test-user" in _whoami(url, _kwargs(server_id))
 
 
+def test_own_client_connector_signs_in_with_that_client(studio, oauth_server, monkeypatch):
+    url = f"{oauth_server}/mcp"
+    entry = mcp_connectors.Connector(
+        "acme", "Acme", "Track issues.", url, "https://acme.example", "popular", needs_client = True
+    )
+    monkeypatch.setitem(mcp_connectors._BY_ID, "acme", entry)
+    client = httpx.post(
+        f"{oauth_server}/register",
+        json = {
+            "client_name": "own",
+            "redirect_uris": [CALLBACK],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "client_secret_post",
+        },
+    ).json()
+
+    missing = _create(url, connector_id = "acme")
+    flow = asyncio.run(_start(missing))
+    assert flow["status"] == "failed" and "Add your Acme OAuth client" in flow["error"]
+
+    server_id = _create(
+        url,
+        connector_id = "acme",
+        oauth_client_id = client["client_id"],
+        oauth_client_secret = client["client_secret"],
+    )
+    registered = []
+    real_register = oauth2.create_client_registration_request
+    monkeypatch.setattr(
+        oauth2,
+        "create_client_registration_request",
+        lambda *a, **k: registered.append(1) or real_register(*a, **k),
+    )
+
+    async def run():
+        flow = await _start(server_id)
+        query = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert query["client_id"] == [client["client_id"]]
+        assert query["code_challenge_method"] == ["S256"]
+        return await _finish(flow, oauth_server)
+
+    assert asyncio.run(run()).status == "connected"
+    assert not registered
+    assert f"({client['client_id']})" in _whoami(url, _kwargs(server_id))
+
+
 def test_disabled_tools_never_reach_the_model(studio, oauth_server):
     server_id = _create(f"{oauth_server}/mcp")
     asyncio.run(_sign_in(server_id, oauth_server))

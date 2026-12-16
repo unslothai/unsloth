@@ -1388,7 +1388,6 @@ export const ptBR = {
       remove: "Remover conector",
       confirm: "As credenciais salvas serão removidas e os chats não poderão mais usar essas ferramentas.",
       work: "Trabalho e negócios",
-      developer: "Ferramentas de desenvolvimento",
       apps: "Aplicativos",
       personal: "Configurar o Google para uso pessoal",
       personalAccount: "No modo pessoal, faça login com a conta do Google que criou o cliente OAuth.",

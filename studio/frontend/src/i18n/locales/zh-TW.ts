@@ -1430,7 +1430,6 @@ export const zhTW = {
       remove: "移除連接器",
       confirm: "這會移除已儲存的憑證，對話將無法再使用這些工具。",
       work: "工作與商務",
-      developer: "開發人員工具",
       apps: "應用程式",
       personal: "設定 Google 供個人使用",
       personalAccount: "在個人模式下，請使用建立 OAuth 用戶端的 Google 帳戶登入。",

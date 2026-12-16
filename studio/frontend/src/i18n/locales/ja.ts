@@ -1385,7 +1385,6 @@ export const ja = {
       remove: "コネクタを削除",
       confirm: "保存済みの認証情報が削除され、チャットでこれらのツールを使用できなくなります。",
       work: "仕事とビジネス",
-      developer: "開発者ツール",
       apps: "アプリ",
       personal: "個人用に Google を設定",
       personalAccount: "個人モードでは、OAuth クライアントを作成した Google アカウントでログインしてください。",

@@ -1391,7 +1391,6 @@ export const fr = {
       remove: "Supprimer le connecteur",
       confirm: "Les identifiants enregistrés seront supprimés. Les chats ne pourront plus utiliser ces outils.",
       work: "Travail et entreprise",
-      developer: "Outils de développement",
       apps: "Applications",
       personal: "Configurer Google pour un usage personnel",
       personalAccount: "En mode personnel, connectez-vous avec le compte Google qui a créé le client OAuth.",

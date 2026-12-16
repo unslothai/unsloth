@@ -1440,7 +1440,6 @@ export const sv = {
       remove: "Ta bort anslutning",
       confirm: "Sparade inloggningsuppgifter tas bort och chattarna kan inte längre använda verktygen.",
       work: "Arbete och företag",
-      developer: "Utvecklarverktyg",
       apps: "Appar",
       personal: "Konfigurera Google för personligt bruk",
       personalAccount: "I personligt läge loggar du in med det Google-konto som du skapade OAuth-klienten med.",

@@ -1496,7 +1496,6 @@ export const es419 = {
       remove: "Eliminar conector",
       confirm: "Se eliminarán las credenciales guardadas y los chats ya no podrán usar estas herramientas.",
       work: "Trabajo y negocios",
-      developer: "Herramientas de desarrollo",
       apps: "Aplicaciones",
       personal: "Configurar Google para uso personal",
       personalAccount: "En el modo personal, accede con la cuenta de Google que creó el cliente OAuth.",

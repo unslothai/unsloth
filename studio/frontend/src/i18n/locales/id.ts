@@ -1489,7 +1489,6 @@ export const id = {
       remove: "Hapus konektor",
       confirm: "Kredensial tersimpan akan dihapus dan obrolan tidak bisa lagi menggunakan alat ini.",
       work: "Pekerjaan dan bisnis",
-      developer: "Alat developer",
       apps: "Aplikasi",
       personal: "Siapkan Google untuk penggunaan pribadi",
       personalAccount: "Dalam mode pribadi, login dengan akun Google yang digunakan untuk membuat klien OAuth.",

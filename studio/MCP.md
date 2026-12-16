@@ -2,7 +2,7 @@
 
 ## Connectors
 
-Open **Settings → Connectors** to add a catalog service such as GitHub or Linear, or
+Open **Settings → Connectors** to add a catalog service such as Notion or GitHub, or
 **Custom connector** for any remote MCP endpoint. Use **Manage MCP servers** in chat for
 local commands, multiple HTTP headers and JSON import.
 
@@ -56,6 +56,18 @@ tokens without a browser.
 to each again. Operators can set both `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and
 `UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` on the backend to provide a client for all users. These
 credentials apply only to the catalog's Google endpoints.
+
+### Slack and HubSpot
+
+Neither supports dynamic client registration, so connect with your own OAuth client.
+
+- **Slack**: create an app in your workspace (Slack's MCP server accepts only internal and
+  Marketplace apps), turn on its MCP server under **Agents**, add Studio's redirect URL
+  and the user scopes from Slack's MCP docs. Studio requests every scope the server lists.
+- **HubSpot**: under **Development → MCP Connectors**, create an MCP connector and add
+  Studio's redirect URL. HubSpot picks the scopes.
+
+Paste the client ID and secret on the connector's sign-in form.
 
 ## Connect Blender MCP
 

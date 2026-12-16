@@ -1383,7 +1383,6 @@ export const ko = {
       remove: "커넥터 삭제",
       confirm: "저장된 인증 정보가 삭제되고 채팅에서 더 이상 이 도구를 사용할 수 없습니다.",
       work: "업무 및 비즈니스",
-      developer: "개발자 도구",
       apps: "앱",
       personal: "개인용 Google 설정",
       personalAccount: "개인 모드에서는 OAuth 클라이언트를 만든 Google 계정으로 로그인하세요.",

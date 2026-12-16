@@ -1395,7 +1395,6 @@ export const en = {
       remove: "Remove connector",
       confirm: "This removes the saved credentials and stops chats from using these tools.",
       work: "Work and business",
-      developer: "Developer tools",
       apps: "Apps",
       personal: "Set up Google for personal use",
       personalAccount: "For personal use, sign in with the account that created this client.",

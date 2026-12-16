@@ -1490,7 +1490,6 @@ export const cs = {
       remove: "Odebrat konektor",
       confirm: "Uložené přihlašovací údaje budou odebrány a chaty už tyto nástroje nebudou moci používat.",
       work: "Práce a podnikání",
-      developer: "Vývojářské nástroje",
       apps: "Aplikace",
       personal: "Nastavit Google pro osobní použití",
       personalAccount: "V osobním režimu se přihlaste účtem Google, ve kterém jste vytvořili klienta OAuth.",

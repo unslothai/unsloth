@@ -1230,7 +1230,6 @@ export const it = {
       remove: "Rimuovi connettore",
       confirm: "Le credenziali salvate verranno rimosse e le chat non potranno più usare questi strumenti.",
       work: "Lavoro e affari",
-      developer: "Strumenti di sviluppo",
       apps: "App",
       personal: "Configura Google per uso personale",
       personalAccount: "In modalità personale, accedi con l’account Google che ha creato il client OAuth.",

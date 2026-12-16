@@ -1484,7 +1484,6 @@ export const tr = {
       remove: "Bağlayıcıyı kaldır",
       confirm: "Kayıtlı kimlik bilgileri kaldırılır ve sohbetler artık bu araçları kullanamaz.",
       work: "İş ve ticaret",
-      developer: "Geliştirici araçları",
       apps: "Uygulamalar",
       personal: "Google’ı kişisel kullanım için ayarlayın",
       personalAccount: "Kişisel modda OAuth istemcisini oluşturduğunuz Google hesabıyla oturum açın.",

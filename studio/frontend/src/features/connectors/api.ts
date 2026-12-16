@@ -4,7 +4,7 @@
 import { mcpRequest, trackMcpServerMutation, type McpServerConfig } from "@/features/chat";
 
 export type ConnectorAuth = "oauth" | "token" | "none";
-export type ConnectorCategory = "popular" | "google" | "developer" | "work";
+export type ConnectorCategory = "popular" | "google" | "work";
 
 export interface ConnectorEntry {
   id: string;

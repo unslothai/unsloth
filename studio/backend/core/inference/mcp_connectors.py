@@ -23,6 +23,15 @@ _GOOGLE_CLIENT_HINT = (
     'Use a Google OAuth client with "Use this client for an AI-powered agent" enabled.'
 )
 _GOOGLE_ENV = ("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "UNSLOTH_GOOGLE_MCP_CLIENT_SECRET")
+_SLACK_CLIENT_HINT = (
+    "Create a Slack app in your workspace and turn on its MCP server under Agents. Add Studio's "
+    "redirect URL and the user scopes from Slack's MCP docs (Studio asks for all of them), "
+    "then paste its client ID and secret."
+)
+_HUBSPOT_CLIENT_HINT = (
+    "In HubSpot, create an MCP connector under Development, add Studio's redirect URL, "
+    "then paste its client ID and secret."
+)
 
 
 @dataclass(frozen = True)
@@ -47,7 +56,6 @@ class Connector:
 
 
 _popular = partial(Connector, category = "popular")
-_developer = partial(Connector, category = "developer")
 _work = partial(Connector, category = "work")
 
 
@@ -76,11 +84,13 @@ def _google(
 
 CONNECTORS: tuple[Connector, ...] = (
     _popular(
-        "linear",
-        "Linear",
-        "Track issues, projects and cycles.",
-        "https://mcp.linear.app/mcp",
-        "https://linear.app/docs/mcp",
+        "slack",
+        "Slack",
+        "Search channels and send messages.",
+        "https://mcp.slack.com/mcp",
+        "https://docs.slack.dev/ai/slack-mcp-server",
+        needs_client = True,
+        client_hint = _SLACK_CLIENT_HINT,
     ),
     _popular(
         "notion",
@@ -88,6 +98,22 @@ CONNECTORS: tuple[Connector, ...] = (
         "Search and edit pages and databases.",
         "https://mcp.notion.com/mcp",
         "https://developers.notion.com/docs/mcp",
+    ),
+    _popular(
+        "hubspot",
+        "HubSpot",
+        "Work with contacts, companies and deals.",
+        "https://mcp.hubspot.com",
+        "https://developers.hubspot.com/docs/build-with-ai/remote-mcp-server",
+        needs_client = True,
+        client_hint = _HUBSPOT_CLIENT_HINT,
+    ),
+    _popular(
+        "zapier",
+        "Zapier",
+        "Run actions across thousands of apps.",
+        "https://mcp.zapier.com/api/v1/connect",
+        "https://zapier.com/mcp",
     ),
     _popular(
         "github",
@@ -115,13 +141,6 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://huggingface.co/mcp?login",
         "https://huggingface.co/docs/hub/en/hf-mcp-server",
     ),
-    _popular(
-        "sentry",
-        "Sentry",
-        "Investigate errors and releases.",
-        "https://mcp.sentry.dev/mcp",
-        "https://docs.sentry.io/product/sentry-mcp/",
-    ),
     _google(
         "gmail",
         "Gmail",
@@ -148,94 +167,6 @@ CONNECTORS: tuple[Connector, ...] = (
     _google("google-sheets", "Google Sheets", "Read and update spreadsheets.", ("spreadsheets",)),
     _google("google-docs", "Google Docs", "Read and edit documents.", ("documents",)),
     _google("google-slides", "Google Slides", "Read and edit presentations.", ("presentations",)),
-    _developer(
-        "vercel",
-        "Vercel",
-        "Check deployments and build logs.",
-        "https://mcp.vercel.com",
-        "https://vercel.com/docs/mcp/vercel-mcp",
-    ),
-    _developer(
-        "cloudflare",
-        "Cloudflare",
-        "Manage Workers, DNS and storage.",
-        "https://mcp.cloudflare.com/mcp",
-        "https://developers.cloudflare.com/agents/model-context-protocol/",
-    ),
-    _developer(
-        "supabase",
-        "Supabase",
-        "Query and manage databases.",
-        "https://mcp.supabase.com/mcp",
-        "https://supabase.com/docs/guides/getting-started/mcp",
-    ),
-    _developer(
-        "neon",
-        "Neon",
-        "Manage Postgres branches and queries.",
-        "https://mcp.neon.tech/mcp",
-        "https://neon.com/docs/ai/neon-mcp-server",
-    ),
-    _developer(
-        "prisma",
-        "Prisma",
-        "Manage Postgres databases.",
-        "https://mcp.prisma.io/mcp",
-        "https://www.prisma.io/docs/postgres/integrations/mcp-server",
-    ),
-    _developer(
-        "posthog",
-        "PostHog",
-        "Explore analytics and feature flags.",
-        "https://mcp.posthog.com/mcp",
-        "https://posthog.com/docs/model-context-protocol",
-    ),
-    _developer(
-        "netlify",
-        "Netlify",
-        "Deploy and manage sites.",
-        "https://netlify-mcp.netlify.app/mcp",
-        "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
-    ),
-    _developer(
-        "jam",
-        "Jam",
-        "Review bug reports and logs.",
-        "https://mcp.jam.dev/mcp",
-        "https://jam.dev/docs/debug-a-jam/mcp",
-    ),
-    _developer(
-        "context7",
-        "Context7",
-        "Library docs and examples. No sign-in.",
-        "https://mcp.context7.com/mcp",
-        "https://context7.com",
-        auth = "none",
-    ),
-    _developer(
-        "deepwiki",
-        "DeepWiki",
-        "Public GitHub repos. No sign-in.",
-        "https://mcp.deepwiki.com/mcp",
-        "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
-        auth = "none",
-    ),
-    _developer(
-        "microsoft-learn",
-        "Microsoft Learn",
-        "Microsoft and Azure docs. No sign-in.",
-        "https://learn.microsoft.com/api/mcp",
-        "https://learn.microsoft.com/training/support/mcp",
-        auth = "none",
-    ),
-    _developer(
-        "unsloth-docs",
-        "Unsloth Docs",
-        "Search Unsloth docs. No sign-in.",
-        "https://unsloth.ai/docs/~gitbook/mcp",
-        "https://unsloth.ai/docs",
-        auth = "none",
-    ),
     _work(
         "canva",
         "Canva",
@@ -284,6 +215,26 @@ CONNECTORS: tuple[Connector, ...] = (
         "Manage sites and CMS collections.",
         "https://mcp.webflow.com/mcp",
         "https://developers.webflow.com/mcp/reference/overview",
+    ),    _work(
+        "stripe",
+        "Stripe",
+        "Look up payments, customers and invoices.",
+        "https://mcp.stripe.com",
+        "https://docs.stripe.com/mcp",
+    ),
+    _work(
+        "paypal",
+        "PayPal",
+        "Manage invoices, orders and payments.",
+        "https://mcp.paypal.com/mcp",
+        "https://developer.paypal.com/tools/mcp-server/",
+    ),
+    _work(
+        "square",
+        "Square",
+        "Check orders, payments and catalog items.",
+        "https://mcp.squareup.com/mcp",
+        "https://developer.squareup.com/docs/mcp",
     ),
 )
 
@@ -779,6 +730,9 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         if not connector_for_row(server):
             raise SignInError("The Google connector address has changed.")
         await _google_sign_in(url, flow, oauth)
+    elif (entry := connector_for_row(server)) and entry.needs_client:
+        if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
+            raise SignInError(f"Add your {entry.name} OAuth client before signing in.")
     tools = await list_tools_async(
         url = url,
         headers = parse_server_headers(server),

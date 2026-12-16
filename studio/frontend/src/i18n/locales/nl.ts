@@ -1502,7 +1502,6 @@ export const nl = {
       remove: "Connector verwijderen",
       confirm: "De opgeslagen inloggegevens worden verwijderd. Chats kunnen deze tools niet meer gebruiken.",
       work: "Werk en bedrijf",
-      developer: "Ontwikkeltools",
       apps: "Apps",
       personal: "Google instellen voor persoonlijk gebruik",
       personalAccount: "Log in de persoonlijke modus in met het Google-account waarmee je de OAuth-client hebt gemaakt.",
