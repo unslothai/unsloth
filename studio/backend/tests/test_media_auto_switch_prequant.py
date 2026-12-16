@@ -16,6 +16,7 @@ from core.inference.media_model_index import IMAGE_TASK, MediaModelPick
 
 BASE = "unsloth/Z-Image-Turbo"
 SNAPSHOT = "/cache/models--unsloth--Z-Image-Turbo/snapshots/abc"
+LIVE_ROOT = "/models/hub"
 
 
 class _Source:
@@ -27,7 +28,8 @@ class _Source:
 
 @pytest.fixture
 def probes(monkeypatch):
-    state = {"missing_denoiser": True, "cached": True, "schemes": []}
+    state = {"missing_denoiser": True, "cached": True, "schemes": [], "checked_roots": []}
+    monkeypatch.setattr(prequant, "_twin_cache_roots", lambda cache_dir: (None, LIVE_ROOT))
     monkeypatch.setattr(
         mas,
         "resolve_local_media_model",
@@ -47,15 +49,21 @@ def probes(monkeypatch):
 
     def usable(fam, scheme, **kwargs):
         state["schemes"].append(scheme)
-        assert kwargs == {"base_repo": BASE, "local_files_only": True}
+        assert kwargs == {"base_repo": BASE, "local_files_only": True, "cache_dir": LIVE_ROOT}
         return _Source()
 
     monkeypatch.setattr(prequant, "usable_prequant_source", usable)
-    monkeypatch.setattr(
-        prequant,
-        "cached_checkpoint_path",
-        lambda src, names = None, online = None: "/cache/fp8/file" if state["cached"] else None,
-    )
+
+    def cached(
+        src,
+        cache_dir = None,
+        names = None,
+        online = None,
+    ):
+        state["checked_roots"].append(cache_dir)
+        return "/cache/fp8/file" if state["cached"] else None
+
+    monkeypatch.setattr(prequant, "cached_checkpoint_path", cached)
     return state
 
 
@@ -94,6 +102,8 @@ def test_a_failed_probe_keeps_the_pick(probes, monkeypatch):
 
 def test_stands_in_needs_the_prequant_file_on_disk(probes):
     assert prequant.cached_prequant_stands_in(BASE) is True
+    # The Models folder chosen in Settings, not only huggingface_hub's import-time root.
+    assert probes["checked_roots"] == [LIVE_ROOT]
     probes["cached"] = False
     assert prequant.cached_prequant_stands_in(BASE) is False
 

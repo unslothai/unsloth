@@ -47,7 +47,7 @@ test("a queued turn snapshots the Create image switch it was sent with", async (
   assert.equal(snapshotQueuedChatRunSettings(state).createImageEnabled, false);
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
-    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
+    /\(queuedRunSettings\?\.createImageEnabled \?\? true\) &&\s*useCreateImageStore\.getState\(\)\.enabled &&\s*!deepResearchArmed;/,
   );
 });
 

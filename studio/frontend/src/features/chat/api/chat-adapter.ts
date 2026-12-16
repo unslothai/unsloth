@@ -5660,8 +5660,10 @@ export function createOpenAIStreamAdapter(
       let createImageServerId: string | null = null;
       let createImageGenerator: string | null = null;
       // A hosted image model keeps its own image_generation. Deep Research runs its own tools, so it wins.
+      // A queued turn sent with Create image off stays off, and turning it off before the turn runs wins too.
       let createImageEnabled =
-        (queuedRunSettings?.createImageEnabled ?? useCreateImageStore.getState().enabled) &&
+        (queuedRunSettings?.createImageEnabled ?? true) &&
+        useCreateImageStore.getState().enabled &&
         !deepResearchArmed;
       const createImageOn =
         createImageEnabled &&
@@ -5683,7 +5685,9 @@ export function createOpenAIStreamAdapter(
         else if (!createImageGenerator) createImageHasNoModel();
       } else if (createImageOn) {
         if ((await createImageModelReady()) === false) {
-          createImageHasNoModel();
+          // An Eject during the read wins here too, or a resident video model would still be offered.
+          if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+          else createImageHasNoModel();
         } else {
           try {
             createImageServerId = await ensureUnslothToolsServer({

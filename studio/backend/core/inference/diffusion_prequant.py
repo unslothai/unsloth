@@ -2203,17 +2203,23 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
         fam = detect_family(repo_id)
         if fam is None:
             return False
+        # The live Models folder; cached_checkpoint_path also tries huggingface_hub's own root.
+        live = next((root for root in _twin_cache_roots(None) if root), None)
         schemes = dict.fromkeys(
             [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
         )
         for scheme in schemes:
-            src = usable_prequant_source(fam, scheme, base_repo = repo_id, local_files_only = True)
+            src = usable_prequant_source(
+                fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
+            )
             # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
             if (
                 src is not None
                 and src.kind == "repo"
-                and cached_checkpoint_path(src, names = candidate_filenames_of(src), online = False)
+                and cached_checkpoint_path(
+                    src, cache_dir = live, names = candidate_filenames_of(src), online = False
+                )
             ):
                 return True
     except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
