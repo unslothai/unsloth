@@ -5346,6 +5346,11 @@ export const uk = {
       trainWithLora: "Навчати з LoRA",
       stableRank: "LoRA зі стабілізованим рангом",
       memoryEfficient: "LoRA з ініціалізацією SVD",
+      pissaInit: "LoRA зі старших сингулярних векторів",
+      pissaNeeds16bit: "Потрібна LoRA (16 біт)",
+      loraPlusRatio: "Коефіцієнт LoRA+",
+      loraPlusRatioTooltip:
+        "Матриці LoRA B навчаються зі швидкістю навчання, помноженою на цей коефіцієнт (LoRA+). 16 — вибір статті про LoRA+. Залиште порожнім, щоб вимкнути LoRA+.",
       weightDecomposed: "LoRA з множниками",
       notSupportedAppleSilicon: "Не підтримується на Apple Silicon",
       doraNeedsVisionLayersOff:
@@ -5489,6 +5494,8 @@ export const uk = {
           "Надайте ключі доступу S3 або ввімкніть роль IAM.",
         modelRequired: "Спочатку виберіть базову модель.",
         learningRatePositive: "Введіть швидкість навчання, більшу за нуль.",
+        loraPlusRatioRange:
+          "Введіть коефіцієнт LoRA+ більший за 0 і не більший за 1024 або залиште поле порожнім.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
         cptLoraTargetRequired:

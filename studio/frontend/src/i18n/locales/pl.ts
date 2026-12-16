@@ -5356,6 +5356,11 @@ export const pl = {
       trainWithLora: "Trenuj z LoRA",
       stableRank: "LoRA ze stabilizacją rangi",
       memoryEfficient: "LoRA inicjalizowane SVD",
+      pissaInit: "LoRA z największych wektorów osobliwych",
+      pissaNeeds16bit: "Wymaga LoRA (16-bitowej)",
+      loraPlusRatio: "Współczynnik LoRA+",
+      loraPlusRatioTooltip:
+        "Macierze LoRA B trenują z learning rate pomnożonym przez ten współczynnik (LoRA+). 16 to wybór z pracy o LoRA+. Zostaw puste, aby wyłączyć LoRA+.",
       weightDecomposed: "LoRA z mnożnikami",
       notSupportedAppleSilicon: "Nieobsługiwane na Apple Silicon",
       doraNeedsVisionLayersOff:
@@ -5496,6 +5501,8 @@ export const pl = {
         s3CredentialsRequired: "Podaj klucze dostępu S3 lub włącz rolę IAM.",
         modelRequired: "Najpierw wybierz model bazowy.",
         learningRatePositive: "Wpisz współczynnik uczenia większy od zera.",
+        loraPlusRatioRange:
+          "Wpisz współczynnik LoRA+ większy niż 0 i nie większy niż 1024 albo zostaw pole puste.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
         cptLoraTargetRequired:

@@ -5305,6 +5305,11 @@ export const tr = {
       trainWithLora: "LoRA ile eğit",
       stableRank: "Rank kararlı LoRA",
       memoryEfficient: "SVD ile başlatılan LoRA",
+      pissaInit: "En büyük tekil vektörlerden LoRA",
+      pissaNeeds16bit: "LoRA (16 bit) gerektirir",
+      loraPlusRatio: "LoRA+ Oranı",
+      loraPlusRatioTooltip:
+        "LoRA B matrisleri öğrenme oranının bu oranla çarpımıyla eğitilir (LoRA+). 16, LoRA+ makalesinin seçimidir. LoRA+'yı kapatmak için boş bırakın.",
       weightDecomposed: "Çarpanlı LoRA",
       notSupportedAppleSilicon: "Apple Silicon'da desteklenmiyor",
       doraNeedsVisionLayersOff:
@@ -5449,6 +5454,8 @@ export const tr = {
           "S3 erişim anahtarlarını girin veya IAM rolünü etkinleştirin.",
         modelRequired: "Önce bir temel model seçin.",
         learningRatePositive: "Sıfırdan büyük bir öğrenme oranı girin.",
+        loraPlusRatioRange:
+          "0'dan büyük ve en fazla 1024 olan bir LoRA+ oranı girin veya boş bırakın.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
         cptLoraTargetRequired:

@@ -57,7 +57,12 @@ export function isTrainingLoraVariantSupportedOnDevice(
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
     trainingMethod === "cpt";
-  return deviceType !== "mac" || !usesAdapter || loraVariant !== "loftq";
+  // MLX training has neither LoftQ nor PiSSA initialization.
+  return (
+    deviceType !== "mac" ||
+    !usesAdapter ||
+    (loraVariant !== "loftq" && loraVariant !== "pissa")
+  );
 }
 
 export function parseBackendTrainingMethod(

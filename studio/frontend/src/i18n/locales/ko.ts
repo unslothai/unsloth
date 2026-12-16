@@ -4967,6 +4967,11 @@ export const ko = {
       trainWithLora: "LoRA로 학습",
       stableRank: "랭크 안정화 LoRA",
       memoryEfficient: "SVD 초기화 LoRA",
+      pissaInit: "상위 특이 벡터로 초기화한 LoRA",
+      pissaNeeds16bit: "LoRA(16비트) 필요",
+      loraPlusRatio: "LoRA+ 비율",
+      loraPlusRatioTooltip:
+        "LoRA B 행렬은 학습률에 이 비율을 곱한 값으로 학습합니다(LoRA+). 16은 LoRA+ 논문의 선택입니다. LoRA+를 끄려면 비워 두세요.",
       weightDecomposed: "승수 적용 LoRA",
       notSupportedAppleSilicon: "Apple Silicon에서는 지원되지 않음",
       doraNeedsVisionLayersOff: "DoRA를 사용하려면 비전 레이어 학습을 끄세요",
@@ -5128,6 +5133,8 @@ export const ko = {
           "S3 액세스 키를 입력하거나 IAM 역할을 활성화하세요.",
         modelRequired: "기본 모델을 먼저 선택하세요.",
         learningRatePositive: "0보다 큰 학습률을 입력하세요.",
+        loraPlusRatioRange:
+          "0보다 크고 1024 이하인 LoRA+ 비율을 입력하거나 비워 두세요.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
         cptLoraTargetRequired:

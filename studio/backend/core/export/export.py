@@ -986,7 +986,7 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
 _TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 
 
-def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+def _adapter_config(checkpoint_path, revision: Optional[str] = None) -> dict:
     if not checkpoint_path:
         return {}
     config_path = os.path.join(checkpoint_path, "adapter_config.json")
@@ -1005,9 +1005,23 @@ def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict
             config = json.load(f)
     except (OSError, ValueError):
         return {}
-    if not isinstance(config, dict):
-        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+    config = _adapter_config(checkpoint_path, revision)
     return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+
+
+# Inits Unsloth rebuilds from the base weight on load (its RESIDUAL_INIT_LORA_WEIGHTS; LoftQ keeps its own path).
+_RESIDUAL_LORA_INITS = ("pissa", "olora", "corda", "lora_ga")
+
+
+def adapter_rewrites_base(checkpoint_path, revision: Optional[str] = None) -> bool:
+    """PEFT re-runs a residual init (PiSSA, ...) on the base when the adapter loads, and Unsloth refuses that on
+    4-bit weights, so such an adapter has to load (and merge) onto a 16-bit base."""
+    init = _adapter_config(checkpoint_path, revision).get("init_lora_weights")
+    return isinstance(init, str) and init.lower().split("_niter_")[0] in _RESIDUAL_LORA_INITS
 
 
 def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:

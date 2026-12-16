@@ -5190,6 +5190,11 @@ export const sv = {
       trainWithLora: "Träna med LoRA",
       stableRank: "Rankstabiliserad LoRA",
       memoryEfficient: "SVD-initierad LoRA",
+      pissaInit: "LoRA från de största singulärvektorerna",
+      pissaNeeds16bit: "Kräver LoRA (16-bitars)",
+      loraPlusRatio: "LoRA+-förhållande",
+      loraPlusRatioTooltip:
+        "LoRA B-matriser tränas med inlärningstakten gånger detta förhållande (LoRA+). 16 är LoRA+-artikelns val. Lämna tomt för att stänga av LoRA+.",
       weightDecomposed: "LoRA med multiplikatorer",
       notSupportedAppleSilicon: "Stöds inte på Apple Silicon",
       doraNeedsVisionLayersOff:
@@ -5327,6 +5332,8 @@ export const sv = {
           "Ange S3-åtkomstnycklar eller aktivera IAM-roll.",
         modelRequired: "Välj först en basmodell.",
         learningRatePositive: "Ange en inlärningshastighet större än noll.",
+        loraPlusRatioRange:
+          "Ange ett LoRA+-förhållande större än 0 och högst 1024, eller lämna fältet tomt.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
         cptLoraTargetRequired:
