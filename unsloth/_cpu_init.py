@@ -1586,6 +1586,7 @@ _raw_text = _load_dataprep("raw_text")
 RawTextDataLoader = _raw_text.RawTextDataLoader
 TextPreprocessor = _raw_text.TextPreprocessor
 load_ebook_dataset = _load_dataprep("ebooks").load_ebook_dataset
+load_pretokenized_dataset = _load_dataprep("pretokenized").load_pretokenized_dataset
 del _raw_text, _load_dataprep
 
 __all__ = [
@@ -1611,6 +1612,7 @@ __all__ = [
     "RawTextDataLoader",
     "TextPreprocessor",
     "load_ebook_dataset",
+    "load_pretokenized_dataset",
     "DEVICE_TYPE",
     "DEVICE_TYPE_TORCH",
     "DEVICE_COUNT",
