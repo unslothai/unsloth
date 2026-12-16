@@ -1774,6 +1774,7 @@ def _adapt_bnb_moment_precision(inner, saved):
         _dequantize,
         _quantize_into,
         _state_lead,
+        _v_floor_module,
         is_local_shard_bnb_optimizer,
     )
 
@@ -1818,7 +1819,12 @@ def _adapt_bnb_moment_precision(inner, saved):
                     blocks = (p.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
                     shape = _state_lead(inner, key) + (blocks,)
                     out[scale] = torch.empty(shape, dtype = torch.float32, device = value.device)
-                    _quantize_into(value, out[qmap], out[key], out[scale], device = p.device)
+                    # 8-bit embedding state (get_config above marks it): as its kernel, a positive second
+                    # moment keeps a nonzero code, or a rare row's m / eps throws it off on the next step.
+                    floor = i == "2" and _v_floor_module(p) is not None
+                    _quantize_into(
+                        value, out[qmap], out[key], out[scale], device = p.device, v_floor = floor
+                    )
                 else:
                     out[key] = _dequantize(raw, key, value.device, stepped_on = p.device)
                     del out[qmap], out[scale]
