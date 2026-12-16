@@ -340,9 +340,20 @@ def _sanitize_request(
     sanitized["generation_run_id"] = payload.runId
     if payload.researchSettings is not None:
         settings = payload.researchSettings
-        allowed = {"inferenceRequest", "instructions", "ragScope", "mcpSources",
-                   "budgets", "websitePolicy", "stopWhenUnattended"}
-        if not request.deep_research_armed or set(settings) - allowed or _contains_sensitive_key(settings):
+        allowed = {
+            "inferenceRequest",
+            "instructions",
+            "ragScope",
+            "mcpSources",
+            "budgets",
+            "websitePolicy",
+            "stopWhenUnattended",
+        }
+        if (
+            not request.deep_research_armed
+            or set(settings) - allowed
+            or _contains_sensitive_key(settings)
+        ):
             raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
         sanitized["research_handoff"] = settings
     return sanitized

@@ -354,8 +354,13 @@ def rebind_cancelled(
                 """SELECT 1 FROM chat_generation_runs
                    WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
                      AND status='completed' AND cancel_requested=0 AND created_at > ?""",
-                (recovered_generation_id, thread_id, user_message_id,
-                 assistant_message_id, run["completed_at"]),
+                (
+                    recovered_generation_id,
+                    thread_id,
+                    user_message_id,
+                    assistant_message_id,
+                    run["completed_at"],
+                ),
             ).fetchone()
         ):
             conn.commit()
