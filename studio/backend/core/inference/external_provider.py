@@ -8023,10 +8023,11 @@ class ExternalProviderClient:
         if self._engine is not None:
             return self._engine.prompt_progress
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
-        if key not in _progress_servers:
+        cached = _progress_servers.get(key)
+        if cached is None or cached[0] <= time.monotonic():
             # Reads the model listing at most once a minute, misses included.
             await self.served_context_window(model)
-        cached = _progress_servers.get(key)
+            cached = _progress_servers.get(key)
         return cached is not None and cached[0] > time.monotonic() and cached[1]
 
     async def served_context_window(self, model: str) -> Optional[int]:

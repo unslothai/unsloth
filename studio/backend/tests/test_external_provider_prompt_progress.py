@@ -221,3 +221,20 @@ def test_progress_frames_pass_through_the_studio_tool_loop(monkeypatch):
     assert [f["processed"] for f in _frames(events)] == [2048, 4096]
     assert _raw_progress(events) == []
     assert _text(events) == "ok"
+
+
+def test_an_expired_capability_entry_is_read_again():
+    # A request with a known window and reply cap skips the route's own listing read.
+    result = []
+    ep_mod._served_windows.clear()
+    with _Server(handler = _LlamaHandler) as server:
+        client = ep_mod.ExternalProviderClient("custom", server.base_url, "")
+        key = ("custom", client.base_url, client._credential_digest(), "a-model")
+        ep_mod._progress_servers[key] = (0.0, True)
+
+        async def go() -> None:
+            result.append(await client._streams_prompt_progress("a-model"))
+
+        _run(go)
+    assert result == [True]
+    assert ep_mod._progress_servers[key][0] > 0.0
