@@ -2871,8 +2871,7 @@ _SPAN_ATTR = re.compile(r"(?:col|row)span", re.IGNORECASE)
 _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
 # a page whose only text is disclosure labels still falls back to its noscript copy
 _ARIA_EXPANDED = re.compile(r"\baria-expanded\b", re.IGNORECASE)
-_NOSCRIPT_BLOCK = re.compile(r"<noscript\b[^>]*>(.*?)</noscript\s*>", re.IGNORECASE | re.DOTALL)
-_ANY_TAG = re.compile(r"<[^>]*>")
+_ANY_TAG = re.compile(r"<[^<>]*>")
 # html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
@@ -2884,10 +2883,16 @@ def _short_decimal_ref(match: re.Match[str]) -> str:
 
 
 def _noscript_text_chars(source_html: str) -> int:
-    return sum(
-        len("".join(_ANY_TAG.sub(" ", body).split()))
-        for body in _NOSCRIPT_BLOCK.findall(source_html)
-    )
+    total = 0
+    start = None
+    for match in _NOSCRIPT_TAG.finditer(source_html):
+        if not match.group(1):
+            start = match.end() if start is None else start
+        elif start is not None:
+            body = source_html[start : match.start()]
+            total += len("".join(_ANY_TAG.sub(" ", body).split()))
+            start = None
+    return total
 
 
 def _render_body(

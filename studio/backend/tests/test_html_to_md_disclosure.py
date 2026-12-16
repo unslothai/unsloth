@@ -166,3 +166,15 @@ def test_many_menu_toggles_do_not_block_the_noscript_fallback(main_content):
         f"<noscript><article><p>{_INTRO}</p></article></noscript></body></html>"
     )
     assert "Pricing sentence 7" in html_to_markdown(html, main_content = main_content)
+
+
+def test_unterminated_noscript_starts_stay_linear():
+    import time
+
+    label = "Menu " * 60
+    html = (
+        f'<button aria-expanded="false" aria-controls="n">{label}</button>' + "<noscript>x" * 8000
+    )
+    started = time.perf_counter()
+    html_to_markdown(html, main_content = True)
+    assert time.perf_counter() - started < 2
