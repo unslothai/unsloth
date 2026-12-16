@@ -24,11 +24,23 @@ const LEGACY_QWEN_DEFAULTS = {
   presencePenalty: 0.0,
 } as const;
 
+const LEGACY_THINKING_QWEN_DEFAULTS = {
+  ...LEGACY_QWEN_DEFAULTS,
+  minP: 0.0,
+  presencePenalty: 1.5,
+} as const;
+
 const LEGACY_GLOBAL_QWEN_DEFAULTS = {
   temperature: 0.6,
   topP: 0.95,
   minP: 0.01,
   presencePenalty: 0.0,
+} as const;
+
+const LEGACY_GLOBAL_THINKING_QWEN_DEFAULTS = {
+  ...LEGACY_GLOBAL_QWEN_DEFAULTS,
+  minP: 0.0,
+  presencePenalty: 1.5,
 } as const;
 
 const LEGACY_OPTIONAL_GLOBAL_QWEN_DEFAULTS = {
@@ -54,11 +66,21 @@ function currentQwenDefaults(
 
 export { isPresenceBumpQwen };
 
+function matchesSnapshot(
+  params: PersistedInferenceParams,
+  snapshot: PersistedInferenceParams,
+): boolean {
+  return Object.entries(snapshot).every(
+    ([key, value]) => params[key as keyof PersistedInferenceParams] === value,
+  );
+}
+
 function isLegacyQwenDefaultSnapshot(
   params: PersistedInferenceParams,
 ): boolean {
-  return Object.entries(LEGACY_QWEN_DEFAULTS).every(
-    ([key, value]) => params[key as keyof PersistedInferenceParams] === value,
+  return (
+    matchesSnapshot(params, LEGACY_QWEN_DEFAULTS) ||
+    matchesSnapshot(params, LEGACY_THINKING_QWEN_DEFAULTS)
   );
 }
 
@@ -67,9 +89,8 @@ function isLegacyGlobalQwenDefaultSnapshot(
 ): boolean {
   return (
     params !== undefined &&
-    Object.entries(LEGACY_GLOBAL_QWEN_DEFAULTS).every(
-      ([key, value]) => params[key as keyof PersistedInferenceParams] === value,
-    ) &&
+    (matchesSnapshot(params, LEGACY_GLOBAL_QWEN_DEFAULTS) ||
+      matchesSnapshot(params, LEGACY_GLOBAL_THINKING_QWEN_DEFAULTS)) &&
     Object.entries(LEGACY_OPTIONAL_GLOBAL_QWEN_DEFAULTS).every(
       ([key, value]) => {
         const stored = params[key as keyof PersistedInferenceParams];

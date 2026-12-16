@@ -119,9 +119,14 @@ test("a rejected retry leaves local sampling on the value the server kept", asyn
   assert.equal(serverRow().presencePenalty, 0.4);
   const after = useChatRuntimeStore.getState();
   assert.notEqual(after.params.presencePenalty, 1.5);
+  assert.notEqual(after.params.temperature, 1);
   assert.notEqual(
     (after.paramsByModel[QWEN38] as Record<string, unknown>).presencePenalty,
     1.5,
+  );
+  assert.notEqual(
+    (after.paramsByModel[QWEN38] as Record<string, unknown>).temperature,
+    1,
   );
 });
 
@@ -132,10 +137,10 @@ test("an accepted retry still applies the migration locally", async () => {
   await adoptQwenDefaults();
 
   assert.equal(settingsHttp.puts.length, 1);
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
   assert.equal(serverRow().minP, 0);
   const after = useChatRuntimeStore.getState();
-  assert.equal(after.params.presencePenalty, 1.5);
+  assert.equal(after.params.temperature, 1);
   assert.equal(after.params.minP, 0);
 });
 
@@ -152,6 +157,7 @@ test("a backend without the conditional route persists nothing and shows nothing
   assert.equal(serverRow().minP, 0.01);
   const after = useChatRuntimeStore.getState();
   assert.notEqual(after.params.presencePenalty, 1.5);
+  assert.notEqual(after.params.temperature, 1);
 });
 
 test("the browser build's 405 is treated the same as an absent route", async () => {
@@ -163,7 +169,9 @@ test("the browser build's 405 is treated the same as an absent route", async () 
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(serverRow().presencePenalty, 0);
+  assert.equal(serverRow().temperature, 0.6);
   assert.notEqual(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.notEqual(useChatRuntimeStore.getState().params.temperature, 1);
 });
 
 test("a preset modified during hydration is not migrated on a stale read", async () => {
@@ -229,7 +237,7 @@ test("a model id containing slashes stays one absence-fence path segment", async
 
   await adoptQwenDefaults();
 
-  assert.equal(serverRow(QWEN38).presencePenalty, 1.5);
+  assert.equal(serverRow(QWEN38).temperature, 1);
 });
 
 test("the loaded model's reasoning mode survives hydration", async () => {
@@ -463,9 +471,9 @@ test("selecting an external Qwen migrates its dormant row", async () => {
   await sleep(60);
 
   const row = serverRow(external);
-  assert.equal(row.presencePenalty, 1.5);
+  assert.equal(row.temperature, 1);
   assert.equal(row.minP, 0);
-  assert.equal(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
 });
 
 test("the send barrier waits for a migration a model pick just scheduled", async () => {
@@ -513,10 +521,10 @@ test("an edit racing the conditional write does not strand local on legacy", asy
   );
   await sleep(60);
 
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
   const after = useChatRuntimeStore.getState();
   assert.equal(after.activePresetSource, "modified");
-  assert.equal(after.params.presencePenalty, 1.5);
+  assert.equal(after.params.temperature, 1);
   assert.equal(after.params.minP, 0);
 });
 
@@ -707,7 +715,7 @@ test("a write outlasting the flush timeout rearms the migration", async () => {
   );
   // Past the 2000 ms flush timeout with the ordinary write still outstanding.
   await sleep(2600);
-  assert.equal(serverRow().presencePenalty, 0);
+  assert.equal(serverRow().temperature, 0.6);
 
   releasePut();
   settingsHttp.putGate = null;
@@ -716,7 +724,7 @@ test("a write outlasting the flush timeout rearms the migration", async () => {
     awaitPendingQwenDefaultsMigration(),
     new Promise((resolve) => setTimeout(resolve, 5000)),
   ]);
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
 });
 
 test("a status-only reasoning marker does not pick the migration table", async () => {
@@ -858,7 +866,7 @@ test("adopting the startup model clears the unowned pre-hydration mark", async (
     string,
     number
   >;
-  assert.equal(global.presencePenalty, 1.5);
+  assert.equal(global.temperature, 1);
 });
 
 test("a thread pin survives the race recovery path", async () => {

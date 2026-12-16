@@ -189,7 +189,7 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
       inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
     });
     assert.deepEqual(sampling(), {
-      temperature: 0.6,
+      temperature: 1,
       topP: 0.95,
       topK: 20,
       minP: 0,
