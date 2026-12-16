@@ -84,6 +84,17 @@ def test_no_compiler_uses_zig_cc_shim(clean_env, monkeypatch):
     assert os.stat(shim).st_mtime_ns == mtime
 
 
+def test_zig_on_a_headerless_python_warns(clean_env, monkeypatch, caplog):
+    # A distro Python without its -dev package: the compiler is there, Python.h is not.
+    _which_only(monkeypatch, {})
+    zig = _fake_zig(clean_env)
+    monkeypatch.setattr(_linux_cc, "ziglang_binary", lambda: zig)
+    monkeypatch.setattr(_linux_cc, "python_headers_present", lambda: False)
+    with caplog.at_level(logging.WARNING, logger = "test_linux_cc"):
+        assert _linux_cc.ensure_linux_c_compiler(_log)
+    assert "Python.h" in caplog.text and "python3-dev" in caplog.text
+
+
 def test_shim_quotes_paths_with_quotes(clean_env):
     weird = clean_env / "it's here" / "zig"
     weird.parent.mkdir()

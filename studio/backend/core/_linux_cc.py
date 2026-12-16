@@ -115,6 +115,19 @@ def write_shim(target: str, subcommand: str | None = "cc") -> str | None:
     return None
 
 
+MISSING_PYTHON_HEADERS_HINT = (
+    "This Python has no Python.h (%s), which Triton's launcher also needs. Studio's installer "
+    "uses a uv-managed Python that ships it; a distro Python needs its -dev package "
+    "(Ubuntu: python3-dev)."
+)
+
+
+def python_headers_present() -> bool:
+    import sysconfig  # noqa: PLC0415
+    include = sysconfig.get_paths().get("include") or ""
+    return os.path.isfile(os.path.join(include, "Python.h"))
+
+
 def _clear_triton_compiler_cache() -> None:
     try:
         from triton.runtime import build  # noqa: PLC0415
@@ -153,6 +166,9 @@ def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
             os.environ["CC"] = shim
             _clear_triton_compiler_cache()
             log.info("No system C compiler; Triton will build with the user-level zig cc (%s)", zig)
+            if not python_headers_present():
+                import sysconfig  # noqa: PLC0415
+                log.warning(MISSING_PYTHON_HEADERS_HINT, sysconfig.get_paths().get("include"))
             return shim
     log.warning(MISSING_COMPILER_HINT)
     return None
