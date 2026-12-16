@@ -209,8 +209,7 @@ NEUTRAL_PLAIN_HELPERS = {
     "_simd_matrix_gpu": lambda *_args, **_kwargs: False,
     # unsloth_zoo #3731: None (no resident scopes) sends generate.py back to mlx-vlm's own wired_limit.
     "_sized_wired_limit": _no_replay,
-    # unsloth_zoo #3766: generate.py and repack.py rebuild a function from a rewritten AST. Handing back the
-    # original unchanged is the no-rewrite answer: the caller runs the function it started from.
+    # unsloth_zoo #3766: generate.py and repack.py rebuild a function from a rewritten AST.
     "_function_from_ast": lambda original, *_args, **_kwargs: original,
 }
 
