@@ -4689,7 +4689,6 @@ export function AppSidebar() {
   });
   useEffect(() => () => useActiveChatMenuStore.setState({ menu: null }), []);
 
-  // Search's row menu reuses these dialogs; republished every render so handlers are never stale.
   useEffect(() => {
     useChatRowActionsStore.setState({
       actionsFor: (item) => {

@@ -901,17 +901,16 @@ function GpuMemorySettings({
     const pointerTop = drag.clientY - list.getBoundingClientRect().top - drag.grab;
     const top = Math.min(max, Math.max(min, pointerTop));
     drag.row.style.transform = `translateY(${top - drag.row.offsetTop}px)`;
-    // The slot follows the pointer, not the clamped row: at an end the clamped centres tie.
+    // Slot from the unclamped pointer: clamped centres tie at the ends.
     return { rows, center: pointerTop + drag.row.offsetHeight / 2 };
   };
   const shownGpuOrderRef = useRef(shownGpuOrder);
   shownGpuOrderRef.current = shownGpuOrder;
-  // Same frame as the reorder, so the row never shows at its new slot before it is moved back.
+  // Same frame as the reorder, so the row never flashes at its new slot.
   useLayoutEffect(() => {
     placeDraggedGpu();
   });
-  // A plain pointer drag, not motion's Reorder: its layout projection, measured inside the scrolling
-  // panel, drew the cards over the GPUs label until a later render corrected it.
+  // Not motion's Reorder: its layout projection misplaced the cards inside the scrolling panel.
   const startGpuDrag = (id: number, event: React.PointerEvent<HTMLButtonElement>) => {
     const list = gpuListRef.current;
     const row = list?.querySelector<HTMLElement>(`[data-gpu-row="${id}"]`);
@@ -1155,7 +1154,6 @@ function GpuMemorySettings({
   );
 }
 
-/** The grip shows only on hover or focus; arrow keys on it move the row too. */
 function GpuRow({
   value,
   draggable,
@@ -1212,7 +1210,6 @@ function GpuRow({
   );
 }
 
-/** The vendor prefix repeats on every row; the full name stays in the row's tooltip. */
 function gpuShortName(name: string): string {
   return name.replace(/^(NVIDIA|AMD|Intel\(R\)|Intel)\s+/i, "");
 }

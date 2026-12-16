@@ -385,7 +385,7 @@ export function ChatSearchDialog() {
     [threads],
   );
 
-  // Rename and Delete open the sidebar's dialogs, which must wait for this one to unmount.
+  // Rename and Delete open dialogs, which must wait for this one to unmount.
   const afterClose = (action: () => void) => () => {
     close();
     scheduleAfterModalClose(
@@ -866,7 +866,6 @@ function RowMenu({
         <button
           type="button"
           aria-label={t("shell.search.menu.more", { title })}
-          // The row runs on click; the trigger must only open its menu.
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.stopPropagation();
