@@ -66,9 +66,7 @@ import torch.nn.functional as F
 
 
 def _resume_torch_load(path, **kwargs):
-    """Refused on torch < 2.6 like Trainer's check_torch_load_is_safe (CVE-2025-32434)."""
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
-
     refuse_pickle_checkpoint_on_old_torch(path)
     return torch.load(path, weights_only = True, **kwargs)
 
@@ -105,6 +103,8 @@ def _load_portable_optimizer(
 
 def _storage_spans(obj):
     """(start, end) addresses of every CPU tensor storage in a nested dict / list / tuple."""
+    from ._async_checkpoint import _inner_tensors
+
     spans, stack = set(), [obj]
     while stack:
         item = stack.pop()
@@ -113,6 +113,10 @@ def _storage_spans(obj):
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
         elif torch.is_tensor(item) and item.device.type == "cpu":
+            parts = _inner_tensors(item)
+            if parts is not None:
+                stack.extend(parts[0].values())
+                continue
             storage = item.untyped_storage()
             if storage.nbytes():
                 spans.add((storage.data_ptr(), storage.data_ptr() + storage.nbytes()))
@@ -123,6 +127,7 @@ def _copy_out_of(optimizer, spans):
     """Copies in place every optimizer state tensor still inside `spans`; the tensor objects are kept, an
     offloader may hold them."""
     import bisect
+    from ._async_checkpoint import _inner_tensors
 
     if not spans:
         return
@@ -131,6 +136,11 @@ def _copy_out_of(optimizer, spans):
     def copy_out(t):
         local = t._local_tensor if _is_dtensor(t) else t
         if not torch.is_tensor(local) or local.device.type != "cpu":
+            return
+        parts = _inner_tensors(local)
+        if parts is not None:
+            for part in parts[0].values():
+                copy_out(part)
             return
         ptr = local.untyped_storage().data_ptr()
         i = bisect.bisect_right(starts, ptr) - 1
@@ -3877,6 +3887,21 @@ def _tp_chain(model):
     return chain
 
 
+def _tp_export_active():
+    from . import tp_replica
+    return bool(tp_replica._ACTIVE)
+
+
+def _refuse_peft_unload(model):
+    from .peft_unload_guard import refuse_peft_unload
+    refuse_peft_unload(
+        model,
+        "tensor parallel",
+        _tp_export_active,
+        advice = ", or generate with `model.generate(...)` on the tensor parallel model directly",
+    )
+
+
 def is_tensor_parallel(model) -> bool:
     """True when apply_tensor_parallel sharded `model`, a wrapper level below it, or any module inside it."""
     if not isinstance(model, nn.Module):
@@ -5824,6 +5849,7 @@ def apply_tensor_parallel(
         if level is inner or level is decoder:
             _refuse_cached_forward(level)
     _mark_tokenizers(chain)
+    _refuse_peft_unload(model)
     if rank == 0:
         print(
             f"Unsloth: tensor parallel over {tp} ranks: {len(tp_plan.regions)} attention / MLP regions "
@@ -6198,7 +6224,9 @@ def tp_clip_grad_norm_(
     params = [p for p in parameters if p.grad is not None]
     if not params:
         return torch.tensor(0.0)
-    if any(_is_dtensor(p.grad) and p.grad.device_mesh.ndim > 1 for p in params):
+    # One tp group can't reduce 2-D grads or grads spread over several meshes.
+    meshes = {p.grad.device_mesh for p in params if _is_dtensor(p.grad)}
+    if len(meshes) > 1 or any(m.ndim > 1 for m in meshes):
         return _clip_over_world(params, max_norm, eps)
     sharded = replicated = None
     group = mesh.get_group() if mesh is not None else None
@@ -8004,7 +8032,13 @@ def _block_fp8_quantization(config):
         get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
         method = get("quant_method", None)
         method = getattr(method, "value", method)
-        if method == "fp8" and get("expert_dtype", "fp8") in (None, "fp8"):
+        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the model config, not in quantization_config.
+        experts = (
+            get("expert_dtype", None)
+            or getattr(c, "expert_dtype", None)
+            or getattr(config, "expert_dtype", None)
+        )
+        if method == "fp8" and experts in (None, "fp8"):
             return True
     return False
 
@@ -9228,6 +9262,44 @@ def _optimizer_local_state(optimizer, state_dict = None):
     return {"state": state, "param_groups": state_dict["param_groups"], "dtensor": dtensors}
 
 
+def _tp_pack_adam_shards(optimizer, payload):
+    from .fsdp2_native import _inner_optimizer
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    inner = _inner_optimizer(optimizer)
+    if not isinstance(inner, AdamW4bit) or type(inner).state_dict is not AdamW4bit.state_dict:
+        return
+    saved = payload["optimizer"]
+    slots = inner._slots()
+    shapes = {}
+    for i, key in saved["dtensor"]:
+        if key != "exp_avg":
+            continue
+        p, _ = slots[i]
+        raw = inner.state.get(p, {})
+        if "m_codes" in raw:
+            shapes[i] = tuple(p._local_tensor.shape)
+            saved["state"][i] = {k: v.detach() if torch.is_tensor(v) else v for k, v in raw.items()}
+    if shapes:
+        # Older readers see a layout mismatch and use the portable fallback.
+        saved["packed_shapes"] = shapes
+        payload["layout"]["packed_adam_shards"] = 1
+
+
+def _tp_unpack_adam_shards(inner, saved):
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    if isinstance(inner, AdamW4bit):
+        return saved  # load_state_dict imports local codes directly, including precision changes.
+    from ..optimizers.cpu_offload_step import float_moments
+
+    eps = {i: g["eps"] for g in saved["param_groups"] for i in g["params"]}
+    state = dict(saved["state"])
+    for i, shape in saved["packed_shapes"].items():
+        state[i] = float_moments(state[i], shape, eps[i])
+    return dict(saved, state = state)
+
+
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
 
@@ -9384,6 +9456,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
+    if shared is not None and payload["layout"]["tp"] > 1:
+        _tp_pack_adam_shards(optimizer, payload)
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
@@ -9448,6 +9522,8 @@ def _tp_resume_payload(self, checkpoint):
             else:
                 payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
+            if got.get("packed_adam_shards") == 1:
+                got = {k: v for k, v in got.items() if k != "packed_adam_shards"}
         except Exception as exc:
             payload, got = None, None
             error = RuntimeError(
@@ -9572,12 +9648,14 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
 
         saved = payload["optimizer"]
         inner = _inner_optimizer(self.optimizer)
+        if "packed_shapes" in saved:
+            saved = _tp_unpack_adam_shards(inner, saved)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _torchao_low_bit
+        from .portable_resume import _is_bnb_adam, _torchao_low_bit
 
         torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
-        dense_reader = torch_adam or _torchao_low_bit(inner)
+        dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
         if dense_reader and (
             any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
         ):

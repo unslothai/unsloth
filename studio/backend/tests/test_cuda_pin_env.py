@@ -21,6 +21,9 @@ PDOWN = {"LLAMA_MOE_PROMPT_DOWN_DMA": "1"}
 PUP = {"LLAMA_MOE_PROMPT_UP_DMA": "1"}
 VERIFY6 = {"GGML_CUDA_FA_Q8_VERIFY6": "1"}
 MASK = {"GGML_SCHED_EARLY_FA_MASK": "1"}
+PACK_Q = {"GGML_ALLOC_PACK_Q": "1"}
+VERIFY_KV = {"LLAMA_MTP_VERIFY_KV": "1"}
+QWEN38_SPILLED = {**PACK_Q, **VERIFY_KV}
 GEMMA = {**SPLIT_D, **MASK}
 PROMPT = {**PDOWN, **PUP}
 QWEN4 = {**DOWN, **PROMPT}
@@ -94,6 +97,38 @@ QWEN38_MTP2_CMD = [
     "--fit",
     "off",
 ]
+QWEN38_SPILLED_CMD = [
+    "llama-server",
+    "-m",
+    "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+    "--spec-type",
+    "draft-mtp",
+    "--spec-draft-n-max",
+    "1",
+    "--spec-draft-n-ubatch",
+    "128",
+    "--parallel",
+    "1",
+    "-c",
+    "32768",
+    "--cache-type-k",
+    "q8_0",
+    "--cache-type-v",
+    "q8_0",
+    "--fit",
+    "on",
+    "--fit-target",
+    "512",
+]
+
+# The #671 compact fetch pin rides on Qwen4 --moe-cache-mib auto launches; it is covered in
+# test_moe_compact_fetch.py and held off here so each test sees only the pin it targets.
+NO_COMPACT = {"UNSLOTH_MOE_COMPACT_FETCH": "0"}
+
+
+@pytest.fixture(autouse = True)
+def _no_compact_fetch(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MOE_COMPACT_FETCH", "0")
 
 
 def _pin(
@@ -106,6 +141,8 @@ def _pin(
     qwen4 = False,
     inkling2 = False,
     qwen38_gqa6 = False,
+    cpu_share = False,
+    total = 16304,
     switch = None,
 ):
     return lc._cuda_pin_env(
@@ -117,7 +154,9 @@ def _pin(
         qwen4 = qwen4,
         inkling2 = inkling2,
         qwen38_gqa6 = qwen38_gqa6,
-        switch_env = {} if switch is None else switch,
+        cpu_share = cpu_share,
+        gpu_total_mib = total,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
     )
 
 
@@ -353,6 +392,103 @@ def test_pin_log_line_reports_early_fa_mask():
     i = src.index('"CUDA pins: %s."')
     assert "_SCHED_EARLY_FA_MASK_ENV" in src[i : i + 800]
     assert lc._SCHED_EARLY_FA_MASK_ENV == "GGML_SCHED_EARLY_FA_MASK"
+    log_filter = src[i : src.index("logger.", i + 1)]
+    assert "_ALLOC_PACK_Q_ENV" in log_filter
+    assert "_MTP_VERIFY_KV_ENV" in log_filter
+
+
+def test_qwen38_spilled_mtp_gets_pack_q_and_verify_kv():
+    env = {"A": "1"}
+    out = _pin(QWEN38_SPILLED_CMD, env, qwen38_gqa6 = True)
+    assert out == {"A": "1", **QWEN38_SPILLED}
+    assert env == {"A": "1"}
+    cmd_eq = [*QWEN38_SPILLED_CMD[:-2], "--fit-target=512"]
+    assert _pin(cmd_eq, qwen38_gqa6 = True) == QWEN38_SPILLED
+    cmd_env = QWEN38_SPILLED_CMD[:-2]
+    assert _pin(cmd_env, {"LLAMA_ARG_FIT_TARGET": "512"}, qwen38_gqa6 = True) == {
+        "LLAMA_ARG_FIT_TARGET": "512",
+        **QWEN38_SPILLED,
+    }
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_qwen38_pack_verify_kv_kill_switches(value):
+    both = {"UNSLOTH_QWEN38_PACK_Q": value, "UNSLOTH_QWEN38_VERIFY_KV": value}
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, switch = both) is None
+    assert (
+        _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, switch = {"UNSLOTH_QWEN38_PACK_Q": value})
+        == VERIFY_KV
+    )
+    assert (
+        _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, switch = {"UNSLOTH_QWEN38_VERIFY_KV": value})
+        == PACK_Q
+    )
+
+
+def test_qwen38_pack_verify_kv_kill_switches_process_env(monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            QWEN38_SPILLED_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = False,
+            qwen4 = False,
+            qwen38_gqa6 = True,
+            gpu_total_mib = 16304,
+        )
+
+    assert run() == QWEN38_SPILLED
+    monkeypatch.setenv("UNSLOTH_QWEN38_PACK_Q", "0")
+    assert run() == VERIFY_KV
+    monkeypatch.setenv("UNSLOTH_QWEN38_VERIFY_KV", "0")
+    assert run() is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_qwen38_pack_and_verify_kv_win(value):
+    assert _pin(QWEN38_SPILLED_CMD, {"GGML_ALLOC_PACK_Q": value}, qwen38_gqa6 = True) == {
+        "GGML_ALLOC_PACK_Q": value,
+        **VERIFY_KV,
+    }
+    assert _pin(QWEN38_SPILLED_CMD, {"LLAMA_MTP_VERIFY_KV": value}, qwen38_gqa6 = True) == {
+        "LLAMA_MTP_VERIFY_KV": value,
+        **PACK_Q,
+    }
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda c: [a if a != "on" else "off" for a in c],
+        lambda c: c[:-2],
+        lambda c: [*c[:-1], "592"],
+        lambda c: [*c[:-1], "512,512"],
+        lambda c: [*c, "-md", "draft.gguf"],
+        lambda c: [a if a != "draft-mtp" else "none" for a in c],
+        lambda c: [*c, "--parallel", "2"],
+        lambda c: [a if a != "q8_0" else "f16" for a in c],
+    ],
+)
+def test_qwen38_pack_verify_kv_gates(edit):
+    assert _pin(edit(list(QWEN38_SPILLED_CMD)), qwen38_gqa6 = True) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_qwen38_pack_verify_kv_needs_single_cuda_and_qwen38_gqa6(backend):
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, backend = backend) is None
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, single = False) is None
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = False) is None
+
+
+@pytest.mark.parametrize("total", [6114, 8152, 10190, 11775, 0, None])
+def test_qwen38_pack_verify_kv_skips_unmeasured_small_cards(total):
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) is None
+
+
+@pytest.mark.parametrize("total", [11776, 12228, 16304])
+def test_qwen38_pack_verify_kv_on_measured_cards(total):
+    assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) == QWEN38_SPILLED
 
 
 def test_spawn_survives_gpu_selection_failure(tmp_path):
@@ -704,3 +840,62 @@ def test_pin_log_line_reports_verify6():
     assert logged == ["GGML_CUDA_FA_Q8_VERIFY6"]
     inherited = {"GGML_CUDA_FA_Q8_VERIFY6": "0"}
     assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
+
+
+POOL = {"LLAMA_MOE_CPU_POOL": "1"}
+SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
+
+
+def test_planned_cpu_share_gets_cpu_pool():
+    assert _pin(SHARE_CMD, cpu_share = True) == POOL
+    assert _pin([*QWEN4_CMD, "--moe-cache-cpu-share=0.75"], cpu_share = True) == POOL
+    assert _pin(SHARE_CMD, qwen4 = True, cpu_share = True) == {**QWEN4, **POOL}
+    # The pool follows the share Studio planned, not a share the user put in the argv.
+    assert _pin(SHARE_CMD) is None
+
+
+@pytest.mark.parametrize(
+    "tail", [[], ["--moe-cache-cpu-share", "0"], ["--moe-cache-cpu-share", "x"]]
+)
+def test_cpu_pool_needs_a_positive_share_in_argv(tail):
+    assert _pin([*QWEN4_CMD, *tail], cpu_share = True) is None
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_cpu_pool_kill_switch(value):
+    assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": value}) is None
+    assert (
+        _pin(SHARE_CMD, qwen4 = True, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": value}) == QWEN4
+    )
+    assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_DOWN_OVERLAP": value}) == POOL
+
+
+def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            SHARE_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = False,
+            qwen4 = False,
+            cpu_share = True,
+        )
+
+    assert run() == POOL
+    monkeypatch.setenv("UNSLOTH_MOE_CPU_POOL", "0")
+    assert run() is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_cpu_pool_value_wins(value):
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": value}, cpu_share = True) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_cpu_pool_needs_plain_cuda(backend):
+    assert _pin(SHARE_CMD, cpu_share = True, backend = backend) is None
+
+
+def test_cpu_pool_needs_one_device():
+    assert _pin(SHARE_CMD, cpu_share = True, single = False) is None

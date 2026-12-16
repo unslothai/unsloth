@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
@@ -1550,6 +1551,12 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
+          {characterChat ? (
+            // Deep Research still reads this prompt, so show a note rather than hiding it.
+            <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
+              {t("runSettings.systemPrompt.characterChat")}
+            </p>
+          ) : (
           <div
             className={cn(
               "panel-text-surface h-20 w-full overflow-hidden corner-squircle",
@@ -1577,6 +1584,7 @@ export function ChatSettingsPanel({
               )}
             />
           </div>
+          )}
         </CollapsibleSection>
 
         <CollapsibleSection label={t("runSettings.sections.sampling")} stateKey="Sampling" defaultOpen={true}>

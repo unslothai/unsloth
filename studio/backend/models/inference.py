@@ -31,7 +31,7 @@ from pydantic import (
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
-from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,
@@ -181,7 +181,7 @@ class LoadRequest(BaseModel):
         le = MAX_REQUESTABLE_CONTEXT,
         description = (
             "Maximum sequence length. Send 0 to let a backend that sizes its own window "
-            "(llama.cpp or MLX) choose the context itself."
+            "(llama.cpp, MLX or the Strata engine) choose the context itself."
         ),
     )
     max_seq_length_auto_derived: bool = Field(
@@ -3292,9 +3292,9 @@ class ChatCompletionRequest(BaseModel):
             "OpenAI function-tool definitions. When provided without `enable_tools=true`, "
             "Unsloth forwards the tools to the backend so the model returns structured "
             "tool_calls for the client to execute (standard OpenAI function calling). "
-            "With `enable_tools=true` on a GGUF model they are offered beside Unsloth's "
-            "tools: Unsloth runs its own tools, and a call to one of these ends the turn as "
-            "tool_calls with finish_reason `tool_calls`."
+            "With `enable_tools=true` they are offered beside Unsloth's tools: Unsloth runs "
+            "its own tools, and a call to one of these ends the turn as tool_calls with "
+            "finish_reason `tool_calls`."
         ),
     )
     tool_choice: Optional[Union[str, dict]] = Field(
@@ -3436,6 +3436,14 @@ class ChatCompletionRequest(BaseModel):
     )
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
+    )
+    create_image_server: Optional[str] = Field(
+        None,
+        min_length = 1,
+        description = (
+            "The Unsloth tools MCP server, when the user's Create image switch is on for this "
+            "turn; its generate_image tool gets the Create image hint."
+        ),
     )
     enabled_tools: Optional[list[str]] = Field(
         None,
@@ -5925,7 +5933,7 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        max_length = 9,
+        max_length = MAX_REQUEST_IMAGES - 1,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
         "init_image (FLUX.2: 4, Qwen-Image-2.1: 10); more is refused, never truncated.",

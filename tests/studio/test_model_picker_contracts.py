@@ -3049,7 +3049,7 @@ def test_a_local_quant_folder_lists_its_variants_by_path():
     assert "repoId: modelId, hfToken, preferLocalCache: true, localPath: localGgufPath," in card
     # The backend scans a path in the repo_id position before the validation that would 400.
     variants = _read_backend("hub/services/models/gguf_variants.py")
-    scan = variants.split("if is_local_path(repo_id) or probe.exists():", 1)
+    scan = variants.split("if is_local_path(repo_id) or (", 1)
     assert len(scan) == 2, "the local-path branch this leans on"
     assert "_is_valid_repo_id(repo_id)" in scan[1], "the branch has to come first"
 
@@ -3535,7 +3535,9 @@ def test_cached_classification_reads_the_snapshot_the_row_loads():
     """_scan_cached_models passes only identity; snapshot_path alone made the gate a no-op."""
     src = _read_backend("hub/services/models/cache_inventory.py")
     fields = src.split("def _cache_inventory_fields", 1)[1].split("\ndef ", 1)[0]
-    assert "classify_snapshot = identity.load_snapshot or snapshot_path" in fields
+    assert (
+        "classify_snapshot = precision_folder or identity.load_snapshot or snapshot_path" in fields
+    )
     assert "_local_transformers_can_chat(classify_snapshot)" in fields
     assert fields.index("identity = _resolve_load_identity(") < fields.index("classify_snapshot =")
 

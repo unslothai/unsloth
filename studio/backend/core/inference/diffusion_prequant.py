@@ -2195,6 +2195,34 @@ def usable_prequant_source(
     return src
 
 
+def cached_prequant_stands_in(repo_id: str) -> bool:
+    """A Fast FP8/INT8 download keeps the denoiser in the prequant repo and only the companions in the base
+    snapshot. True when a cached prequant checkpoint for repo_id's family stands in for that denoiser."""
+    try:
+        from .diffusion_families import detect_family
+
+        fam = detect_family(repo_id)
+        if fam is None:
+            return False
+        # The schemes the family publishes a prequant repo for, as companion_assets reads them.
+        schemes = dict.fromkeys(
+            [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
+            + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
+        )
+        for scheme in schemes:
+            src = usable_prequant_source(fam, scheme, base_repo = repo_id, local_files_only = True)
+            # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
+            if (
+                src is not None
+                and src.kind == "repo"
+                and cached_checkpoint_path(src, names = candidate_filenames_of(src), online = False)
+            ):
+                return True
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    return False
+
+
 def cached_checkpoint_path(
     source: Any,
     *,

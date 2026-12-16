@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
@@ -206,8 +207,8 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from.
-      description: applyNameMacros(character.description, "{{user}}", "{{char}}"),
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from (<CHAR> included).
+      description: applyNameMacros(character.description.replace(/<CHAR>/gi, "{{char}}"), "{{user}}", "{{char}}"),
     });
     if (!sameSession()) return;
     const store = useCharactersStore.getState();

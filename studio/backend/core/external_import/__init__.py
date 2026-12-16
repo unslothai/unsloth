@@ -71,10 +71,13 @@ class Transcript:
     revision: str = ""
     inherited: int = 0
     reread: frozenset[str] = frozenset()
+    skipped: dict[str, frozenset[str]] = field(default_factory = dict)
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
+    # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
+    superseded: dict[str, list[dict]] = field(default_factory = dict)
 
 
 @dataclass(frozen = True)
@@ -404,14 +407,13 @@ def _reread_messages(
     transcript: Transcript, turns: int, revision: str, stored: list[dict]
 ) -> list[dict]:
     """Backfill what an older reader skipped; rows it imported only move under their new parent."""
-    old = [m for m in transcript.messages if m["id"] not in transcript.reread]
+    reread = transcript.skipped.get(revision.partition(":")[2], transcript.reread)
+    old = [m for m in transcript.messages if m["id"] not in reread]
     if revision.partition(":")[0] == transcript.revision.partition(":")[0]:
         start = turns
     else:
-        start = sum(
-            m["id"] not in transcript.reread for m in transcript.messages[: transcript.inherited]
-        )
-    fresh = transcript.reread | {m["id"] for m in old[start:]}
+        start = sum(m["id"] not in reread for m in transcript.messages[: transcript.inherited])
+    fresh = reread | {m["id"] for m in old[start:]}
     rows = {m["id"]: m for m in stored}
     late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
     pending = []
@@ -448,7 +450,8 @@ def _pending_messages(
     elif revision in transcript.earlier:
         ends = transcript.earlier[revision]
         pending = transcript.messages[ends[min(turns, len(ends) - 1)] :]
-    elif _reader(revision) != _reader(transcript.revision):
+    # ":shell" reads everything, so a revert that drops the tag has nothing to backfill.
+    elif _reader(revision) not in (_reader(transcript.revision), "shell"):
         pending = _reread_messages(transcript, turns, revision, stored)
     elif revision.partition(":")[0] == transcript.revision.partition(":")[0]:
         pending = transcript.messages[turns:]
@@ -504,6 +507,35 @@ def _late_tool_results(transcript: Transcript, stored_rows: list[dict]) -> list[
     return patched
 
 
+def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[dict]:
+    if not transcript.superseded:
+        return []
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**stored[message["id"]], "content": message["content"]}
+        for message in transcript.messages
+        if message["id"] in stored
+        and stored[message["id"]]["content"] == transcript.superseded.get(message["id"])
+        and stored[message["id"]]["content"] != message["content"]
+    ]
+
+
+def _keep_final_rows(
+    transcript: Transcript, pending: list[dict], stored_rows: list[dict]
+) -> list[dict]:
+    if not transcript.superseded:
+        return pending
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**message, "content": stored[message["id"]]["content"]}
+        if message["id"] in transcript.superseded
+        and message["id"] in stored
+        and stored[message["id"]]["content"] != transcript.superseded[message["id"]]
+        else message
+        for message in pending
+    ]
+
+
 def _mark_write_is_noop(
     stored: Optional[tuple[int, str]], mark: studio_db.ExternalImportMark
 ) -> bool:
@@ -555,7 +587,10 @@ def _import_session(
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
-        pending = _late_tool_results(transcript, stored) + pending
+        pending = _keep_final_rows(transcript, pending, stored)
+        replayed = {message["id"] for message in pending}
+        upgraded = [m for m in _superseded_rows(transcript, stored) if m["id"] not in replayed]
+        pending = upgraded + _late_tool_results(transcript, stored) + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,

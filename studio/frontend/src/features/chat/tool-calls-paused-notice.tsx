@@ -8,6 +8,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { useCreateImageStore } from "./stores/create-image-store";
 
 export function ToolCallsPausedNotice({
   checkpoints = [],
@@ -22,8 +23,18 @@ export function ToolCallsPausedNotice({
           )
         : selectedToolsRunInStudio(s)),
   );
+  // Create image runs as a tool call too, so a paused server answers it in text. A hosted
+  // image model renders with its own image_generation instead.
+  const createImageOn = useCreateImageStore((s) => s.enabled);
+  const createImageBlocked = useChatRuntimeStore(
+    (s) =>
+      paused &&
+      createImageOn &&
+      !s.supportsBuiltinImageGeneration &&
+      selectedToolsRunInStudio({ ...s, toolsEnabled: true }),
+  );
   const anyToolOn = useChatRuntimeStore(
-    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled,
+    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || createImageOn,
   );
   const isOwner = useIsAccountOwner();
   useEffect(() => {
@@ -41,7 +52,7 @@ export function ToolCallsPausedNotice({
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [anyToolOn]);
-  if (!(paused && toolsOn)) {
+  if (!(paused && (toolsOn || createImageBlocked))) {
     return null;
   }
   return (
@@ -50,8 +61,9 @@ export function ToolCallsPausedNotice({
       data-tool-calls-paused-notice=""
       className="mb-2 px-3 text-pretty text-muted-foreground text-xs leading-relaxed"
     >
-      Tool calls are paused while Global HTTPS is on, so web search and code
-      tools will not run.{" "}
+      Tool calls are paused while Global HTTPS is on, so web search
+      {createImageBlocked ? ", code tools and Create image" : " and code tools"} will
+      not run.{" "}
       {isOwner && (
         <button
           type="button"

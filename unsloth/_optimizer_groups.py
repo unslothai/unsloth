@@ -272,9 +272,10 @@ def _install_legacy_resume(
             state_dict = migrated
         return state_dict
 
+    # @wraps keeps the signature _takes_move_to_device checks for move_to_device.
     @wraps(original)
-    def load_state_dict(state_dict):
-        return original(migrate(state_dict))
+    def load_state_dict(state_dict, *args, **kwargs):
+        return original(migrate(state_dict), *args, **kwargs)
 
     # portable_resume converts a backend switch itself and needs the remap without the native load.
     optimizer._unsloth_migrate_legacy_state = migrate
