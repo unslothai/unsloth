@@ -5921,6 +5921,23 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
+def _carry_fsdp2_chunk(packed, dense):
+    """A native FSDP2 sharded load keeps `packed` as this rank's rows (fsdp2_load._PRELOAD): its decoded weight is
+    the same rows, so it carries the tag with its own whole shape, or shard_model takes it for a whole weight."""
+    chunk = getattr(packed, _FSDP2_PRELOAD, None)
+    if chunk is None or dense.dim() == 0:
+        return dense
+    start, stop = chunk["rows"]
+    if dense.shape[0] != stop - start:
+        return dense
+    setattr(
+        dense,
+        _FSDP2_PRELOAD,
+        dict(chunk, shape = (chunk["shape"][0],) + tuple(dense.shape[1:]), packed = False),
+    )
+    return dense
+
+
 def _densify_in_place(module, stash_packed = True):
     module.__dict__.pop("_unsloth_gguf_int8_codes", None)
     _restore_gguf_packed(module)
@@ -5936,7 +5953,7 @@ def _densify_in_place(module, stash_packed = True):
     if stash_packed:
         module.__dict__[_GGUF_PACKED_STATE] = (packed, permutation, module.compute_dtype)
     _swap_class(module, nn.Linear)
-    module.weight = nn.Parameter(weight, requires_grad = False)
+    module.weight = _carry_fsdp2_chunk(packed, nn.Parameter(weight, requires_grad = False))
 
 
 def _densify_packed_for_training(module):
@@ -5962,8 +5979,9 @@ def _densify_packed_for_training(module):
             continue
         for param_name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) == "gguf":
-                sub._parameters[param_name] = nn.Parameter(
-                    param.dequantize(dtype = param.packed_dtype), requires_grad = False
+                sub._parameters[param_name] = _carry_fsdp2_chunk(
+                    param,
+                    nn.Parameter(param.dequantize(dtype = param.packed_dtype), requires_grad = False),
                 )
                 count += 1
     return count
