@@ -13015,6 +13015,16 @@ async def _maybe_auto_switch_model(
         routed = await _route_to_extra_slot(
             None if _auto_switch_opted_out(fastapi_request) else named_model
         )
+    # An unnamed audio request may already have a healthy worker beside the recovering primary.
+    if (
+        routed is None
+        and requested_model == _RELOAD_ONLY_MODEL
+        and (require_speech or require_audio_workflow)
+        and not _auto_switch_opted_out(fastapi_request)
+        and getattr(get_llama_cpp_backend(), "crash_reload_model", None) is not None
+    ):
+        await _route_to_kept_audio_model(require_audio_workflow or "speak")
+        routed = routed_slot.get()
     await _await_crash_reload(fastapi_request)
     if account_access.managed_account():
         if named_model:
