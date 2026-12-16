@@ -80,6 +80,7 @@ test("macros also cover the older angle-bracket names and CCv3 comment, hidden_k
   assert.equal(applyMacros("Hi{{comment: for the reader}} there{{ hidden_key: dragon }}.", ctx), "Hi there.");
   assert.equal(applyMacros("{{reverse:Hello}} {{REVERSE: a\u{1F600}b }}", ctx), "olleH b\u{1F600}a");
   assert.equal(applyNameMacros("Is Vec<char> Display, <USER>?", "Mira", "Pat"), "Is Vec<char> Display, Pat?");
+  assert.equal(applyNameMacros("Does List<User> or Option<bot> reach <BOT>?", "Mira", "Pat"), "Does List<User> or Option<bot> reach Mira?");
 });
 
 test("lorebook entries fire on whole-word keys, honor secondary logic, and keep to the budget", () => {
