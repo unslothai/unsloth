@@ -24,9 +24,6 @@ import weakref
 
 import torch
 
-from ..utils.per_layer_config import kv_heads_and_head_dim
-
-
 # Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.
 ENABLED = None
 # Whole-step graphs (attention captured too, over a power-of-two span of cache rows).
@@ -391,6 +388,8 @@ def _call_bytes(
     max_len = 0,
 ):
     """(cache rows, KV bytes, prefill work bytes), sized like alloc_decode_buffers."""
+    from ..utils.per_layer_config import kv_heads_and_head_dim
+
     try:
         layers = int(config.num_hidden_layers)
         hidden = int(config.hidden_size)

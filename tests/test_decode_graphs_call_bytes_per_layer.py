@@ -9,6 +9,8 @@ on those reads. _call_bytes catches AttributeError/TypeError/ValueError only, so
 escaped instead of returning (None, None, None) or sizing from the widest layer like the other
 per-layer readers fixed for #22362."""
 
+import importlib.util
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -95,3 +97,11 @@ def test_call_bytes_real_gemma4_config_when_heterogeneous():
     pairs = [(layer.num_key_value_heads, layer.head_dim) for layer in config.per_layer_config]
     kv_heads, head_dim = max(pairs, key = lambda pair: pair[0] * pair[1])
     assert _call_bytes()(config, 2, 10, torch.bfloat16, 512) == _expected(kv_heads, head_dim)
+
+
+def test_bare_file_path_load_still_imports():
+    path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_decode_graphs.py"
+    spec = importlib.util.spec_from_file_location("_unsloth_decode_graphs_bare", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert hasattr(module, "_call_bytes")

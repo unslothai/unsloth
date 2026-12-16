@@ -3,7 +3,7 @@
 
 """Load a fresh `unsloth/models/_decode_graphs.py` by path, without running `unsloth/__init__.py`.
 
-The module imports `..utils.per_layer_config` at top level. Loading it under a private package name
+The module imports `..utils.per_layer_config` in `_call_bytes`. Loading it under a private package name
 lets that relative import resolve to the real file while every other relative import still fails
 the way it does for a bare file load."""
 
