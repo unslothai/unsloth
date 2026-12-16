@@ -68,7 +68,7 @@ export type QueuedChatRunSettings = Pick<
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
   // When the turn was decided: a pick made after queueing outranks this turn's model.
   modelIntent?: number;
-  // Create image lives in its own store; a queued turn keeps the switch it was sent with.
+  // Create image lives in its own store. A queued turn sent with it off stays off; turning it off before the turn runs still wins.
   createImageEnabled?: boolean;
 };
 

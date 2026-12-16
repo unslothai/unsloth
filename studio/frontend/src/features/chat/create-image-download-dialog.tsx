@@ -155,6 +155,7 @@ async function loadPick(
     } catch {
       continue;
     }
+    if (superseded()) return close();
     if (progress.phase === "error") {
       fail(progress.error ?? "The image model failed to load.");
       return;

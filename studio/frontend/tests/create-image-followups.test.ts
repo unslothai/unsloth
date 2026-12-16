@@ -28,10 +28,13 @@ test("the quant list loads like the model picker's: disk first when on device, t
   assert.match(picker, /const onDevice = downloaded\.has\(repoId\.toLowerCase\(\)\);/);
   // The cached quants show before the Hub answers, as in the model picker.
   assert.match(picker, /\(listing\) => onCached\(rows\(listing\)\),/);
-  assert.match(picker, /ready\(await readQuants\(repoId, onDevice, ready\)\);/);
+  assert.match(picker, /settle\(repoId, \{ status: "ready", rows, partial: true \}\)/);
+  // A partial (on-device only) list never auto-picks its single quant.
+  assert.match(picker, /listing\.status !== "ready" \|\| listing\.partial\) return;/);
+  assert.match(picker, /const final = known\?\.status === "ready" && !known\.partial;/);
 });
 
-test("a queued turn keeps the Create image switch it was sent with", async () => {
+test("a queued turn snapshots the Create image switch it was sent with", async () => {
   const { snapshotQueuedChatRunSettings } = await import(
     "../src/features/chat/utils/queued-chat-run-settings.ts"
   );
@@ -64,6 +67,8 @@ test("the download dialog uses the Images page's pick and load toasts, and a sup
   assert.match(dialog, /if \(loadToastPick !== pick\) return;/);
   assert.match(dialog, /setTimeout\(resolve, LOAD_POLL_MS\)\);[\s\S]{0,140}?if \(superseded\(\)\) return close\(\);/);
   assert.match(dialog, /\} catch \(error\) \{\s*if \(superseded\(\)\) return close\(\);/);
+  // Rechecked after the progress read, so a superseded load neither fails nor updates the newer toast.
+  assert.match(dialog, /getDiffusionLoadProgress\(\);\s*\} catch \{\s*continue;\s*\}\s*if \(superseded\(\)\) return close\(\);/);
 });
 
 test("an Eject during the generator read wins; a Loaded-panel eject clears the pick like the chat picker's", () => {
@@ -72,8 +77,8 @@ test("an Eject during the generator read wins; a Loaded-panel eject clears the p
     /const ejectsAtStart = ejects;[\s\S]*?await getDiffusionStatus\(\)[\s\S]*?if \(ejects !== ejectsAtStart \|\| !useCreateImageStore\.getState\(\)\.enabled\) return null;/,
   );
   const loaded = readSrc("features/loaded-models/loaded-models-api.ts");
-  assert.match(loaded, /if \(source === "image"\) clearCreateImageGeneratorFor\(entry\.name\);/);
-  assert.match(loaded, /if \(repo && modelIdsMatch\(repo, name\)\) store\.setGenerator\(null\);/);
+  assert.match(loaded, /if \(source === "image"\) clearCreateImageGeneratorFor\(\[entry\.name, entry\.label\]\);/);
+  assert.match(loaded, /names\.some\(\(name\) => name && modelIdsMatch\(repo, name\)\)/);
 });
 
 test("paused tool calls show in the existing notice, and the MCP path asks for its hint", () => {
