@@ -99,7 +99,9 @@ _TOGGLE_ONLY_WITHOUT_SYSTEM = (
 
 
 def test_a_switch_written_only_without_a_system_turn_still_splits():
-    flags = detect_reasoning_flags(_TOGGLE_ONLY_WITHOUT_SYSTEM, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug")
+    flags = detect_reasoning_flags(
+        _TOGGLE_ONLY_WITHOUT_SYSTEM, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug"
+    )
     assert flags["reasoning_style"] == "enable_thinking"
     groups = flags["reasoning_prefix_groups"]
     assert groups is not None and groups["on"] != groups["off"]
