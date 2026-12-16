@@ -1785,6 +1785,7 @@ test("recovery completes an inline opener a checkpoint saved mid-tag", async () 
 test("a failed handoff stays replayable until research owns the message", async () => {
   const events = [
     { choices: [{ delta: { content: "I'll research that." } }] },
+    ...Array.from({ length: 100 }, () => ({ choices: [] })),
     { ...start(), tool_name: "deep_research", arguments: { question: "Study this" } },
     { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
   ];
@@ -1811,6 +1812,7 @@ test("a failed handoff stays replayable until research owns the message", async 
         createResearchRun: async () => ({ id: "retried", lastEventSeq: 1 }),
       },
     });
+    assert.equal(retry.snapshots.length, 1, "only the initial snapshot should be checkpointed");
     assert.equal(retry.shownMetadata?.researchRunId, "retried");
     assert.equal(retry.shownMetadata?.generationSettled, true);
     assert.deepEqual(retry.shown.map((part) => (part as { text: string }).text), ["I'll research that."]);
@@ -1829,4 +1831,35 @@ test("a stopped research claim does not keep retrying on each reload", async () 
     },
   });
   assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
+});
+
+test("Stop cancels a matching research run found during either lookup", async () => {
+  for (const stopOnLookup of [1, 2]) {
+    const cancelled: string[] = [];
+    let stop!: () => void;
+    let lookups = 0;
+    const result = await recoverRun([], [
+      { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    ], {
+      researchSettings: { inferenceRequest: { model: "local" } },
+      context: {
+        registerRecoveredRunStop: (_threadId: string, cancel: () => void) => {
+          stop = cancel;
+          return () => {};
+        },
+        getResearchThreadState: async () => {
+          if (++lookups < stopOnLookup) return { activeRun: null, hasRun: false };
+          stop();
+          return {
+            activeRun: { id: "other-tab", assistantMessageId: "msg", userMessageId: "user" },
+            hasRun: true,
+          };
+        },
+        createResearchRun: async () => { throw new Error("Run already claimed"); },
+        cancelResearchRun: async (id: string) => { cancelled.push(id); },
+      },
+    });
+    assert.deepEqual(cancelled, ["other-tab"]);
+    assert.equal(result.shownMetadata?.researchRunId, undefined);
+  }
 });

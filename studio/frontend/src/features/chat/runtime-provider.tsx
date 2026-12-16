@@ -2024,6 +2024,8 @@ function scheduleGenerationRecovery(
               }
             }
           }
+          // A handoff replay reads earlier tool events without changing the saved reply.
+          if (update.event && !advanced && update.run.requestPayload.research_handoff) continue;
           const shouldPublish =
             caughtUp(update.run) &&
             ((update.event?.type === "chunk" && advanced) ||
@@ -2075,17 +2077,15 @@ function scheduleGenerationRecovery(
                 assistantMessageId: storedMessage.id,
                 ...(researchQuestion ? { question: researchQuestion } : {}),
               });
-              if (stopped) {
-                await cancelResearchRun(researchRun.id);
-                return;
-              }
             } catch (error) {
               // Another follower may have claimed this exact handoff first.
               researchRun = matches((await getResearchThreadState(threadId)).activeRun);
               if (!researchRun) throw error;
             }
           }
-          if (researchRun) {
+          if (researchRun && stopped) {
+            await cancelResearchRun(researchRun.id);
+          } else if (researchRun) {
             ingestResearchUpdate(researchRun);
             await commit(
               {
