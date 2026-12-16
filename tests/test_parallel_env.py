@@ -1008,11 +1008,14 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     caps.refuse_shard_unaware_optimizer(ours, "fsdp2")
     caps.refuse_shard_unaware_optimizer("muon", "fsdp2")
     fsdp2_native._refuse_bnb_optimizer_instance(ours)
+    caps.refuse_shard_unaware_optimizer(ours_8bit, "fsdp2")
+    caps.refuse_shard_unaware_optimizer("muon_8bit", "fsdp2")
+    fsdp2_native._refuse_bnb_optimizer_instance(ours_8bit)
     for optimizer, what in (
         (ours, "tp"),
         ("muon", "tp"),
-        (ours_8bit, "fsdp2"),
-        ("muon_8bit", "fsdp2"),
+        (ours_8bit, "tp"),
+        ("muon_8bit", "tp"),
     ):
         with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
             caps.refuse_shard_unaware_optimizer(optimizer, what)
@@ -1020,6 +1023,11 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
         optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
     )
     assert caps._optimizer_name(marked) == "muon_8bit"
+    caps.check(_q(fsdp2 = True, optim = caps._optimizer_name(marked)))
+    # A name alone must not let an unrelated optimizer through the instance check.
+    foreign = type("Muon_8bit", (Muon,), {})([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    with pytest.raises(NotImplementedError, match = "Muon"):
+        caps.refuse_shard_unaware_optimizer(foreign, "fsdp2")
     assert caps._optimizer_name(None, muon) != "muon"
 
     with pytest.raises(NotImplementedError, match = "Muon"):
