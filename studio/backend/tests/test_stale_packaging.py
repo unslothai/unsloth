@@ -43,4 +43,4 @@ def test_start_and_the_nvfp4_install_both_resync():
     colab = (root / "colab.py").read_text()
     assert colab.index("drop_stale_packaging()") < colab.index("from run import run_server")
     nvfp4 = (root / "core/inference/diffusion_nvfp4_install.py").read_text()
-    assert "drop_stale_packaging()" in nvfp4[nvfp4.index("def _import_flashinfer"):]
+    assert "drop_stale_packaging()" in nvfp4[nvfp4.index("def _import_flashinfer") :]
