@@ -368,6 +368,8 @@ def test_system_prompt_is_byte_stable_and_has_persona():
     second = prompt.system_prompt("chat", "sandbox", "Europe/Berlin", "/w")
     assert first == second
     assert "# SOUL.md" in first and "# MEMORY.md" in first and "GPU is not visible" in first
+    # Text before a tool call reaches the owner at once (ClawService._live_text): the model is told.
+    assert "before a tool call is sent to the owner right away" in first
     job_prompt = prompt.system_prompt("job", "full", "UTC", "/w")
     assert (
         "job_done" in job_prompt
