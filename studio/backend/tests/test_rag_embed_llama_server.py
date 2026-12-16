@@ -497,6 +497,38 @@ def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
     assert b._force_cpu is True
 
 
+def test_gpu_fallback_is_retried_after_embedding_model_change(monkeypatch):
+    monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
+    monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        config,
+        "effective_gguf_repo_for_embedding_model",
+        lambda model: f"{model}-GGUF",
+    )
+    b = LlamaServerBackend()
+    calls = []
+
+    def fake_spawn_once(use_gpu, model_name = None):
+        calls.append((model_name, use_gpu))
+        # The real spawn adopts the requested repo before launching llama-server.
+        b._model_repo = config.effective_gguf_repo_for_embedding_model(model_name)
+        if model_name == "org/first" and use_gpu:
+            raise RuntimeError("GPU start failed for first model")
+
+    monkeypatch.setattr(b, "_spawn_once", fake_spawn_once)
+    b._spawn("org/first")
+    b._spawn("org/first")
+    b._spawn("org/second")
+
+    assert calls == [
+        ("org/first", True),
+        ("org/first", False),
+        ("org/first", False),
+        ("org/second", True),
+    ]
+    assert b._force_cpu is False
+
+
 def test_spawn_explicit_gpu_does_not_fall_back(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "gpu")
     b = LlamaServerBackend()

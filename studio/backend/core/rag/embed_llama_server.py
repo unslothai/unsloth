@@ -843,6 +843,12 @@ class LlamaServerBackend:
     def _spawn(self, model_name: str | None = None) -> None:
         """Start the embed server (caller holds the lock). A failed GPU start falls
         back to CPU once, unless ``RAG_EMBED_DEVICE`` is the literal ``gpu``."""
+        desired = config.effective_gguf_repo_for_embedding_model(
+            model_name or config.effective_embedding_model()
+        )
+        # The fallback belongs to the model that failed, not to every model this backend serves.
+        if self._model_repo is not None and self._model_repo != desired:
+            self._force_cpu = False
         use_gpu = self._use_gpu()
         try:
             self._spawn_once(use_gpu, model_name)
