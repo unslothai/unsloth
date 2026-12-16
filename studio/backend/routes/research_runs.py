@@ -547,6 +547,7 @@ def create_research_run(
                 )
         else:
             run = db.create_run(
+                recovered_generation_id = payload.recoveredGenerationId,
                 run_id = uuid.uuid4().hex,
                 owner_subject = current_subject,
                 thread_id = payload.threadId,

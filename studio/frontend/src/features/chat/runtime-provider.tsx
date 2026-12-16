@@ -70,7 +70,12 @@ import {
   selectCodeToolNames,
   selectedToolsRunInStudio as selectToolsRunInStudio,
 } from "./api/code-tool-placement";
-import { cancelResearchRun, createResearchRun, getResearchThreadState } from "./api/research-api";
+import {
+  cancelResearchRun,
+  createResearchRun,
+  getResearchThreadState,
+  isPermanentResearchError,
+} from "./api/research-api";
 import {
   cancelChatGenerationRun,
   type ChatGenerationRun,
@@ -1736,6 +1741,7 @@ function scheduleGenerationRecovery(
     };
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
+    let pendingHandoff = false;
     const publish = async (run: ChatGenerationRun) => {
       const status = run.status;
       const runModel = useChatRuntimeStore
@@ -1778,6 +1784,11 @@ function scheduleGenerationRecovery(
         });
       }
       const settled = nextMetadata.generationSettled === true;
+      // A completed snapshot can precede replay of the hidden tool events. Keep the
+      // stored row replayable until research binds it or we know there is no handoff.
+      pendingHandoff = settled && status === "completed" &&
+        !!run.requestPayload.research_handoff && !run.cancelRequested && !stopped;
+      if (pendingHandoff) nextMetadata.generationSettled = false;
       await commit(
         nextMetadata,
         generationNeedsRecovery(nextMetadata),
@@ -2079,6 +2090,7 @@ function scheduleGenerationRecovery(
             await commit(
               {
                 ...currentMetadata,
+                generationSettled: true,
                 researchRunId: researchRun.id,
                 researchRun,
                 serverManaged: true,
@@ -2092,7 +2104,20 @@ function scheduleGenerationRecovery(
           toast.error("Deep research could not start", {
             description: error instanceof Error ? error.message : String(error),
           });
+          if (
+            pendingHandoff &&
+            !stopped &&
+            !isPermanentResearchError(error) &&
+            lastRun.requestPayload.research_handoff?.inferenceRequest
+          ) {
+            // End the local spinner without settling storage or cancelling the completed run.
+            await commit(currentMetadata, false, false);
+            return;
+          }
         }
+      }
+      if (pendingHandoff && currentMetadata.generationSettled !== true && !followStalled) {
+        await commit({ ...currentMetadata, generationSettled: true }, false);
       }
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
         // Fence the run server-side, or create_run 409s Continue and the next message.

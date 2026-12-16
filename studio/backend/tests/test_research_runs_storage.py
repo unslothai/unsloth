@@ -4858,3 +4858,55 @@ def test_stale_recovery_cannot_reopen_cancelled_research(research_home):
         is None
     )
     assert research_db.get_run("run-1")["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_recovered_preamble_requires_the_generations_successful_handoff(research_home, started):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            """INSERT INTO chat_generation_runs
+               (id, owner_subject, thread_id, user_message_id, assistant_message_id,
+                request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
+               VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
+                       'hash', '{}', 'token', 'completed', 3, 4, 4)"""
+        )
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started on that question." if started else "Denied",
+        }
+        conn.execute(
+            """INSERT INTO chat_generation_events (run_id, seq, event_type, payload_json, created_at)
+               VALUES ('gen-1', 2, 'chunk', ?, 4)""",
+            (json.dumps({"_toolEvent": event}),),
+        )
+        conn.execute(
+            "UPDATE chat_messages SET metadata_json=?, content_json=? WHERE id='assistant-1'",
+            (
+                json.dumps({"generationRunId": "gen-1", "generationSettled": False}),
+                json.dumps([{"type": "text", "text": "I'll research that."}]),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    kwargs = dict(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        recovered_generation_id = "gen-1",
+        config = {},
+    )
+    if not started:
+        with pytest.raises(research_db.ResearchConflictError):
+            research_db.create_run(**kwargs)
+        assert not research_db.has_thread_claim("thread-1")
+        return
+    research_db.create_run(**kwargs)
+    metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert metadata["generationSettled"] is True
+    assert metadata["generationSeq"] == 3
+    assert metadata["researchRunId"] == "run-1"

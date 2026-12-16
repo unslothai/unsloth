@@ -596,7 +596,8 @@ async function recoverRun(
       followOptions: { replayFrom: number },
     ) {
       replayFrom = followOptions.replayFrom;
-      for (let i = followOptions.replayFrom; i < payloads.length; i++) {
+      if (options.researchSettings) yield { run };
+      for (let i = options.researchSettings ? 0 : followOptions.replayFrom; i < payloads.length; i++) {
         const update = {
           run,
           event: {
@@ -617,6 +618,7 @@ async function recoverRun(
     ChatGenerationStalledError,
     getResearchThreadState: async () => ({ activeRun: null, hasRun: true }),
     ingestResearchUpdate() {},
+    isPermanentResearchError: () => false,
     toast: { error() {} },
     ...options.context,
   });
@@ -659,7 +661,7 @@ async function recoverRun(
   await generationRecoveries.get("run").promise;
   const final = snapshots.at(-1);
   assert.ok(final);
-  if (!options.stallBefore) {
+  if (!options.stallBefore && !options.researchSettings) {
     assert.equal(final.metadata.generationSettled, true);
   }
   assert.equal(final.metadata.generationSeq, payloads.length);
@@ -1027,6 +1029,7 @@ test("a research handoff replayed after a reload starts its research run", async
       },
     });
     if (!["completed", "race"].includes(status)) {
+      assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
       assert.deepEqual(created, []);
       continue;
     }
@@ -1042,6 +1045,7 @@ test("a research handoff replayed after a reload starts its research run", async
     ]);
     assert.deepEqual(result.content, []);
     assert.equal(result.shownMetadata?.researchRunId, "research");
+    assert.equal(result.shownMetadata?.generationSettled, true);
   }
 });
 
@@ -1776,4 +1780,53 @@ test("recovery completes an inline opener a checkpoint saved mid-tag", async () 
   const { raw, carried } = recovery.generationRawContent(settled);
   assert.deepEqual(parser.parseAssistantContent(raw).map((part) => part.type), ["text"]);
   assert.equal(carried.length, 1);
+});
+
+test("a failed handoff stays replayable until research owns the message", async () => {
+  const events = [
+    { choices: [{ delta: { content: "I'll research that." } }] },
+    { ...start(), tool_name: "deep_research", arguments: { question: "Study this" } },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+  ];
+  const researchSettings = { inferenceRequest: { model: "local" } };
+  for (const failAt of ["lookup", "create"]) {
+    const failed = await recoverRun([], events, {
+      researchSettings,
+      context: {
+        getResearchThreadState: async () => {
+          if (failAt === "lookup") throw new Error("offline");
+          return { activeRun: null, hasRun: false };
+        },
+        createResearchRun: async () => { throw new Error("offline"); },
+      },
+    });
+    assert.ok(failed.snapshots.every(({ metadata }) => recovery.generationNeedsRecovery(metadata)));
+    const saved = failed.snapshots.at(-1)!;
+    const retry = await recoverRun(saved.content, events, {
+      researchSettings,
+      metadata: saved.metadata,
+      cursor: events.length,
+      context: {
+        getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+        createResearchRun: async () => ({ id: "retried", lastEventSeq: 1 }),
+      },
+    });
+    assert.equal(retry.shownMetadata?.researchRunId, "retried");
+    assert.equal(retry.shownMetadata?.generationSettled, true);
+    assert.deepEqual(retry.shown.map((part) => (part as { text: string }).text), ["I'll research that."]);
+  }
+});
+
+test("a stopped research claim does not keep retrying on each reload", async () => {
+  const result = await recoverRun([], [
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+  ], {
+    researchSettings: { inferenceRequest: { model: "local" } },
+    context: {
+      getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+      createResearchRun: async () => { throw new Error("Stopped"); },
+      isPermanentResearchError: () => true,
+    },
+  });
+  assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
 });

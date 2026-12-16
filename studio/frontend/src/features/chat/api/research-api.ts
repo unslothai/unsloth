@@ -238,7 +238,7 @@ export interface ResearchRunUpdate {
   source: "snapshot" | "event";
 }
 
-function isPermanentResearchError(error: unknown): boolean {
+export function isPermanentResearchError(error: unknown): boolean {
   return (
     error instanceof ResearchApiError &&
     error.status >= 400 &&

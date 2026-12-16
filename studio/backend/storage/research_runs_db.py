@@ -136,6 +136,24 @@ def append_worker_event(
         conn.close()
 
 
+def _has_research_handoff(conn: sqlite3.Connection, generation_id: str) -> bool:
+    for row in conn.execute(
+        """SELECT payload_json FROM chat_generation_events
+           WHERE run_id=? AND event_type='chunk' AND payload_json LIKE '%deep_research%'""",
+        (generation_id,),
+    ):
+        payload = _loads(row["payload_json"], {})
+        event = payload.get("_toolEvent", payload)
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "tool_end"
+            and event.get("tool_name") == "deep_research"
+            and str(event.get("result")).startswith("Deep Research has started")
+        ):
+            return True
+    return False
+
+
 def _bind_assistant_locked(
     conn: sqlite3.Connection,
     *,
@@ -145,6 +163,7 @@ def _bind_assistant_locked(
     assistant_message_id: str | None,
     plan_revision: int,
     created: int,
+    recovered_generation_id: str | None = None,
 ) -> None:
     if not assistant_message_id:
         return
@@ -157,6 +176,27 @@ def _bind_assistant_locked(
         "researchPlanRevision": plan_revision,
         "serverManaged": True,
     }
+    if recovered_generation_id is not None:
+        # Recovery hides the tool card. Check the original event before treating text as a preamble.
+        generation = conn.execute(
+            """SELECT last_event_seq FROM chat_generation_runs
+               WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
+                 AND status='completed' AND cancel_requested=0""",
+            (recovered_generation_id, thread_id, user_message_id, assistant_message_id),
+        ).fetchone()
+        stored = _loads(message["metadata_json"], {}) if message else {}
+        if (
+            not generation
+            or not isinstance(stored, dict)
+            or stored.get("generationRunId") != recovered_generation_id
+            or not _has_research_handoff(conn, recovered_generation_id)
+        ):
+            raise ResearchConflictError("No matching completed research handoff")
+        metadata.update(
+            generationSettled = True,
+            generationStatus = "completed",
+            generationSeq = generation["last_event_seq"],
+        )
     if message is None:
         insert_server_chat_message(
             conn,
@@ -179,7 +219,7 @@ def _bind_assistant_locked(
     # Bind only to an empty placeholder or this run's message, or an existing answer is overwritten.
     parts = _loads(message["content_json"], [])
     # A preamble beside the deep_research call is not a prior answer; only text without the handoff refuses the bind, but source parts still do.
-    has_research_handoff = any(
+    has_research_handoff = recovered_generation_id is not None or any(
         isinstance(part, dict)
         and part.get("type") == "tool-call"
         and part.get("toolName") == "deep_research"
@@ -216,6 +256,7 @@ def _bind_assistant_locked(
 
 def create_run(
     *,
+    recovered_generation_id: str | None = None,
     run_id: str,
     owner_subject: str,
     thread_id: str,
@@ -244,6 +285,7 @@ def create_run(
             raise
         _bind_assistant_locked(
             conn,
+            recovered_generation_id = recovered_generation_id,
             run_id = run_id,
             thread_id = thread_id,
             user_message_id = user_message_id,
@@ -377,6 +419,7 @@ def rebind_cancelled(
         _unbind_assistant_locked(conn, run["assistant_message_id"], assistant_message_id)
         _bind_assistant_locked(
             conn,
+            recovered_generation_id = recovered_generation_id,
             run_id = run_id,
             thread_id = thread_id,
             user_message_id = user_message_id,
