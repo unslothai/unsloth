@@ -41,9 +41,13 @@ import { MAX_VIDEO_SIZE } from "@/lib/video-utils";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { GridViewIcon, LeftToRightListBulletIcon } from "@hugeicons/core-free-icons";
+import { GridViewIcon, LeftToRightListBulletIcon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/ui/button";
+import { CardSelectionContext } from "@/features/library/components/card-selection";
 import { LibraryActionsProvider, type LibraryActions } from "@/features/library/actions-context";
-import { ItemCard, ItemTile, Masonry } from "@/features/library/components/library-cards";
+import { ItemCard, ItemTile } from "@/features/library/components/library-cards";
+import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
+import "./library-attachment-picker.css";
 
 // Date and time apart, joined by a comma: the combined format reads "Dec 12 at 3:32 PM" in English.
 function fileTime(ts: number, locale: string): string {
@@ -101,6 +105,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<PickerView>(readView);
+  const list = useRef<HTMLDivElement>(null);
   const toggleView = () => {
     const next = view === "grid" ? "list" : "grid";
     setView(next);
@@ -166,19 +171,39 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
       .slice(0, 200);
   }, [items, query]);
 
-  const select = async (item: LibraryItem) => {
-    if (pending || !valid()) return;
+
+  // Picked in click order; attached together by "Add to chat".
+  const [chosen, setChosen] = useState<string[]>([]);
+  const chosenSet = useMemo(() => new Set(chosen), [chosen]);
+  const toggle = (id: string) =>
+    setChosen((current) =>
+      current.includes(id) ? current.filter((key) => key !== id) : [...current, id],
+    );
+
+  const attachChosen = async () => {
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const picked = chosen.flatMap((id) => byId.get(id) ?? []);
+    if (pending || !valid() || picked.length === 0) return;
     setPending(true);
     setError(null);
+    let current: LibraryItem | null = null;
     try {
-      if (item.sizeBytes !== null && item.sizeBytes > attachmentLimit(item))
-        throw new LibraryFileTooLarge(item.name);
-      if ((await attach.current?.(item)) && valid()) onClose();
+      // Sizes first, so a too-large file stops the batch before any is added.
+      for (const item of picked) {
+        current = item;
+        if (item.sizeBytes !== null && item.sizeBytes > attachmentLimit(item))
+          throw new LibraryFileTooLarge(item.name);
+      }
+      for (const item of picked) {
+        current = item;
+        if (!(await attach.current?.(item)) || !valid()) return;
+      }
+      onClose();
     } catch (cause) {
       if (valid())
         setError(
           cause instanceof LibraryFileTooLarge
-            ? t("library.toast.tooLargeOne", { name: item.name })
+            ? t("library.toast.tooLargeOne", { name: current?.name ?? "" })
             : cause instanceof Error
               ? cause.message
               : String(cause),
@@ -187,11 +212,15 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
       if (mounted.current) setPending(false);
     }
   };
+  const cardSelection = {
+    selection: new Set(chosen.map((id) => `item:${id}`)),
+    toggle: (key: string) => toggle(key.replace(/^item:/, "")),
+  };
 
   // The Library's cards open through these actions; here opening a card attaches it.
   const pickActions: LibraryActions = {
     folders: [],
-    openItem: (item) => void select(item),
+    openItem: (item) => toggle(item.id),
     openFolder: noop,
     chatAbout: noop,
     editImage: noop,
@@ -210,16 +239,16 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
         if (!open) onClose();
       }}
     >
-      <DialogContent className="flex max-h-[min(85dvh,46rem)] flex-col gap-5 rounded-[20px] sm:max-w-2xl">
+      <DialogContent className="library-pick flex max-h-[min(85dvh,46rem)] flex-col gap-5 rounded-[calc(24px*var(--ui-space-scale,1))] pr-[calc(24px*var(--ui-space-scale,1))] pl-[calc(30px*var(--ui-space-scale,1))] pt-7 pb-0 sm:max-w-[calc(47rem*var(--ui-space-scale,1))]">
         <DialogHeader>
-          <DialogTitle>Add from Library</DialogTitle>
+          <DialogTitle className="text-[calc(20px*var(--ui-space-scale,1))] font-semibold">Add from Library</DialogTitle>
           <DialogDescription className="sr-only">
             Choose a saved file to attach to this message.
           </DialogDescription>
         </DialogHeader>
         <Command
           shouldFilter={false}
-          className="flex min-h-0 flex-1 flex-col bg-transparent [&_[data-slot=command-input-wrapper]]:pb-3 [&_[data-slot=input-group]]:h-11 [&_[data-slot=input-group]]:rounded-full [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:border-border [&_[data-slot=input-group]]:bg-transparent [&_[data-slot=input-group]]:px-1.5 [&_[data-slot=command-input]]:text-ui-15"
+          className="flex min-h-0 flex-1 flex-col overflow-visible bg-transparent [&_[data-slot=command-input-wrapper]]:pb-5 [&_[data-slot=input-group]]:h-10 [&_[data-slot=input-group]]:rounded-full [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:border-border [&_[data-slot=input-group]]:bg-transparent [&_[data-slot=input-group]]:px-1.5 [&_[data-slot=command-input]]:text-[calc(15px*var(--ui-space-scale,1))]"
         >
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
@@ -235,16 +264,17 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
               onClick={toggleView}
               aria-label={view === "grid" ? t("library.toolbar.listView") : t("library.toolbar.gridView")}
               title={view === "grid" ? t("library.toolbar.list") : t("library.toolbar.grid")}
-              className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="flex size-10 shrink-0 items-center justify-center rounded-full text-foreground/75 transition-colors hover:bg-muted hover:text-foreground"
             >
               <HugeiconsIcon
                 icon={view === "grid" ? LeftToRightListBulletIcon : GridViewIcon}
                 strokeWidth={1.75}
-                className="size-5"
+                className="size-6"
               />
             </button>
           </div>
-          <CommandList aria-label="Library files" className="max-h-none min-h-0 flex-1 scroll-py-2">
+          <div className="library-pick-scroll relative flex min-h-0 flex-1 flex-col">
+          <CommandList ref={list} aria-label="Library files" className="library-pick-list max-h-none min-h-0 flex-1 scroll-py-2">
             {loading || pending ? (
               <Spinner
                 className="mx-auto my-6 size-5"
@@ -258,25 +288,24 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
               </CommandEmpty>
             ) : null}
             {view === "grid" ? (
-              <div className="p-1">
-                <LibraryActionsProvider value={pickActions}>
-                  <Masonry
-                    items={results}
-                    getKey={(item) => item.id}
-                    render={(item) => <ItemCard item={item} menu={false} />}
-                  />
-                </LibraryActionsProvider>
-              </div>
+              <LibraryActionsProvider value={pickActions}>
+                <CardSelectionContext.Provider value={cardSelection}>
+                <div className="grid grid-cols-2 gap-[calc(15px*var(--ui-space-scale,1))] p-px sm:grid-cols-3">
+                  {results.map((item) => (
+                    <ItemCard key={item.id} item={item} menu={false} square />
+                  ))}
+                </div>
+                </CardSelectionContext.Provider>
+              </LibraryActionsProvider>
             ) : (
               results.map((item) => (
                 <CommandItem
                   key={item.id}
                   value={item.id}
                   disabled={pending}
-                  onSelect={() => {
-                    void select(item);
-                  }}
-                  className="relative gap-3.5 rounded-xl px-3 py-2.5 after:pointer-events-none after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border/60 last:after:hidden data-selected:after:hidden"
+                  onSelect={() => toggle(item.id)}
+                  aria-selected={chosenSet.has(item.id)}
+                  className="group/pick-row relative cursor-pointer gap-3.5 rounded-xl px-3 py-2.5 after:pointer-events-none after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border/60 last:after:hidden data-selected:after:hidden"
                 >
                   <ItemTile item={item} />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -286,11 +315,50 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                       {item.source === "generated" ? ` · ${t("library.toolbar.generated")}` : null}
                     </span>
                   </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "flex size-[calc(19px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-full transition-opacity",
+                      chosenSet.has(item.id)
+                        ? "bg-foreground text-background"
+                        : "border-[1.5px] border-muted-foreground/60 opacity-0 group-hover/pick-row:opacity-100 group-data-selected/pick-row:opacity-100",
+                    )}
+                  >
+                    {chosenSet.has(item.id) ? (
+                      <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-[calc(12px*var(--ui-space-scale,1))]" />
+                    ) : null}
+                  </span>
                 </CommandItem>
               ))
             )}
           </CommandList>
+          {/* After the list, so they paint over its positioned cards; keyed on ListScrollbar's data-fade-*. */}
+          <div className="library-pick-fade" data-edge="top" aria-hidden="true" />
+          <div className="library-pick-fade" data-edge="bottom" aria-hidden="true" />
+          {/* Drawn: a macOS overlay bar ignores ::-webkit-scrollbar, as in Settings. */}
+          <ListScrollbar target={list} thumbClassName="library-pick-thumb" />
+          </div>
         </Command>
+        <div className="library-pick-footer flex items-center gap-3">
+          <span className="flex-1 text-ui-15 text-muted-foreground">
+            {chosen.length > 0 ? `${chosen.length} selected` : "Select files to add"}
+          </span>
+          <Button type="button" variant="ghost" className="h-auto px-[calc(16px*var(--ui-space-scale,1))] py-[calc(9px*var(--ui-space-scale,1))] text-ui-15" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            data-add-chosen=""
+            type="button"
+            variant="dark"
+            className="h-auto px-[calc(16px*var(--ui-space-scale,1))] py-[calc(9px*var(--ui-space-scale,1))] text-ui-15"
+            disabled={pending || chosen.length === 0}
+            onClick={() => {
+              void attachChosen();
+            }}
+          >
+            Add to chat
+          </Button>
+        </div>
         {error ? (
           <p role="alert" className="text-sm text-destructive">
             {error}
