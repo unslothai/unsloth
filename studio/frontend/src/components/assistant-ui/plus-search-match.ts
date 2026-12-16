@@ -12,7 +12,6 @@ const words = (text: string) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 
-/** Optimal string alignment distance, cut off once it passes `limit`. */
 function withinEdits(a: string, b: string, limit: number): boolean {
   if (Math.abs(a.length - b.length) > limit) return false;
   let before: number[] = [];
@@ -36,7 +35,6 @@ function withinEdits(a: string, b: string, limit: number): boolean {
   return prev[b.length] <= limit;
 }
 
-/** A word typed with one slip, whole or still being typed ("serch", "reserc"). */
 function nearWord(word: string, token: string): boolean {
   if (word.length < TYPO_MIN_LENGTH) return false;
   for (const length of [word.length - 1, word.length, word.length + 1]) {
@@ -46,7 +44,7 @@ function nearWord(word: string, token: string): boolean {
   return withinEdits(word, token, 1);
 }
 
-/** "img" in "Create image", "serc" in "Web search": the letters in order from the start of a label word. */
+/** "img" abbreviates "Create image": its letters in order from a word start. */
 function abbreviates(typed: string, label: string): boolean {
   if (typed.length < ABBREVIATION_MIN_LENGTH) return false;
   const tokens = words(label);
@@ -67,10 +65,7 @@ function abbreviates(typed: string, label: string): boolean {
   return false;
 }
 
-/**
- * Every typed word is in the row's text, ignoring spaces and punctuation ("websearch"), or one typo
- * away; or the whole query abbreviates the label, so a word still being typed with a slip keeps its row.
- */
+/** Abbreviation keeps a half-typed slip ("img" on the way to "imgae") from closing the panel. */
 export function plusSearchMatches(
   text: string,
   query: string,
