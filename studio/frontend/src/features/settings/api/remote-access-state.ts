@@ -90,6 +90,23 @@ export function remoteAccessPollDelay(
     : 5000;
 }
 
+export type RemoteAccessAction = "start" | "retry" | "stop";
+
+// Stop while a tunnel runs; after a failure, Retry, the launch's own tunnel included.
+export function remoteAccessAction(
+  status: RemoteAccessStatus | null,
+): RemoteAccessAction {
+  if (
+    status?.canStop === true ||
+    status?.state === "starting" ||
+    status?.state === "online" ||
+    status?.state === "stopping"
+  ) {
+    return "stop";
+  }
+  return status?.state === "error" ? "retry" : "start";
+}
+
 function isLoopbackOrigin(origin: string): boolean {
   try {
     return isLoopbackHost(normalizeHost(new URL(origin).hostname));
