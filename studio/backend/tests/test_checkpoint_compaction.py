@@ -3302,9 +3302,7 @@ def test_checkpoint_keeps_a_change_of_plan_across_repeated_resets(position):
         for reply in messages[1::2]:
             reply["content"] = "Chart data. " * 120
         messages.append({"role": "user", "content": "Which year belongs in the header?"})
-        fitted, meta = _fit(
-            messages, context_length = 4096, max_tokens = 512, sticky_dropped = dropped
-        )
+        fitted, meta = _fit(messages, context_length = 4096, max_tokens = 512, sticky_dropped = dropped)
         assert meta["checkpoint_started"] and meta["fits"]
         dropped = meta["dropped_messages"]
         items = checkpoint._block_items(fitted[0]["content"])
