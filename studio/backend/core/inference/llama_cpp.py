@@ -2506,18 +2506,21 @@ def _archive_and_recall(
                         False,
                     )
                 elif force_recall and keep_sent:
-                    available = room if earlier else budget
-                    found = lookup(available)
-                    # A small reserve can leave less than one passage even on the first lookup.
-                    retry = (
+                    full_room = (
                         replacement_budget_tokens
                         if replacement_budget_tokens is not None
                         else budget
                     )
-                    if found is None and retry > available:
-                        found = lookup(retry)
-                        if found is not None:
-                            earlier = []
+                    # A small reserve may not fit even one passage. With nothing to replace,
+                    # choose the budget up front so an empty result never repeats the search.
+                    if not earlier:
+                        found = lookup(full_room if _recall_top_k(budget) <= 1 else budget)
+                    else:
+                        found = lookup(room)
+                        if found is None and full_room > room:
+                            found = lookup(full_room)
+                            if found is not None:
+                                earlier = []
                 elif force_recall:
                     # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
