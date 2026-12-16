@@ -2695,6 +2695,8 @@ export const id = {
         timeFormat24: "Format 24 jam",
         timeZone: "Zona waktu",
         timeZoneDescription: "Tampilkan waktu dalam zona waktu yang Anda pilih.",
+        fahrenheit: "Suhu dalam Fahrenheit",
+        fahrenheitDescription: "Tampilkan suhu CPU dan GPU dalam °F, bukan °C.",
         time: "Waktu",
         timeDescription: "Format jam dan zona waktu untuk semua waktu yang ditampilkan di Unsloth.",
         timeZoneSystem: "Default sistem",

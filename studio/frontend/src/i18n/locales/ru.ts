@@ -2509,6 +2509,8 @@ export const ru = {
         timeFormat24: "24-часовой формат",
         timeZone: "Часовой пояс",
         timeZoneDescription: "Показывать время в выбранном часовом поясе.",
+        fahrenheit: "Температура в градусах Фаренгейта",
+        fahrenheitDescription: "Показывать температуру CPU и GPU в °F вместо °C.",
         time: "Время",
         timeDescription: "Формат часов и часовой пояс для всего времени в Unsloth.",
         timeZoneSystem: "Как в системе",

@@ -2537,6 +2537,8 @@ export const en = {
         timeFormat24: "24-hour time",
         timeZone: "Time zone",
         timeZoneDescription: "Show times in the time zone you choose.",
+        fahrenheit: "Fahrenheit temperatures",
+        fahrenheitDescription: "Show CPU and GPU temperatures in °F instead of °C.",
         time: "Time",
         timeDescription: "Clock style and time zone for every time shown in Unsloth.",
         timeZoneSystem: "System default",
@@ -2545,7 +2547,6 @@ export const en = {
       },
       notifications: {
         sectionTitle: "Notifications",
-        fahrenheit: "Show hardware temperatures in Fahrenheit (°F)",
         showLoadedModels: "Show loaded models card",
         showLoadedModelsDescription: "A small corner card listing the models in memory, with one-click unload.",
         updateReminders: "Update reminders",

@@ -2728,6 +2728,8 @@ export const es419 = {
         timeFormat24: "Formato de 24 horas",
         timeZone: "Zona horaria",
         timeZoneDescription: "Muestra las horas en la zona horaria que elijas.",
+        fahrenheit: "Temperaturas en Fahrenheit",
+        fahrenheitDescription: "Muestra las temperaturas de la CPU y la GPU en °F en lugar de °C.",
         time: "Hora",
         timeDescription: "Formato de reloj y zona horaria de todas las horas que muestra Unsloth.",
         timeZoneSystem: "Predeterminado del sistema",

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { displayTemperature, formatGiB, formatTemperature, temperatureLevel, temperatureUnit } from "@/components/monitor-details";
+import {
+  formatGiB,
+  formatTemperature,
+  temperatureLevel,
+  temperatureSuffix,
+  temperatureValue,
+} from "@/components/monitor-details";
 import type { GpuDevice } from "@/hooks/use-system";
+import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
 import {
   Layers01Icon,
@@ -59,6 +66,7 @@ export function sensorWidgets({
   counters,
   samples,
   windowMs,
+  temperatureUnit,
 }: {
   energy: Readonly<Record<string, number>>;
   devices: readonly GpuDevice[];
@@ -66,6 +74,7 @@ export function sensorWidgets({
   counters: LiveCounters | null;
   samples: readonly MonitorSample[];
   windowMs: number;
+  temperatureUnit: TemperatureUnit;
 }): MonitorWidget[] {
   const cards: MonitorWidget[] = [];
   const many = devices.length > 1;
@@ -80,8 +89,12 @@ export function sensorWidgets({
           testId="monitor-cpu-temperature"
           icon={TemperatureIcon}
           title="CPU temperature"
-          value={cpuTemp == null ? "–" : String(displayTemperature(cpuTemp))}
-          unit={temperatureUnit()}
+          value={
+            cpuTemp == null
+              ? "–"
+              : String(temperatureValue(cpuTemp, temperatureUnit))
+          }
+          unit={temperatureSuffix(temperatureUnit)}
           caption={
             <span className={temperatureTone(cpuTemp)}>
               {counters?.cpu.name ?? "Processor"}
@@ -101,7 +114,7 @@ export function sensorWidgets({
                 },
               ]}
               formatValue={(value) =>
-                value == null ? "–" : formatTemperature(value)
+                value == null ? "–" : formatTemperature(value, temperatureUnit)
               }
             />
           }
@@ -127,8 +140,12 @@ export function sensorWidgets({
             testId="monitor-gpu-temperature"
             icon={TemperatureIcon}
             title={`${name} temperature`}
-            value={temperature == null ? "–" : String(displayTemperature(temperature))}
-            unit={temperatureUnit()}
+            value={
+              temperature == null
+                ? "–"
+                : String(temperatureValue(temperature, temperatureUnit))
+            }
+            unit={temperatureSuffix(temperatureUnit)}
             caption={
               <span className={temperatureTone(temperature)}>
                 {device.name ?? "GPU"}
@@ -144,7 +161,7 @@ export function sensorWidgets({
                   { label: "Temperature", color: COLORS.warm, values: temps },
                 ]}
                 formatValue={(value) =>
-                  value == null ? "–" : formatTemperature(value)
+                  value == null ? "–" : formatTemperature(value, temperatureUnit)
                 }
               />
             }

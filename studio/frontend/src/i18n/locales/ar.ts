@@ -2502,6 +2502,8 @@ export const ar = {
         timeFormat24: "تنسيق 24 ساعة",
         timeZone: "المنطقة الزمنية",
         timeZoneDescription: "اعرض الأوقات بالمنطقة الزمنية التي تختارها.",
+        fahrenheit: "درجات الحرارة بالفهرنهايت",
+        fahrenheitDescription: "عرض درجات حرارة المعالج ووحدة معالجة الرسومات بالفهرنهايت (°F) بدلًا من المئوية (°C).",
         time: "الوقت",
         timeDescription: "نمط الساعة والمنطقة الزمنية لكل الأوقات المعروضة في Unsloth.",
         timeZoneSystem: "افتراضي النظام",

@@ -2691,6 +2691,8 @@ export const tr = {
         timeFormat24: "24 saat biçimi",
         timeZone: "Saat dilimi",
         timeZoneDescription: "Saatleri seçtiğiniz saat diliminde göster.",
+        fahrenheit: "Fahrenheit sıcaklıklar",
+        fahrenheitDescription: "CPU ve GPU sıcaklıklarını °C yerine °F olarak göster.",
         time: "Saat",
         timeDescription: "Unsloth'ta gösterilen tüm saatler için saat biçimi ve saat dilimi.",
         timeZoneSystem: "Sistem varsayılanı",

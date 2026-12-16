@@ -2723,6 +2723,8 @@ export const pl = {
         timeFormat24: "Format 24-godzinny",
         timeZone: "Strefa czasowa",
         timeZoneDescription: "Pokazuj godziny w wybranej strefie czasowej.",
+        fahrenheit: "Temperatury w stopniach Fahrenheita",
+        fahrenheitDescription: "Pokazuj temperatury CPU i GPU w °F zamiast °C.",
         time: "Czas",
         timeDescription: "Format zegara i strefa czasowa dla wszystkich godzin wyświetlanych w Unsloth.",
         timeZoneSystem: "Domyślna systemowa",

@@ -2569,6 +2569,8 @@ export const zhTW = {
         timeFormat24: "24 小時制時間",
         timeZone: "時區",
         timeZoneDescription: "以所選時區顯示時間。",
+        fahrenheit: "以華氏顯示溫度",
+        fahrenheitDescription: "以 °F 而非 °C 顯示 CPU 與 GPU 溫度。",
         time: "時間",
         timeDescription: "Unsloth 中所有時間的時鐘格式與時區。",
         timeZoneSystem: "跟隨系統",

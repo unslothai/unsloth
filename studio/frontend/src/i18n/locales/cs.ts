@@ -2710,6 +2710,8 @@ export const cs = {
         timeFormat24: "24hodinový čas",
         timeZone: "Časové pásmo",
         timeZoneDescription: "Zobrazovat čas ve zvoleném časovém pásmu.",
+        fahrenheit: "Teploty ve stupních Fahrenheita",
+        fahrenheitDescription: "Zobrazovat teploty CPU a GPU v °F místo °C.",
         time: "Čas",
         timeDescription: "Formát hodin a časové pásmo pro všechny časy zobrazené v Unsloth.",
         timeZoneSystem: "Podle systému",

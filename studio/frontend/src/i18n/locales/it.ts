@@ -2386,6 +2386,8 @@ export const it = {
         timeFormat24: "Formato 24 ore",
         timeZone: "Fuso orario",
         timeZoneDescription: "Mostra gli orari nel fuso orario che scegli.",
+        fahrenheit: "Temperature in Fahrenheit",
+        fahrenheitDescription: "Mostra le temperature di CPU e GPU in °F invece che in °C.",
         time: "Ora",
         timeDescription: "Formato dell'orologio e fuso orario per tutti gli orari mostrati in Unsloth.",
         timeZoneSystem: "Predefinito di sistema",
