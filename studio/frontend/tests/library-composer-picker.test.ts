@@ -225,3 +225,14 @@ test("a clip started from the picker stops with its card and when the picker clo
   host.unmount(instance);
   assert.deepEqual(host.audioStops, ["all"]);
 });
+
+test("grid cards cannot change the selection while a batch attaches", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /const toggle = \(id: string\) => \{\s*if \(pending\) return;/);
+  assert.match(src, /toggle: \(key: string\) => toggle\(/);
+  assert.match(src, /openItem: \(item\) => toggle\(item\.id\)/);
+});

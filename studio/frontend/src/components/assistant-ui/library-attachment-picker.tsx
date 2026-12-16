@@ -182,10 +182,13 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
 
   const [chosen, setChosen] = useState<string[]>([]);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
-  const toggle = (id: string) =>
+  // Frozen while a batch attaches: it works from the selection it started with.
+  const toggle = (id: string) => {
+    if (pending) return;
     setChosen((current) =>
       current.includes(id) ? current.filter((key) => key !== id) : [...current, id],
     );
+  };
 
   const attachChosen = async () => {
     const byId = new Map(items.map((item) => [item.id, item]));
