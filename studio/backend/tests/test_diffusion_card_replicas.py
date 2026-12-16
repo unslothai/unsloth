@@ -1208,7 +1208,6 @@ def test_a_stale_pool_never_restores_onto_a_later_load(monkeypatch):
 
 
 def _real_worker_lane(cr, monkeypatch, generate):
-    """ReplicaLaneBackend over the real worker loop and a real local connection; ``generate`` is the child's render."""
     from core.inference import diffusion as d
     from core.inference import diffusion_replica_worker as worker
 
@@ -1267,8 +1266,6 @@ def _shortfall_child(**kw):
 
 
 def test_a_memory_refusal_on_a_replica_keeps_its_type_and_is_not_a_replica_failure(monkeypatch):
-    """The oversized-image refusal (a ValueError subclass) must reach the route as itself (400 + Generate anyway),
-    not as ReplicaFailure, which retires a healthy copy for the rest of the load."""
     cr = _cr()
     from core.inference.diffusion_memory import ImageActivationShortfallError
 
@@ -1302,8 +1299,6 @@ def test_request_error_kill_switch_restores_the_old_replica_failure(monkeypatch)
 
 
 def test_a_memory_refusal_on_a_replica_keeps_the_replica_serving(monkeypatch):
-    """Pool level: the refused request fails at once (it does not wait for the busy primary) and the copy keeps
-    serving the next waiting request."""
     cr = _cr()
     from core.inference.diffusion_memory import ImageActivationShortfallError
 
@@ -1331,7 +1326,6 @@ def test_a_memory_refusal_on_a_replica_keeps_the_replica_serving(monkeypatch):
 
         b = threading.Thread(target = run_b, daemon = True)
         b.start()
-        # Primary still busy with "a": the refusal must come back without it.
         assert _until(lambda: bool(errors), timeout = 5)
         assert isinstance(errors[0], ImageActivationShortfallError)
         d = pool.describe()

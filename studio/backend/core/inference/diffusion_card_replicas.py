@@ -517,7 +517,6 @@ REQUEST_ERRORS_ENV = "UNSLOTH_IMAGE_REPLICA_REQUEST_ERRORS"
 
 
 def request_errors_enabled() -> bool:
-    """Off (``=0``): a ValueError subclass from the child retires the replica, as before."""
     return (os.environ.get(REQUEST_ERRORS_ENV) or "").strip().lower() not in _OFF
 
 
@@ -534,7 +533,7 @@ def _request_error(name: str, message: str) -> ValueError:
         try:
             import importlib
             return getattr(importlib.import_module(module, __package__), name)(message)
-        except Exception:  # noqa: BLE001 -- still a 400
+        except Exception:  # noqa: BLE001
             pass
     return ValueError(message)
 
@@ -714,8 +713,7 @@ class ReplicaProcess:
         if name == "ValueError":
             raise ValueError(message)
         if "ValueError" in kinds and request_errors_enabled():
-            # A refused request (e.g. the oversized-image estimate), not a broken replica: retiring the copy for it
-            # would serialise every later request on the primary until the next load.
+            # Refusals are not broken replicas: retiring the copy would serialise later requests on the primary.
             raise _request_error(name, message)
         if DIFFUSION_CANCELLED_MSG in str(message) or name == "cancelled":
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
