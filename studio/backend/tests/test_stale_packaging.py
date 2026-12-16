@@ -36,10 +36,23 @@ def test_nothing_loaded_is_a_no_op(monkeypatch):
     assert stale.drop_stale_packaging() is False
 
 
-def test_start_resyncs_before_loading_the_backend():
-    from pathlib import Path
+def test_start_resyncs_before_loading_the_backend(monkeypatch):
+    import colab
 
-    colab = (Path(__file__).resolve().parents[1] / "colab.py").read_text()
-    start = colab[colab.index("def start(") :]
-    # _colab_wants_cloudflare imports main, which binds packaging.version.Version.
-    assert start.index("drop_stale_packaging()") < start.index("_colab_wants_cloudflare(")
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    def wants_cloudflare(_):
+        # Importing main here binds packaging.version.Version.
+        calls.append("main")
+        raise Stop
+
+    monkeypatch.setattr(stale, "drop_stale_packaging", lambda: calls.append("drop"))
+    monkeypatch.setattr(colab, "_colab_wants_cloudflare", wants_cloudflare)
+    try:
+        colab.start()
+    except Stop:
+        pass
+    assert calls == ["drop", "main"]
