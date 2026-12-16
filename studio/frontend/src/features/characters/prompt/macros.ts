@@ -157,7 +157,7 @@ export function applyMacros(text: string, context: MacroContext): string {
       }
       // CCv3: comment and hidden_key never reach the prompt.
       if (name === "comment" || name === "hidden_key") return "";
-      if (name === "reverse") return [...flatten(rest, limit).trim()].reverse().join("");
+      if (name === "reverse") return [...flatten(rest).trim()].reverse().join("");
     }
     return whole;
   }
