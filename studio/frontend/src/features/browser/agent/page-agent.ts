@@ -13,10 +13,10 @@ export type AgentCommand =
   | { op: "click"; ref: string; directLinks: boolean; x?: number; y?: number; expect?: string }
   | { op: "locate"; ref: string; scroll: boolean }
   | { op: "pointer"; phase: "down" | "move" | "up" | "cancel"; x: number; y: number; expect?: string }
-  | { op: "type"; ref: string; text: string; submit: boolean }
+  | { op: "type"; ref: string; text: string }
   | { op: "select"; ref: string; value: string }
   | { op: "scroll"; direction: "up" | "down"; ref?: string }
-  | { op: "press"; key: string }
+  | { op: "press"; key: string; ref?: string }
   | { op: "evaluate"; id: string; doc: string; script: string }
   | { op: "evaluated"; id: string }
   | { op: "status" };
@@ -822,7 +822,7 @@ export function installPageAgent(): PageAgent {
    *  in tree order (form.elements leaves out <input type=image>). */
   const defaultButton = (form: HTMLFormElement | null) =>
     form
-      ? (Array.from(document.querySelectorAll("button, input")).find(
+      ? (Array.from((form.getRootNode() as Document | ShadowRoot).querySelectorAll("button, input")).find(
           (node) => (node as HTMLInputElement).form === form && isSubmitter(node),
         ) as HTMLButtonElement | HTMLInputElement | undefined)
       : undefined;
@@ -1404,15 +1404,17 @@ export function installPageAgent(): PageAgent {
     }
   };
 
-  const watch = (act: () => void): Set<string> => {
+  // Also on the target's root: submit and invalid do not leave a shadow root.
+  const watch = (on: Node, act: () => void): Set<string> => {
     const seen = new Set<string>();
     const mark = (event: Event) => seen.add(event.type);
     const types = ["submit", "click", "invalid"];
-    types.forEach((type) => window.addEventListener(type, mark, true));
+    const at = [window, on.getRootNode()];
+    at.forEach((where) => types.forEach((type) => where.addEventListener(type, mark, true)));
     try {
       act();
     } finally {
-      types.forEach((type) => window.removeEventListener(type, mark, true));
+      at.forEach((where) => types.forEach((type) => where.removeEventListener(type, mark, true)));
     }
     return seen;
   };
@@ -1424,12 +1426,14 @@ export function installPageAgent(): PageAgent {
         : otherwise;
 
   const press = (name: string, on?: Element): Record<string, unknown> => {
-    const active = on ?? (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    const active = on ?? (focused && focused !== document.body ? focused : null);
     const target = active ?? document.body ?? document.documentElement;
     // WebKit acts on a synthetic keypress (implicit submit, a button's click), and so may the page's
     // own key handler: acting again would send the form or click the button twice.
     let proceed = false;
-    const seen = watch(() => {
+    const seen = watch(target, () => {
       proceed = key(target, name);
     });
     if (!proceed || seen.has("submit") || seen.has("click")) return sentOr(seen, { ok: true });
@@ -1449,7 +1453,7 @@ export function installPageAgent(): PageAgent {
         if (!button && fields.length > 1) {
           return { ok: false, error: "Enter does not send a form with several fields and no submit button; click the control that sends it." };
         }
-        const pressed = watch(() => (button ? button.click() : form.requestSubmit()));
+        const pressed = watch(form, () => (button ? button.click() : form.requestSubmit()));
         return sentOr(pressed, { ok: true, note: "Pressed the form's submit button." });
       }
       if (tag === "button" || tag === "a" || BUTTON_INPUTS.has(inputType)) (target as HTMLElement).click();
@@ -1508,7 +1512,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true };
   };
 
-  const type = (ref: string, text: string, submit: boolean): Record<string, unknown> => {
+  const type = (ref: string, text: string): Record<string, unknown> => {
     const el = lookup(ref);
     el.scrollIntoView({ block: "center" });
     (el as HTMLElement).focus?.({ preventScroll: true });
@@ -1540,7 +1544,7 @@ export function installPageAgent(): PageAgent {
     } else {
       return { ok: false, error: `${ref} is not a text field.` };
     }
-    return submit ? press("Enter", el) : { ok: true };
+    return { ok: true };
   };
 
   const findOption = (select: HTMLSelectElement, value: string): HTMLOptionElement | undefined => {
@@ -1664,13 +1668,13 @@ export function installPageAgent(): PageAgent {
         case "evaluated":
           return evaluated(String(command.id ?? ""));
         case "type":
-          return inOwnTab(() => type(ref, String(command.text ?? ""), command.submit === true));
+          return inOwnTab(() => type(ref, String(command.text ?? "")));
         case "select":
           return inOwnTab(() => choose(ref, String(command.value ?? "")));
         case "scroll":
           return scrollPage(String(command.direction ?? "down"), ref || undefined);
         case "press":
-          return inOwnTab(() => press(String(command.key ?? "")));
+          return inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined));
         case "mask":
           return mask(command.on === true);
         default:

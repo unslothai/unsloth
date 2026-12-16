@@ -1077,9 +1077,15 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
-    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "", submit: action.submit === true });
+    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "" });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
+    // A call of its own, so Enter lands after the page's updates for the typing, as a real one does.
+    if (action.submit === true) {
+      const pressed = await pageCall(ready, { op: "press", key: "Enter", ref });
+      if (!pressed.ok) return { ok: false, error: pressed.error };
+      note = pressed.note;
+    }
   } else if (action.op === "select") {
     const chosen = await pageCall(ready, { op: "select", ref, value: action.value ?? "" });
     if (!chosen.ok) return { ok: false, error: chosen.error };

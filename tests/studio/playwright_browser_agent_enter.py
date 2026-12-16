@@ -39,6 +39,12 @@ FORMS = {
         a.addEventListener('click', () => log('click:a')); c.addEventListener('click', () => log('click:c'));</script>""",
     "disabled_button": """<form id="f"><input id="q" aria-label="Query"><button id="b" disabled>Search</button></form>
         <script>f.addEventListener('submit', (e) => { e.preventDefault(); log('search:' + q.value); });</script>""",
+    "enabled_after_typing": """<form id="f"><input id="q" aria-label="Query"><button id="b" disabled>Search</button></form>
+        <script>q.addEventListener('input', () => queueMicrotask(() => { b.disabled = !q.value; }));
+        f.addEventListener('submit', (e) => { e.preventDefault(); log('search:' + q.value); });</script>""",
+    "shadow_form": """<div id="h"></div><script>const root = h.attachShadow({ mode: 'open' });
+        root.innerHTML = '<form><input id="q" aria-label="Query"><input aria-label="Place"><button>Search</button></form>';
+        root.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); log('search:' + root.querySelector('#q').value); });</script>""",
     "two_fields_no_button": """<form id="f"><input id="q" aria-label="Query"><input aria-label="Place"></form>
         <script>f.addEventListener('submit', (e) => { e.preventDefault(); log('search:' + q.value); });</script>""",
     "required_field_empty": """<form id="f"><input id="q" aria-label="Query"><input required aria-label="Place"><button>Search</button></form>
@@ -50,6 +56,8 @@ SENT = {
     "no_button",
     "button_outside_form",
     "first_of_two_buttons",
+    "enabled_after_typing",
+    "shadow_form",
 }
 
 
@@ -122,11 +130,8 @@ def agent_enter(open_form, source, html, how):
         )
 
     ref = re.search(r'\[(r\d+)\] textbox "Query"', run("snapshot")["text"]).group(1)
-    if how == "press":
-        assert run("type", ref = ref, text = "cats", submit = False)["ok"]
-        answer = run("press", key = "Enter")
-    else:
-        answer = run("type", ref = ref, text = "cats", submit = True)
+    assert run("type", ref = ref, text = "cats")["ok"]
+    answer = run("press", key = "Enter", **({"ref": ref} if how == "type_submit" else {}))
     return answer, outcome(page)
 
 
