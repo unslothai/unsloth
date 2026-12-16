@@ -45541,12 +45541,28 @@ def _responses_function_call_name(
 
 def _responses_apply_patch_description(tool: dict) -> str:
     description = (
-        "Edit files by passing one complete patch in the input field. "
-        "Every added content line must start with +. Example:\n"
+        "Edit files by passing one complete patch in the input field. Example:\n"
         "*** Begin Patch\n"
-        "*** Add File: path/to/file.txt\n"
+        "*** Add File: path/to/new.py\n"
         "+first line\n"
-        "*** End Patch"
+        "*** Update File: path/to/app.py\n"
+        "@@ def greet(name):\n"
+        '     greeting = "Hello"\n'
+        "-    return greeting\n"
+        '+    return f"{greeting}, {name}"\n'
+        " \n"
+        " \n"
+        "@@ def main():\n"
+        "-    greet()\n"
+        '+    greet("world")\n'
+        "*** Delete File: path/to/old.py\n"
+        "*** End Patch\n\n"
+        "Add File: every line of the new file starts with +.\n"
+        "Update File: start each hunk with @@ and one unchanged line copied exactly from the file "
+        "just above the change (such as its def or class line), or a bare @@. Never put line "
+        "numbers (@@ -1,4 +1,5 @@) or a - or + line on the @@ line. After it, every line starts "
+        "with one character: a space for an unchanged line (a blank line is a single space), - "
+        "for a removed line, + for an added line."
     )
     format_spec = tool.get("format")
     if isinstance(format_spec, dict) and isinstance(format_spec.get("definition"), str):
