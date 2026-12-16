@@ -520,22 +520,24 @@ def request_errors_enabled() -> bool:
     return (os.environ.get(REQUEST_ERRORS_ENV) or "").strip().lower() not in _OFF
 
 
-# The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
-_TYPED_REQUEST_ERRORS = {
-    "ImageActivationShortfallError": ".diffusion_memory",
-    "LoraReloadRequiredError": ".diffusion_lora",
-}
+def _typed_request_error(name: str):
+    # The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
+    # Written-out imports, not importlib: scripts/lint_risky_loaders.py flags dynamic imports.
+    if name == "ImageActivationShortfallError":
+        from .diffusion_memory import ImageActivationShortfallError
+        return ImageActivationShortfallError
+    if name == "LoraReloadRequiredError":
+        from .diffusion_lora import LoraReloadRequiredError
+        return LoraReloadRequiredError
+    return None
 
 
 def _request_error(name: str, message: str) -> ValueError:
-    module = _TYPED_REQUEST_ERRORS.get(name)
-    if module:
-        try:
-            import importlib
-            return getattr(importlib.import_module(module, __package__), name)(message)
-        except Exception:  # noqa: BLE001
-            pass
-    return ValueError(message)
+    try:
+        cls = _typed_request_error(name)
+    except Exception:  # noqa: BLE001
+        cls = None
+    return cls(message) if cls is not None else ValueError(message)
 
 
 class ReplicaProcess:

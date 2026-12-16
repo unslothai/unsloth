@@ -408,3 +408,216 @@ def test_kill_switch_env(value, expected):
         check = True,
     )
     assert out.stdout.strip() == str(expected)
+
+
+@pytest.mark.parametrize("gate", GATES)
+def test_plain_args_resumes_original_strip_on_markup(monkeypatch, gate):
+    head = "Usage: kt [OPTIONS] COMMAND [ARGS]...\n"
+    for tail in (
+        'web_search[ARGS]{"q":"hello"}',
+        'α-x[ARGS] \n {"k":1}',
+        '[TOOL_CALLS]web_search[CALL_ID]id[ARGS]{"q":1}',
+        "call" + " " * 60 + ":web_search{q:1}",
+        "<think>web_search[ARGS]{}</think>text",
+        "<tool_call><function=web_search>q</function></tool_call>",
+        "</param>\n\ue000",
+    ):
+        text = head + tail
+        seq = [text[:i] for i in range(len(text) + 1)] + [head, "rewind", text]
+        for enabled in (False, True):
+            monkeypatch.setattr(parser, "_STREAM_PLAIN_ARGS", enabled)
+            monkeypatch.setattr(inference, "_STREAM_PLAIN_ARGS", enabled)
+            _set_fast(True)
+            actual = _run(seq, gate, True, generator = True)
+            if not enabled:
+                expected = actual
+            else:
+                assert actual == expected
+                for raw, (display, _) in zip(seq, actual):
+                    assert display == inference._strip_tool_xml_for_display(
+                        raw, auto_heal_tool_calls = True, enabled_tool_names = gate
+                    )
+
+
+def test_plain_args_avoids_both_full_scans(monkeypatch):
+    text = "kt [OPTIONS] COMMAND [ARGS]...\n" + "option --threads N\n" * 30
+    for master, enabled in ((True, False), (False, True), (True, True)):
+        _set_fast(master)
+        with monkeypatch.context() as m:
+            m.setattr(parser, "_STREAM_PLAIN_ARGS", enabled)
+            m.setattr(inference, "_STREAM_PLAIN_ARGS", enabled)
+            with m.context() as spies:
+                counts, snapshots = _count_strips(spies, text, 3)
+            assert all(a == b == text[: 3 * i] for i, (a, b) in enumerate(snapshots, 1))
+            if master and enabled:
+                assert counts == [0, 0]
+            else:
+                assert min(counts) > 100
+
+
+def _set_plain_args(monkeypatch, on: bool) -> None:
+    monkeypatch.setattr(parser, "_STREAM_PLAIN_ARGS", on)
+    monkeypatch.setattr(inference, "_STREAM_PLAIN_ARGS", on)
+
+
+def _flags_in_child(env_updates):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "UNSLOTH_STUDIO_STREAM_PLAIN_ARGS")
+    }
+    env.update(env_updates)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from core.inference import tool_call_parser as p;"
+        "s = p.StreamingMarkupStripper(None);"
+        "print(p._STREAM_SCAN_FAST, p._STREAM_PLAIN_ARGS, s._args_checked)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(BACKEND_ROOT)],
+        env = env,
+        capture_output = True,
+        text = True,
+        check = True,
+    )
+    return out.stdout.split()
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({}, ["True", "True", "0"]),
+        ({"UNSLOTH_STUDIO_STREAM_PLAIN_ARGS": "1"}, ["True", "True", "0"]),
+        ({"UNSLOTH_STUDIO_STREAM_PLAIN_ARGS": ""}, ["True", "True", "0"]),
+        ({"UNSLOTH_STUDIO_STREAM_PLAIN_ARGS": "0"}, ["True", "False", "-1"]),
+        ({"UNSLOTH_STUDIO_STREAM_PLAIN_ARGS": " 0 "}, ["True", "False", "-1"]),
+        ({"UNSLOTH_STUDIO_STREAM_SCAN_FAST": "0"}, ["False", "True", "-1"]),
+        (
+            {"UNSLOTH_STUDIO_STREAM_SCAN_FAST": "0", "UNSLOTH_STUDIO_STREAM_PLAIN_ARGS": "1"},
+            ["False", "True", "-1"],
+        ),
+    ],
+)
+def test_plain_args_default_on_and_switches(env, expected):
+    assert _flags_in_child(env) == expected
+
+
+_SYNOPSIS = "Usage: kt [OPTIONS] COMMAND [ARGS]...\n\nOptions:\n  --help  Show this message.\n"
+
+
+def _plain_args_states(seq, gate):
+    display = inference._StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = gate)
+    prep = parser.StreamingMarkupStripper(gate)
+    out = []
+    for text in seq:
+        out.append((display.strip(text), prep.strip(text)))
+    return out, display._args_checked, prep._args_checked
+
+
+@pytest.mark.parametrize("gate", GATES)
+def test_plain_args_default_on_skips_full_scans(monkeypatch, gate):
+    _set_fast(True)
+    _set_plain_args(monkeypatch, True)
+    text = _SYNOPSIS + "Commands:\n  run   Start a server.\n" * 20
+    seq = [text[:end] for end in range(1, len(text) + 1)]
+    out, display_checked, prep_checked = _plain_args_states(seq, gate)
+    assert [shown for shown, _ in out] == seq
+    assert [prepped for _, prepped in out] == seq
+    assert display_checked == prep_checked == len(text)
+
+
+@pytest.mark.parametrize("gate", GATES)
+def test_plain_args_kill_switch_and_master_off_match_shortcut(monkeypatch, gate):
+    text = _SYNOPSIS + "Examples:\n  kt run --threads 8\n" * 10
+    seq = [text[:end] for end in range(1, len(text) + 1)]
+    results = []
+    for master, enabled in ((True, True), (True, False), (False, True), (False, False)):
+        _set_fast(master)
+        _set_plain_args(monkeypatch, enabled)
+        out, display_checked, prep_checked = _plain_args_states(seq, gate)
+        if master and enabled:
+            assert display_checked == prep_checked == len(text)
+        else:
+            assert display_checked == prep_checked == -1
+        results.append(out)
+    assert all(r == results[0] for r in results)
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize(
+    "tail",
+    [
+        '\nweb_search[ARGS]{"query": "kt cli"}',
+        '\n[TOOL_CALLS]web_search[ARGS]{"query": "kt cli"}',
+        '\n<tool_call>\n{"name": "web_search", "arguments": {"query": "kt"}}\n</tool_call>',
+        "\n<function=web_search><parameter=query>kt</parameter></function>",
+    ],
+)
+def test_plain_args_real_call_after_synopsis(monkeypatch, gate, tail):
+    text = _SYNOPSIS + tail
+    seq = [text[:end] for end in range(1, len(text) + 1)]
+    _set_fast(True)
+    _set_plain_args(monkeypatch, False)
+    expected, _, _ = _plain_args_states(seq, gate)
+    _set_plain_args(monkeypatch, True)
+    actual, display_checked, prep_checked = _plain_args_states(seq, gate)
+    assert actual == expected
+    assert display_checked == prep_checked == -1
+    for raw, (shown, _) in zip(seq, actual):
+        assert shown == inference._strip_tool_xml_for_display(
+            raw, auto_heal_tool_calls = True, enabled_tool_names = gate
+        )
+    if gate:
+        assert actual[-1][0] != text
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("word", ["foo[ARGS]", "kt-x[ARGS]", "α[ARGS]", "_[ARGS]"])
+def test_plain_args_adjacent_word_falls_back(monkeypatch, gate, word):
+    text = _SYNOPSIS + "Run " + word + ' {"k": 1} then more text.\n'
+    seq = [text[:end] for end in range(1, len(text) + 1)]
+    _set_fast(True)
+    _set_plain_args(monkeypatch, False)
+    expected, _, _ = _plain_args_states(seq, gate)
+    _set_plain_args(monkeypatch, True)
+    actual, display_checked, prep_checked = _plain_args_states(seq, gate)
+    assert actual == expected
+    assert display_checked == prep_checked == -1
+    assert parser._stream_plain_args_until(0, "Run " + word) == -1
+    assert parser._stream_plain_args_until(0, "kt COMMAND [ARGS]...") == len("kt COMMAND [ARGS]...")
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "web_search[ARGS]{}",
+        "<tool_call>",
+        "</param>",
+        "<|tool_call>call:web_search{}<tool_call|>",
+        "[TOOL_CALLS]",
+        "call:web_search{q:1}",
+        "<think>x</think>",
+        "",
+    ],
+)
+def test_plain_args_split_literal_across_deltas(monkeypatch, gate, tail):
+    text = _SYNOPSIS + "see " + tail + " end"
+    at = len(_SYNOPSIS) + len("see ")
+    rng = random.Random(len(tail))
+    seqs = []
+    for cut in range(at + 1, at + len(tail)):
+        seqs.append([text[:at], text[:cut], text])
+    for _ in range(20):
+        seqs.append(_chunks(text, rng, 6))
+    _set_fast(True)
+    for seq in seqs:
+        _set_plain_args(monkeypatch, False)
+        expected, _, _ = _plain_args_states(seq, gate)
+        _set_plain_args(monkeypatch, True)
+        actual, display_checked, prep_checked = _plain_args_states(seq, gate)
+        assert actual == expected, seq
+        if tail:
+            assert display_checked == -1 and prep_checked == -1, seq
+        else:
+            assert display_checked == prep_checked == len(text), seq

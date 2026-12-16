@@ -21,6 +21,16 @@ STATS_ATTR = "_unsloth_video_seamfree_stats"
 PRICE_ENV = "UNSLOTH_VIDEO_VAE_SEAMFREE_PRICE"
 # HunyuanVideo-1.5 decodes all frames of a tile at once; its last up block keeps >= 3 full-resolution activations live.
 HV15_LIVE_FULL_RES = 3
+# Smallest batch x latent pixels whose MPS untiled decode ran out of memory: that size and larger take the tiles.
+MPS_OOM_ATTR = "_unsloth_video_mps_untiled_oom_px"
+# Apple MPS: a Wan decode whose peak fits runs untiled (seam-free and fastest there); "0" keeps the tiles.
+MPS_UNTILED_ENV = "UNSLOTH_VIDEO_VAE_MPS_UNTILED"
+# fp32 untiled peak per latent pixel on an M5 Max; the causal decode makes it independent of frame count.
+_MPS_UNTILED_BYTES_PER_LATENT_PIXEL = {8: 1.5 * 2**20, 16: 6 * 2**20}
+# Headroom x the estimate: torch 2.14's Metal convolutions hold far more outside the allocator than 2.15's.
+_MPS_MARGIN = 1.25
+_MPS_MARGIN_TORCH_214 = 3.0
+_MPS_MARGIN_BYTES = 2 * 2**30
 
 
 def disabled() -> bool:
@@ -122,6 +132,46 @@ def _untiled(vae: Any, z: Any) -> Any:
         vae.use_tiling = prev
 
 
+def _device_type(z: Any) -> str:
+    return str(getattr(getattr(z, "device", None), "type", ""))
+
+
+def _mps_free_bytes() -> int:
+    import torch
+    return int(torch.mps.recommended_max_memory()) - int(torch.mps.driver_allocated_memory())
+
+
+def _mps_margin() -> float:
+    import torch
+
+    from .video_vae_mps_pertap import torch_version_tuple
+    return (
+        _MPS_MARGIN if torch_version_tuple(torch.__version__) >= (2, 15) else _MPS_MARGIN_TORCH_214
+    )
+
+
+def _mps_untiled_fits(vae: Any, z: Any) -> bool:
+    if (os.environ.get(MPS_UNTILED_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if _hv15(vae) or vae.__dict__.get(LOW_MEMORY_ATTR, False) or _device_type(z) != "mps":
+        return False
+    coef = _MPS_UNTILED_BYTES_PER_LATENT_PIXEL.get(_ratio(vae))
+    if coef is None or z.dim() != 5:
+        return False
+    batch, _, frames, height, width = (int(v) for v in z.shape)
+    if batch * height * width >= vae.__dict__.get(MPS_OOM_ATTR, float("inf")):
+        return False
+    ratio = _ratio(vae)
+    itemsize = max(2, int(z.element_size()))
+    output = batch * 3 * ((frames - 1) * 4 + 1) * height * ratio * width * ratio * 4
+    need = int(coef * itemsize / 4 * batch * height * width + output)
+    try:
+        free = _mps_free_bytes()
+    except Exception:  # noqa: BLE001 - unreadable: keep the tiles
+        return False
+    return need * _mps_margin() + _MPS_MARGIN_BYTES <= free
+
+
 def tiled_decode(vae: Any, z: Any) -> Any:
     import torch
 
@@ -154,6 +204,29 @@ def tiled_decode(vae: Any, z: Any) -> Any:
             del tile
     dec = out.to(dtype)
     del out
+    return dec
+
+
+def _mps_untiled(vae: Any, z: Any, stats: dict) -> Optional[Any]:
+    """Untiled decode on MPS when it fits, else None; an OOM frees the partial decode first."""
+    if not _mps_untiled_fits(vae, z):
+        return None
+    try:
+        dec = _untiled(vae, z)
+    except Exception as exc:  # noqa: BLE001
+        from .video_vae_untiled import _is_oom
+        if not _is_oom(exc):
+            raise
+        dec = None
+    if dec is None:
+        from .diffusion_vae_oom import clear_partial_decode
+
+        clear_partial_decode(vae, z)
+        px = int(z.shape[0]) * int(z.shape[-2]) * int(z.shape[-1])
+        vae.__dict__[MPS_OOM_ATTR] = min(px, vae.__dict__.get(MPS_OOM_ATTR, px))
+        stats["mps_untiled_oom"] = stats.get("mps_untiled_oom", 0) + 1
+        return None
+    stats["mps_untiled"] = stats.get("mps_untiled", 0) + 1
     return dec
 
 
@@ -191,6 +264,9 @@ def install(
                     int(z.shape[2]),
                 )
             return stock(z, *args, **kwargs)
+        dec = _mps_untiled(self, z, stats)
+        if dec is not None:
+            return _wrap(dec, args, kwargs)
         try:
             dec = tiled_decode(self, z)
         except Exception as exc:  # noqa: BLE001
@@ -212,6 +288,9 @@ def install(
                 )
             return stock(z, *args, **kwargs)
         stats["seamfree"] += 1
+        return _wrap(dec, args, kwargs)
+
+    def _wrap(dec: Any, args: tuple, kwargs: dict) -> Any:
         if hv15:
             return dec
         return_dict = args[0] if args else kwargs.get("return_dict", True)
@@ -244,6 +323,12 @@ def uninstall(vae: Any) -> None:
         vae.__dict__.pop("tiled_decode", None)
     else:
         vae.tiled_decode = own
-    for name in ("_unsloth_last_decode_tile", "_unsloth_wide_weights", STATS_ATTR, LOW_MEMORY_ATTR):
+    for name in (
+        "_unsloth_last_decode_tile",
+        "_unsloth_wide_weights",
+        STATS_ATTR,
+        LOW_MEMORY_ATTR,
+        MPS_OOM_ATTR,
+    ):
         vae.__dict__.pop(name, None)
     vae._unsloth_video_seamfree = False

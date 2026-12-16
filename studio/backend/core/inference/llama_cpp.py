@@ -10176,6 +10176,7 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 # output unchanged (#23906). On 16 GB this replaces the pair-batch rule below, which stands down on these variables
 # (both together are slower) and stays the fallback for builds without the markers or with this rule off.
 _QWEN4_PAIR_RESERVE_ENV = "UNSLOTH_QWEN4_PAIR_RESERVE"
+_QWEN4_24G_LM_RESERVE_ENV = "UNSLOTH_QWEN4_24G_LM_RESERVE"
 _QWEN4_PAIR_RESERVE_SET = {
     "LLAMA_MTP_DRAFT_HEAD_VIEW": "1",
     "LLAMA_MOE_LAYER_MAJOR_PARTIAL": "1",
@@ -10209,6 +10210,20 @@ _QWEN4_SPILL_PREFILL_CLASSES = (
         "env": _QWEN4_PAIR_RESERVE_SET,
         "markers": _QWEN4_PAIR_RESERVE_MARKERS,
     },
+    {
+        # 448 MiB: with #705's 512 MiB grow floor, 384 refuses 21 of 48 groups and 448 forms all 48.
+        # The post-fit n_batch raise (libllama-common) makes each batch a 2-ubatch group; -ub 1536 can't group yet.
+        "switches": (_QWEN4_24G_LM_RESERVE_ENV,),
+        "vram_mib": (24064, 25088),
+        "sm": None,
+        "ubatch": 2048,
+        "batch": 2048,
+        "models": ("35b-a3b-ud-q4_k_xl",),
+        "spec": "dflash",
+        "env": {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "448"},
+        "markers": ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",),
+        "common_markers": ("LLAMA_MOE_LAYER_MAJOR_BATCH",),
+    },
 )
 
 
@@ -10236,8 +10251,8 @@ def _qwen4_spill_prefill_env(
     switch_env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
 ) -> Optional[dict]:
-    """``env`` plus the VRAM class's env set for Studio's spilled Qwen4 MTP plan on one 12 or 16 GB CUDA card, or None.
-    ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in host RAM)."""
+    """``env`` plus the VRAM class's env set for this spilled Qwen4 plan, or None.
+    Don't pass the result back in as ``env``: its own values would read as user overrides."""
     entry = _qwen4_spill_prefill_class(total_mib)
     name = os.path.basename(model_path or "").lower()
     if (
@@ -10270,12 +10285,16 @@ def _qwen4_spill_prefill_env(
         n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
     except ValueError:
         return None
-    if not moe or moe.strip() == "0" or not any("mtp" in t for t in spec.lower().split(",")):
+    drafter = entry.get("spec", "mtp")
+    if not moe or moe.strip() == "0" or not any(drafter in t for t in spec.lower().split(",")):
         return None
     if n_ubatch != entry["ubatch"] or max(n_batch, n_ubatch) != entry["batch"]:
         return None
     if not all(
         _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, key) for key in (*entry["env"], *entry["markers"])
+    ) or not all(
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, key)
+        for key in entry.get("common_markers", ())
     ):
         return None
     return {**env, **entry["env"]}
@@ -10725,6 +10744,38 @@ def _argv_fully_gpu_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     return True
 
 
+# Prebuilts from b13171 run a CUDA clock keep-alive by default on Windows once 2+ CUDA devices compute, which
+# roughly halves multi-GPU decode there (#23585); later builds make it opt-in and older ones never read the
+# variable, so setting it off is a no-op for both. Kill switch: UNSLOTH_CUDA_KEEPALIVE_OFF=0.
+_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
+_CUDA_KEEPALIVE_OFF_SWITCH = "UNSLOTH_CUDA_KEEPALIVE_OFF"
+
+
+def _cuda_keepalive_off_env(
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    n_devices: int,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CUDA_KEEPALIVE=0 for a Windows CUDA launch that can see 2+ devices, or None. A user value
+    (any case, any content, including empty) is left alone. Visibility, not argv, decides: the keep-alive arms on
+    devices that actually ran a graph, which -ot, a draft device or a 1,0 tensor split can each add, and 0 is inert
+    while only one computes."""
+    visible = next((v for k, v in env.items() if str(k).upper() == "CUDA_VISIBLE_DEVICES"), None)
+    if visible is not None:
+        n_devices = sum(1 for part in str(visible).split(",") if part.strip())
+    if (
+        sys.platform != "win32"
+        or gpu_backend != "cuda"
+        or _moe_switch(_CUDA_KEEPALIVE_OFF_SWITCH, switch_env) == "off"
+        or any(str(k).upper() == _CUDA_KEEPALIVE_ENV for k in env)
+        or n_devices < 2
+    ):
+        return None
+    return {**env, _CUDA_KEEPALIVE_ENV: "0"}
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10850,6 +10901,8 @@ def _cuda_pin_env(
         added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
     if (
         cpu_share
+        # Linux only: elsewhere an opt-in share would spin one unpinned busy worker per logical CPU.
+        and sys.platform.startswith("linux")
         and _moe_switch(_MOE_CPU_POOL_ENV, switch_env) != "off"
         and _LLAMA_MOE_CPU_POOL_ENV not in env
         and _argv_moe_cpu_share(cmd) > 0
@@ -45261,12 +45314,19 @@ class LlamaCppBackend:
                             )
                             is not None
                         ):
-                            _attempt_env = _small_env
                             logger.info(
-                                "MoE expert cache: Qwen4 draft head view and layer-major prompt groups "
-                                "(set %s=0 to keep the library default).",
-                                _QWEN4_PAIR_RESERVE_ENV,
+                                "MoE expert cache: Qwen4 layer-major prompt groups (%s; set %s=0 to keep "
+                                "the library default).",
+                                ", ".join(
+                                    f"{_k}={_v}"
+                                    for _k, _v in sorted(_small_env.items())
+                                    if _attempt_env.get(_k) != _v
+                                ),
+                                _QWEN4_24G_LM_RESERVE_ENV
+                                if (total_by_idx.get(_detected_gpus[0][0]) or 0) >= 24064
+                                else _QWEN4_PAIR_RESERVE_ENV,
                             )
+                            _attempt_env = _small_env
                         if (
                             not label
                             and not _spawn_attempt
@@ -45387,6 +45447,23 @@ class LlamaCppBackend:
                                         )
                                     )
                                 ),
+                            )
+                        _ka_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_keepalive_off_env(
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                n_devices = len(_detected_gpus),
+                            )
+                        )
+                        if _ka_env is not None:
+                            _attempt_env = _ka_env
+                            logger.info(
+                                "CUDA keep-alive off for this Windows multi-GPU launch "
+                                "(%s=0; set %s=0 to keep the library default).",
+                                _CUDA_KEEPALIVE_ENV,
+                                _CUDA_KEEPALIVE_OFF_SWITCH,
                             )
                         _vk_env = (
                             _vk_pin_env(
