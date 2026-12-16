@@ -115,6 +115,19 @@ def test_unwritable_first_dir_falls_back(clean_env, monkeypatch):
     assert shim == str(clean_env / "tmpdir" / _linux_cc.SHIM_NAME)
 
 
+def test_shared_dir_writable_by_others_is_skipped(clean_env, monkeypatch):
+    # A world-writable /tmp/unsloth-cc-<uid> pre-created by another user must not hold our compiler.
+    squatted = clean_env / "squatted"
+    squatted.mkdir()
+    squatted.chmod(0o777)
+    monkeypatch.setattr(
+        _linux_cc, "_shim_dirs", lambda: [str(squatted), str(clean_env / "private")]
+    )
+    shim = _linux_cc.write_shim(_fake_zig(clean_env), "cc")
+    assert shim == str(clean_env / "private" / _linux_cc.SHIM_NAME)
+    assert not (squatted / _linux_cc.SHIM_NAME).exists()
+
+
 def test_no_compiler_no_zig_warns_with_fix(clean_env, monkeypatch, caplog):
     _which_only(monkeypatch, {})
     monkeypatch.setattr(_linux_cc, "ziglang_binary", lambda: None)

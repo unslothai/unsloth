@@ -84,11 +84,36 @@ def _shim_dirs() -> list[str]:
     return dirs
 
 
+def _dir_is_trusted(directory: str) -> bool:
+    """Ours or root's, writable by no other user (a umask-002 private group is fine); /tmp may be squatted."""
+    try:
+        st = os.lstat(directory)
+    except OSError:
+        return False
+    import stat  # noqa: PLC0415
+
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid in (os.getuid(), 0)
+        and not st.st_mode & stat.S_IWOTH
+        and not (st.st_mode & stat.S_IWGRP and st.st_gid != os.getgid())
+    )
+
+
 def write_shim(target: str, subcommand: str | None = "cc") -> str | None:
     """Write (or keep) an executable wrapper running `target [subcommand] "$@"`; None if no dir is writable."""
     text = _shim_text(target, subcommand)
     for directory in _shim_dirs():
         path = os.path.join(directory, SHIM_NAME)
+        try:
+            os.makedirs(directory, mode = 0o700, exist_ok = True)
+        except OSError:
+            pass
+        if not _dir_is_trusted(directory):
+            logger.debug(
+                "Skipping %s for the C compiler shim: missing or writable by others", directory
+            )
+            continue
         try:
             with open(path, encoding = "utf-8") as fh:
                 if fh.read() == text and os.access(path, os.X_OK):
@@ -96,7 +121,6 @@ def write_shim(target: str, subcommand: str | None = "cc") -> str | None:
         except OSError:
             pass
         try:
-            os.makedirs(directory, mode = 0o700, exist_ok = True)
             fd, tmp = tempfile.mkstemp(prefix = f".{SHIM_NAME}.", dir = directory)
             try:
                 with os.fdopen(fd, "w", encoding = "utf-8") as fh:
