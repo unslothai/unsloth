@@ -5922,8 +5922,7 @@ def _swap_class(module, cls):
 
 
 def _carry_fsdp2_chunk(packed, dense):
-    """A native FSDP2 sharded load keeps `packed` as this rank's rows (fsdp2_load._PRELOAD): its decoded weight is
-    the same rows, so it carries the tag with its own whole shape, or shard_model takes it for a whole weight."""
+    """Carry the FSDP2 row tag to `dense` with its whole shape, or shard_model reads the chunk as a whole weight."""
     chunk = getattr(packed, _FSDP2_PRELOAD, None)
     if chunk is None or dense.dim() == 0:
         return dense

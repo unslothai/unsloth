@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded loading of a GGUF with a `.scale` tensor keeps the unscaled packed weights as row chunks.
-A PEFT modules_to_save on such a projection densifies it (and its copy) before PEFT wraps it: the dense weights must
-keep the chunk's row tag, or shard_model treats a half-height weight as whole and the forward fails or trains a
-different model. Compared with one process holding the full model."""
-
 import multiprocessing
 import os
 import sys
