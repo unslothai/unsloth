@@ -111,10 +111,7 @@ print("PROBE " + json.dumps(out))
 
 
 def _check_routes(rows, base, factors, packed):
-    if "error" in rows:
-        if "transformers >=" in rows["error"] or "predates" in rows["error"]:
-            pytest.skip(rows["error"])
-        raise AssertionError(rows["error"])
+    assert "error" not in rows, rows["error"]
     native, auto = rows["native"], rows["auto"]
     torch.testing.assert_close(torch.tensor(native["inv_freq"]), base / factors)
     # The bug: auto was linear (inv_freq halved, positions scaled), not native llama3.
@@ -167,8 +164,15 @@ def test_cpu_route_keeps_native_llama3_past_the_window(tmp_path):
         pytest.skip("the CPU backend does not import here: " + out.stderr[-500:])
     if probe["device_type"] != "cpu":
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+    checked = []
     for packed in ("True", "False"):
+        error = probe[packed].get("error") or ""
+        if "transformers >=" in error or "predates" in error:
+            continue  # packed GGUF loading needs a newer transformers: the dense load still runs
         _check_routes(probe[packed], base, factors, packed)
+        checked.append(packed)
+    if not checked:
+        pytest.skip(probe["True"]["error"])
 
 
 def test_gpu_route_keeps_native_llama3_past_the_window(tmp_path):
