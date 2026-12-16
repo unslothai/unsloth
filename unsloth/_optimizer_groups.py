@@ -272,7 +272,7 @@ def _install_legacy_resume(
             state_dict = migrated
         return state_dict
 
-    # Forward the loader's keywords (bitsandbytes `move_to_device`): @wraps advertises the original signature.
+    # @wraps keeps the signature _takes_move_to_device checks for move_to_device.
     @wraps(original)
     def load_state_dict(state_dict, *args, **kwargs):
         return original(migrate(state_dict), *args, **kwargs)

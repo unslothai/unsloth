@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The embedding_learning_rate / LoRA+ resume wrapper must accept what UNSLOTH_OFFLOAD_OPTIMIZER_STATE passes."""
-
 import importlib.util
 import os
 
@@ -41,7 +39,7 @@ def test_wrapped_loader_accepts_the_keyword_the_offloader_probe_reports():
     optimizer = _Bnb([w], lr = 0.1)
     saved = optimizer.state_dict()
     groups._install_legacy_resume(optimizer)
-    # The offloader passes move_to_device=False exactly when this says the loader takes it.
+    # The offloader passes move_to_device=False when this says the loader takes it.
     assert offload._takes_move_to_device(optimizer.load_state_dict, optimizer) is True
     optimizer.load_state_dict(saved, move_to_device = False)
     assert _Bnb.seen is False
