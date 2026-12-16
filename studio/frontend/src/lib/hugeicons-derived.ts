@@ -16,9 +16,7 @@ export const AssistantIcon = BubbleChatSpark01Icon.slice(
   2,
 ) as typeof BubbleChatSpark01Icon;
 
-// PinIcon (stroke-rounded) filled: its outline widened by half a 1.75 stroke, as one shape. A stroke over
-// a fill paints twice where they overlap, so a translucent icon colour drew a darker rim than its middle.
-// strokeOpacity 0 keeps a call site's strokeWidth from adding that rim back.
+// One filled path, strokeOpacity 0: stroke over fill doubles alpha at the rim of a translucent icon.
 export const PinSolidIcon: IconSvgElement = [
   [
     "path",

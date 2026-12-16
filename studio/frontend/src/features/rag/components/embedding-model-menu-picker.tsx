@@ -288,7 +288,6 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
                         togglePin(model);
                         if (neighbour) requestAnimationFrame(() => neighbour.focus());
                       }}
-                      // As on Recents: grey, filled pin once pinned. Shown on row hover or focus, always on touch.
                       className="pointer-events-auto flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-[var(--row-pin-opacity,0)] outline-hidden transition-colors group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] data-[highlighted]:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[highlighted]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
                     >
                       <HugeiconsIcon
