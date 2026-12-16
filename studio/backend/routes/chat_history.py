@@ -159,6 +159,7 @@ class ChatThreadSettings(BaseModel):
     ] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -666,6 +667,7 @@ class ChatSettingsPayload(BaseModel):
     reasoningEnabled: Optional[bool] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -2816,20 +2818,37 @@ def export_history(
 
 
 @router.get("/memory-context")
-def get_memory_context(
+async def get_memory_context(
+    request: Request,
     thread_id: str,
     context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
     provider_type: Optional[str] = Query(None, max_length = 64),
     provider_id: Optional[str] = Query(None, max_length = 256),
     model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
+    compaction_percent: Optional[int] = Query(None, ge = 10, le = 100),
+    context_window: Optional[int] = Query(None, ge = 1, le = 10000000),
 ):
-    from core.chat_memory import context
+    from core.chat_memory import context, thread_context
 
     # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
     window = None
-    if provider_type or provider_id:
+    if (provider_type or provider_id) and await run_in_threadpool(thread_context, thread_id):
         from routes.inference import connection_memory_window
-        window = connection_memory_window(provider_type, provider_id, model)
+        window = await run_in_threadpool(
+            connection_memory_window, provider_type, provider_id, model
+        )
+        if window is None and provider_id and model:
+            from routes.inference import served_memory_window
+            from routes.providers import chat_served_window
+            window = await served_memory_window(
+                provider_type,
+                context_window,
+                context_length,
+                compaction_percent / 100 if compaction_percent else None,
+                lambda: chat_served_window(provider_id, model, thread_id, request),
+            )
     requested = context_length or window or 4096
-    return context(thread_id, min(requested, window) if window else requested)
+    return await run_in_threadpool(
+        context, thread_id, min(requested, window) if window else requested
+    )

@@ -3878,13 +3878,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "pass\n"
         )
 
-    # TRL >= 0.28 builds SamplingParams inside VLLMGeneration, which never sees args; hand it the user's vllm_sampling_params so the generate wrapper in rl_replacements.py can apply them.
-    if trainer_file == "grpo_trainer":
-        RLTrainer_post += (
-            "if getattr(self, 'vllm_generation', None) is not None:\n"
-            "    self.vllm_generation._unsloth_vllm_sampling_params = getattr(getattr(self, 'args', None), 'vllm_sampling_params', None)\n"
-            "pass\n"
-        )
+    # TRL >= 0.28 builds SamplingParams in VLLMGeneration, which never sees args; forward the user's params there.
+    RLTrainer_post += (
+        "if getattr(self, 'vllm_generation', None) is not None:\n"
+        "    self.vllm_generation._unsloth_vllm_sampling_params = getattr(getattr(self, 'args', None), 'vllm_sampling_params', None)\n"
+        "pass\n"
+    )
 
     # fast_inference sizes vLLM max_num_seqs before the trainer exists: warn when one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
@@ -4790,12 +4789,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         except Exception as e:
             logger.info(f"Unsloth: Could not reshard {RLTrainer_name}'s reference precompute: {e}")
 
-    if trainer_file == "dpo_trainer":
+    if trainer_file in ("dpo_trainer", "kto_trainer"):
         try:
             _wrap_dpo_precompute_cache_key(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(
-                f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha: {e}"
+                f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
 
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
@@ -5003,6 +5002,37 @@ _RL_REF_ADAPTER_HEADER = re.compile(
 )
 
 
+# TRL main (#8945) spells the GRPO / RLOO owner over several lines: `if (`, `is_peft_model(model)`, `and ...`, `):`.
+_RL_REF_ADAPTER_MULTILINE_HEADER = re.compile(
+    r"^(?:el)?if\s*\((?:is_peft_available\(\)\s+and\s+)?is_peft_model\(model\)(?:\s+and\s+.*)?\)\s*:$"
+)
+
+
+def _is_rl_ref_adapter_multiline_header(lines, close, indent):
+    """True if lines[close] is the `):` ending an `if (` / `elif (` condition that _RL_REF_ADAPTER_MULTILINE_HEADER owns."""
+    if not re.match(r"^\)\s*:\s*(?:#.*)?$", lines[close].strip()):
+        return False
+    for k in range(close - 1, -1, -1):
+        line = lines[k]
+        if (
+            line.strip()
+            and not line.lstrip().startswith("#")
+            and len(line) - len(line.lstrip()) <= indent
+        ):
+            if len(line) - len(line.lstrip()) < indent or not re.match(
+                r"^(?:el)?if\s*\(\s*(?:#.*)?$", line.strip()
+            ):
+                return False
+            condition = " ".join(
+                x.split("#")[0].strip() for x in lines[k : close + 1] if x.split("#")[0].strip()
+            )
+            condition = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", condition))
+            return "ref_model" not in condition and bool(
+                _RL_REF_ADAPTER_MULTILINE_HEADER.match(condition)
+            )
+    return False
+
+
 def _skip_rl_ref_adapter(init):
     """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights; the base model is the reference).
     The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning."""
@@ -5019,7 +5049,9 @@ def _skip_rl_ref_adapter(init):
             if indent >= depth:
                 continue
             depth = indent
-            if _RL_REF_ADAPTER_HEADER.match(above):
+            if _RL_REF_ADAPTER_HEADER.match(above) or _is_rl_ref_adapter_multiline_header(
+                lines, j, indent
+            ):
                 end = j + 1
                 while end < len(lines) and (
                     not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent
@@ -5034,7 +5066,11 @@ def _skip_rl_ref_adapter(init):
                     + "if False:  # Unsloth: no frozen ref adapter, the base model is the reference"
                 ] + [("    " + x) if x.strip() else x for x in body]
                 break
-            if above.lstrip().startswith(("if ", "elif ", "def ")) or indent == 0:
+            if (
+                above.lstrip().startswith(("if ", "elif ", "def "))
+                or re.match(r"^\)\s*(?:->.*)?:\s*(?:#.*)?$", above.strip())
+                or indent == 0
+            ):
                 break  # another condition owns it (DPO's ref_model is None, ...): leave it
         else:
             continue
@@ -5122,9 +5158,25 @@ def _wrap_fsdp2_precompute_reshard(trainer_class):
     trainer_class._precompute_ref_logps = _precompute_ref_logps
 
 
+def _rope_cache_key(model):
+    """The config fields that set the rotary frequencies, or None for a model without RoPE."""
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    config = getattr(model, "config", None)
+    config = getattr(config, "text_config", None) or config
+    fields = ("rope_parameters", "rope_scaling", "rope_theta", "max_position_embeddings")
+    key = tuple((name, repr(getattr(config, name, None))) for name in fields)
+    return (
+        key
+        if any(name != "max_position_embeddings" and value != "None" for name, value in key)
+        else None
+    )
+
+
 def _wrap_dpo_precompute_cache_key(trainer_class):
-    """TRL >= 0.29 keys its precomputed reference log-probs cache on (dataset fingerprint, model hash), but LD-DPO
-    reference log-probs also depend on ld_alpha, so fold it into the fingerprint for the lookup."""
+    """TRL >= 0.29 keys its precomputed DPO / KTO reference log-probs cache on (dataset fingerprint, hash of the
+    reference's state dict). Scores also depend on LD-DPO's ld_alpha and on the RoPE settings (inv_freq is a
+    non-persistent buffer, so e.g. a longer max_seq_length's RoPE scaling hashes the same), so fold both in."""
     original = getattr(trainer_class, "_precompute_ref_logps", None)
     if not callable(original) or getattr(original, "_unsloth_ld_alpha_key", False):
         return
@@ -5133,11 +5185,20 @@ def _wrap_dpo_precompute_cache_key(trainer_class):
     def _precompute_ref_logps(self, dataset, *args, **kwargs):
         ld_alpha = getattr(getattr(self, "args", None), "ld_alpha", None)
         fingerprint = getattr(dataset, "_fingerprint", None)
-        if ld_alpha is None or not isinstance(fingerprint, str):
+        if not isinstance(fingerprint, str):
+            return original(self, dataset, *args, **kwargs)
+        ref_model = getattr(self, "ref_model", None)
+        rope = _rope_cache_key(self.model if ref_model is None else ref_model)
+        if ld_alpha is None and rope is None:
             return original(self, dataset, *args, **kwargs)
         from datasets.fingerprint import Hasher
 
-        dataset._fingerprint = Hasher.hash((fingerprint, "unsloth_ld_alpha", float(ld_alpha)))
+        key = fingerprint
+        if ld_alpha is not None:
+            key = Hasher.hash((key, "unsloth_ld_alpha", float(ld_alpha)))
+        if rope is not None:
+            key = Hasher.hash((key, "unsloth_rope", rope))
+        dataset._fingerprint = key
         try:
             return original(self, dataset, *args, **kwargs)
         finally:
@@ -5153,6 +5214,39 @@ _ONLINE_DPO_REF_COPY = re.compile(
 )
 
 
+_HASH_IN_STRING = "\x00"
+
+
+def _mask_hash_in_strings(source):
+    """Swap each `#` inside a string literal for _HASH_IN_STRING so patch_functions' comment regexes ignore it."""
+    import io
+    import tokenize
+
+    string_types = {tokenize.STRING}
+    for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE"):
+        if hasattr(tokenize, name):
+            string_types.add(getattr(tokenize, name))
+    # Split like tokenize's readline: str.splitlines also breaks on \x0c and \u2028.
+    offsets = [0]
+    for line in io.StringIO(source).readlines():
+        offsets.append(offsets[-1] + len(line))
+    spans = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type in string_types and "#" in token.string:
+                spans.append(
+                    (
+                        offsets[token.start[0] - 1] + token.start[1],
+                        offsets[token.end[0] - 1] + token.end[1],
+                    )
+                )
+    except (tokenize.TokenError, SyntaxError):
+        return source
+    for start, end in reversed(spans):
+        source = source[:start] + source[start:end].replace("#", _HASH_IN_STRING) + source[end:]
+    return source
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5165,6 +5259,7 @@ def patch_functions(
     old_init = init
 
     # Remove brackets in comments, replacing (...) with [...], since they interfere.
+    init = _mask_hash_in_strings(init)
     comments = re.findall(r"\#[^\n]{1,}\n", init)
     bracketed_comments = [x for x in comments if "(" in x or ")" in x]
     for bracketed_comment in bracketed_comments:
@@ -5172,6 +5267,7 @@ def patch_functions(
             bracketed_comment,
             bracketed_comment.replace("(", "[").replace(")", "]"),
         )
+    init = init.replace(_HASH_IN_STRING, "#")
 
     # TRL keys the OnlineDPO reference on peft_config, which Unsloth never passes: `if False:` below
     # would leave a full fine-tune with no reference model and no adapter to disable.
@@ -5284,9 +5380,10 @@ def patch_functions(
     if len(vllm_part) == 1:
         vllm_part, args = vllm_part[0][0], vllm_part[0][1]
         new_vllm_part = re.sub(
-            r"^\s*\#[^\n]*\n?", "", vllm_part, flags = re.MULTILINE
+            r"^\s*\#[^\n]*\n?", "", _mask_hash_in_strings(vllm_part), flags = re.MULTILINE
         )  # to also remove whole comment line instead of just starting at #
         new_vllm_part = re.sub(r"\s*\#.*$", "", new_vllm_part, flags = re.MULTILINE)
+        new_vllm_part = new_vllm_part.replace(_HASH_IN_STRING, "#")
 
         sampling_params = re.findall(
             r"\n[\s]{4,}(self\.[^\s]{1,}[\s]{0,}\=[\s]{0,}SamplingParams\(.+?\))",

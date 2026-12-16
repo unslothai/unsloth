@@ -15,6 +15,7 @@ from starlette.requests import Request
 import routes.inference as ri
 from core.inference import remote_unsloth
 from core.inference.browser_agent import BROWSER_TOOL_NAMES
+from core.inference.llama_keepwarm import unattended_activity
 from models.inference import ChatCompletionRequest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -226,6 +227,10 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, compact_context = True) == "local"
     scoped = {"_scheduled_mcp_server_ids": frozenset({"srv-1"})}
     assert _route(monkeypatch, remote, mcp_enabled = True, private = scoped) == "local"
+    skill_scoped = {"_scheduled_skill_names": frozenset({"alpha"})}
+    assert _route(monkeypatch, remote, private = skill_scoped) == "local"
+    with unattended_activity():
+        assert _route(monkeypatch, remote) == "local"
     assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
     assert _route(monkeypatch, remote, permission_mode = "full") == "local"
     assert _route(monkeypatch, remote, sandbox_level = "low") == "local"
@@ -237,6 +242,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
     assert _route(monkeypatch, remote, enabled_tools = ["python", "generate_video"]) == "local"
     assert _route(monkeypatch, remote, enabled_tools = ["python"]) == "remote"
+    # Create image's generate_image is this machine's Unsloth tools MCP server, which the peer lacks.
+    assert _route(monkeypatch, remote, mcp_enabled = True, create_image_server = "srv-1") == "local"
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):

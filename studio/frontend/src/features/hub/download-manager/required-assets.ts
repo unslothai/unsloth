@@ -9,9 +9,7 @@ export function isRequiredAssetJob(job: {
   scopedFiles?: readonly string[];
 }): boolean {
   if (!job.variant?.startsWith("@") || isTrainingDownloadVariant(job.variant)) return false;
-  // The staging page's checkpoint tag is the only reliable answer, since the extension decides
-  // nothing and companion repos carry .safetensors too; the old guess stays for jobs persisted
-  // before the flag, so labels do not change after a restart.
+  // The plan's checkpoint flag decides; the .gguf guess only covers jobs persisted before it.
   const isModelFile =
     job.checkpoint ??
     job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
@@ -59,14 +57,12 @@ export function assetLabel(
   );
   const encoder = /text_encoder|clip|t5|qwen.*vl/i;
   const decoder = /vae|decoder|codec/i;
-  // Plans group files by repository. Don't attribute a denoiser's bytes to
-  // an encoder just because both are hosted in the same repository.
+  // A repo can host the denoiser too: never label its bytes as an encoder.
   if (weights.some((file) => !encoder.test(file) && !decoder.test(file))) return fallback;
   const hasDecoder = weights.some((file) => decoder.test(file));
   if (weights.some((file) => encoder.test(file))) {
     if (hasDecoder) return "Encoder & decoder";
-    // An FP8 repository can also host INT8. Only name a precision if all
-    // encoder weights explicitly identify the same format.
+    // An FP8 repo can also host INT8: name a precision only when every encoder file agrees.
     const precisions = new Set(
       weights.map((file) =>
         file.split("/").pop()

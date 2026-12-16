@@ -99,6 +99,14 @@
       "reason": "Module name comes from a fixed table or constant in this file, not from a model, request or download."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_ideogram4_6.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Loads only the two vendored diffusers files shipped in studio/backend/vendor/diffusers_ideogram4_6 (pipeline_ideogram4_6, transformer_ideogram4_6), by a path built from __file__ and a literal module name; no model metadata or caller input selects the module name or path."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_int8_fused.py",
       "rule": "dynamic-import",
       "sink": "import_module",

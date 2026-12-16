@@ -93,6 +93,10 @@ def _case(rank, world, tmp, mode):
     epn = load_models_module("ep_native")
     qes = load_models_module("qat_expert_stacks")
     out = {"file": epn.__file__}
+    from _roomy_host import pin_roomy_host
+
+    # A busy runner below unsloth_zoo's system reserve refused the ~1 MB host masters; nothing to undo in a rank.
+    pin_roomy_host(types.SimpleNamespace(setattr = setattr))
     x = torch.tensor([[3, 17, 42, 99, 5, 7]])
     os.environ["UNSLOTH_EP_SIZE"] = "1"
     ref = _model()

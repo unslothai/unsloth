@@ -27,15 +27,32 @@ export function ContextMemory({
   const providerType = connection?.providerType;
   const providerId = connection?.providerId;
   const model = connection?.model;
+  const compactionPercent = connection?.compactionPercent;
+  const contextWindow = connection?.contextWindow;
   const load = useCallback(
     () =>
       loadChatContextMemory(
         threadId,
         contextLength,
         t("context.memoryLoadFailed"),
-        { providerType, providerId, model },
+        {
+          providerType,
+          providerId,
+          model,
+          compactionPercent,
+          contextWindow,
+        },
       ),
-    [threadId, contextLength, providerType, providerId, model, t],
+    [
+      threadId,
+      contextLength,
+      providerType,
+      providerId,
+      model,
+      compactionPercent,
+      contextWindow,
+      t,
+    ],
   );
   async function setEnabled(enabled: boolean) {
     await requestLearnedMemory(

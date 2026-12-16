@@ -1146,6 +1146,11 @@ class _MarkdownRenderer(HTMLParser):
         # Track heading text per segment: role="heading", hgroup and linked h1 render as prose ATX misses
         self._seg_heading_texts: list[str] = []
         self.scope_heading_prose: list[int] = []
+        self.scope_signatures: list[tuple] = []
+        self._scope_sig: tuple = ()
+        self._scope_at: int = -1
+        self._scope_gap_min: int = -1
+        self._scope_parent: int = 0
         # Open-tag indices of headings, unwound with _hidden_marks.
         self._heading_marks: list[int] = []
 
@@ -1569,6 +1574,7 @@ class _MarkdownRenderer(HTMLParser):
             if name in _IMPLICIT_CLOSERS:
                 self._closable_open -= 1
         del self._open_tags[index:]
+        self._scope_gap_min = min(self._scope_gap_min, index)
         # discard <sup> frames whose ancestor closed to avoid filling the depth cap
         while self._sup_starts and self._sup_starts[-1][0] >= index:
             self._sup_starts.pop()
@@ -1819,6 +1825,11 @@ class _MarkdownRenderer(HTMLParser):
                 self._scope_seg_start = len(self._out)
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
+                at = len(self._open_tags) - 1
+                if at != self._scope_at or self._scope_gap_min < at:
+                    self._scope_parent += 1
+                self._scope_sig = (_scope_signature(attr_dict), self._scope_parent)
+                self._scope_at = self._scope_gap_min = at
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -1856,6 +1867,7 @@ class _MarkdownRenderer(HTMLParser):
                 self.scope_segments.append("".join(self._out[self._scope_seg_start :]))
                 self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
                 self.scope_heading_prose.append(self._seg_heading_prose())
+                self.scope_signatures.append(self._scope_sig)
                 self._scope_seg_start = None
         return not suppressed
 
@@ -2466,8 +2478,17 @@ class _MarkdownRenderer(HTMLParser):
             self.scope_segments.append("".join(self._out[self._scope_seg_start :]))
             self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
             self.scope_heading_prose.append(self._seg_heading_prose())
+            self.scope_signatures.append(self._scope_sig)
             self._scope_seg_start = None
             self._scope_depth = 0
+
+
+def _scope_signature(attrs: dict) -> tuple:
+    return (
+        tuple(sorted((attrs.get("class") or "").split())),
+        attrs.get("itemtype") or "",
+        tuple(sorted(k for k in attrs if k.startswith("data-"))),
+    )
 
 
 def _cleanup(text: str) -> str:
@@ -2655,8 +2676,8 @@ def _select_main_scope_render(
     site_links: SiteLinks | None,
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
-) -> tuple[int, str, int, int]:
-    """return the best eligible score, subtree, count, and visible length; cap header credit at retained prose."""
+) -> tuple[int, str, int, int, list[tuple[int, int, str, str, tuple]]]:
+    """return the best eligible score, subtree, count, visible length, and the non-empty segments; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2681,6 +2702,7 @@ def _select_main_scope_render(
     best_len = 0
     best_render = ""
     best_visible = 0
+    segments = []
     for i, seg in enumerate(renderer.scope_segments):
         rendered = _strip_boilerplate_lines(_cleanup(seg), site_links)
         scored = (
@@ -2693,9 +2715,11 @@ def _select_main_scope_render(
         scored = _fold_kept_spaces(scored)
         visible = _visible_chars(scored)
         prose = visible - scoring.scope_heading_prose[i]
+        size = len(scored) + min(scoring.scope_dropped[i], len(scored))
+        if seg.strip():
+            segments.append((size, prose, rendered, scored, renderer.scope_signatures[i]))
         if prose < _MIN_MAIN_CONTENT_CHARS:
             continue
-        size = len(scored) + min(scoring.scope_dropped[i], len(scored))
         if size > best_len:
             best_len = size
             best_render = rendered
@@ -2705,6 +2729,20 @@ def _select_main_scope_render(
         best_render,
         sum(1 for seg in renderer.scope_segments if seg.strip()),
         best_visible,
+        segments,
+    )
+
+
+def _is_thread_pair(segments: list) -> bool:
+    (_, prose0, _, text0, (shape0, parent0)), (_, prose1, _, text1, (shape1, parent1)) = segments
+    return (
+        parent0 == parent1
+        and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
+        and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
+        and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
+        # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
+        and not set(shape0[0]).isdisjoint(shape1[0])
+        and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
     )
 
 
@@ -2834,6 +2872,9 @@ def _destination_ends(line: str) -> dict:
 
 # Scoped conversions shorter than this are rejected as main content, e.g. an empty article stub
 _MIN_MAIN_CONTENT_CHARS = 200
+_MIN_THREAD_POST_CHARS = 40
+# link targets differ between copies of one story (tracking parameters), so duplicates compare without them
+_LINK_DESTINATION = re.compile(r"\]\([^()\n]*\)")
 # absent text = no such tag can tokenize, so that scope finds nothing and its pass is skipped
 _ARTICLE_START = re.compile(r"<article", re.IGNORECASE)
 _MAIN_START = re.compile(r"<main", re.IGNORECASE)
@@ -2870,20 +2911,27 @@ def html_to_markdown(
         # without <article> the first pass may be followed by a title rescan or the whole-page pass
         tokens = _TokenLog(armed = not has_article)
         if has_article:
-            length, rendered, articles, article_visible = _select_main_scope_render(
+            length, rendered, articles, article_visible, segments = _select_main_scope_render(
                 source_html, "article", site_links, span_limit, tokens
             )
         else:
-            length, rendered, articles, article_visible = 0, "", 0, 0
+            length, rendered, articles, article_visible, segments = 0, "", 0, 0, []
         if length < _MIN_MAIN_CONTENT_CHARS or articles > 1:
             if _MAIN_START.search(source_html) is not None:
-                main_length, main_rendered, _, main_visible = _select_main_scope_render(
+                main_length, main_rendered, _, main_visible, _ = _select_main_scope_render(
                     source_html, "main", site_links, span_limit, tokens
                 )
             else:
                 main_length, main_rendered, main_visible = 0, "", 0
                 # the whole-page pass follows and re-renders span pages to score them
                 tokens.armed = tokens.armed or _SPAN_ATTR.search(source_html) is not None
+            if (
+                articles == 2 == len(segments)
+                and main_length < _MIN_MAIN_CONTENT_CHARS
+                and _is_thread_pair(segments)
+            ):
+                length = segments[0][0] + segments[1][0]
+                rendered = segments[0][2] + "\n\n" + segments[1][2]
             if articles > 2 and main_length < _MIN_MAIN_CONTENT_CHARS:
                 main_length, full_rendered = _render_main_document(
                     source_html, site_links, span_limit, tokens

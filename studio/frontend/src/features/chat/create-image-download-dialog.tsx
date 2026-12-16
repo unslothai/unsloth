@@ -12,6 +12,7 @@ import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import {
   type DiffusionDownloadPlan,
+  type DiffusionLoadProgress,
   getDiffusionDownloadPlan,
   getDiffusionLoadProgress,
   getDiffusionStatus,
@@ -22,6 +23,11 @@ import {
   diffusionStagingEntries,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
+import {
+  MODEL_LOAD_TOAST_CLASSNAMES,
+  ModelLoadDescription,
+} from "./components/model-load-status";
+import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { toast } from "@/lib/toast";
 import {
   useDiffusionPickToast,
@@ -30,7 +36,12 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { deferImageLoadToTurn } from "./create-image-mode";
-import { localCreateImageSwapAllowed, trackCreateImageLoad } from "./create-image-ready";
+import {
+  ejectCreateImage,
+  localCreateImageSwapAllowed,
+  trackCreateImageLoad,
+  turnOnCreateImage,
+} from "./create-image-ready";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   type CreateImagePick,
@@ -54,6 +65,28 @@ function loadRequest(pick: CreateImagePick) {
   } as const;
 }
 
+// A load toast like the Images page's, from the parts the pick toast uses; its Cancel is Create
+// image's Eject, which stops a load in flight.
+const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadProgress | null }>({
+  toastOptions: ({ name, progress }, onCancel) => ({
+    description: (
+      <ModelLoadDescription
+        title={`Loading ${name}…`}
+        message="Loading the model."
+        progressPercent={progress?.bytes_total ? progress.fraction * 100 : null}
+        progressLabel={null}
+      />
+    ),
+    duration: Infinity,
+    closeButton: true,
+    cancel: { label: "Cancel", onClick: onCancel },
+    classNames: MODEL_LOAD_TOAST_CLASSNAMES,
+  }),
+  onClosedChange: () => undefined,
+});
+let loadToastPick: CreateImagePick | null = null;
+loadToast.setCancel(() => void ejectCreateImage());
+
 const LOAD_POLL_MS = 1500;
 const LOAD_WATCH_MS = 30 * 60 * 1000;
 
@@ -63,13 +96,18 @@ async function loadPick(
   pick: CreateImagePick,
   plan: DiffusionDownloadPlan,
   encoder?: ChosenEncoder,
+  pickToastId?: string,
 ): Promise<void> {
   const wasEnabled = useCreateImageStore.getState().enabled;
-  if (!wasEnabled) useCreateImageStore.getState().setEnabled(true);
+  if (!wasEnabled) turnOnCreateImage();
   // Recheck at download completion: the user may have switched chats or providers.
   const status = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
-  if (!useCreateImageStore.getState().enabled) return;
-  if (useCreateImageConfirmStore.getState().latest !== pick) return;
+  // A handed-over pick toast is this load's to close when nothing loads now.
+  const noLoad = () => {
+    if (pickToastId !== undefined) toast.dismiss(pickToastId);
+  };
+  if (!useCreateImageStore.getState().enabled) return noLoad();
+  if (useCreateImageConfirmStore.getState().latest !== pick) return noLoad();
   const loadOnSend = deferImageLoadToTurn(
     useChatRuntimeStore.getState().params.checkpoint,
     !!pick.replacingImage,
@@ -79,10 +117,25 @@ async function loadPick(
   );
   if (loadOnSend) {
     useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
-    return;
+    return noLoad();
   }
-  const fail = (message: string) =>
+  // As the Images page does: the pick's toast becomes the load's toast.
+  loadToast.open({ name: pick.name, progress: null }, pickToastId);
+  loadToastPick = pick;
+  // A newer pick's load reuses the toast, so an older load never closes it.
+  const close = () => {
+    if (loadToastPick !== pick) return;
+    loadToastPick = null;
+    loadToast.dismiss();
+  };
+  const fail = (message: string) => {
+    close();
     toast.error(`Couldn't load ${pick.name}`, { description: message });
+  };
+  // Ejected, or another model picked, while this one loaded: the newer choice wins.
+  const superseded = () =>
+    !useCreateImageStore.getState().enabled ||
+    useCreateImageConfirmStore.getState().latest !== pick;
   try {
     await trackCreateImageLoad(() =>
       loadDiffusionModel({
@@ -97,11 +150,10 @@ async function loadPick(
         }),
       }),
     );
-    if (useCreateImageConfirmStore.getState().latest !== pick) return;
+    if (superseded()) return close();
     useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
   } catch (error) {
-    if (!useCreateImageStore.getState().enabled) return;
-    if (useCreateImageConfirmStore.getState().latest !== pick) return;
+    if (superseded()) return close();
     if (!wasEnabled) useCreateImageStore.getState().setEnabled(false);
     fail(error instanceof Error ? error.message : String(error));
     return;
@@ -110,6 +162,8 @@ async function loadPick(
   const until = Date.now() + LOAD_WATCH_MS;
   while (Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, LOAD_POLL_MS));
+    // Load progress is the server's one load, which a newer pick's load has taken over.
+    if (superseded()) return close();
     let progress;
     try {
       progress = await getDiffusionLoadProgress();
@@ -120,8 +174,10 @@ async function loadPick(
       fail(progress.error ?? "The image model failed to load.");
       return;
     }
-    if (progress.phase === "ready" || progress.phase === null) return;
+    if (progress.phase === "ready" || progress.phase === null) return close();
+    loadToast.update({ name: pick.name, progress });
   }
+  close();
 }
 
 /** Mounted once, in the root layout. */
@@ -151,11 +207,15 @@ export function CreateImageDownloads() {
       const done = staged.current;
       staged.current = null;
       if (!done) return;
-      pickToast.dismiss(done.toastId);
       // Ejected, or another model picked, while it downloaded.
-      if (done.wasEnabled && !useCreateImageStore.getState().enabled) return;
-      if (useCreateImageConfirmStore.getState().latest !== done.pick) return;
-      void loadPick(done.pick, done.plan, done.encoder);
+      if (
+        (done.wasEnabled && !useCreateImageStore.getState().enabled) ||
+        useCreateImageConfirmStore.getState().latest !== done.pick
+      ) {
+        pickToast.dismiss(done.toastId);
+        return;
+      }
+      void loadPick(done.pick, done.plan, done.encoder, pickToast.take(done.toastId));
     },
     onCancelled: () => {
       const done = staged.current;
@@ -165,9 +225,13 @@ export function CreateImageDownloads() {
   });
   usePickToastProgress(pickToast, progress);
 
+  // The pick's "Preparing download" toast while its plan is read, as on the Images page; a running
+  // download keeps its own toast.
+  const preparing = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!pending) return;
     let live = true;
+    if (!staged.current) preparing.current = pickToast.show(pending.name);
     getDiffusionDownloadPlan({
       ...loadRequest(pending),
       hf_token: hfApiToken(getHfToken()),
@@ -188,7 +252,7 @@ export function CreateImageDownloads() {
     return () => {
       live = false;
     };
-  }, [pending]);
+  }, [pending, pickToast]);
 
   const entries =
     pending && plan.status === "ready"
@@ -210,8 +274,13 @@ export function CreateImageDownloads() {
   useEffect(() => {
     if (!loadsNow || !pending || useCreateImageConfirmStore.getState().pending !== pending) return;
     setPending(null);
-    void loadPick(pending, plan.plan);
-  }, [loadsNow, pending, plan, setPending]);
+    void loadPick(pending, plan.plan, undefined, pickToast.take(preparing.current));
+  }, [loadsNow, pending, plan, setPending, pickToast]);
+  // The dialog answers from here on, or the pick was dropped.
+  const needsAnswer = plan.status !== "loading" && !loadsNow;
+  useEffect(() => {
+    if (pending === null || needsAnswer) pickToast.dismiss(preparing.current);
+  }, [pending, needsAnswer, pickToast]);
 
   if (!pending || plan.status === "loading" || loadsNow) return null;
 

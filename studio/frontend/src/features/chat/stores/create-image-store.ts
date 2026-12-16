@@ -32,6 +32,12 @@ export const useCreateImageStore = create<CreateImageState>()(
 
 syncAcrossWindows(useCreateImageStore);
 
+/** Create image is the one image switch, global like the image model it runs on. Its pill shows
+ * only while it is on, like RAG, so it takes composer room only then. */
+export function createImagePillCount(s: Pick<CreateImageState, "enabled">): number {
+  return s.enabled ? 1 : 0;
+}
+
 export interface CreateImagePickerState {
   open: boolean;
   setOpen: (open: boolean) => void;

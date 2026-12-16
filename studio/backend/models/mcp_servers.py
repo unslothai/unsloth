@@ -164,6 +164,16 @@ class McpServerProbeResult(BaseModel):
     blender_path: Optional[str] = None
     editor_ready: Optional[bool] = None
     editor_error: Optional[str] = None
+    probe_id: Optional[str] = None
+
+
+class McpOauthSignin(BaseModel):
+    url: str
+    authorization_url: str
+
+
+class McpOauthComplete(BaseModel):
+    callback_url: str = Field(..., min_length = 1, max_length = 8192)
 
 
 class McpServerImportRequest(BaseModel):
