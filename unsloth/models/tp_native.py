@@ -8739,7 +8739,7 @@ def _tp_rollout_copies(data_size, data_rank):
 
 
 def _tp_explicit_generation_batch(config):
-    """Express an explicit GRPO/RLOO batch as steps over data replicas, not the world: TP peers share completions; split_batches already divides one batch among replicas."""
+    """Size the batch by data replicas, not the world: TP peers share completions, and split_batches already divides one batch among replicas."""
     import os
 
     from ..parallel_env import read_layout
