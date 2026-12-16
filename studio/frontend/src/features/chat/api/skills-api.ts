@@ -149,10 +149,11 @@ function pinSkillsSwitch(): void {
 // Sends wait on these, or a mention picked just before sending could go out still disabled.
 const enabling = new Set<Promise<SkillRecord>>();
 
-export function setSkillEnabled(
+export async function setSkillEnabled(
   name: string,
   enabled: boolean,
 ): Promise<SkillRecord> {
+  pinSkillsSwitch();
   const run = putSkillEnabled(name, enabled);
   enabling.add(run);
   void run.then(
@@ -166,7 +167,6 @@ async function putSkillEnabled(
   name: string,
   enabled: boolean,
 ): Promise<SkillRecord> {
-  pinSkillsSwitch();
   const response = await authFetch(
     `/api/skills/${encodeURIComponent(name)}/enabled`,
     {
