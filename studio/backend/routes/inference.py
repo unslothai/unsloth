@@ -37920,14 +37920,9 @@ async def produce_openai_chat_completions(
                     perf_callback = _gguf_perf_callback,
                     on_conversation_grew = _gguf_recost,
                     chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                    # Only streams park and reclaim; an MCP image forces the approval wait in any mode.
-                    on_decode_slot = _gguf_record_decode_slot
-                    if payload.stream
-                    and (
-                        (_effective_confirm and not payload.bypass_permissions)
-                        or _mcp_image is not None
-                    )
-                    else None,
+                    # Only streams park and reclaim. Every streamed tool turn parks while its tools
+                    # run, so the slot is tracked for reclaim with or without an approval gate.
+                    on_decode_slot = _gguf_record_decode_slot if payload.stream else None,
                     context_overflow = _rolling_context_policy(payload),
                     context_policy = _request_context_policy(payload),
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),

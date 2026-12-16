@@ -138,6 +138,9 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
             return {}
 
         def generate_chat_completion_with_tools(self, **kwargs):
+            # Without an approval gate the slot is still tracked, or a parked turn's context
+            # could never be reclaimed for whoever waits on it.
+            lease_log.append("tracks-slot" if kwargs.get("on_decode_slot") else "no-slot-tracking")
             # Argument previews while the model still writes, then the real starts, which keep
             # the provisional provenance of a previewed call.
             for call in ("call_1", "call_2"):
@@ -195,6 +198,8 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
             "messages": [{"role": "user", "content": "run it"}],
             "stream": True,
             "enable_tools": True,
+            # No approvals, as the claw runs its tools.
+            "confirm_tool_calls": False,
         },
         headers = {"X-Unsloth-Events": "1"},
     )
@@ -203,7 +208,7 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
         lease_log.index(mark)
         for mark in ("writing-arguments", "tools-running", "one-tool-left", "model-writes")
     )
-    assert lease_log[: writing + 1] == ["writing-arguments"], "parked while the model wrote"
+    assert lease_log[: writing + 1] == ["tracks-slot", "writing-arguments"], lease_log
     assert lease_log[writing + 1 : running] == ["park"], lease_log
     assert "unpark" not in lease_log[running:left], "taken back while a tool ran: " + repr(
         lease_log
