@@ -5663,7 +5663,7 @@ export function createOpenAIStreamAdapter(
       // model keeps its own image_generation; otherwise generate_image is offered and the chat model
       // decides when to call it.
       // Deep Research runs its own tools, so it wins, as it did over the Images pill.
-      const createImageEnabled =
+      let createImageEnabled =
         useCreateImageStore.getState().enabled && !deepResearchArmed;
       const createImageOn =
         createImageEnabled &&
@@ -5681,8 +5681,9 @@ export function createOpenAIStreamAdapter(
       };
       if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
-        // Null after an Eject during the read is not a missing model: Create image is just off now.
-        if (!createImageGenerator && useCreateImageStore.getState().enabled) createImageHasNoModel();
+        // An Eject during the read turned Create image off: offer no media tools for a model being unloaded.
+        if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+        else if (!createImageGenerator) createImageHasNoModel();
       } else if (createImageOn) {
         if ((await createImageModelReady()) === false) {
           createImageHasNoModel();

@@ -157,7 +157,12 @@ test("a send with Create image on offers the image tool; a hosted image model ke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /const createImageEnabled =\s*useCreateImageStore\.getState\(\)\.enabled && !deepResearchArmed;/,
+    /let createImageEnabled =\s*useCreateImageStore\.getState\(\)\.enabled && !deepResearchArmed;/,
+  );
+  // An Eject that wins the generator read drops the resident media tools too.
+  assert.match(
+    adapter,
+    /createImageGenerator = await createImageGeneratorForTurn\(\);[^\n]*\n[^\n]*\n\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else if \(!createImageGenerator\) createImageHasNoModel\(\);[\s\S]*?localMediaToolsForTurn\(\{\s*createImageEnabled,/,
   );
   assert.match(
     adapter,
@@ -229,7 +234,7 @@ test("Create image with no image model answers in text instead of blocking the s
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,200}?if \(!createImageGenerator && useCreateImageStore\.getState\(\)\.enabled\) createImageHasNoModel\(\);/,
+    /createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,200}?if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else if \(!createImageGenerator\) createImageHasNoModel\(\);/,
   );
   assert.match(
     adapter,
@@ -647,7 +652,7 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,200}?if \(!createImageGenerator/,
+    /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
   assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
