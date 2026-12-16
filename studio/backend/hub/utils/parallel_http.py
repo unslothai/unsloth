@@ -76,18 +76,18 @@ def _connections() -> int:
     return max(2, min(32, n))
 
 
-# huggingface_hub major -> HTTP client module its ``get_session()`` returns a Client of (1.x httpx, 2.x httpx2).
-_HTTP_MODULES = {1: "httpx", 2: "httpx2"}
-
-
 def _http_module():
-    """The httpx-compatible module behind the installed hub's session, or None for an unsupported hub."""
-    import importlib
-
+    """The module whose Client ``get_session()`` returns (1.x httpx, 2.x httpx2), or None for an unsupported hub."""
     from huggingface_hub import __version__
 
-    name = _HTTP_MODULES.get(int(__version__.split(".")[0]))
-    return importlib.import_module(name) if name else None
+    major = int(__version__.split(".")[0])
+    if major == 1:
+        import httpx
+        return httpx
+    if major == 2:
+        import httpx2
+        return httpx2
+    return None
 
 
 def _hub_supported(file_download) -> bool:
