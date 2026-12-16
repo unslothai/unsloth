@@ -24,7 +24,6 @@
 	}
 }
 
-/* Key hints under the list: one quiet line. */
 .create-image-hints {
 	display: flex;
 	align-items: center;
@@ -59,7 +58,7 @@
 	}
 }
 
-/* Leaves the menu for the Images page. A menu item, so base-layer !important beats the row rules. */
+/* Base layer: its !important beats the menu row rules. */
 @layer base {
 	.unsloth-plus-menu .create-image-open-page {
 		flex-shrink: 0 !important;
@@ -89,7 +88,6 @@
 	}
 }
 
-/* No sticky headings here, so the top edge gets the fade the foot has (data-more-above). */
 .create-image-top-fade {
 	position: sticky;
 	top: 0;

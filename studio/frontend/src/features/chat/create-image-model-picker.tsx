@@ -67,7 +67,6 @@ const FORMAT_DOT = {
   checkpoint: "bg-format-checkpoint",
 } as const;
 
-// The model picker's tab icons, so the two pickers name their sources alike.
 function PickerSection({
   icon,
   children,
@@ -78,7 +77,6 @@ function PickerSection({
   return (
     <DropdownMenuLabel
       className="plus-menu-section flex items-center gap-1.5"
-      // Starts at the row dots' left edge.
       style={{ position: "static", paddingLeft: "calc(13px * var(--ui-space-scale, 1))", fontSize: "var(--plus-font)" }}
     >
       <HugeiconsIcon
@@ -485,7 +483,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         <span className="text-[calc(var(--plus-font)-1px*var(--plus-s))]">
           Pick a model to create images
         </span>
-        {/* A menu item, not a button, so the arrow keys and Enter reach it. */}
+        {/* A menu item so the arrow keys reach it. */}
         <DropdownMenuItem
           title="Open the Images page"
           onSelect={() =>
