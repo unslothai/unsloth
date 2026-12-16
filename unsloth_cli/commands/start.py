@@ -9,7 +9,6 @@ import contextlib
 import errno
 import functools
 import hashlib
-import itertools
 import http.client
 import json
 import math
@@ -7290,6 +7289,7 @@ def _backup_hermes_entry(
     entry: Path,
     *,
     adopt = False,
+    baseline: Optional[str] = None,
 ) -> None:
     backup, n = target.with_name(f"{target.name}.unsloth-old"), 1
     while os.path.lexists(backup):
@@ -7298,6 +7298,13 @@ def _backup_hermes_entry(
     if adopt and (not os.path.lexists(entry) or (target.is_dir() and entry.is_dir())):
         _copy_missing_hermes_entries(target, entry)
     target.rename(backup)
+    # Compare only after taking the public name out of circulation. A new
+    # file at that name must never be deleted by the cleanup.
+    if baseline is not None:
+        with contextlib.suppress(OSError):
+            if _hermes_copy_digest(backup) == baseline:
+                _remove_overlay_entry(backup)
+                return
     typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
 
 
@@ -7364,13 +7371,14 @@ def _hermes_linked_entries(home: Path, source: Path, state: dict) -> set[str]:
     for folder in (home, source):
         for name in _HERMES_USER_FILES:
             path = folder / name
-            # A linked native directory can itself contain links back into the saved home.
-            paths = path.rglob("*")
-            if path.is_symlink() or _is_junction(path):
-                paths = (path,) if folder == home else itertools.chain((path,), paths)
+            paths = [path] if path.is_symlink() or _is_junction(path) else path.rglob("*")
             for link in paths:
                 if not link.is_symlink() and not _is_junction(link):
                     continue
+                # A linked directory may hide references to any saved store.
+                # Avoid traversing arbitrary external trees or cycles.
+                if folder == source and link.is_dir():
+                    return keep | saved
                 if folder == home and name in saved:
                     keep.add(name)
                 dest = link.resolve(strict = False)
@@ -7393,16 +7401,20 @@ def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
         raise
     except OSError:
         pass
-    if entry.is_dir():
-        if _create_directory_junction(entry, target):
-            return None
-        shutil.copytree(entry, target)
-        return _hermes_copy_digest(target)
+    directory = entry.is_dir()
+    if directory and _create_directory_junction(entry, target):
+        return None
     with tempfile.TemporaryDirectory(dir = target.parent) as stage:
         pending = Path(stage) / target.name
-        shutil.copy2(entry, pending)
+        if directory:
+            shutil.copytree(entry, pending)
+        else:
+            shutil.copy2(entry, pending)
         digest = _hermes_copy_digest(pending)
-        os.link(pending, target)
+        if directory:
+            pending.rename(target)
+        else:
+            os.link(pending, target)
         return digest
 
 
@@ -7430,13 +7442,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             if target.is_symlink() or _is_junction(target):
                 _backup_hermes_entry(target, entry)
             elif name in state and os.path.lexists(target):
-                unchanged = False
-                with contextlib.suppress(OSError):
-                    unchanged = _hermes_copy_digest(target) == state[name]
-                if unchanged:
-                    _remove_overlay_entry(target)
-                else:
-                    _backup_hermes_entry(target, entry)
+                _backup_hermes_entry(target, entry, baseline = state[name])
             state.pop(name, None)
             if name == "memories":
                 _link_hermes_memories(target, entry)

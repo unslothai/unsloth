@@ -8989,7 +8989,7 @@ def test_hermes_keeps_a_soul_recreated_after_backup(fake_studio, tmp_path, monke
     assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
 
 
-@pytest.mark.parametrize("native_link", [None, "file", "directory"])
+@pytest.mark.parametrize("native_link", [None, "file", "directory", "nested"])
 def test_hermes_keeps_linked_legacy_stores_readable(
     fake_studio, tmp_path, monkeypatch, native_link
 ):
@@ -8997,7 +8997,11 @@ def test_hermes_keeps_linked_legacy_stores_readable(
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
     home = tmp_path / "agents" / "hermes"
     (home / "memories").mkdir(parents = True)
-    if native_link:
+    if native_link == "nested":
+        original = home / "skills" / "personal" / "SKILL.md"
+        original.parent.mkdir(parents = True)
+        link = user / "skills" / "personal" / "SKILL.md"
+    elif native_link:
         original = home / "memories" / "MEMORY.md"
         link = user / "memories" / "MEMORY.md"
         link.unlink()
@@ -9007,7 +9011,7 @@ def test_hermes_keeps_linked_legacy_stores_readable(
         link = home / "memories" / "USER.md"
     original.write_text("saved memory")
     try:
-        if native_link == "directory":
+        if native_link in ("directory", "nested"):
             external = tmp_path / "external"
             link.parent.rename(external)
             link.parent.symlink_to(external, target_is_directory = True)
@@ -9055,6 +9059,28 @@ def test_hermes_saved_soul_link_keeps_its_memory_file(fake_studio, tmp_path, mon
     assert result.exit_code == 0, result.output
     assert (home / "SOUL.md").read_text() == "original"
     assert (home / "SOUL.md").is_symlink()
+
+
+def test_hermes_hashes_fallback_skills_off_the_live_path(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    home = tmp_path / "agents" / "hermes"
+    skill = Path("personal/standup/SKILL.md")
+    target = home / "skills"
+    digest = start._hermes_copy_digest
+
+    def check_path(path):
+        assert path != target
+        return digest(path)
+
+    monkeypatch.setattr(start, "_hermes_copy_digest", check_path)
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+        assert result.exit_code == 0, result.exception
+        assert (target / skill).read_text() == "standup\n"
+        (target / skill).write_text("live")
+    assert (home / "skills.unsloth-old" / skill).read_text() == "live"
 
 
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
