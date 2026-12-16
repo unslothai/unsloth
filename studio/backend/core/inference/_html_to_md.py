@@ -1146,11 +1146,12 @@ class _MarkdownRenderer(HTMLParser):
         # Track heading text per segment: role="heading", hgroup and linked h1 render as prose ATX misses
         self._seg_heading_texts: list[str] = []
         self.scope_heading_prose: list[int] = []
-        # per segment: its attribute signature, and whether it shares the previous segment's parent
+        # per segment: its attribute signature and an id of its parent element
         self.scope_signatures: list[tuple] = []
         self._scope_sig: tuple = ()
         self._scope_at: int = -1
         self._scope_gap_min: int = -1
+        self._scope_parent: int = 0
         # Open-tag indices of headings, unwound with _hidden_marks.
         self._heading_marks: list[int] = []
 
@@ -1826,8 +1827,9 @@ class _MarkdownRenderer(HTMLParser):
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
                 at = len(self._open_tags) - 1
-                sibling = at == self._scope_at and self._scope_gap_min >= at
-                self._scope_sig = (_scope_signature(attr_dict), sibling)
+                if at != self._scope_at or self._scope_gap_min < at:
+                    self._scope_parent += 1
+                self._scope_sig = (_scope_signature(attr_dict), self._scope_parent)
                 self._scope_at = at
             self._scope_depth += 1
         if self._hidden_marks:
@@ -2738,12 +2740,13 @@ def _select_main_scope_render(
 def _is_thread_pair(segments: list) -> bool:
     (size0, dropped0, prose0, _, sig0), (size1, _, prose1, _, sig1) = segments
     if (
-        min(prose0, prose1) < _MIN_THREAD_POST_CHARS
+        sig0[1] != sig1[1]
+        or min(prose0, prose1) < _MIN_THREAD_POST_CHARS
         or max(prose0, prose1) < _MIN_MAIN_CONTENT_CHARS
     ):
         return False
     # sibling posts share a non-empty signature; a related card is built differently
-    if sig1[1] and any(part and part == other for part, other in zip(sig0[0], sig1[0])):
+    if any(part and part == other for part, other in zip(sig0[0], sig1[0])):
         return True
     # smaller, first and without dropped header furniture: a thread's opening post, not a card
     return not dropped0 and size0 < size1 and prose1 >= _MIN_MAIN_CONTENT_CHARS

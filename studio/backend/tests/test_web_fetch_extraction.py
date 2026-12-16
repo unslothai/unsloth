@@ -2589,6 +2589,32 @@ def test_two_post_thread_without_main_keeps_the_shorter_reply():
     assert "Forum software footer" not in out
 
 
+def test_teaser_article_under_another_parent_is_not_a_thread_post():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><aside><article class='related'>"
+        f"<p>{teaser}</p></article></aside><div class='content'><article class='post'>"
+        f"<p>{post}</p></article></div><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+def test_empty_article_does_not_link_posts_under_different_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><div class='content'><article class='post'>"
+        f"<p>{post}</p></article></div><aside><article class='post'></article>"
+        f"<article class='post'><p>{teaser}</p></article></aside><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
 def test_post_body_outside_article_beats_author_bio_card():
     post = "Main post body paragraph with the actual story. " * 30
     bio = "Author bio describing the writer and their work. " * 6
