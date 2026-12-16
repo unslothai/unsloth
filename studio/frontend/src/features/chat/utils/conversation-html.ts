@@ -20,7 +20,6 @@ export {
 
 export type ConversationHtmlMessage = ConversationMarkdownMessage & {
   readonly images?: readonly string[];
-  /** The model that wrote this reply, so a chat that switched models shows which answered what. */
   readonly model?: string;
 };
 
