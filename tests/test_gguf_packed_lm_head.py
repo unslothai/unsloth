@@ -256,8 +256,7 @@ def test_standalone_trainable_tokens_on_the_head_merge(pair):
 def test_standalone_trainable_tokens_on_the_head_export_the_trained_rows(
     pair, tmp_path, monkeypatch
 ):
-    # The merged export, not only merge_and_unload: the standalone TrainableTokensLayer's base_layer alone is the
-    # untrained head, so the export wrote the base rows.
+    # A standalone TrainableTokensLayer's base_layer is the untrained head; the export once wrote those rows.
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
 
