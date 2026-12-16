@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VAE split-decode routes x device branches on CPU (``_seam_cells``); ``fast`` cells run on every PR, the rest are ``slow``."""
-
 from __future__ import annotations
 
 import sys
@@ -28,7 +26,7 @@ def _has(module: str, attr: str = "") -> bool:
     return not attr or hasattr(mod, attr)
 
 
-# Live bugs: strict xfail until the fix is in the tree; keyed on its presence, so either landing order stays green.
+# Strict xfail, keyed on the fix's presence: either landing order stays green.
 _MPS_FIXED = _has("diffusion_vae_strips", "_put")
 _VIDEO_FIXED = _has("video_vae_seamfree_tiles")
 KNOWN_BAD = {
@@ -37,7 +35,6 @@ KNOWN_BAD = {
     if not _MPS_FIXED
 }
 KNOWN_BAD_FAMILY = {
-    # diffusers' stock video tiles seam, as the Qwen-Image VAEs had before #12696 / #12736.
     (
         "video_tiles",
         fam,
@@ -92,7 +89,6 @@ def test_split_decode_matches_the_whole_map(cell, monkeypatch):
 
 
 def test_the_mps_fault_model_reaches_the_band_reads_and_writes(monkeypatch):
-    """The emulated Metal defect must hit main's strip path (else the MPS cells prove nothing about #23730)."""
     cell = S.Cell(
         "kl_flux1_zimage", "full_map_strips", "mps_bf16_readfault", (40, 56, S.STRIPS_FORCED)
     )

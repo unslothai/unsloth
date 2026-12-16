@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU harness for the VAE seam matrix. ``fake_device`` makes CPU tensors report MPS / CUDA, so every device branch
-runs in CI. Its ``fault`` models the Metal band-conversion defect (unsloth#23730); ``poison`` NaN-fills ``torch.empty``
-buffers so unwritten bands show up."""
-
 from __future__ import annotations
 
 import contextlib
@@ -64,7 +60,6 @@ def plain(t: Any) -> Any:
 
 
 def _band_view(t: torch.Tensor) -> bool:
-    """A channels-last band (channels innermost) not at storage offset 0: the view the Metal defect (#23744) hits."""
     try:
         return (
             t.dim() >= 4
@@ -296,7 +291,6 @@ def line_error(out: torch.Tensor, ref: torch.Tensor) -> float:
 
 
 def seam_score(out: torch.Tensor, ref: torch.Tensor, floor: float) -> float:
-    """Worst row / column peak over (median + ``floor``); profiles under 4 lines or peaking at or under ``floor`` are skipped."""
     d = _err_map(out, ref)
     worst = 0.0
     for prof in (d.mean(1), d.mean(0)):
@@ -336,7 +330,6 @@ def check(
     line_tol: Optional[float] = None,
     seam_k: float = 8.0,
 ) -> Verdict:
-    """Parity within ``tol``, no row / column above ``line_tol`` or ``seam_k`` x over the median, every pixel finite."""
     out, ref = plain(out), plain(ref)
     why = []
     if tuple(out.shape) != tuple(ref.shape):

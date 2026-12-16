@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seam matrix cells: tiny random-weight VAEs per family (each real config's structure, shrunk widths), the split-decode
-routes Studio installs on them, and their device branches forced on CPU tensors by ``_seam_harness``."""
-
 from __future__ import annotations
 
 import contextlib
@@ -41,7 +38,6 @@ class _Skip(Exception):
 
 
 def _random_norms(vae: Any) -> Any:
-    """Random GroupNorm affines, so per-tile statistics differ from the whole map's, as with real weights."""
     g = torch.Generator().manual_seed(7)
     with torch.no_grad():
         for m in vae.modules():
@@ -285,7 +281,7 @@ def _branch(b: Branch, mp: Any):
 
 
 EXACT_ABS = 1e-5
-# Overlap-blend tiles: line-error bound as a fraction of max |ref| (the Qwen-Image wide tiles measure 0.0017 to 0.0024).
+# Line-error bound as a fraction of max |ref| (Qwen-Image wide tiles measure 0.0017 to 0.0024).
 TILE_LINE_TOL = 0.004
 
 
@@ -305,8 +301,7 @@ def _tile_line_tol(stock: Any, stock_line: float, local_bound: float) -> float:
 
 
 def local(vae: Any) -> Any:
-    """Zero the attention output projections (blocks become residual): a finite receptive field, so a tile decode
-    can match the whole map away from its edges, and a seam is the tiling's fault."""
+    """Zero the attention output projections, giving a finite receptive field: any seam is then the tiling's fault."""
     with torch.no_grad():
         for m in vae.modules():
             name = type(m).__name__
@@ -331,7 +326,6 @@ def _install_image(vae: Any, route: str, mp: Any) -> None:
         mp.delenv(strips.FULL_MAP_ENV, raising = False)
         mp.delenv(vt.MAX_TILE_ENV, raising = False)
     elif route == "wide_tiles":
-        # low-memory tiers: whole-map strips off, and the floor tile (no room to grow tiles)
         mp.setenv(strips.FULL_MAP_ENV, "0")
         mp.setattr(vt, "decode_tile_budget", lambda vae, z: 0)
     vt.install(vae)
@@ -382,7 +376,6 @@ def run_image(cell: Cell, mp: Any) -> Result:
         tol = 4 * base + EXACT_ABS * scale
         v = H.check(out, ref, tol = tol, line_tol = tol)
     else:
-        # the stock tiles of the same latent, same dtype: what a reverted tile fix decodes
         stock = build().to(b.dtype)
         stock.enable_tiling()
         stock_out = _decode(stock, z.to(b.dtype), tiled = True).float()
@@ -443,7 +436,7 @@ def run_frame_cache(cell: Cell, mp: Any) -> Result:
         return Result(None, skipped = "frame cache not installed on this class")
     before = sum(FC.ENGAGED.values())
     out, dt, hits = _on_branch(b, mp, vae, z, lambda v, zz: _decode(v, zz, tiled = False))
-    # The route is bitwise stock, so parity cannot see a fallback to the cached path: count the uncached calls.
+    # Output is bitwise stock, so parity cannot see a fallback: require a call that engaged the cache.
     route = (
         "frame_cache" if sum(FC.ENGAGED.values()) > before else "stock cached (no uncached call)"
     )
@@ -452,7 +445,6 @@ def run_frame_cache(cell: Cell, mp: Any) -> Result:
 
 
 def run_attn_chunked(cell: Cell, mp: Any) -> Result:
-    """diffusion_vae_attn_chunked: query-chunked mid-block attention (ROCm / MPS, no fused kernel) equals stock."""
     import types as _types
 
     from core.inference import diffusion_vae_attn_chunked as AC
@@ -521,7 +513,6 @@ def _h3_image_vae():
                 p.copy_(torch.randn(p.shape, generator = g) * 0.5)
             elif name.endswith("bias"):
                 p.copy_(torch.randn(p.shape, generator = g) * 0.1)
-    # 4x decoder: 16 px tiles, 4 px overlaps (the released 256 / 64 px grid, shrunk by the ratio)
     vae.tile_sample_min_height = vae.tile_sample_min_width = 16
     vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 4
     return vae
@@ -584,7 +575,6 @@ def run_h3_canvas(cell: Cell, mp: Any) -> Result:
     C.install(vae, "cuda" if b.device == "cuda" else "cpu", speed = True, half = False)
     out, dt, hits = _on_branch(b, mp, vae, z, lambda v, zz: _decode(v, zz, tiled = True))
     scale = float(ref.abs().max())
-    # Half dtypes: the canvas accumulates in the tile dtype, two roundings off the fp64 oracle.
     tol = EXACT_ABS * scale if b.dtype == torch.float32 else 2 * torch.finfo(b.dtype).eps * scale
     stats = vae.__dict__.get("_unsloth_canvas_stats") or {}
     return Result(
@@ -666,7 +656,6 @@ VIDEO_LINE_TOL = {"ltx2": 0.01}
 
 
 def _spy_ltx2_accumulator(LT: Any, mp: Any) -> list:
-    """Which accumulator each LTX-2 tiled decode used (the cells are exact, so parity cannot tell them apart)."""
     seen = []
     tiles, bands, columns = LT._decode_tiles, LT._decode_bands, LT._blend_columns
 
@@ -711,7 +700,7 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
     mp.delenv(LT.WIDE_TILES_ENV, raising = False)
     mp.delenv(U.UNTILED_ENV, raising = False)
     route = "stock tiles"
-    try:  # seam-free tiles (Wan / Cosmos3 / HV1.5) where this tree has them; video.py installs them after LTX-2's
+    try:
         from core.inference import video_vae_seamfree_tiles as VW
     except ImportError:
         VW = None
@@ -721,11 +710,10 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
         route = "ltx2 wide tiles"
         accum = _spy_ltx2_accumulator(LT, mp)
         plan = LT._plan
-        # The floor tiles, budgeted (fp32 accumulators) unless the cell asks for the tight-memory tile-dtype one.
         mp.setattr(LT, "_plan", lambda vae, z, free = None: (plan(vae, z, 0)[0], sub != "unbudgeted"))
         if (
             sub == "bands" or b.device == "cuda"
-        ):  # CUDA host bands copy on a real torch.cuda.Stream: off there
+        ):  # CUDA host bands copy on a real torch.cuda.Stream: off there unless the cell asks for bands
             mp.setattr(LT, "_host_band_output", lambda vae, z, ratio, itemsize: sub == "bands")
         if sub == "fp32accum":
             mp.setenv(LT.DEVICE_STRIPS_ENV, "0")
@@ -741,7 +729,6 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
         else:
             route += f" ({accum[0]})"
         if accum and accum[0] in ("bands", "strips"):
-            # Every fp32 accumulator adds the same tiles: bands / strips must match the plain fp32 buffer to rounding.
             mp.setenv(LT.DEVICE_STRIPS_ENV, "0")
             mp.setenv(LT.DEFER_COLUMNS_ENV, "0")
             mp.setattr(LT, "_host_band_output", lambda vae, z, ratio, itemsize: False)
@@ -768,7 +755,6 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
 
 
 def run_mps_pertap(cell: Cell, mp: Any) -> Result:
-    """Conv3d as per-tap Conv2d on MPS (every call below torch 2.14), chunking forced to split: equals the stock decode."""
     from core.inference import video_vae_mps_pertap as P
 
     b = BRANCHES[cell.branch]
@@ -848,7 +834,6 @@ def run_hv15_mask(cell: Cell, mp: Any) -> Result:
 
 
 def run_wan_multigpu(cell: Cell, mp: Any) -> Result:
-    """Wan tiled decode with spatial tiles split across two devices (both CPU here): bitwise the stock tiled decode."""
     from core.inference import video_vae_multigpu as vm
     from core.inference.diffusion_multigpu import build_replica
 
@@ -889,9 +874,7 @@ def run_cell(cell: Cell, mp: Any) -> Result:
         return Result(None, skipped = str(exc))
 
 
-STRIPS_FORCED = (
-    1 << 12
-)  # elements per strip: every stage of the tiny decoders runs in several strips
+STRIPS_FORCED = 1 << 12
 _KL_BRANCHES = (
     "cpu", "cpu_bf16", "mps_bf16", "mps_fp16", "mps_bf16_readfault", "mps_bf16_writefault", "mps_fp16_writefault",
     "rocm_bf16", "cuda_sm89_bf16", "cuda_sm75_fp16",
@@ -925,7 +908,6 @@ def matrix() -> list:
                     )
                 )
     for fam in IMAGE_FAMILIES:
-        # HunyuanImage-2.1 in bf16 takes about an hour per cell on a CPU without native bf16: fp32 only
         for br in _TILE_BRANCHES if fam != "hunyuan_image21" else ("cpu",):
             for size in (
                 ((40, 56), (33, 71), (24, 100)) if br in ("cpu", "cpu_bf16") else ((40, 56),)
@@ -963,7 +945,6 @@ def matrix() -> list:
     ):  # fmt: skip
         add(Cell("ltx2", "video_tiles", br, size, fast = br == "cpu" and len(size) == 3))
     for fam in ("wan21_a14b", "wan22_5b_cosmos3", "hv15"):
-        # MPS for Wan2.1 only: the 5B's bf16 decode and HV1.5's stock bf16 tiles on MPS each take over an hour on CPU.
         for br in ("cpu", "mps_bf16") if fam == "wan21_a14b" else ("cpu",):
             add(
                 Cell(
@@ -1003,7 +984,6 @@ def matrix() -> list:
 FAST = [c for c in matrix() if c.fast]
 
 
-# The route a cell must have taken: a silent fallback to another decode proves nothing.
 ENGAGED = {
     "full_map_strips": ("full_map_strips", "stock_whole_forward"),
     "wide_tiles": ("wide_tiles",),
