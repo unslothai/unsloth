@@ -3093,11 +3093,24 @@ def _llama3_rope_factors(
 
 
 def _read_gguf_rope_freqs(path):
+    # The window decision before a load and the restore after it read the same file: each read parses the whole
+    # header (about 10 s for a 128k-token vocabulary on CPU), so one read per file version serves both.
+    shards = tuple(gguf_split_paths(path))
+    key = tuple(
+        (os.path.realpath(shard), os.stat(shard).st_size, os.stat(shard).st_mtime_ns)
+        for shard in shards
+    )
+    factors = _read_gguf_rope_freqs_of(key)
+    return None if factors is None else factors.clone()
+
+
+@functools.lru_cache(maxsize = 8)
+def _read_gguf_rope_freqs_of(key):
     # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
     import numpy as np
     from gguf import GGUFReader
 
-    for shard in gguf_split_paths(path):
+    for shard, _, _ in key:
         for tensor in GGUFReader(shard).tensors:
             if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
                 return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))

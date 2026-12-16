@@ -1546,3 +1546,32 @@ def test_repeated_default_packed_loads_keep_a_registered_attention_when_kernels_
         assert packed.config._attn_implementation == "sdpa"
         with torch.no_grad():
             packed(torch.tensor([[1, 2, 3, 4]]))
+
+
+def test_rope_freqs_read_once_per_file_version(tmp_path, monkeypatch):
+    # The window decision before a load and the restore after it read the same GGUF: one header parse serves both,
+    # and a rewritten file is read again.
+    _new_gguf_path()
+    import gguf
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    path = tmp_path / "tiny.gguf"
+    _write_llama_gguf(path, rope_freqs = gp._llama3_rope_factors(base, 8.0).numpy())
+    opened = []
+    original = gguf.GGUFReader.__init__
+
+    def counting(self, *args, **kwargs):
+        opened.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(gguf.GGUFReader, "__init__", counting)
+    first = gp._read_gguf_rope_freqs(str(path))
+    first.mul_(0)  # a caller's in-place edit must not reach the next read
+    second = gp._read_gguf_rope_freqs(str(path))
+    assert len(opened) == 1
+    torch.testing.assert_close(second, gp._llama3_rope_factors(base, 8.0))
+    _write_llama_gguf(path, rope_freqs = gp._llama3_rope_factors(base, 4.0).numpy())
+    os.utime(path, ns = (os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 10**9))
+    third = gp._read_gguf_rope_freqs(str(path))
+    assert len(opened) == 2
+    torch.testing.assert_close(third, gp._llama3_rope_factors(base, 4.0))
