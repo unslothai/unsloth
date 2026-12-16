@@ -57,7 +57,7 @@ export function ComposerDraftPreview({ text }: { text: string }) {
         components={components}
         plugins={PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
-        className="min-w-0 space-y-2 [overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap"
+        className="min-w-0 space-y-2 wrap-anywhere [&_pre]:whitespace-pre-wrap"
       >
         {rendered}
       </Streamdown>

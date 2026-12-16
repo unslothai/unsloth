@@ -173,7 +173,7 @@ export function SharedRunConfigReview({
             {t(reviewTitle(keys.length > 0, model, ggufVariant, mlx))}
           </span>
           {keys.length > 0 && (
-            <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium tabular-nums text-muted-foreground dark:bg-muted">
+            <span className="shrink-0 rounded-md bg-[rgb(0_0_0/calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium tabular-nums text-muted-foreground dark:bg-muted">
               {keys.length}
             </span>
           )}
@@ -184,7 +184,7 @@ export function SharedRunConfigReview({
           className="size-3.5 shrink-0 -rotate-90 text-muted-foreground transition-transform duration-200 group-open:rotate-0 group-hover:text-foreground motion-reduce:transition-none"
         />
         {selection && (
-          <span className="col-span-2 -mt-1 min-w-0 text-ui-11 text-muted-foreground [overflow-wrap:anywhere]">
+          <span className="col-span-2 -mt-1 min-w-0 text-ui-11 text-muted-foreground wrap-anywhere">
             {selection}
           </span>
         )}

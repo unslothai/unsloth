@@ -155,7 +155,7 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
       </p>}
       {config?.installed === false && !config.is_enabled && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs leading-relaxed text-muted-foreground">Blender was not found on this computer. Install it, or set its path in Advanced settings.</p>
+          <p className="text-ui-12/relaxed text-muted-foreground">Blender was not found on this computer. Install it, or set its path in Advanced settings.</p>
           <Button size="sm" variant="outline" disabled={locked} onClick={() => openInstallGuide("blender", onClose)}>Guide to Install</Button>
         </div>
       )}
@@ -184,7 +184,7 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
           <HugeiconsIcon icon={ChevronDownStandardIcon} aria-hidden="true" className="size-4 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180 motion-reduce:transition-none" />
         </CollapsibleTrigger>
         <CollapsibleContent className="[--duration:200ms] motion-reduce:animate-none">
-        <div className="space-y-4 pt-4 text-sm leading-relaxed text-muted-foreground">
+        <div className="space-y-4 pt-4 text-sm/relaxed text-muted-foreground">
           <p>Use Blender {config?.min_blender_version ?? "5.1.0"}+ on the Unsloth backend machine.</p>
           <Button size="sm" variant="outline" onClick={() => openLink("https://www.blender.org/lab/mcp-server/")}>Download Blender add-on</Button>
           <ol className="list-decimal space-y-3 pl-5">
@@ -206,7 +206,7 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
         </CollapsibleTrigger>
         <CollapsibleContent className="[--duration:200ms] motion-reduce:animate-none">
         <div className="space-y-4 pt-4">
-          <p className="text-xs leading-relaxed text-muted-foreground">Loopback only (127.0.0.1). Match the add-on’s port. Unsloth needs Python 3.10+.</p>
+          <p className="text-ui-12/relaxed text-muted-foreground">Loopback only (127.0.0.1). Match the add-on’s port. Unsloth needs Python 3.10+.</p>
           <div className="grid gap-3 sm:grid-cols-[100px_1fr]">
             <div className="space-y-1">
               <Label htmlFor="blender-mcp-port">Port</Label>
