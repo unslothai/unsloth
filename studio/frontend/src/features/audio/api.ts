@@ -575,6 +575,22 @@ export async function fetchOpenAISpeechModels(
   return parseJson<ConnectionSpeechModel[]>(response);
 }
 
+export interface ConnectionVoice {
+  id: string;
+  name: string;
+}
+
+export async function fetchConnectionVoices(
+  providerId: string,
+  model = "",
+): Promise<ConnectionVoice[]> {
+  const query = model ? `?model=${encodeURIComponent(model)}` : "";
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/voices${query}`,
+  );
+  return parseJson<ConnectionVoice[]>(response);
+}
+
 export interface AudioVoice {
   id: string;
   name: string;
