@@ -8555,6 +8555,24 @@ def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch):
     assert "unsloth-old" not in result.output
 
 
+@pytest.mark.parametrize("occupied", [False, True])
+def test_hermes_soul_copy_without_link_support(fake_studio, tmp_path, monkeypatch, occupied):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes" / "SOUL.md"
+
+    def denied(src, dst):
+        if occupied:
+            saved.write_text("late edit")
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    monkeypatch.setattr(os, "link", denied)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert saved.read_text() == ("late edit" if occupied else (user / "SOUL.md").read_text())
+
+
 def test_hermes_preserves_session_file_used_as_native_source(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -8757,6 +8775,29 @@ def test_hermes_keeps_linked_memory_with_its_original_referent(fake_studio, tmp_
     assert "keeping linked Hermes files" in result.output
     assert (saved / "USER.md").read_text() == "legacy memory"
     assert (user / "memories" / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+
+
+def test_hermes_native_soul_keeps_using_saved_directory_link(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    saved.mkdir(parents = True)
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "personality.md").write_text("original")
+    (user / "memories" / "personality.md").write_text("different")
+    soul = user / "SOUL.md"
+    soul.unlink()
+    try:
+        (saved / "memories").symlink_to(store, target_is_directory = True)
+        soul.symlink_to(saved / "memories" / "personality.md")
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        assert soul.read_text() == "original"
+        assert (saved / "SOUL.md").read_text() == "original"
 
 
 def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monkeypatch):

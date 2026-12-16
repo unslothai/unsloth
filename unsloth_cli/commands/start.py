@@ -7353,42 +7353,32 @@ def _hermes_session_home(home: Path, source: Path) -> Path:
     return home
 
 
-def _hermes_linked_entries(home: Path, source: Path, state: dict) -> set[str]:
-    # Only ordinary saved files can be moved independently. Keep custom link
-    # layouts in place, including the saved entries that native links point to.
+def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
+    # Only inspect entries that would change. Normal overlay links already
+    # pointing at their native files are left untouched on every launch.
     saved = {
         name
         for name in _HERMES_USER_FILES
-        if name not in state
-        and os.path.lexists(home / name)
-        and not (home / name).is_symlink()
-        and not _is_junction(home / name)
+        if os.path.lexists(home / name)
+        and (home / name).resolve(strict = False) != (source / name).resolve(strict = False)
     }
     if not saved:
         return set()
-    root = home.resolve()
-    keep = set()
-    for folder in (home, source):
+    # A resolved path loses intermediate links, including links through other
+    # stores. Keep custom layouts together instead of rewriting their targets.
+    for folder in (source, home):
         for name in _HERMES_USER_FILES:
             path = folder / name
-            paths = [path] if path.is_symlink() or _is_junction(path) else path.rglob("*")
-            for link in paths:
-                if not link.is_symlink() and not _is_junction(link):
+            if folder == home and name not in saved:
+                continue
+            if path.is_symlink() or _is_junction(path):
+                if folder == home and len(saved) == 1:
+                    # An isolated top-level link can be backed up as a link.
                     continue
-                # A linked directory may hide references to any saved store.
-                # Avoid traversing arbitrary external trees or cycles.
-                if folder == source and link.is_dir():
-                    return keep | saved
-                if folder == home and name in saved:
-                    keep.add(name)
-                dest = link.resolve(strict = False)
-                if dest.is_relative_to(root):
-                    relative = dest.relative_to(root)
-                    if relative.parts and relative.parts[0] in _HERMES_USER_FILES:
-                        keep.add(relative.parts[0])
-                        if folder == home:
-                            keep.add(name)
-    return keep
+                return saved
+            if any(child.is_symlink() or _is_junction(child) for child in path.rglob("*")):
+                return saved
+    return set()
 
 
 def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
@@ -7414,7 +7404,14 @@ def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
         if directory:
             pending.rename(target)
         else:
-            os.link(pending, target)
+            try:
+                os.link(pending, target)
+            except FileExistsError:
+                raise
+            except OSError:
+                # Removable drives may support neither symlinks nor hard links.
+                with pending.open("rb") as src, target.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
         return digest
 
 
@@ -7423,7 +7420,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
     state = _read_json_object(manifest) or {}
     state["source"] = str(source)
     try:
-        keep = _hermes_linked_entries(home, source, state)
+        keep = _hermes_linked_entries(home, source)
     except (OSError, RuntimeError) as exc:
         typer.echo(f"Warning: couldn't inspect Hermes links in {home}: {exc}", err = True)
         _write_private_json(manifest, state)
