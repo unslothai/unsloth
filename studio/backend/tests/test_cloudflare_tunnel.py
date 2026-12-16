@@ -2088,7 +2088,11 @@ def test_edge_probe_notes_why_the_edge_did_not_answer(monkeypatch):
 
 
 def test_verify_public_url_logs_why_it_failed(monkeypatch, caplog):
-    def probe(address, host, _timeout = None):
+    def probe(
+        address,
+        host,
+        _timeout = None,
+    ):
         ct._note_probe(f"edge {address} unreachable (OSError: Network is unreachable)")
         return None
 
