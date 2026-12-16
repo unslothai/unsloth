@@ -69,10 +69,8 @@ def test_hv15_floor_tile_that_cannot_fit_decodes_in_the_stock_tiles_without_tryi
     monkeypatch.setattr(W, "_device_free_bytes", lambda device: 1 << 20, raising = False)
     sides = _tile_sides(vae)
     out = _decode(vae, z)
-    assert torch.equal(out, stock)  # the frames main decodes after the floor tile's OOM
-    assert (
-        sides and max(h * w for h, w in sides) <= 16 * 16
-    ), sides  # never the 32-latent floor tile
+    assert torch.equal(out, stock)
+    assert sides and max(h * w for h, w in sides) <= 16 * 16, sides
     stats = vae.__dict__[W.STATS_ATTR]
     assert stats.get("priced_stock") == 1 and stats["seamfree"] == 0 and stats["oom_fallback"] == 0
 
@@ -127,5 +125,5 @@ def test_default_848x480x121_bound_on_the_real_config():
     assert (th, tw) == (30, 32)
     floor = W.hv15_tile_bytes(vae, z, th, tw)
     stock = W.hv15_tile_bytes(vae, z, 16, 16)
-    assert floor == 3 * 128 * 121 * 480 * 512 * 2  # 21.3 GiB
+    assert floor == 3 * 128 * 121 * 480 * 512 * 2
     assert 21 * 2**30 < floor < 22 * 2**30 and 5.6 * 2**30 < stock < 5.8 * 2**30
