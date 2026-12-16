@@ -89,8 +89,7 @@ assert_eq "gfx906 reroute caps torch below 2.11 for the rocm6.3 index" "yes" "$_
 
 # Companions must always be bounded: torchaudio 2.11 dropped its exact torch pin, so a bare
 # companion beside a <2.11 torch resolves a mismatched build.
-# A constraint may be copied from a helper variable (TORCHVISION_CONSTRAINT="$_CU130_NEW_INSTALL_VISION"):
-# that counts as bounded only when the variable is assigned at least once and every assignment is bounded.
+# TORCHVISION_CONSTRAINT="$_VAR" counts as bounded only if _VAR is assigned and every assignment is bounded.
 _count_bounded_companion() {  # $1 = TORCHVISION / TORCHAUDIO, $2 = torchvision / torchaudio
     local _bound="$2>=[0-9][0-9.]*,<([0-9][0-9.]*|[\$][{]_${1}_CEILING[}])"
     local _n _var _all _ok
