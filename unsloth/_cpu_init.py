@@ -72,6 +72,15 @@ del fix_trl_vllm_ascend
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
 install_cpu_training_defaults()
 
+# TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
+from .import_fixes import fix_trl_fused_lm_head_backbone
+
+try:
+    fix_trl_fused_lm_head_backbone()
+except Exception:
+    pass
+del fix_trl_fused_lm_head_backbone
+
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 

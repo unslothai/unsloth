@@ -6567,6 +6567,81 @@ def patch_trainer_max_steps_none():
     Trainer.__init__ = __init__
 
 
+def _fused_head_backbone_attr(model):
+    """The decoder attribute TRL's fused LM head should run when `model.base_model` is the causal LM itself, else
+    None. Llama4ForCausalLM declares base_model_prefix = "language_model" (the multimodal checkpoints' key prefix)
+    but keeps its decoder at `.model`, so `base_model` falls back to the whole model and its CausalLMOutputWithPast
+    has no `last_hidden_state`."""
+    try:
+        from transformers import PreTrainedModel
+    except Exception:
+        return None
+    if not isinstance(model, PreTrainedModel):
+        return None
+    try:
+        if model.base_model is not model:
+            return None
+    except Exception:
+        return None
+    prefix = getattr(model, "base_model_prefix", "") or ""
+    if prefix and prefix in model._modules:
+        return None
+    decoder = model._modules.get("model")
+    if decoder is None or decoder is model or not isinstance(decoder, PreTrainedModel):
+        return None
+    return "model"
+
+
+def fix_trl_fused_lm_head_backbone():
+    # TRL's SFTTrainer computes its loss through add_fused_lm_head, whose fused forward runs `model.base_model`
+    # and reads `.last_hidden_state`. Where base_model resolves to the causal LM itself (Llama4ForCausalLM), the
+    # first training step fails with "'CausalLMOutputWithPast' object has no attribute 'last_hidden_state'". Point
+    # base_model at the decoder for the duration of each fused call only, so checkpoint key handling keeps the
+    # class's own prefix.
+    tu = sys.modules.get("trl.trainer.utils")
+    if tu is None:
+        return
+    original = getattr(tu, "add_fused_lm_head", None)
+    if original is None or getattr(original, "_unsloth_backbone_patched", False):
+        return
+
+    @functools.wraps(original)
+    def add_fused_lm_head(model, *args, **kwargs):
+        result = original(model, *args, **kwargs)
+        backbone = _fused_head_backbone_attr(model)
+        fused_forward = model.__dict__.get("forward")
+        if backbone is None or fused_forward is None:
+            return result
+
+        @functools.wraps(fused_forward)
+        def forward(*f_args, **f_kwargs):
+            if not f_kwargs.get("fused_lm_head", False):
+                return fused_forward(*f_args, **f_kwargs)
+            own = model.__dict__
+            missing = object()
+            before = own.get("base_model_prefix", missing)
+            own["base_model_prefix"] = backbone
+            try:
+                return fused_forward(*f_args, **f_kwargs)
+            finally:
+                if before is missing:
+                    own.pop("base_model_prefix", None)
+                else:
+                    own["base_model_prefix"] = before
+
+        # Without fused_lm_head it hands fused_forward's output back untouched (_unsloth_forward_returns_hidden_states).
+        forward._unsloth_forward_delegate = (forward, fused_forward)
+        model.forward = forward
+        return result
+
+    add_fused_lm_head._unsloth_backbone_patched = True
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == "trl" or name.startswith("trl.")):
+            continue
+        if getattr(module, "add_fused_lm_head", None) is original:
+            setattr(module, "add_fused_lm_head", add_fused_lm_head)
+
+
 def patch_trainer_torchao_block_size():
     # optim = "adamw_torch_4bit" / "adamw_torch_8bit" with optim_args = "block_size=128": transformers passes the
     # parsed string through, and torchao's `numel % block_size` then fails on the first update.
