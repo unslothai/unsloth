@@ -2717,7 +2717,9 @@ def _select_main_scope_render(
         prose = visible - scoring.scope_heading_prose[i]
         size = len(scored) + min(scoring.scope_dropped[i], len(scored))
         if seg.strip():
-            segments.append((size, scoring.scope_dropped[i], prose, rendered, renderer.scope_signatures[i]))
+            segments.append(
+                (size, scoring.scope_dropped[i], prose, rendered, renderer.scope_signatures[i])
+            )
         if prose < _MIN_MAIN_CONTENT_CHARS:
             continue
         if size > best_len:
@@ -2735,7 +2737,10 @@ def _select_main_scope_render(
 
 def _is_thread_pair(segments: list) -> bool:
     (size0, dropped0, prose0, _, sig0), (size1, _, prose1, _, sig1) = segments
-    if min(prose0, prose1) < _MIN_THREAD_POST_CHARS or max(prose0, prose1) < _MIN_MAIN_CONTENT_CHARS:
+    if (
+        min(prose0, prose1) < _MIN_THREAD_POST_CHARS
+        or max(prose0, prose1) < _MIN_MAIN_CONTENT_CHARS
+    ):
         return False
     # sibling posts share a non-empty signature; a related card is built differently
     if sig1[1] and any(part and part == other for part, other in zip(sig0[0], sig1[0])):

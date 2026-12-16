@@ -2573,7 +2573,9 @@ def test_two_post_thread_without_main_keeps_the_question():
 
 
 def test_two_post_thread_without_main_keeps_the_shorter_reply():
-    question = "My RAID1 array is degraded and the surviving disk reports bad sectors on boot. " * 10
+    question = (
+        "My RAID1 array is degraded and the surviving disk reports bad sectors on boot. " * 10
+    )
     reply = "Back up the VMs first, then replace the failed disk and let the array rebuild."
     html = (
         "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
