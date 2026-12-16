@@ -83,6 +83,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+from .import_fixes import patch_peft_lora_only_bias
+
+patch_peft_lora_only_bias()
+del patch_peft_lora_only_bias
+
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
     from peft.utils import transformers_weight_conversion as _twc

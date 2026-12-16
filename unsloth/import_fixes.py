@@ -11663,6 +11663,72 @@ def patch_peft_float8_adapter_upcast():
     tu.cast_adapter_dtype = cast_adapter_dtype
 
 
+def _include_lora_only_bias(selected, state_dict):
+    """Match the bias to the *selected* adapter's factors, using the caller's gathered tensors."""
+    for key in tuple(selected):
+        if key.endswith(".lora_A.weight"):
+            bias = key.removesuffix("lora_A.weight") + "base_layer.bias"
+            if bias in state_dict:
+                selected.setdefault(bias, state_dict[bias])
+
+
+def peft_lora_only_bias_selector(original):
+    """`original` (a get_peft_model_state_dict) that also keeps bias = "lora_only" biases. PEFT < 0.21 trains
+    proj.base_layer.bias but selects proj.bias, so those trained biases never reached a saved adapter. Newer PEFT
+    selects them itself (BaseTuner._get_learnable_bias_state_dict): `original` is returned unchanged there."""
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+        from peft.utils import save_and_load
+    except ImportError:
+        return original
+    if hasattr(BaseTuner, "_get_learnable_bias_state_dict") or getattr(
+        original, "_unsloth_lora_only_bias", False
+    ):
+        return original
+
+    @functools.wraps(original)
+    def get_peft_model_state_dict(
+        model,
+        state_dict = None,
+        adapter_name = "default",
+        unwrap_compiled = False,
+        *args,
+        **kwargs,
+    ):
+        root = getattr(model, "_orig_mod", model) if unwrap_compiled else model
+        config = getattr(root, "peft_config", {}).get(adapter_name)
+        repair = getattr(config, "bias", None) == "lora_only"
+        # HF tensor parallelism gathers inside PEFT. Its input can still contain local shards.
+        get_tp_info = getattr(save_and_load, "_get_tp_info", None)
+        if repair and get_tp_info is not None and get_tp_info(root) is not None:
+            repair = False
+        if repair and state_dict is None:
+            state_dict = root.state_dict()
+        selected = original(model, state_dict, adapter_name, unwrap_compiled, *args, **kwargs)
+        if repair:
+            _include_lora_only_bias(selected, state_dict)
+        return selected
+
+    get_peft_model_state_dict._unsloth_lora_only_bias = True
+    return get_peft_model_state_dict
+
+
+def patch_peft_lora_only_bias():
+    """Keep bias = "lora_only" trained biases in saved adapters on PEFT < 0.21 (peft_lora_only_bias_selector)."""
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.get_peft_model_state_dict
+    patched = peft_lora_only_bias_selector(original)
+    if patched is original:
+        return
+    for module in (save_and_load, peft.utils, peft.peft_model, peft):
+        if getattr(module, "get_peft_model_state_dict", None) is original:
+            module.get_peft_model_state_dict = patched
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
