@@ -1819,8 +1819,7 @@ def _adapt_bnb_moment_precision(inner, saved):
                     blocks = (p.numel() + _BLOCKSIZE - 1) // _BLOCKSIZE
                     shape = _state_lead(inner, key) + (blocks,)
                     out[scale] = torch.empty(shape, dtype = torch.float32, device = value.device)
-                    # 8-bit embedding state (get_config above marks it): as its kernel, a positive second
-                    # moment keeps a nonzero code, or a rare row's m / eps throws it off on the next step.
+                    # Floor v as the 8-bit embedding kernel does, or a rare row's m / eps moves it on the next step.
                     floor = i == "2" and _v_floor_module(p) is not None
                     _quantize_into(
                         value, out[qmap], out[key], out[scale], device = p.device, v_floor = floor

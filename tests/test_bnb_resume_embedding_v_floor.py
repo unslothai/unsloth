@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resuming 32-bit bitsandbytes embedding moments (UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0, or an older Unsloth) into
-Unsloth's 8-bit embedding state must quantize the second moment with the same floor as the 8-bit kernel. A rare
-token row shares its 256-element block's absmax with a frequent row, so without the floor its tiny positive v
-encodes to 0 while its m does not, and the next step moves the row by lr * m / eps."""
+"""Resuming 32-bit embedding moments needs the 8-bit kernel's second-moment floor, or rare rows move by lr * m / eps."""
 
 import importlib.util
 import os
@@ -52,15 +49,12 @@ def _optimizer(monkeypatch, own):
         dict(embed = torch.nn.Embedding(64, 64), proj = torch.nn.Linear(64, 64, bias = False))
     )
     opt = bnb.optim.AdamW8bit(list(model.parameters()), lr = 1e-3)
-    mng = opt.mng  # the process-wide GlobalOptimManager: isolate its tables
+    mng = opt.mng
     monkeypatch.setattr(mng, "pid2config", {})
     monkeypatch.setattr(mng, "index2config", {})
     monkeypatch.setattr(mng, "module_weight_config_triple", [])
-    mng.register_module_override(
-        model["embed"], "weight", {"optim_bits": 32}
-    )  # as the HF Trainer does
+    mng.register_module_override(model["embed"], "weight", {"optim_bits": 32})
     original = opt.get_config
-    # As own_8bit.patch_bitsandbytes_optimizers' get_config wrapper.
     monkeypatch.setattr(
         opt,
         "get_config",
@@ -70,7 +64,6 @@ def _optimizer(monkeypatch, own):
 
 
 def _moments():
-    # Row 0: a frequent token. Row 1 (same 256-element block): a rare token seen once, gradient 1e-4.
     m = torch.zeros(64, 64)
     v = torch.zeros(64, 64)
     m[0], v[0] = 1e-2, 1e-4
@@ -100,7 +93,6 @@ def test_resume_into_8bit_embedding_state_floors_second_moment(modules, monkeypa
     lr, eps, beta2 = 1e-3, 1e-8, 0.999
 
     def step(entry):
-        # The first step after resume for rows whose token is not in the batch (gradient 0).
         m1, v1 = 0.9 * _dense(entry, "1"), beta2 * _dense(entry, "2")
         return (lr * m1 / (v1.sqrt() + eps)).abs()
 
@@ -114,7 +106,6 @@ def test_resume_into_8bit_embedding_state_floors_second_moment(modules, monkeypa
     assert zero_v == 0, f"{zero_v} / 64 positive rare-row second moments quantized to 0"
     assert float(step(embed)[0].max()) <= 2.0 * lr
 
-    # A weight without 8-bit embedding state keeps bitsandbytes' plain rounding (bit-identical to v_floor = False).
     from importlib import import_module
 
     quant = import_module(_PKG + ".fsdp2_bnb_optim")._quantize_into
