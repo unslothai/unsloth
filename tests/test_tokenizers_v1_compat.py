@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tokenizer edits keep working when the tokenizers 1.x API shape shows up.
-
-tokenizers 1.x moves encode / decode / get_vocab to ``Tokenizer.compile()``, drops the ByteLevel
-pre-tokenizer and string TemplateProcessing, and runs no component alone; transformers may then
-report ``is_fast = False`` for a Rust-backed tokenizer. These tests put that shape on tokenizers
-0.x and check the result matches the plain 0.x one."""
-
 import base64
 import importlib.util
 import json
@@ -30,8 +23,6 @@ _spec.loader.exec_module(mf)
 
 
 class _CompileOnly:
-    """A tokenizers 1.x style config: edits and JSON, but encoding only through compile()."""
-
     def __init__(self, backend):
         self._backend = backend
 
@@ -61,8 +52,6 @@ def _tiny_tokenizer(path, **special):
 
 @pytest.fixture
 def reports_not_fast(monkeypatch):
-    """transformers' view of a Rust-backed tokenizer under tokenizers 1.x (no offsets)."""
-
     def apply(tokenizer):
         monkeypatch.setattr(type(tokenizer), "is_fast", property(lambda self: False))
         assert not tokenizer.is_fast
@@ -77,7 +66,6 @@ def test_helpers_detect_the_backend_not_is_fast(tmp_path, reports_not_fast):
     tokenizer = reports_not_fast(AutoTokenizer.from_pretrained(_tiny_tokenizer(tmp_path)))
     assert has_rust_backend(tokenizer)
     assert not has_rust_backend(types.SimpleNamespace(is_fast = False))
-    # A wrapper backend without from_str still round-trips through tokenizers' own.
     wrapped = _CompileOnly(tokenizer._tokenizer)
     rebuilt = backend_from_str(wrapped, wrapped.to_str())
     assert rebuilt.encode("hello world").ids == [3, 4]
@@ -99,7 +87,6 @@ def test_tokenizer_json_probe_runs_on_a_compile_only_tokenizer(tmp_path, monkeyp
 
     monkeypatch.setattr(tokenizers, "Tokenizer", _V1Tokenizer)
     try:
-        # None would mean the tokenizer.json repair silently switched itself off.
         assert tu._reference_probe(path, 0, 1) == expected
     finally:
         tu._reference_probe.cache_clear()
@@ -126,7 +113,6 @@ def test_get_chat_template_maps_eos_when_is_fast_is_false(tmp_path, reports_not_
     assert reference.eos_token == "<|im_end|>"
     tokenizer = reports_not_fast(AutoTokenizer.from_pretrained(path))
     tokenizer = get_chat_template(tokenizer, chat_template = "chatml")
-    # Without the backend edit the template's stop word stays out of the vocab and the old EOS remains.
     assert tokenizer.eos_token == "<|im_end|>"
     assert tokenizer.eos_token_id == reference.eos_token_id == VOCAB["</s>"]
     assert tokenizer("hello <|im_end|>").input_ids == reference("hello <|im_end|>").input_ids
@@ -170,7 +156,6 @@ def _write_tekken_tokenizer(tmp_path):
 
 
 def _tekken_with_the_0x_api(tmp_path):
-    """The construction the tekken writer used before: the 0.x component API."""
     from tokenizers import Regex, decoders, processors
     from tokenizers.models import BPE
 

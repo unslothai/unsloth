@@ -505,8 +505,7 @@ def _write_tokenizer_from_tekken(tekken_path, view, tmp):
     vocab = {token: i for i, token in enumerate(special_strs)}
     vocab.update({token: rank + n_special for token, rank in ranks.items()})
     bos = special_strs[1]
-    # Written as tokenizer.json 1.0, which tokenizers 0.x loads as is and 1.x converts on load: 1.x
-    # has no ByteLevel pre-tokenizer and takes TemplateProcessing pieces as ids.
+    # tokenizer.json 1.0: 0.x loads it as is; 1.x converts on load (no ByteLevel, ids in TemplateProcessing).
     added = dict(single_word = False, lstrip = False, rstrip = False, normalized = False, special = True)
     tokenizer = Tokenizer.from_str(
         json.dumps(

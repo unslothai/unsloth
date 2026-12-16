@@ -1282,12 +1282,11 @@ _RUST_WHITESPACE = (
 
 
 def _engram_normalize(text):
-    """build_compressed_token_map's normalizer Sequence, step for step, for tokenizers 1.x."""
     import re
     import unicodedata
 
     text = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
-    # StripAccents drops every combining mark (Mn, Mc, Me); Lowercase maps each char alone (no final sigma).
+    # StripAccents drops combining marks; Lowercase maps each char alone (no final sigma).
     text = "".join(c.lower() for c in text if unicodedata.category(c)[0] != "M")
     text = re.sub(r"[ \t\r\n]+", " ", text)
     text = "\ue000" if text == " " else text
