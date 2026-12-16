@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU UnslothTrainer honours loraplus_lr_ratio like the GPU trainer: lora_B at lr * ratio."""
-
 from __future__ import annotations
 
 import json
@@ -126,12 +124,10 @@ def test_cpu_loraplus_scales_lora_b_lr(tmp_path_factory, embedding_lr):
     lora_a = {n: lr for n, lr in lrs.items() if ".lora_A." in n}
     assert lora_b and all(lr == pytest.approx(1e-3 * 16) for lr in lora_b.values()), lrs
     assert lora_a and all(lr == pytest.approx(1e-3) for lr in lora_a.values()), lrs
-    # Weight decay split is kept inside the LoRA+ group, as on GPU.
     assert {out["wd"][n] for n in lora_b} == {0.01}, out["wd"]
     if embedding_lr is not None:
         embeds = {n: lr for n, lr in lrs.items() if "embed_tokens" in n}
         assert embeds and all(lr == pytest.approx(embedding_lr) for lr in embeds.values()), lrs
-    # lora_B starts at zero, so Adam's first step moves it by about its lr: 16x the lora_A rate.
     step_b = max(out["delta"][n] for n in lora_b)
     assert 1e-3 * 16 * 0.5 < step_b < 1e-3 * 16 * 1.5, (step_b, out["delta"])
 
@@ -143,7 +139,6 @@ def test_cpu_loraplus_rejects_non_positive_ratio(tmp_path_factory, ratio):
 
 
 def test_cpu_loraplus_uses_custom_optimizer_lr(tmp_path_factory):
-    # optimizer_cls_and_kwargs' lr is the base rate, as on GPU; args.learning_rate is 1e-3.
     out = _run(tmp_path_factory, 16.0, custom_lr = 2e-4)
     lrs = out["lr"]
     lora_b = [lr for n, lr in lrs.items() if ".lora_B." in n]

@@ -756,12 +756,10 @@ class UnslothTrainingArguments(_SFTConfig):
         loraplus_lr_ratio = None,
         **kwargs,
     ):
-        # Same positional order as the GPU class; Q-GaLore is GPU-only, so it must stay unset.
         if q_galore_config is not None:
             raise NotImplementedError(
                 "Unsloth: q_galore_config is not supported on the CPU backend."
             )
-        # LoRA+ as on GPU: lora_B trains at learning_rate * loraplus_lr_ratio.
         if loraplus_lr_ratio is not None and not loraplus_lr_ratio > 0:
             raise ValueError(
                 f"Unsloth: loraplus_lr_ratio must be a positive number, got {loraplus_lr_ratio!r}."
@@ -871,13 +869,12 @@ class UnslothTrainer(_SFTTrainer):
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
             )
-        # A custom optimizer_cls_and_kwargs lr wins, as in unsloth/trainer.py.
         lr = optimizer_kwargs.get("lr", self.args.learning_rate)
         if embedding_lr is None:
             embedding_lr = lr
 
         def layout(groups):
-            # Match the GPU optimizer's parameter order: base, LoRA+ B factors, embeddings; decay first.
+            # Match the GPU optimizer's param-group order: base, LoRA+ B factors, embeddings; decay first.
             result = []
             for is_embedding, plus, group_lr in (
                 (False, False, lr),
