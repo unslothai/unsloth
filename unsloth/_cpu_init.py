@@ -664,7 +664,11 @@ def _install_cpu_muon(config_cls = _SFTConfig):
         mark_muon,
     )
 
-    if isinstance(config_cls, type) and not getattr(config_cls, "_unsloth_accepts_muon", False):
+    # Checks the __init__ itself, not the class flag: a dataclass subclass of a patched config (GKDConfig of
+    # SFTConfig) inherits the flag but generates its own, unpatched __init__.
+    if isinstance(config_cls, type) and not getattr(
+        config_cls.__init__, "_unsloth_cpu_muon_init", False
+    ):
         original_init = config_cls.__init__
 
         @functools.wraps(original_init)
@@ -677,6 +681,7 @@ def _install_cpu_muon(config_cls = _SFTConfig):
             if muon or is_muon_marked(self):
                 mark_muon(self, eight_bit = eight_bit)
 
+        __init__._unsloth_cpu_muon_init = True
         config_cls.__init__ = __init__
         config_cls._unsloth_accepts_muon = True
 
@@ -722,7 +727,7 @@ def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
     from unsloth.optimizers.adamw_4bit import is_adamw_4bit, is_adamw_4bit_marked, mark_adamw_4bit
 
     if not isinstance(config_cls, type) or getattr(
-        config_cls, "_unsloth_accepts_adamw_4bit", False
+        config_cls.__init__, "_unsloth_cpu_adamw_4bit_init", False
     ):
         return
     original_init = config_cls.__init__
@@ -739,6 +744,7 @@ def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
         if adamw_4bit:
             mark_adamw_4bit(self)
 
+    __init__._unsloth_cpu_adamw_4bit_init = True
     config_cls.__init__ = __init__
     config_cls._unsloth_accepts_adamw_4bit = True  # also lets HfArgumentParser offer the name
 
@@ -749,7 +755,9 @@ _install_cpu_adamw_4bit()
 def _install_cpu_max_steps_none(config_cls = _SFTConfig):
     import functools
 
-    if not isinstance(config_cls, type) or getattr(config_cls, "_unsloth_max_steps_none", False):
+    if not isinstance(config_cls, type) or getattr(
+        config_cls.__init__, "_unsloth_max_steps_none", False
+    ):
         return
     original_init = config_cls.__init__
 
@@ -759,21 +767,64 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
             kwargs["max_steps"] = -1
         original_init(self, *args, **kwargs)
 
+    __init__._unsloth_max_steps_none = True
     config_cls.__init__ = __init__
-    config_cls._unsloth_max_steps_none = True
 
 
 _install_cpu_max_steps_none()
-for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
+
+
+# Configs newer TRL exports only from trl.experimental (the GPU route patches those trainers there too).
+_CPU_EXPERIMENTAL_CONFIGS = {
+    "ORPOConfig": "orpo",
+    "CPOConfig": "cpo",
+    "GKDConfig": "gkd",
+    "OnlineDPOConfig": "online_dpo",
+}
+
+
+def _cpu_rl_config(name):
+    config = getattr(sys.modules.get("trl"), name, None)
+    if config is None and name in _CPU_EXPERIMENTAL_CONFIGS:
+        import importlib
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # TRLExperimentalWarning on first import
+            module = importlib.import_module("trl.experimental." + _CPU_EXPERIMENTAL_CONFIGS[name])
+        config = getattr(module, name, None)
+    return config
+
+
+for _name in (
+    "DPOConfig",
+    "KTOConfig",
+    "ORPOConfig",
+    "CPOConfig",
+    "GRPOConfig",
+    "RLOOConfig",
+    "RewardConfig",
+    "DistillationConfig",
+    "GKDConfig",
+    "OnlineDPOConfig",
+):
     try:
-        _config = getattr(sys.modules.get("trl"), _name, None)
+        _config = _cpu_rl_config(_name)
     except Exception:  # trl's lazy import of one config can fail on an optional dependency
         _config = None
     if isinstance(_config, type):
         _install_cpu_muon(_config)
         _install_cpu_adamw_4bit(_config)
         _install_cpu_max_steps_none(_config)
-del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit, _install_cpu_max_steps_none
+del (
+    _name,
+    _config,
+    _cpu_rl_config,
+    _CPU_EXPERIMENTAL_CONFIGS,
+    _install_cpu_muon,
+    _install_cpu_adamw_4bit,
+    _install_cpu_max_steps_none,
+)
 
 
 class UnslothTrainingArguments(_SFTConfig):
