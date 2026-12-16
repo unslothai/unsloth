@@ -30,7 +30,7 @@ def _convert(html: str, site: bool) -> str:
     if not site:
         return html_to_markdown(html, main_content = True)
     links = SiteLinks("https://news.example.com/2026/12/15/story")
-    return links.finish(html_to_markdown(html, main_content = True, site_links = links))
+    return html_to_markdown(html, main_content = True, site_links = links)
 
 
 @pytest.mark.parametrize("site", [False, True])
@@ -92,15 +92,35 @@ def test_title_before_main_is_kept_when_main_wins():
     assert "Body paragraph 11" in out
 
 
-def test_site_logo_heading_and_menu_stay_out():
-    menu = "".join(f"<li><a href='/section-{i}'>Section {i}</a></li>" for i in range(15))
-    html = (
-        f"<body><header><h1><a href='/'>Example News</a></h1><ul>{menu}</ul></header>"
-        f"<main><article>{_BODY}</article>{_SIDEBAR}</main></body>"
-    )
-    out = html_to_markdown(html, main_content = True)
+_LINKS = " | ".join(f"<a href='/section-{i}'>Section {i}</a>" for i in range(15))
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "<div class='top'><h1><a href='/'>Example News</a></h1><p>Section 3 is our daily briefing for readers.</p></div>",
+        "<div class='top'><h1><img src='/logo.png'></h1><p>Section 3 is our daily briefing for readers.</p></div>",
+        f"<div class='top'><h1>Example News</h1><p>{_LINKS}</p></div>",
+        f"<div hidden><h1>Example News</h1></div><p>Section 3 notice.</p>",
+        f"<h1>Example News</h1>{_BODY}{_BODY}<p>Section 3 notice.</p>",
+        "<aside><h1>Example News</h1><p>Section 3 teaser about another topic entirely.</p></aside>",
+    ],
+    ids = ["linked", "empty", "link-heavy", "hidden", "longer-than-article", "aside"],
+)
+@pytest.mark.parametrize("site", [False, True])
+def test_site_heading_and_furniture_stay_out(before, site):
+    out = _convert(f"<body>{before}<main><article>{_BODY}</article>{_SIDEBAR}</main></body>", site)
     assert out.startswith("Body paragraph 0")
     assert "Section 3" not in out and "Example News" not in out
+
+
+@pytest.mark.parametrize("site", [False, True])
+def test_title_with_a_bracketed_prefix_is_kept(site):
+    html = (
+        "<body><div class='p-title'><h1><span class='label'>[SOLVED]</span> Disk dies on boot</h1>"
+        f"<p>Thread starter Alice</p></div><article>{_BODY}</article></body>"
+    )
+    assert _convert(html, site).startswith("# [SOLVED] Disk dies on boot\n\nThread starter Alice")
 
 
 def test_article_with_its_own_title_is_unchanged():
@@ -154,3 +174,25 @@ def test_article_with_a_linked_title_is_unchanged(site):
     out = _convert(html, site)
     assert out.startswith("[# Actual story title]")
     assert "Latest News" not in out
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "<pre><code># install the dependencies\npip install foo</code></pre>",
+        "<h1><img src='/x.png'></h1>",
+    ],
+    ids = ["code-comment", "empty-heading"],
+)
+def test_title_is_kept_when_the_article_has_no_real_heading(first):
+    html = f"<body><div class='hero'><h1>How to install Foo</h1></div><article>{first}{_BODY}</article></body>"
+    assert html_to_markdown(html, main_content = True).startswith("# How to install Foo\n\n")
+
+
+def test_article_heading_after_a_code_block_is_its_title():
+    html = (
+        "<body><div class='hero'><h1>How to install Foo</h1></div><article>"
+        f"<pre><code>pip install foo</code></pre><h1>Story title</h1>{_BODY}</article></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "# Story title" in out and "How to install Foo" not in out

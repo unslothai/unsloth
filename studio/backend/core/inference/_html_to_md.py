@@ -1825,7 +1825,8 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth += 1
         if self._hidden_marks:
             return False
-        if tag == "h1" and "a" not in self._open_tags[-4:-1]:
+        # a linked h1 is a logo; one in an aside is a sidebar's
+        if tag == "h1" and "a" not in self._open_tags[-4:-1] and not self._open_at.get("aside"):
             self.h1_starts.append(self.getpos())
         if self._scope_tags is not None and self._scope_depth == 0:
             return False
@@ -2707,7 +2708,7 @@ def _select_main_scope_render(
             best_render = rendered
             best_visible = visible
             best_at = i
-    if best_render and not _H1_LINE.search(
+    if best_render and not _has_h1(
         site_links.clean(best_render) if site_links is not None else best_render
     ):
         best_render = (
@@ -2724,10 +2725,21 @@ def _select_main_scope_render(
     )
 
 
-_H1_LINE = re.compile(r"^\[?#\s", re.MULTILINE)
-_PLAIN_H1 = re.compile(r"#[ \t]+[^\s\[]")
+_H1_LINE = re.compile(r"\[?#[ \t]+\S")
+# a logo heading opens with a link; a forum's literal [SOLVED] prefix does not
+_PLAIN_H1 = re.compile(r"#[ \t]+(?!\[[^\]\n]*\]\()\S")
 _LINK_TEXT = re.compile(r"\[([^\[\]]*)\]\(")
 _LINK_ONLY_ITEM = re.compile(r"[ \t]*[*-] \[[^\]]*\]\([^)]*\)[ \t]*$")
+
+
+def _has_h1(markdown: str) -> bool:
+    fence = 0
+    for line in markdown.split("\n"):
+        moved = _fence_state(line, fence)
+        if moved == fence and not fence and _H1_LINE.match(line):
+            return True
+        fence = moved
+    return False
 
 
 def _source_index(source_html: str, pos: tuple[int, int]) -> int:
@@ -2741,16 +2753,16 @@ def _source_index(source_html: str, pos: tuple[int, int]) -> int:
 def _headline_before(
     source_html: str,
     renderer: _MarkdownRenderer,
-    seg: int,
+    at: int,
     seg_visible: int,
     site_links: SiteLinks | None,
     span_char_limit: int | None,
 ) -> str:
-    h1 = max((pos for pos in renderer.h1_starts if pos < renderer.scope_starts[seg]), default = None)
+    h1 = max((pos for pos in renderer.h1_starts if pos < renderer.scope_starts[at]), default = None)
     if h1 is None:
         return ""
     # a sibling scope in between is the selection's call, not part of the headline
-    start = min(pos for pos in renderer.scope_starts if pos > h1)
+    end = min(pos for pos in renderer.scope_starts if pos > h1)
     # rendered directly: _render would evict the page from the title-button and tab-label caches
     lead_renderer = _MarkdownRenderer(
         strip_header = True,
@@ -2758,7 +2770,7 @@ def _headline_before(
         span_char_limit = _MAX_SPAN_CHARS if span_char_limit is None else span_char_limit,
     )
     lead_renderer.feed(
-        source_html[_source_index(source_html, h1) : _source_index(source_html, start)]
+        source_html[_source_index(source_html, h1) : _source_index(source_html, end)]
     )
     lead_renderer.close()
     lead_renderer.flush_pending()
