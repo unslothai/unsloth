@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""device_map = "unsloth_balanced" plans each card against this process's VRAM budget
-(torch.cuda.set_per_process_memory_fraction, which Studio's training worker sets before the load), not the
-card's free bytes. Mocked CUDA queries on a meta Llama of about 9B parameters; no weights."""
-
 import pytest
 import torch
 
@@ -66,7 +62,6 @@ def _plan(monkeypatch, fractions):
 def test_balanced_plan_keeps_each_card_inside_its_process_budget(monkeypatch):
     pytest.importorskip("unsloth_zoo.device_map_planner")
     per_device = _plan(monkeypatch, {0: 8 / 24, 1: 1.0})
-    # cuda:0 may only take 8 GiB: the planned weights must stay under it, the rest goes to cuda:1.
     assert per_device.get(0, 0) < 8 * GiB, {d: b / GiB for d, b in per_device.items()}
     assert per_device.get(1, 0) > per_device.get(0, 0)
 
@@ -74,7 +69,6 @@ def test_balanced_plan_keeps_each_card_inside_its_process_budget(monkeypatch):
 def test_balanced_plan_without_a_fraction_is_unchanged(monkeypatch):
     pytest.importorskip("unsloth_zoo.device_map_planner")
     uncapped = _plan(monkeypatch, {0: 1.0, 1: 1.0})
-    # Without a cap each card plans from its free bytes, so the split stays even as before.
     assert abs(uncapped[0] - uncapped[1]) < 1 * GiB, {d: b / GiB for d, b in uncapped.items()}
 
 
