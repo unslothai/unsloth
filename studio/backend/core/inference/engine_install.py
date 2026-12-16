@@ -42,9 +42,23 @@ PROFILES = {
         "omit": ("flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         # vLLM samples with FlashInfer (nvcc JIT at first launch); Studio's SGLang flags never do.
         "flashinfer_kernels": True,
-        # Newest first; each release pins one torch build (vLLM 0.27+ needs torch 2.13, 0.20-0.26 torch 2.11).
+        # Newest first; each release pins one torch build (vLLM 0.33+ needs torch 2.14, 0.27-0.32 torch
+        # 2.13, 0.20-0.26 torch 2.11). "fallback" marks the release for a torch no lock matches.
         "releases": (
-            {"version": "0.30.0", "torch": "2.13.0", "lock": "vllm-linux-cu130-torch213"},
+            {
+                "version": "0.35.0",
+                "torch": "2.14.1",
+                "lock": "vllm-linux-cu130-torch214",
+                # vLLM 0.35.0 declares torch==2.14.0; the lock overrides it to the 2.14.1 patch
+                # release (same ABI) that SGLang 1.0.0 and a Studio on torch 2.14 use.
+                "overrides": ("torch",),
+            },
+            {
+                "version": "0.30.0",
+                "torch": "2.13.0",
+                "lock": "vllm-linux-cu130-torch213",
+                "fallback": True,
+            },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
         # AMD: vLLM's ROCm build, Python 3.12 only; its torch loads /opt/rocm, so always isolated.
@@ -82,9 +96,22 @@ PROFILES = {
         "omit": ("outlines", "outlines-core", "flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         "releases": (
             {
+                "version": "1.0.0",
+                "torch": "2.14.1",
+                "lock": "sglang-linux-cu130-torch214",
+                "omit": (
+                    "outlines",
+                    "outlines-core",
+                    "flashinfer-cubin",
+                    "nvidia-cutlass-dsl-libs-cu12",
+                    "cuda-tile",
+                ),
+            },
+            {
                 "version": "0.5.20",
                 "torch": "2.13.0",
                 "lock": "sglang-linux-cu130-torch213",
+                "fallback": True,
                 # cuda-tile 1.6.0rc5 is sdist-only and SGLang never imports it.
                 "omit": (
                     "outlines",
@@ -200,21 +227,27 @@ def _flavor(engine: str) -> dict:
     return base
 
 
+def _fallback_release(releases: tuple) -> dict:
+    """The release an engine gets when no lock matches Studio's torch: the one marked "fallback",
+    else the newest. Newer locks are only picked by a Studio on their exact torch."""
+    return next((release for release in releases if release.get("fallback")), releases[0])
+
+
 def _release(engine: str) -> dict:
-    """The release built on Studio's own torch, so the engine can share it; otherwise the newest,
-    which then gets an isolated environment of its own."""
+    """The release built on Studio's own torch, so the engine can share it; otherwise the fallback
+    release, which then gets an isolated environment of its own."""
     from . import wsl_host
 
     flavor = _flavor(engine)
     releases = flavor["releases"]
     if wsl_host.active() or flavor["platform"] == "rocm":
-        # The WSL guest has no Studio torch to share, so it always gets the newest.
-        return releases[0]
+        # The WSL guest has no Studio torch to share, so it always gets the fallback.
+        return _fallback_release(releases)
     torch = _studio_packages().get("torch")
     for release in releases:
         if _same_build(torch, release["torch"], flavor["cuda"]):
             return release
-    return releases[0]
+    return _fallback_release(releases)
 
 
 def profile(engine: str) -> dict:
@@ -645,6 +678,9 @@ def normalize(name):
 omitted = set(sys.argv[2].split(",")) - {""}
 cuda = sys.argv[3]
 provided = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
+# Packages whose locked version overrides what other locked packages declare (their own line still
+# has to match exactly).
+overridden = set(sys.argv[5].split(",")) - {""} if len(sys.argv) > 5 else set()
 problems = []
 for line in open(sys.argv[1], encoding = "utf-8"):
     match = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^\s;\\]+)", line)
@@ -660,7 +696,7 @@ for line in open(sys.argv[1], encoding = "utf-8"):
         continue
     for raw in metadata.requires(name) or []:
         requirement = Requirement(raw)
-        if normalize(requirement.name) in omitted or (
+        if normalize(requirement.name) in omitted | overridden or (
             requirement.marker and not requirement.marker.evaluate({"extra": ""})
         ):
             continue
@@ -1706,6 +1742,7 @@ def _install(
                     ",".join(profile(engine).get("omit", ())),
                     profile(engine)["cuda"] or "",
                     json.dumps(plan["provided"]),
+                    ",".join(profile(engine).get("overrides", ())),
                 ],
                 cancel,
             )
@@ -1911,6 +1948,7 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
                 ",".join(profile(engine).get("omit", ())),
                 profile(engine)["cuda"] or "",
                 "{}",
+                ",".join(profile(engine).get("overrides", ())),
             ]
         )
         guest_run([python, "-I", f"{destination}/smoke.py"])
