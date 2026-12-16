@@ -6964,14 +6964,10 @@ def _unsloth_fp16_amp_init_scale(trainer):
     return value
 
 
-# float16 AMP: warn once the GradScaler has skipped this many optimizer steps in a row.
 _FP16_SKIP_WARN_AFTER = 3
 
 
 def _unsloth_fp16_skip_watch(trainer):
-    """float16 AMP skips an optimizer step whenever the scaled gradients hold an inf / NaN, and only says so through a
-    `nan` grad norm. Wraps the GradScaler's update() to warn once after a run of skipped steps, since a short run
-    (Qwen4 on a T4 at the default 2**16 scale skips its first 4 steps) can otherwise end with no weight changed."""
     accelerator = getattr(trainer, "accelerator", None)
     scaler = getattr(accelerator, "scaler", None)
     if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
@@ -7031,8 +7027,8 @@ def _unsloth_fp16_skip_watch(trainer):
                 judge(float(snapshot.item()), compare)
             scale = scaler._scale
             if scale.is_cuda:
-                # No host sync in the step: copy the new scale asynchronously and judge it at the next update(),
-                # whose stream has long finished this one (fused AdamW never syncs inside GradScaler.step).
+                # No host sync in the step: judge it at the next update(), whose stream has long finished this one
+                # (fused AdamW never syncs inside GradScaler.step).
                 snapshot = scale.detach().to("cpu", non_blocking = True)
                 event = torch.cuda.Event()
                 event.record()

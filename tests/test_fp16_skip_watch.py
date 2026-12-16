@@ -13,8 +13,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""float16 AMP skip watch: a run of GradScaler-skipped optimizer steps warns once instead of training nothing
-silently. Loaded via ast so it runs on CPU without unsloth."""
+"""Loads _utils.py via ast so these tests run on CPU without importing unsloth."""
 
 import ast
 import pathlib
@@ -85,7 +84,6 @@ def test_run_of_skipped_steps_warns_once():
     assert len(log.messages) == 1
     assert "skipped the last 3 optimizer steps" in log.messages[0]
     assert "UNSLOTH_FP16_INIT_SCALE" in log.messages[0]
-    # Every step was skipped: the weights never moved.
     assert torch.equal(weight.detach(), torch.ones(4))
     _step(trainer, weight, optimizer, overflow = True)
     assert len(log.messages) == 1
