@@ -176,3 +176,11 @@ def test_release_finder_drafts_the_in_file_from_the_newest_template():
     )
     # Pins the release does not set keep the template's, and comments survive.
     assert "kernels==0.14.1\n" in text and text.startswith("# ")
+
+
+def test_release_finder_reads_every_committed_lock_and_starts_from_the_newest_torch():
+    finder = _releases_script()
+    locked = finder.locked_releases()
+    # A torch minor whose newest release is not the locked one still reports its lock.
+    assert ("0.30.0", "2.13.0", "vllm-linux-cu130-torch213") in locked["vllm"]["2.13"]
+    assert finder.newest_template("sglang").name == "sglang-linux-cu130-torch214.in"

@@ -91,24 +91,46 @@ def release_pins(engine: str, since: str = "0.5.0") -> dict[str, dict[str, str]]
     return {v: exact_pins(pypi(engine, v)["info"].get("requires_dist")) for v in versions}
 
 
-def status() -> None:
-    locked = {}
-    for path in HERE.glob("*-linux-cu*.in"):
-        text = path.read_text(encoding = "utf-8")
+def locked_releases() -> dict[str, dict[str, list[tuple[str, str, str]]]]:
+    """{engine: {torch minor: [(release, torch pin, lock stem)]}} from the committed CUDA `.in` files."""
+    locked: dict[str, dict[str, list[tuple[str, str, str]]]] = {}
+    for path in sorted(HERE.glob("*-linux-cu*.in")):
+        pins = dict(
+            m.groups() for m in map(_PIN.match, path.read_text(encoding = "utf-8").splitlines()) if m
+        )
         for engine in ENGINES:
-            if path.name.startswith(engine + "-"):
-                pins = dict(m.groups() for m in map(_PIN.match, text.splitlines()) if m)
-                locked.setdefault(engine, {})[pins.get(engine)] = (pins.get("torch"), path.stem)
+            if path.name.startswith(engine + "-") and pins.get(engine) and pins.get("torch"):
+                locked.setdefault(engine, {}).setdefault(torch_minor(pins["torch"]), []).append(
+                    (pins[engine], pins["torch"], path.stem)
+                )
+    return locked
+
+
+def status() -> None:
+    locked = locked_releases()
     for engine in ENGINES:
         print(f"== {engine}")
         for minor, (version, torch) in sorted(
             newest_per_torch_minor(release_pins(engine)).items(), key = lambda kv: Version(kv[0])
         ):
-            have = locked.get(engine, {}).get(version)
+            have = ", ".join(
+                f"{v} in {stem} (torch {t})" for v, t, stem in locked.get(engine, {}).get(minor, [])
+            )
             print(
                 f"  torch {minor}: {engine} {version} pins torch=={torch}"
-                + (f"  locked in {have[1]} (torch {have[0]})" if have else "")
+                + (f"  locked: {have}" if have else "")
             )
+
+
+def newest_template(engine: str) -> Path:
+    """The engine's CUDA `.in` on the newest torch (by its pin: `torch29` sorts after `torch214`)."""
+    newest = max(
+        ((Version(t), stem) for v, t, stem in sum(locked_releases().get(engine, {}).values(), [])),
+        default = None,
+    )
+    if newest is None:
+        sys.exit(f"No committed {engine} CUDA lock to start from.")
+    return HERE / f"{newest[1]}.in"
 
 
 def draft_in(template: str, engine: str, version: str, torch: str, pins: dict[str, str]) -> str:
@@ -139,7 +161,7 @@ def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool)
     version = max(candidates, key = Version)
     pins = candidates[version]
     stem = f"{engine}-linux-{cuda}-torch{torch_minor(torch).replace('.', '')}"
-    template = max(HERE.glob(f"{engine}-linux-cu*-torch*.in"), key = lambda p: p.stem)
+    template = newest_template(engine)
     text = draft_in(template.read_text(encoding = "utf-8"), engine, version, torch, pins)
     overrides = (
         None
