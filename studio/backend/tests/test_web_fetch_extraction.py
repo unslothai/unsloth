@@ -2562,8 +2562,8 @@ def test_two_post_thread_without_main_keeps_the_question():
     answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
     html = (
         "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
-        f"<article class='message'><p>{question}</p></article>"
-        f"<article class='message'><p>{answer}</p></article>"
+        f"<article class='message' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{answer}</p></article>"
         "</div><footer>Forum software footer</footer></body>"
     )
     out = html_to_markdown(html, main_content = True)
@@ -2593,8 +2593,8 @@ def test_teaser_article_under_another_parent_is_not_a_thread_post():
     post = "The main story paragraph with the real details readers came for. " * 8
     teaser = "Related: another story you might like about something else entirely."
     html = (
-        "<body><nav><a href='/'>Home</a></nav><aside><article class='related'>"
-        f"<p>{teaser}</p></article></aside><div class='content'><article class='post'>"
+        "<body><nav><a href='/'>Home</a></nav><aside><article class='post related' data-author='a'>"
+        f"<p>{teaser}</p></article></aside><div class='content'><article class='post' data-author='a'>"
         f"<p>{post}</p></article></div><footer>f</footer></body>"
     )
     out = html_to_markdown(html, main_content = True)
@@ -2606,9 +2606,9 @@ def test_empty_article_does_not_link_posts_under_different_parents():
     post = "The main story paragraph with the real details readers came for. " * 8
     teaser = "Related: another story you might like about something else entirely."
     html = (
-        "<body><nav><a href='/'>Home</a></nav><div class='content'><article class='post'>"
-        f"<p>{post}</p></article></div><aside><article class='post'></article>"
-        f"<article class='post'><p>{teaser}</p></article></aside><footer>f</footer></body>"
+        "<body><nav><a href='/'>Home</a></nav><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><aside><article class='post' data-author='a'></article>"
+        f"<article class='post' data-author='a'><p>{teaser}</p></article></aside><footer>f</footer></body>"
     )
     out = html_to_markdown(html, main_content = True)
     assert "The main story paragraph" in out
@@ -2621,8 +2621,14 @@ def test_empty_article_does_not_link_posts_under_different_parents():
         "<article class='recommended' data-testid='related'><p>{teaser}</p></article>",
         "<article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>",
         "<article class='story' data-testid='story'><p>{post}</p><a href='/story?utm=m'>More</a></article>",
+        "<article class='story'><p>{teaser}</p></article>",
     ],
-    ids = ["shared-data-name-only", "duplicate-copy", "duplicate-copy-tracking-link"],
+    ids = [
+        "shared-data-name-only",
+        "duplicate-copy",
+        "duplicate-copy-tracking-link",
+        "same-class-card",
+    ],
 )
 @pytest.mark.parametrize("site", [False, True])
 def test_sibling_article_that_is_not_a_reply_is_not_paired(second, site):
@@ -2643,8 +2649,8 @@ def test_misnested_close_still_separates_the_parents():
     post = "The main story paragraph with the real details readers came for. " * 8
     teaser = "Related: another story you might like about something else entirely."
     html = (
-        f"<body><div class='content'><article class='post'><p>{post}</p></div></article>"
-        f"<div class='sidebar'><article class='post'><p>{teaser}</p></article></div></body>"
+        f"<body><div class='content'><article class='post' data-author='a'><p>{post}</p></div></article>"
+        f"<div class='sidebar'><article class='post' data-author='a'><p>{teaser}</p></article></div></body>"
     )
     out = html_to_markdown(html, main_content = True)
     assert "The main story paragraph" in out

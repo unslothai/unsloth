@@ -2740,9 +2740,9 @@ def _is_thread_pair(segments: list) -> bool:
         and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
         and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
         and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
-        # posts share a class and one whole attribute shape; a generic data-testid alone is not enough
+        # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
         and not set(shape0[0]).isdisjoint(shape1[0])
-        and any(part and part == other for part, other in zip(shape0, shape1))
+        and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
     )
 
 
