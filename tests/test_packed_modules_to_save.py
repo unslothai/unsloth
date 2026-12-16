@@ -231,3 +231,22 @@ def test_modules_to_save_drops_a_built_mxfp4_kernel_state():
     wrapper = lora.base_model.model.o
     for m in (wrapper.modules_to_save["default"], wrapper.original_module):
         assert "_unsloth_packed_state" not in m.__dict__
+
+
+def test_native_fp8_densify_keeps_an_accelerate_hook():
+    hooks = pytest.importorskip("accelerate.hooks")
+    calls = []
+
+    class _Count(hooks.ModelHook):
+        def pre_forward(self, module, *args, **kwargs):
+            calls.append(1)
+            return args, kwargs
+
+    lin = _NativeFp8Linear(64, 64, bias = False)
+    lin.weight = nn.Parameter(torch.randn(64, 64).to(torch.float8_e4m3fn), requires_grad = False)
+    lin.weight_scale_inv = nn.Parameter(torch.ones(2, 2), requires_grad = False)
+    lin.block_size = (32, 32)
+    hooks.add_hook_to_module(lin, _Count())
+    assert lu._densify_packed_for_modules_to_save(lin) == 1
+    lin(torch.randn(2, 64, dtype = torch.bfloat16))
+    assert calls == [1]

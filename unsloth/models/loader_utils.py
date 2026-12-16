@@ -3965,7 +3965,8 @@ def _densify_packed_for_modules_to_save(module):
                 for name in _NATIVE_FP8_SCALE_NAMES:
                     sub._parameters.pop(name, None)
                     sub._buffers.pop(name, None)
-                sub.__dict__.pop("forward", None)
+                if not hasattr(sub, "_hf_hook"):
+                    sub.__dict__.pop("forward", None)
                 old = sub.__dict__.get("_old_forward")
                 hooked = old is not None and getattr(old, "__func__", None) is type(sub).forward
                 sub.__class__ = torch.nn.Linear
