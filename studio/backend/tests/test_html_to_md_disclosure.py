@@ -202,3 +202,16 @@ def test_table_row_expander_keeps_its_row_hidden(main_content):
     )
     out = html_to_markdown(html, main_content = main_content)
     assert "Secret row" not in out and "Expand" not in out
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_panel_inside_heading_keeps_its_question(main_content):
+    import core.inference._html_to_md as h2m
+
+    html = (
+        f"<html><body><p>{_INTRO}</p><h3>"
+        '<button aria-expanded="false" aria-controls="a">Question</button>'
+        '<span id="a" hidden>Answer</span></h3><p>After.</p></body></html>'
+    )
+    h2m._TITLE_BUTTON_CACHE.clear()
+    assert "### Question" in html_to_markdown(html, main_content = main_content)

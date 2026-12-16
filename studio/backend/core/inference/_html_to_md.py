@@ -1959,7 +1959,8 @@ class _MarkdownRenderer(HTMLParser):
         if self._disclosure_panels and attr_dict.get("id") in self._disclosure_panels:
             hidden = False
         if self._title_scan is not None:
-            if hidden is None:
+            # a panel inside the heading stays hidden to the scan, or it outvotes its own title
+            if hidden is None or self._heading_marks:
                 hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
             aria_heading = bool(attr_dict) and _is_aria_heading(attr_dict)
             self._title_scan.starttag(tag, attr_dict, self.getpos(), hidden, aria_heading)
@@ -2026,7 +2027,7 @@ class _MarkdownRenderer(HTMLParser):
             self._hidden_marks
             or (_is_hidden_element(attr_dict) if hidden is None else hidden)
             or self._in_table
-            or "header" in self._open_tags
+            or self._open_at.get("header")
         ):
             disclosure = []
         elif disclosure and self._text_suppressed():
