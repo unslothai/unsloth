@@ -16045,7 +16045,9 @@ def execute_tool(
         server_id = server["id"]
         display = server.get("display_name") or server_id
         selected = _MCP_SERVER_IDS.get()
-        allow_disabled = _MCP_ALLOW_DISABLED.get() and selected is not None and server_id in selected
+        allow_disabled = (
+            _MCP_ALLOW_DISABLED.get() and selected is not None and server_id in selected
+        )
         if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
