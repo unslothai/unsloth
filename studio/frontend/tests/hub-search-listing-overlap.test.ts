@@ -302,7 +302,8 @@ test("a failed Unsloth listing surfaces its own error and cancels the general on
   const iter = load(hub).open("coder");
   const first = iter.next();
   await ticks();
-  hub.requests[0].release(500);
+  hub.requests.find((r) => kind(r) === "gguf")?.release();
+  hub.requests.find((r) => kind(r) === "unsloth")?.release(500);
   await assert.rejects(first, /HTTP 500/);
   await ticks();
   assert.equal(hub.requests[2].signal?.aborted, true);
@@ -373,5 +374,20 @@ test("channel first pages and the fresh trending pool ask only for the rows they
   assert.deepEqual(limits, { createdAt: "192", trendingScore: "100" });
   for (const request of hub.requests) request.release();
   await fresh;
+  assert.deepEqual(hub.unhandled, []);
+});
+
+test("a failed supplemental GGUF request leaves both ordinary listings usable", { timeout: 5000 }, async (t) => {
+  const hub = fakeHub();
+  t.after(hub.dispose);
+  const iter = load(hub).open("coder");
+  const first = iter.next();
+  await ticks();
+  for (const request of hub.requests) {
+    request.release(kind(request) === "gguf" ? 503 : undefined);
+  }
+  const rows = [nameOf((await first).value)];
+  for await (const row of iter) rows.push(nameOf(row));
+  assert.deepEqual(rows, [...UNSLOTH.slice(0, 3), "org/Coder-1", "org/Coder-2", "unsloth/Coder-D", "org/Coder-3"]);
   assert.deepEqual(hub.unhandled, []);
 });

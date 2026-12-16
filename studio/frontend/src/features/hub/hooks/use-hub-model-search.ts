@@ -437,7 +437,14 @@ async function* mergedModelIterator(
         : 1;
     const ranked = async function* () {
       const pool: unknown[] = [];
-      for await (const model of ggufs.read()) pool.push(model);
+      // This listing only improves ranking. A missing filter endpoint must
+      // leave the ordinary owner and community listings usable.
+      try {
+        for await (const model of ggufs.read()) pool.push(model);
+      } catch {
+        signal?.throwIfAborted();
+        return;
+      }
       yield* pool.sort((a, b) => named(a) - named(b));
     };
     lanes.push([ranked(), UNSLOTH_QUERY_PREFETCH, ggufs.cancel]);
