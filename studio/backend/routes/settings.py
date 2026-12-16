@@ -5697,6 +5697,7 @@ class ChatPrefsPayload(BaseModel):
     showTurnNavigation: Optional[bool] = None
     richTextPaste: Optional[bool] = None
     generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
+    titlePrompt: Optional[str] = None
 
 
 _PlusMenuId = Annotated[str, Field(max_length = 64)]
