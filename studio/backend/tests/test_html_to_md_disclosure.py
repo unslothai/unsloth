@@ -294,3 +294,43 @@ def test_noscript_estimate_counts_icon_labels(main_content):
         f"<tr><th>Feature</th><th>Free</th></tr>{rows}</table></noscript></body></html>"
     )
     assert "Included in free plan" in html_to_markdown(html, main_content = main_content)
+
+
+_LONG_ANSWER = " ".join(f"Answer sentence {i} covers refunds and invoices." for i in range(20))
+
+
+def test_disclosed_article_does_not_outrank_a_readable_article():
+    pricing = " ".join(f"Pricing line {i} lists the plan cost." for i in range(12))
+    html = (
+        f"<html><body><main><article><p>{pricing}</p></article><article>"
+        '<button aria-expanded="false" aria-controls="a">Refunds?</button>'
+        f'<div id="a" hidden><p>{_LONG_ANSWER}</p></div></article></main></body></html>'
+    )
+    assert "Pricing line 11" in html_to_markdown(html, main_content = True)
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_menu_toggles_keep_a_plain_noscript_table(main_content):
+    toggles = "".join(
+        f'<button aria-expanded="false" aria-controls="n{i}">Menu section number {i}</button>'
+        f'<nav id="n{i}" hidden><a href="/{i}">Link</a></nav>'
+        for i in range(15)
+    )
+    rows = "".join(f"<tr><td>Plan {i}</td><td>Free</td></tr>" for i in range(12))
+    html = (
+        f'<html><body>{toggles}<div id="root"></div><noscript><table>'
+        f"<tr><th>Feature</th><th>Price</th></tr>{rows}</table></noscript></body></html>"
+    )
+    assert "Plan 11" in html_to_markdown(html, main_content = main_content)
+
+
+def test_author_disclosure_does_not_drop_the_headline():
+    body = " ".join(f"Story sentence {i} reports the news." for i in range(10))
+    html = (
+        "<html><body><h1>Big headline today</h1><p>By Jane Doe</p><div>"
+        '<button aria-expanded="false" aria-controls="bio">About the author</button>'
+        f'<div id="bio" hidden><p>{_LONG_ANSWER}</p></div></div>'
+        f"<article><p>{body}</p></article></body></html>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "Big headline today" in out and "By Jane Doe" in out and "Story sentence 9" in out

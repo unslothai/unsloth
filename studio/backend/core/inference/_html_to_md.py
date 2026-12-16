@@ -10,6 +10,7 @@ import operator
 import re
 import secrets
 import unicodedata
+from contextvars import ContextVar
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -130,6 +131,10 @@ def _span_attr(attr_dict: dict, name: str) -> int:
     except ValueError:
         return 1
     return value if value >= 0 else 1
+
+
+# set per html_to_markdown call; any renderer keeping a disclosure records it here
+_DISCLOSURES_KEPT: ContextVar[list[bool] | None] = ContextVar("_DISCLOSURES_KEPT", default = None)
 
 
 def _disclosure_targets(tag: str, attr_dict: dict) -> list[str]:
@@ -2122,6 +2127,8 @@ class _MarkdownRenderer(HTMLParser):
             self.scope_hid_disclosure = True
             disclosure = []
         if disclosure:
+            if not self.disclosure_kept and (box := _DISCLOSURES_KEPT.get()) is not None:
+                box.append(True)
             self.disclosure_kept = True
             self._disclosure_panels.update(disclosure)
         if tag in _SKIP_TAGS and not (
@@ -3147,11 +3154,8 @@ _MAIN_START = re.compile(r"<main", re.IGNORECASE)
 # absent text = no generated span cells, so a pass needs no span-free scoring re-render
 _SPAN_ATTR = re.compile(r"(?:col|row)span", re.IGNORECASE)
 _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
-# a page whose only text is disclosure labels still falls back to its noscript copy
+# renaming it closes every disclosure, which renders the page exactly as before disclosures were read
 _ARIA_EXPANDED = re.compile(r"\baria-expanded\b", re.IGNORECASE)
-_ANY_TAG = re.compile(r"<[^<>]*>")
-# icon labels render as cell text, so the noscript estimate counts them too
-_LABEL_ATTR = re.compile(r"""\b(?:alt|aria-label)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
 # html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
@@ -3162,23 +3166,16 @@ def _short_decimal_ref(match: re.Match[str]) -> str:
     return "&#" + (digits if len(digits) < 8 else "65533")
 
 
-def _noscript_text_chars(source_html: str) -> int:
-    total = 0
-    start = None
-    for match in _NOSCRIPT_TAG.finditer(source_html):
-        if not match.group(1):
-            start = match.end() if start is None else start
-        elif start is not None:
-            total += _noscript_body_chars(source_html[start : match.start()])
-            start = None
-    if start is not None:  # a capped fetch can cut the page inside noscript
-        total += _noscript_body_chars(source_html[start:])
-    return total
-
-
-def _noscript_body_chars(body: str) -> int:
-    labels = " ".join(a or b for a, b in _LABEL_ATTR.findall(body))
-    return len(" ".join((_ANY_TAG.sub(" ", body) + " " + labels).split()))
+def _keeps_in_order(opened: str, closed: str) -> bool:
+    at = 0
+    for line in closed.split("\n"):
+        line = line.strip()
+        if line:
+            at = opened.find(line, at)
+            if at < 0:
+                return False
+            at += len(line)
+    return True
 
 
 def _render_body(
@@ -3252,20 +3249,24 @@ def html_to_markdown(
     span_limit = 2 * len(source_html)
     if max_span_chars is not None:
         span_limit = min(span_limit, max_span_chars)
-    rendered = _render_body(source_html, main_content, site_links, span_limit)
-    if _NOSCRIPT_TAG.search(source_html) and (
-        not rendered.strip()
-        or (
-            _ARIA_EXPANDED.search(source_html) is not None
-            and (
-                _visible_chars(rendered) < _MIN_MAIN_CONTENT_CHARS
-                or _noscript_text_chars(source_html) >= _MIN_MAIN_CONTENT_CHARS
-            )
-            and not _render_body(
-                _ARIA_EXPANDED.sub("data-expanded", source_html), main_content, None, span_limit
-            ).strip()
+    kept: list[bool] = []
+    token = _DISCLOSURES_KEPT.set(kept)
+    try:
+        rendered = _render_body(source_html, main_content, site_links, span_limit)
+    finally:
+        _DISCLOSURES_KEPT.reset(token)
+    opened = rendered
+    has_noscript = _NOSCRIPT_TAG.search(source_html) is not None
+    if kept:
+        closed = _render_body(
+            _ARIA_EXPANDED.sub("data-expanded", source_html), main_content, None, span_limit
         )
-    ):
+        # opening disclosures may only add text: whatever the closed page reads must survive
+        if (has_noscript and not closed.strip()) or (
+            closed.strip() and not _keeps_in_order(rendered, closed)
+        ):
+            rendered = closed
+    if has_noscript and not rendered.strip():
         # read whole: scoped, a link card's <article> inside one post would stand in for the thread
         exposed = _NOSCRIPT_TAG.sub(r"<\1div", source_html)
         if main_content:
@@ -3277,4 +3278,6 @@ def html_to_markdown(
             )
         if visible >= _MIN_MAIN_CONTENT_CHARS:
             rendered = fallback
+        elif opened.strip():
+            rendered = opened
     return site_links.finish(rendered) if site_links is not None else rendered
