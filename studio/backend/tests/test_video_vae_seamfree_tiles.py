@@ -177,7 +177,7 @@ def test_a_wider_caller_tile_is_kept():
 
 
 def test_every_tiling_video_load_installs_the_seam_free_tiles():
-    tree = ast.parse((BACKEND / "core" / "inference" / "video.py").read_text())
+    tree = ast.parse((BACKEND / "core" / "inference" / "video.py").read_text(encoding = "utf-8"))
     names = {
         alias.name
         for node in ast.walk(tree)
@@ -185,7 +185,6 @@ def test_every_tiling_video_load_installs_the_seam_free_tiles():
         for alias in node.names
     }
     assert "install" in names
-    assert (
-        "low_memory = offload_policy == OFFLOAD_SEQUENTIAL"
-        in (BACKEND / "core" / "inference" / "video.py").read_text()
-    )
+    assert "low_memory = offload_policy == OFFLOAD_SEQUENTIAL" in (
+        BACKEND / "core" / "inference" / "video.py"
+    ).read_text(encoding = "utf-8")
