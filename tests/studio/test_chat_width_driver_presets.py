@@ -10,6 +10,8 @@ import ast
 import re
 from pathlib import Path
 
+from _en_catalog import en_string
+
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = (
     ROOT
@@ -23,7 +25,6 @@ COMPONENT = (
 )
 DRIVER = Path(__file__).resolve().parent / "playwright_chat_width.py"
 SETTINGS = ROOT / "studio" / "frontend" / "src" / "features" / "settings"
-EN = ROOT / "studio" / "frontend" / "src" / "i18n" / "locales" / "en.ts"
 
 
 def _component_order():
@@ -50,20 +51,20 @@ def _driver_presets():
 
 
 def _tab_files():
-    """settings-dialog.tsx lazy-loads each tab as `<id>: () => import("./tabs/<file>")`."""
+    """settings-dialog.tsx lazy-loads each tab as `<id>` or `"<id>": () => import("./tabs/<file>")`."""
     source = (SETTINGS / "settings-dialog.tsx").read_text(encoding = "utf-8")
-    found = dict(re.findall(r"\b(\w+): \(\) =>\s*import\(\"\./tabs/([\w-]+)\"\)", source))
-    assert "chat" in found and "appearance" in found, "the settings tab import map changed shape"
+    found = {
+        bare or quoted: name
+        for bare, quoted, name in re.findall(
+            r"(?:\b(\w+)|\"([\w-]+)\"): \(\) =>\s*import\(\"\./tabs/([\w-]+)\"\)", source
+        )
+    }
+    assert {
+        "chat",
+        "appearance",
+        "api-keys",
+    } <= found.keys(), "the settings tab import map changed shape"
     return found
-
-
-def _en_tab_label(tab_id):
-    source = EN.read_text(encoding = "utf-8")
-    block = re.search(r"\n    tabs: \{\n(.*?)\n    \},", source, re.S)
-    assert block, "settings.tabs is gone from en.ts"
-    label = re.search(rf"^\s+{tab_id}: \"([^\"]*)\",", block.group(1), re.M)
-    assert label, f"en.ts has no settings.tabs.{tab_id} label"
-    return label.group(1)
 
 
 def test_the_driver_presets_follow_the_component_order():
@@ -83,4 +84,4 @@ def test_the_driver_opens_the_tab_that_renders_chat_width():
     assert renders == [
         tab_id
     ], f"the Chat width control is rendered by {renders}, the driver opens {tab_id!r}"
-    assert _en_tab_label(tab_id) == label
+    assert en_string(f"settings.tabs.{tab_id}") == label
