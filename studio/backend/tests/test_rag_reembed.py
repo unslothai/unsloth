@@ -459,6 +459,37 @@ def _count_scans(monkeypatch):
     return calls
 
 
+@pytest.mark.parametrize("existing_table", [False, True])
+def test_rebuilding_missing_vectors_scans_the_partition_at_most_once(
+    models, tmp_path, monkeypatch, existing_table
+):
+    scope = store.kb_scope("K20")
+    ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "abc"]
+    with _connect() as conn:
+        conn.execute("DROP TABLE chunks_vec")
+        if existing_table:
+            rag_db.ensure_vec(conn, WIDTHS[NEW])
+        conn.commit()
+
+    scans = []
+    connect = rag_db.get_connection
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(
+            lambda sql: scans.append(sql) if "FROM chunks_vec WHERE scope=" in sql else None
+        )
+        return conn
+
+    monkeypatch.setattr(rag_db, "get_connection", traced)
+    models["model"] = NEW
+    assert ((job := _run_job())["status"], job["done"]) == ("completed", len(ids))
+    assert len(scans) == (1 if existing_table else 0)
+    with _connect() as conn:
+        rows = conn.execute("SELECT chunk_id FROM chunks_vec").fetchall()
+        assert sorted(r[0] for r in rows) == sorted(f"{doc}:0" for doc in ids)
+
+
 def test_a_job_scans_once_and_re_reads_only_the_next_document(models, tmp_path, monkeypatch):
     monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 3600.0)
     ids = [_ingest(tmp_path, store.kb_scope("K20"), f"{n}.txt", f"text {n}") for n in "abcdef"]
