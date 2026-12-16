@@ -28,6 +28,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { plusSearchMatches } from "./plus-search-match";
 
 export function PlusItemText({
   label,
@@ -274,12 +275,8 @@ export function matchesPlusQuery(
   query: string,
   label?: string,
 ): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
-  const hay = [label, SEARCH_LABELS[key], SEARCH_KEYWORDS[key]]
-    .join(" ")
-    .toLowerCase();
-  return words.every((word) => hay.includes(word));
+  const hay = [label, SEARCH_LABELS[key], SEARCH_KEYWORDS[key]].join(" ");
+  return plusSearchMatches(hay, query, [label, SEARCH_LABELS[key]].join(" "));
 }
 
 // Rows shown under their Settings > Chat menu name, so a translated label is searchable too.

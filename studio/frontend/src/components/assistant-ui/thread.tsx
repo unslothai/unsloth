@@ -7960,7 +7960,7 @@ const ComposerToolsMenu: FC<{
         }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         ref={search.contentRef}
-        data-plus-flat={flatMenu && !query ? "" : undefined}
+        data-plus-flat={flatMenu || query ? "" : undefined}
         data-plus-quiet={noResults ? "" : undefined}
                 data-plus-plain={plusDescriptions ? undefined : ""}
         onKeyDown={search.onKeyDown}
