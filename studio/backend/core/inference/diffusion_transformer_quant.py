@@ -1814,9 +1814,7 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
 
 # Measured on-card builds only (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s of a cold load).
 FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
-# The other Turing Auto int8 families (Z-Image, FLUX.2 / FLUX.3 klein, klein base) quantise the same dense fp16 DiT on
-# the CPU at every load too; the card build is the same mover, layer by layer, with the host build as its fallback.
-# "0" keeps the on-card build to FP16_CARD_W8A8_QUANT_ON_CARD.
+# "0" keeps the on-card build to FP16_CARD_W8A8_QUANT_ON_CARD instead of every Turing Auto int8 family.
 FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV = "UNSLOTH_FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES"
 
 

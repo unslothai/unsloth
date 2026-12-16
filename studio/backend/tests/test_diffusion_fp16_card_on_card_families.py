@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every family Auto runs in int8 on a Turing card builds its W8A8 Linears on the card, not on the CPU. Capability
-and ROCm are monkeypatched, so this runs without a GPU."""
+"""Turing Auto int8 families build their W8A8 Linears on the card. Runs without a GPU."""
 
 from __future__ import annotations
 
@@ -75,7 +74,6 @@ def test_kill_switch_keeps_the_on_card_build_to_qwen_image(turing, monkeypatch, 
 
 @pytest.mark.parametrize("family", TURING_AUTO_FAMILIES)
 def test_the_existing_gates_still_apply(turing, monkeypatch, family):
-    # not int8, a bf16 pipeline, the act and on-device kill switches, other capabilities: unchanged (None)
     assert tq.fp16_card_w8a8_host_quant_device(_target(), family, "fp8") is None
     assert tq.fp16_card_w8a8_host_quant_device(_target(), family, None) is None
     assert tq.fp16_card_w8a8_host_quant_device(_target(torch.bfloat16), family, "int8") is None
@@ -101,8 +99,7 @@ class _Toy(torch.nn.Module):
 
 
 def test_the_mover_engages_for_z_image_and_matches_the_host_codes(turing, monkeypatch):
-    """The load's call: ``quantise_host_linears_on(fp16_card_w8a8_host_quant_device(...))`` around the native build.
-    The card is stood in by the CPU device so the mover's staged build runs here; its codes equal the host build's."""
+    """The CPU stands in for the card; the mover's codes equal the host build's."""
     device = tq.fp16_card_w8a8_host_quant_device(_target(), "z-image", "int8")
     assert device is not None
     torch.manual_seed(0)
