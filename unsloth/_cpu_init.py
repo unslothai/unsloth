@@ -211,18 +211,27 @@ def _triton_missing():
     return False
 
 
-def _import_without_triton(module):
-    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton."""
+def _import_without_triton(module, stub_models = False):
+    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton.
+
+    stub_models: always load unsloth.models as a bare package (unless already imported). Its __init__ applies Zoo's
+    GPU patches, which then read a stock PEFT Llama 4 expert LoRA built earlier as factor-swapped on every save."""
     import importlib
     import sys
 
     name = f"{__package__}.{module}"
+    root = os.path.dirname(os.path.abspath(__file__))
+    models = f"{__package__}.models"
+    if stub_models and module.startswith("models.") and models not in sys.modules:
+        package = types.ModuleType(models)
+        package.__path__ = [os.path.join(root, "models")]
+        package.__package__ = models
+        sys.modules[models] = package
     try:
         return importlib.import_module(name)
     except ImportError:
         if not _triton_missing():
             raise
-    root = os.path.dirname(os.path.abspath(__file__))
     for sub in ("kernels", "models"):
         package_name = f"{__package__}.{sub}"
         if package_name not in sys.modules:
@@ -1149,7 +1158,7 @@ def _install_cpu_parallel_resume_guard():
             # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
             try:
                 installed = _import_without_triton(
-                    "models.portable_resume"
+                    "models.portable_resume", stub_models = True
                 ).install_portable_resume(self)
             except Exception as e:
                 print(f"Unsloth: layout-portable resume not installed ({e}).")
@@ -1188,13 +1197,13 @@ def _install_cpu_parallel_resume_guard():
             and callback.ref_model is not None
             and callback.ref_model is getattr(self, "ref_model", None)
         ):
-            portable = _import_without_triton("models.portable_resume")
+            portable = _import_without_triton("models.portable_resume", stub_models = True)
             if not portable._sharded_trainer(self):
                 # Install the optimizer loader first so it stays inside the reference loader.
                 portable.install_portable_resume(self)
-                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
-                    self, callback.ref_model
-                )
+                _import_without_triton(
+                    "models.fsdp2_native", stub_models = True
+                )._checkpoint_synced_reference(self, callback.ref_model)
         return result
 
     Trainer.add_callback = add_callback
@@ -1224,10 +1233,7 @@ def _install_cpu_ademamix_layout_record():
         register = getattr(inner, "register_state_dict_post_hook", None)
         if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
             return save(self, *args, **kwargs)
-        # By file as well: _import_without_triton would import unsloth.models (see above) whenever Triton exists.
-        module = sys.modules.get(f"{__package__}.models.fsdp2_bnb_optim") or _load_by_file(
-            "_cpu_fsdp2_bnb_optim", "models", "fsdp2_bnb_optim.py"
-        )
+        module = _import_without_triton("models.fsdp2_bnb_optim", stub_models = True)
         handle = register(module.ademamix_layout_hook)
         try:
             return save(self, *args, **kwargs)
