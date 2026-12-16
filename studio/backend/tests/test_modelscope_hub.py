@@ -399,7 +399,8 @@ def test_cache_gate_asks_hugging_face_while_modelscope_serves(monkeypatch):
             return hf_http_response(401, url)
 
     def hf_http_response(status, url):
-        return httpx.Response(status, request = httpx.Request("GET", url))
+        lib = _hub_httpx(hf_utils._http)
+        return lib.Response(status, request = lib.Request("GET", url))
 
     monkeypatch.setattr(hf_utils, "get_session", lambda: Session())
     monkeypatch.setattr(hub_settings, "hugging_face_endpoint", lambda: "https://hf.example")

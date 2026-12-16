@@ -304,6 +304,7 @@ def test_every_hub_error_reader_knows_both_httpx_flavours(flavour):
     reset = lib.ReadError("reset", request = request)
     assert R.connection_failed(refused) and R.connection_failed(timed_out)
     assert R.hub_unanswered(reset) and not R.connection_failed(reset)
-    assert not R.connection_failed(lib.ProxyError("proxy", request = request))
+    proxy = lib.ProxyError("proxy", request = request)
+    assert not R.connection_failed(proxy) and not R.hub_unanswered(proxy)
     assert hub_probe_error(refused) and hub_probe_error(timed_out)
     assert _is_probe_timeout(refused) and _is_probe_timeout(timed_out)
