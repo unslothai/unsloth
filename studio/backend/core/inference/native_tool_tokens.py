@@ -140,19 +140,22 @@ def reasoning_control_tokens(markers) -> frozenset[str]:
     return frozenset(str(marker) for marker in markers if marker)
 
 
-def _decode_without_special_spacing(tokenizer, token_ids, *, skip_special_tokens: bool) -> str:
+def _decode_without_special_spacing(
+    tokenizer, token_ids, *, skip_special_tokens: bool, **decode_kwargs
+) -> str:
     """Decode without slow-tokenizer spaces between preserved control segments."""
     try:
         return tokenizer.decode(
             token_ids,
             skip_special_tokens = skip_special_tokens,
             spaces_between_special_tokens = False,
+            **decode_kwargs,
         )
     except TypeError as exc:
         # Lightweight tokenizers lack the option and do not add that spacing themselves.
         if "spaces_between_special_tokens" not in str(exc):
             raise
-        return tokenizer.decode(token_ids, skip_special_tokens = skip_special_tokens)
+        return tokenizer.decode(token_ids, skip_special_tokens = skip_special_tokens, **decode_kwargs)
 
 
 def _token_is_preserved(token, preserved_tokens) -> bool:
@@ -297,8 +300,8 @@ class NativeToolTokenDecoder:
             self._tokenizer, token_ids, self._special_ids, self._tool_ids
         )
 
-    def incremental(self) -> "_IncrementalNativeDecode":
-        return _IncrementalNativeDecode(self)
+    def incremental(self, *, clean_up_tokenization_spaces = None) -> "_IncrementalNativeDecode":
+        return _IncrementalNativeDecode(self, clean_up_tokenization_spaces)
 
     def suppresses(self, token_id) -> bool:
         token_id = int(token_id)
@@ -314,22 +317,28 @@ class NativeToolTokenDecoder:
 class _IncrementalNativeDecode:
     """``NativeToolTokenDecoder.decode`` of the ids fed so far; suppressed ids are dropped as fed."""
 
-    def __init__(self, decoder: NativeToolTokenDecoder):
+    def __init__(self, decoder: NativeToolTokenDecoder, clean_up_tokenization_spaces):
         from core.inference.incremental_decode import IncrementalDecode
 
         self._decoder = decoder
-        skip = not decoder._special_ids
+        decode_kwargs = {"skip_special_tokens": not decoder._special_ids}
+        if clean_up_tokenization_spaces is not None:
+            decode_kwargs["clean_up_tokenization_spaces"] = clean_up_tokenization_spaces
         self._text = IncrementalDecode(
             decoder._tokenizer,
-            {"skip_special_tokens": skip, "spaces_between_special_tokens": False},
+            {**decode_kwargs, "spaces_between_special_tokens": False},
             fallback = lambda ids: _decode_without_special_spacing(
-                decoder._tokenizer, ids, skip_special_tokens = skip
+                decoder._tokenizer, ids, **decode_kwargs
             ),
         )
 
     @property
     def text(self) -> str:
         return self._text.text
+
+    @property
+    def stable_text(self) -> str:
+        return self._text.stable_text
 
     def reset(self):
         self._text.reset()

@@ -242,7 +242,9 @@ RUN find ${VENV} -depth -type d -name __pycache__ -exec rm -rf {} + \
         ! -path "*numpy/tests*" \
         ! -path "*numpy/ma/tests*" \
         -exec rm -rf {} + \
- && rm -rf /root/.cache/pip /root/.cache/uv
+ && rm -rf /root/.cache/pip /root/.cache/uv \
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; }
 
 ENV PATH=/opt/unsloth-venv/bin:${PATH} \
     HF_HOME=/workspace/.cache/huggingface \

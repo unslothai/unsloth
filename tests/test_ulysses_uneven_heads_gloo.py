@@ -16,6 +16,7 @@ U = base.U
 
 
 def _attention_worker(rank, world, cases):
+    U.UNEVEN_HEADS = False
     for n_heads, n_kv, raw_len, lengths, pads in cases:
         before = U.PADDED_HEAD_CALLS[0]
         base._attention_worker(rank, world, n_heads, n_kv, raw_len, lengths, torch.float64)
@@ -108,7 +109,7 @@ def _phi4_like_attention():
     return fast, attn
 
 
-def _fast_worker(rank, world, packed):
+def _fast_worker(rank, world, packed, uneven):
     fast, attn = _phi4_like_attention()
     fast._install_family_kernels("mistral")
     from unsloth import context_parallel as cp
@@ -148,12 +149,14 @@ def _fast_worker(rank, world, packed):
     sl = slice(rank * local, (rank + 1) * local)
     x_cp = x[:, sl].clone().requires_grad_(True)
     ulysses = importlib.import_module("unsloth.utils.ulysses")
-    before = ulysses.PADDED_HEAD_CALLS[0]
+    ulysses.UNEVEN_HEADS = uneven
+    before = ulysses.PADDED_HEAD_CALLS[0], ulysses.UNEVEN_HEAD_CALLS[0]
     with manager.apply(inputs):
         kwargs = {"packed_seq_lengths": inputs["packed_seq_lengths"]} if packed else {}
         out, _, _ = attn(hidden_states = x_cp, position_ids = inputs["position_ids"], **kwargs)
         (out * weight[:, sl]).sum().backward()
-    assert ulysses.PADDED_HEAD_CALLS[0] - before == 1
+    engaged = ulysses.PADDED_HEAD_CALLS[0] - before[0], ulysses.UNEVEN_HEAD_CALLS[0] - before[1]
+    assert engaged == ((0, 1) if uneven else (1, 0)), engaged
     torch.testing.assert_close(out.detach(), full[:, sl], rtol = 1e-5, atol = 1e-6)
     gathered = [torch.zeros_like(x_cp.grad) for _ in range(world)]
     dist.all_gather(gathered, x_cp.grad)
@@ -164,11 +167,12 @@ def _fast_worker(rank, world, packed):
         torch.testing.assert_close(grad, reference[name], rtol = 1e-4, atol = 1e-6, msg = name)
 
 
+@pytest.mark.parametrize("uneven", [True, False])
 @pytest.mark.parametrize("world, packed", [(4, False), (4, True), (3, False)])
-def test_unsloth_fast_attention_phi4_heads_match_one_process(world, packed):
+def test_unsloth_fast_attention_phi4_heads_match_one_process(world, packed, uneven):
     pytest.importorskip("transformers.models.mistral")
     fast = importlib.import_module("tests.test_cp_unsloth_attention_gloo")
-    fast.generic._spawn(_fast_worker, world, packed)
+    fast.generic._spawn(_fast_worker, world, packed, uneven)
 
 
 def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
@@ -179,15 +183,113 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
     model = fast._wrap(attn)
     cp._check_cp_model(model, 4, "ulysses")  # refused before: 10 kv heads and cp 4
     assert cp.resolve_cp_backend("auto", 4, model, rl = True) == "ulysses"
-    # auto keeps ring (no padding FLOPs), whatever this rank's GPU: ranks on mixed GPUs pick the same backend.
+    # auto pads Ulysses before ring, whatever this rank's GPU. Failing before: auto picked ring here.
+    monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
     monkeypatch.setattr(cp.torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(cp.torch.cuda, "get_device_capability", lambda *a: (7, 5))
+    for capability in ((7, 5), (9, 0)):
+        monkeypatch.setattr(cp.torch.cuda, "get_device_capability", lambda *a, c = capability: c)
+        assert cp.resolve_cp_backend("auto", 4, model) == "ulysses"
+        assert cp.resolve_cp_backend(None, 3, model) == "ulysses"
+        assert cp.resolve_cp_backend("auto", 4, model, packed = True) == "ulysses"
+        # Packing and padding-free both off: ring, as before.
+        assert cp.resolve_cp_backend("auto", 4, model, packed = False) == "ring"
+    assert cp.resolve_cp_backend("auto", 2, model, packed = False) == "ulysses"
+    assert cp.resolve_cp_backend("ring", 4, model) == "ring"
+    monkeypatch.setenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", "0")
     assert cp.resolve_cp_backend("auto", 4, model) == "ring"
-    monkeypatch.setattr(cp.torch.cuda, "get_device_capability", lambda *a: (9, 0))
-    assert cp.resolve_cp_backend("auto", 4, model) == "ring"
+    monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES")
     # Hugging Face's own attention forward (the generic Ulysses path) still needs heads that split.
     from transformers.models.mistral.modeling_mistral import MistralAttention
 
     generic_model = fast._wrap(MistralAttention(attn.config, 0))
     assert not cp._pads_ulysses_heads(generic_model)
     assert cp.resolve_cp_backend("auto", 4, generic_model) == "ring"
+
+
+def test_auto_backend_reads_packing_from_the_trainer_arguments(monkeypatch):
+    pytest.importorskip("transformers.models.mistral")
+    import types
+
+    from unsloth import context_parallel as cp
+
+    monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
+    monkeypatch.setattr(cp, "_composed_layout", lambda size: None)
+    _, attn = _phi4_like_attention()
+    model = importlib.import_module("tests.test_cp_unsloth_attention_gloo")._wrap(attn)
+    for packing, padding_free, want in [
+        (
+            None,
+            None,
+            "ulysses",
+        ),
+        (True, False, "ulysses"),
+        (False, True, "ulysses"),
+        (False, None, "ulysses"),
+        (False, False, "ring"),
+    ]:
+        config = types.SimpleNamespace(
+            packing = packing, padding_free = padding_free, context_parallel_backend = "auto"
+        )
+        cp._resolve_auto_backend(config, {}, 4, model)
+        assert config.context_parallel_backend == want, (packing, padding_free)
+        assert config._unsloth_cp_backend_auto is True
+        config = types.SimpleNamespace(
+            packing = True, padding_free = True, context_parallel_backend = "auto"
+        )
+        kwargs = {
+            "packing": packing,
+            "padding_free": padding_free,
+            "context_parallel_backend": "auto",
+        }
+        cp._resolve_auto_backend(config, kwargs, 4, model)
+        assert kwargs["context_parallel_backend"] == want, (packing, padding_free)
+    assert cp.packs_rows(None) is None
+    assert cp.packs_rows(types.SimpleNamespace()) is None
+
+
+def test_auto_keeps_packing_on_for_padded_heads(monkeypatch):
+    # Failing before: packing came out False for Phi-4's heads at cp 4.
+    pytest.importorskip("transformers.models.mistral")
+    from types import SimpleNamespace
+
+    env = importlib.import_module("tests.test_parallel_env")
+    import unsloth.trainer as trainer_module
+
+    monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
+    monkeypatch.setattr(trainer_module, "_packed_rows_verdict", lambda *a, **k: None)
+    _, attn = _phi4_like_attention()
+
+    class _Root(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = attn.config
+            self.layers = torch.nn.ModuleList([torch.nn.Module()])
+            self.layers[0].self_attn = attn
+
+        def forward(
+            self,
+            input_ids = None,
+            packed_seq_lengths = None,
+            **kwargs,
+        ):
+            return input_ids
+
+    def config(backend, packing = True):
+        return SimpleNamespace(
+            packing = packing,
+            padding_free = None,
+            max_length = 64,
+            context_parallel_size = 4,
+            context_parallel_backend = backend,
+        )
+
+    args = config("auto")
+    env._auto_packing(monkeypatch, args, _Root())
+    assert args.packing is True, "auto (padded Ulysses) must keep packing on"
+    args = config("ring")
+    env._auto_packing(monkeypatch, args, _Root())
+    assert args.packing is False and args.padding_free is False
+    monkeypatch.setenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", "0")
+    args = config("auto")
+    env._auto_packing(monkeypatch, args, _Root())
+    assert args.packing is False

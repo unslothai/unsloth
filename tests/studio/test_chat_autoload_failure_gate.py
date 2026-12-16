@@ -232,6 +232,35 @@ export function sanitizeStoredExtraArgs(
   return [...tokens];
 }
 
+// Neutral recommended sampling: these scenarios see only what the auto-load itself set.
+export const RECOMMENDED_SAMPLING_KEYS = [
+  "temperature",
+  "topP",
+  "topK",
+  "minP",
+  "presencePenalty",
+  "maxTokens",
+] as const;
+export function mergeBackendRecommendedInference({ current }: any): any {
+  return current;
+}
+export function recommendedValuesForPick(
+  _values: any,
+  _presetSource: any,
+  _presetEditedKeys: any,
+): any {
+  return null;
+}
+export function resolveQwenThinkingParams(
+  _checkpoint: string,
+  _thinkingOn: boolean,
+): any {
+  return null;
+}
+export function chatOwnedSamplingKeys(): string[] {
+  return [];
+}
+
 // The llama-server tuning group, mirroring
 // studio/frontend/src/features/chat/lib/server-tuning-fields.ts. Real logic rather
 // than a neutral stub: serverTuningLoadPayload spreads into the /load payload these

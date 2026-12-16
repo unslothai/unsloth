@@ -24,6 +24,8 @@ from importlib.metadata import version as importlib_version
 from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
+import bisect
+import math
 import json
 import logging
 import textwrap
@@ -1778,7 +1780,7 @@ def fix_transformers5_image_processing_reexports():
 
 
 _UNTRUSTED_CONFIG_PATCH_FLAG = "_unsloth_patched_untrusted_config_fields"
-# to_dict never writes these, so a config.json carrying them was crafted (CVE-2026-4372).
+# to_dict never writes these, so a config.json carrying them was crafted.
 _INTERNAL_IMPLEMENTATION_KEYS = (
     "_attn_implementation_internal",
     "_experts_implementation_internal",
@@ -1808,8 +1810,8 @@ def _strip_untrusted_config_fields(config_dict, strip_internal, strip_lightglue)
 
 def fix_transformers_untrusted_config_fields():
     """Drop config.json fields that run repo code without trust_remote_code: a Hub kernel named by
-    `_attn_implementation_internal` (CVE-2026-4372, < 5.3.0) and LightGlue's nested `trust_remote_code`
-    (CVE-2026-5241, < 5.5.0). Keyword arguments apply after from_dict, so explicit ones still work."""
+    `_attn_implementation_internal` (< 5.3.0) and LightGlue's nested `trust_remote_code`
+    (< 5.5.0). Keyword arguments apply after from_dict, so explicit ones still work."""
     try:
         import transformers
 
@@ -1888,7 +1890,7 @@ def _check_chat_template_names(obj, kwargs):
 
 
 def fix_transformers_chat_template_path_traversal():
-    """CVE-2026-9856 (< 5.10.0): a repo-supplied chat template name like `../../x` is written outside
+    """transformers < 5.10.0: a repo-supplied chat template name like `../../x` is written outside
     the save directory; raise upstream's ValueError before anything is written."""
     try:
         import transformers
@@ -2364,6 +2366,8 @@ def _mask_coordinates(builder):
     tensor in the `q_length` slot. Unknown signature: no coordinates, and the
     helper falls back to the tail.
     """
+    import torch
+
     try:
         names = list(inspect.signature(builder).parameters)
     except Exception:
@@ -2381,11 +2385,8 @@ def _mask_coordinates(builder):
         cache_position = arg("cache_position")
         q_offset = arg("q_offset")
         q_length = arg("q_length")
-        if (
-            cache_position is None
-            and getattr(q_length, "dim", None) is not None
-            and q_length.dim() == 1
-        ):
+        # Not getattr(q_length, "dim"): Dynamo graph-breaks on hasattr of a SymInt q_length.
+        if cache_position is None and isinstance(q_length, torch.Tensor) and q_length.dim() == 1:
             cache_position = q_length
         if cache_position is None and q_offset is None and has_q_offset:
             q_offset = 0
@@ -4467,6 +4468,20 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
     if convert is None or getattr(convert, "_unsloth_model_dtype", False):
         return
 
+    def _target_dtype(model, name, layer):
+        try:
+            return model.get_parameter(name).dtype
+        except Exception:
+            pass
+        # Fused-expert chains key output by source pattern and pass unscaled tensors through uncast.
+        if not layer:
+            return None
+        try:
+            target = model.get_parameter(layer).dtype
+        except Exception:
+            return None
+        return target if target.itemsize >= 2 else None
+
     @functools.wraps(convert)
     def cast_convert(self, input_dict, *args, **kwargs):
         import torch
@@ -4475,17 +4490,19 @@ def _cast_fp8_dequantize_to_model_dtype(op_cls):
         model = kwargs.get("model")
         if model is None or not isinstance(out, dict):
             return out
+        layer = kwargs.get("full_layer_name")
         for name, value in out.items():
-            tensor = value[0] if isinstance(value, list) and value else value
-            if not isinstance(tensor, torch.Tensor) or not tensor.is_floating_point():
+            tensors = value if isinstance(value, list) else [value]
+            if not tensors or not all(
+                isinstance(t, torch.Tensor) and t.is_floating_point() for t in tensors
+            ):
                 continue
-            try:
-                target = model.get_parameter(name).dtype
-            except Exception:
+            target = _target_dtype(model, name, layer)
+            if target is None or not target.is_floating_point:
                 continue
-            if target.is_floating_point and target != tensor.dtype:
-                tensor = tensor.to(target)
-                out[name] = [tensor] if isinstance(value, list) else tensor
+            if any(t.dtype != target for t in tensors):
+                tensors = [t if t.dtype == target else t.to(target) for t in tensors]
+                out[name] = tensors if isinstance(value, list) else tensors[0]
         return out
 
     cast_convert._unsloth_model_dtype = True
@@ -6256,7 +6273,7 @@ def fix_transformers_voxtral_realtime_inplace_audio_add():
 
 
 def _torch_pickle_load_unsafe():
-    """torch < 2.6 can run code from a .bin / .pt even with weights_only=True (CVE-2025-32434)."""
+    """torch < 2.6 can run code from a .bin / .pt even with weights_only=True."""
     try:
         import torch
         return TrueVersion(torch.__version__.split("+")[0]) < TrueVersion("2.6")
@@ -6266,13 +6283,13 @@ def _torch_pickle_load_unsafe():
 
 def refuse_pickle_checkpoint_on_old_torch(path = None):
     """Raise before torch.load reads a pickled checkpoint (adapter_model.bin, pytorch_model.bin)
-    on torch < 2.6, where weights_only=True is bypassable (CVE-2025-32434). No-op on torch >= 2.6."""
+    on torch < 2.6, where weights_only=True is bypassable. No-op on torch >= 2.6."""
     if not _torch_pickle_load_unsafe():
         return
     name = os.path.basename(str(path)) if path is not None else "a pickled checkpoint"
     raise RuntimeError(
         f"Unsloth: refusing to load `{name}` with torch {__import__('torch').__version__}: torch < 2.6 "
-        "can execute code hidden in .bin / .pt files even with weights_only=True (CVE-2025-32434). "
+        "can execute code hidden in .bin / .pt files even with weights_only=True. "
         "Upgrade to torch >= 2.6, or use a checkpoint saved as .safetensors "
         "(for LoRA adapters: adapter_model.safetensors)."
     )
@@ -6280,7 +6297,7 @@ def refuse_pickle_checkpoint_on_old_torch(path = None):
 
 def patch_peft_bin_load_old_torch():
     """PEFT's load_peft_weights reads adapter_model.bin via torch_load(weights_only=True) with no
-    torch version check, so on torch < 2.6 a Hub LoRA repo could run code (CVE-2025-32434).
+    torch version check, so on torch < 2.6 a Hub LoRA repo could run code.
     Refuse there; safetensors adapters never reach torch_load. No-op on torch >= 2.6. Idempotent."""
     if not _torch_pickle_load_unsafe() or importlib.util.find_spec("peft") is None:
         return
@@ -6309,14 +6326,14 @@ def patch_peft_bin_load_old_torch():
                 module.torch_load = _guarded_peft_torch_load
         except Exception:
             pass
-    logger.info("Unsloth: refusing PEFT adapter_model.bin loads on torch < 2.6 (CVE-2025-32434).")
+    logger.info("Unsloth: refusing PEFT adapter_model.bin loads on torch < 2.6.")
 
 
 def patch_unsafe_trainer_rng_load():
-    """Harden Trainer._load_rng_state against CVE-2026-1839 (RCE from a malicious
-    rng_state.pth on resume). Hardens only the rng torch.load, via a thread-local
+    """Harden Trainer._load_rng_state against RCE from a malicious
+    rng_state.pth on resume. Hardens only the rng torch.load, via a thread-local
     flag, so it forces weights_only=True (defeats TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD)
-    and refuses torch < 2.6 (CVE-2025-32434), while rng-less resumes and unrelated
+    and refuses torch < 2.6, while rng-less resumes and unrelated
     torch.load calls are untouched. No-op if transformers is absent or already
     guards the load (>= 5.0.0rc3)."""
     if importlib.util.find_spec("transformers") is None:
@@ -6346,7 +6363,7 @@ def patch_unsafe_trainer_rng_load():
             if TrueVersion(torch.__version__.split("+")[0]) < TrueVersion("2.6"):
                 raise RuntimeError(
                     "Unsloth: refusing to load checkpoint RNG state on torch < 2.6 "
-                    "(CVE-2026-1839 / CVE-2025-32434); upgrade to torch >= 2.6."
+                    "(it can run code from the pickle); upgrade to torch >= 2.6."
                 )
 
     # One process-wide torch.load shim, inert unless the calling thread is inside _load_rng_state; a global swap would race other threads.
@@ -6357,7 +6374,7 @@ def patch_unsafe_trainer_rng_load():
         @functools.wraps(_orig_load)
         def _guarded_torch_load(*args, **kwargs):
             if getattr(_rng_active, "on", False):
-                check_torch_load_is_safe()  # raises on torch < 2.6 (CVE-2025-32434)
+                check_torch_load_is_safe()  # raises on torch < 2.6
                 kwargs.setdefault("weights_only", True)
             return _orig_load(*args, **kwargs)
 
@@ -6376,7 +6393,376 @@ def patch_unsafe_trainer_rng_load():
 
     _unsloth_safe_load_rng_state._unsloth_safe_rng_load = True
     Trainer._load_rng_state = _unsloth_safe_load_rng_state
-    logger.info("Unsloth: Hardened Trainer._load_rng_state rng loading (CVE-2026-1839).")
+    logger.info("Unsloth: Hardened Trainer._load_rng_state rng loading.")
+
+
+def _checkpoint_tensor_index(checkpoint_dir):
+    single = os.path.join(checkpoint_dir, "model.safetensors")
+    index = os.path.join(checkpoint_dir, "model.safetensors.index.json")
+    if os.path.isfile(single):
+        from safetensors import safe_open
+        with safe_open(single, framework = "pt") as f:
+            return {k: single for k in f.keys()}
+    if os.path.isfile(index):
+        with open(index, "r", encoding = "utf-8") as f:
+            weight_map = json.load(f).get("weight_map") or {}
+        return {k: os.path.join(checkpoint_dir, v) for k, v in weight_map.items()}
+    return None
+
+
+def _group_of_state_dict_key(key):
+    # Conversions never fuse or split across numbered blocks, so each block reverts as one group.
+    parts = key.split(".")
+    for i, part in enumerate(parts):
+        if part.isdigit():
+            return ".".join(parts[: i + 1])
+    return ""
+
+
+def _revert_weight_conversion_fn():
+    try:
+        from transformers import core_model_loading, modeling_utils
+    except Exception:
+        return None
+    return getattr(modeling_utils, "revert_weight_conversion", None) or getattr(
+        core_model_loading, "revert_weight_conversion", None
+    )
+
+
+def iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    """Per numbered block, {key: CPU tensor} for `missing` keys that transformers 5 saves converted; found by
+    reverting element ids. One block at a time, so callers can release each before the next."""
+    import torch
+
+    revert = _revert_weight_conversion_fn()
+    if revert is None or not hasattr(model, "config") or not missing or not saved_keys:
+        return
+    saved_keys = set(saved_keys)
+    groups = {}
+    for key in missing:
+        groups.setdefault(_group_of_state_dict_key(key), []).append(key)
+
+    for group_keys in groups.values():
+        sizes = [math.prod(shapes[key]) for key in group_keys]
+        id_dtype = torch.int32 if sum(sizes) < 2**31 else torch.int64
+        starts, ids, total = [], {}, 0
+        for key, n in zip(group_keys, sizes):
+            starts.append(total)
+            ids[key] = torch.arange(total, total + n, dtype = id_dtype).view(tuple(shapes[key]))
+            total += n
+        try:
+            reverted = revert(model, ids)
+        except Exception as e:
+            logger.info(f"Unsloth: resume could not map {group_keys[:2]} to the checkpoint ({e})")
+            continue
+        starts_t = torch.tensor(starts, dtype = id_dtype)
+        values, covered = {}, {}
+        for saved_key, where in reverted.items():
+            if saved_key not in saved_keys or not torch.is_tensor(where):
+                continue
+            if where.dtype != id_dtype:
+                continue
+            saved = read(saved_key)
+            if tuple(saved.shape) != tuple(where.shape):
+                continue
+            where = where.reshape(-1)
+            saved = saved.reshape(-1)
+            if not where.numel():
+                continue
+            lo, hi = (int(x) for x in torch.aminmax(where))
+            if lo < 0 or hi >= total:
+                continue
+            first = bisect.bisect_right(starts, lo) - 1
+            if first == bisect.bisect_right(starts, hi) - 1:
+                parts = [(first, slice(None))]
+            else:
+                owner = torch.searchsorted(starts_t, where, right = True) - 1
+                present = torch.bincount(owner, minlength = len(starts)).nonzero()
+                parts = [(j, owner == j) for j in present.view(-1).tolist()]
+            for j, sel in parts:
+                key = group_keys[j]
+                local = (where[sel] - starts[j]).long()
+                if key not in values:
+                    values[key] = torch.empty(sizes[j], dtype = saved.dtype)
+                    covered[key] = torch.zeros(sizes[j], dtype = torch.bool)
+                values[key][local] = saved[sel].to(values[key].dtype)
+                covered[key][local] = True
+        yield {
+            key: value.view(tuple(shapes[key]))
+            for key, value in values.items()
+            if bool(covered[key].all())
+        }
+
+
+def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+    out = {}
+    for values in iter_converted_checkpoint_values(model, missing, saved_keys, read, shapes):
+        out.update(values)
+    return out
+
+
+def restore_converted_checkpoint_weights(model, checkpoint_dir):
+    import torch
+
+    if _revert_weight_conversion_fn() is None or not hasattr(model, "config"):
+        return []
+    files = _checkpoint_tensor_index(checkpoint_dir)
+    if not files:
+        return []
+    targets = dict(model.named_parameters(remove_duplicate = False))
+    targets.update(dict(model.named_buffers(remove_duplicate = False)))
+    state_keys = list(model.state_dict().keys())
+    unexpected = set(files) - set(state_keys)
+    missing = [k for k in state_keys if k not in files and k in targets]
+    if not unexpected or not missing:
+        return []
+
+    from safetensors import safe_open
+
+    handles = {}
+
+    def read(saved_key):
+        path = files[saved_key]
+        if path not in handles:
+            handles[path] = safe_open(path, framework = "pt")
+        return handles[path].get_tensor(saved_key)
+
+    restored = []
+    try:
+        shapes = {key: tuple(targets[key].shape) for key in missing}
+        for values in iter_converted_checkpoint_values(model, missing, unexpected, read, shapes):
+            with torch.no_grad():
+                for key, value in values.items():
+                    target = targets[key]
+                    target.copy_(value.to(device = target.device, dtype = target.dtype))
+                    restored.append(key)
+            del values
+    finally:
+        handles.clear()
+    return restored
+
+
+def patch_trainer_max_steps_none():
+    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors can hold None.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original_init = Trainer.__init__
+    if getattr(original_init, "_unsloth_max_steps_none", False):
+        return
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        training_args = (
+            kwargs.get("args") if "args" in kwargs else (args[1] if len(args) > 1 else None)
+        )
+        if training_args is not None and getattr(training_args, "max_steps", -1) is None:
+            training_args.max_steps = -1
+        return original_init(self, *args, **kwargs)
+
+    __init__._unsloth_max_steps_none = True
+    Trainer.__init__ = __init__
+
+
+def patch_trainer_torchao_block_size():
+    # optim = "adamw_torch_4bit" / "adamw_torch_8bit" with optim_args = "block_size=128": transformers passes the
+    # parsed string through, and torchao's `numel % block_size` then fails on the first update.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.__dict__.get("get_optimizer_cls_and_kwargs")
+    original = getattr(original, "__func__", original)
+    if original is None or getattr(original, "_unsloth_torchao_block_size", False):
+        return
+
+    @functools.wraps(original)
+    def get_optimizer_cls_and_kwargs(*args, **kwargs):
+        optimizer_cls, optimizer_kwargs = original(*args, **kwargs)
+        block_size = (
+            optimizer_kwargs.get("block_size") if isinstance(optimizer_kwargs, dict) else None
+        )
+        if isinstance(block_size, str) and str(getattr(optimizer_cls, "__module__", "")).startswith(
+            "torchao."
+        ):
+            try:
+                value = int(block_size.strip())
+            except ValueError:
+                value = 0
+            if value <= 0:
+                raise ValueError(
+                    f"Unsloth: optim_args block_size={block_size!r} must be a positive integer."
+                )
+            optimizer_kwargs = {**optimizer_kwargs, "block_size": value}
+        return optimizer_cls, optimizer_kwargs
+
+    get_optimizer_cls_and_kwargs._unsloth_torchao_block_size = True
+    Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
+def patch_trainer_resume_converted_weights():
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    try:
+        from transformers import core_model_loading
+    except ImportError:
+        core_model_loading = None
+    can_convert = hasattr(core_model_loading, "revert_weight_conversion")
+    load_from_checkpoint = getattr(Trainer, "_load_from_checkpoint", None)
+    load_best_model = getattr(Trainer, "_load_best_model", None)
+    if load_from_checkpoint is None or getattr(
+        load_from_checkpoint, "_unsloth_converted_resume", False
+    ):
+        return
+
+    def _plain_model(trainer, model):
+        if getattr(trainer, "is_deepspeed_enabled", False) or getattr(
+            trainer, "is_fsdp_enabled", False
+        ):
+            return None
+        model = trainer.model if model is None else model
+        while hasattr(model, "module") and not hasattr(model, "config"):
+            model = model.module
+        if hasattr(model, "peft_config") or not hasattr(model, "state_dict"):
+            return None
+        return model
+
+    def _run(trainer, original, checkpoint_dir, model, call):
+        # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
+        peft = trainer.model if model is None else model
+        is_peft = isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ()))
+        # PEFT saves default at the root and TRL's frozen reference under ref/.
+        # Some Trainer versions load only subdirectories when they find one.
+        root_policy = (
+            is_peft
+            and original is load_from_checkpoint
+            and isinstance(checkpoint_dir, (str, os.PathLike))
+            and "ref" in peft.peft_config
+            and peft.active_adapters == ["default"]
+            and any(
+                os.path.isfile(os.path.join(checkpoint_dir, name))
+                for name in ("adapter_model.safetensors", "adapter_model.bin")
+            )
+        )
+        if is_peft and (root_policy or hasattr(peft, "_unsloth_full_finetuning")):
+            import torch
+            bf16 = {
+                key.split(".lora_", 1)[1].split(".")[1]
+                for key, p in peft.named_parameters()
+                if p.requires_grad
+                and p.dtype == torch.bfloat16
+                and ".lora_" in key
+                and "." in key.split(".lora_", 1)[1]
+            }
+            if bf16 or root_policy:
+                loaded = set()
+                original_load = peft.load_adapter
+                previous = vars(peft).get("load_adapter")
+
+                def load_adapter(model_id, adapter_name, *args, **kwargs):
+                    if adapter_name in bf16:
+                        kwargs.setdefault("autocast_adapter_dtype", False)
+                    result = original_load(model_id, adapter_name, *args, **kwargs)
+                    loaded.add(adapter_name)
+                    return result
+
+                peft.load_adapter = load_adapter
+                try:
+                    result = call()
+                    if root_policy and "ref" in loaded and "default" not in loaded:
+                        load_adapter(checkpoint_dir, "default", is_trainable = True)
+                    return result
+                finally:
+                    if previous is None:
+                        del peft.load_adapter
+                    else:
+                        peft.load_adapter = previous
+        target = _plain_model(trainer, model) if can_convert and checkpoint_dir else None
+        restored = []
+        if target is not None and os.path.isdir(checkpoint_dir):
+            try:
+                restored = restore_converted_checkpoint_weights(target, checkpoint_dir)
+            except Exception as e:
+                logger.warning(
+                    f"Unsloth: could not restore converted weights from {checkpoint_dir} ({e})"
+                )
+                restored = []
+        if not restored:
+            return call()
+        import types as _types
+
+        restored_set = set(restored)
+        files = _checkpoint_tensor_index(checkpoint_dir) or {}
+        keys = set(target.state_dict().keys())
+        consumed = {k for k in files if k not in keys}
+        issue = trainer._issue_warnings_after_load
+
+        def _issue_warnings_after_load(self, load_result):
+            try:
+                load_result = load_result._replace(
+                    missing_keys = [k for k in load_result.missing_keys if k not in restored_set],
+                    unexpected_keys = [k for k in load_result.unexpected_keys if k not in consumed],
+                )
+            except Exception:
+                pass
+            return issue(load_result)
+
+        trainer._issue_warnings_after_load = _types.MethodType(_issue_warnings_after_load, trainer)
+        try:
+            out = call()
+        finally:
+            trainer.__dict__.pop("_issue_warnings_after_load", None)
+        logger.info(
+            f"Unsloth: restored {len(restored)} tensors that {checkpoint_dir} stores in the original "
+            "(converted) layout, which transformers' Trainer does not load by name."
+        )
+        return out
+
+    @functools.wraps(load_from_checkpoint)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        *args,
+        **kwargs,
+    ):
+        return _run(
+            self,
+            load_from_checkpoint,
+            resume_from_checkpoint,
+            model,
+            lambda: load_from_checkpoint(self, resume_from_checkpoint, model, *args, **kwargs),
+        )
+
+    _load_from_checkpoint._unsloth_converted_resume = True
+    Trainer._load_from_checkpoint = _load_from_checkpoint
+
+    if load_best_model is not None and not getattr(
+        load_best_model, "_unsloth_converted_resume", False
+    ):
+
+        @functools.wraps(load_best_model)
+        def _load_best_model(self, *args, **kwargs):
+            checkpoint_dir = getattr(getattr(self, "state", None), "best_model_checkpoint", None)
+            return _run(
+                self,
+                load_best_model,
+                checkpoint_dir,
+                None,
+                lambda: load_best_model(self, *args, **kwargs),
+            )
+
+        _load_best_model._unsloth_converted_resume = True
+        Trainer._load_best_model = _load_best_model
 
 
 def patch_bitsandbytes_paged_optimizer_resume():
@@ -6595,7 +6981,7 @@ def _pt2_unsafe_load_error(what):
     import pickle
     return pickle.UnpicklingError(
         f"Unsloth: refused to {what} inside a torch.export .pt2 archive. Unpickling it can run "
-        f"arbitrary code (CVE-2026-4538). If you trust this file, set {_PT2_UNSAFE_LOAD_ENV}=1 "
+        f"arbitrary code. If you trust this file, set {_PT2_UNSAFE_LOAD_ENV}=1 "
         "and load it again."
     )
 
@@ -6690,7 +7076,7 @@ class _Pt2PackageFinder(importlib.abc.MetaPathFinder):
 
 
 def patch_torch_export_pt2_unsafe_load():
-    """CVE-2026-4538 (pytorch/pytorch#176791 never merged): torch.export.load unpickles .pt2
+    """pytorch/pytorch#176791 never merged: torch.export.load unpickles .pt2
     payloads with weights_only=False. Those loads become weights_only=True and the bare
     pickle.loads for opaque constants is refused; tensors and ordinary exported programs still
     load. UNSLOTH_ALLOW_UNSAFE_PT2_LOAD=1 restores torch's behaviour."""
@@ -6730,7 +7116,7 @@ def patch_torch_export_pt2_unsafe_load():
         sys.meta_path.insert(0, _Pt2PackageFinder())
         patched = True
     if patched:
-        logger.info("Unsloth: Hardened torch.export .pt2 loading (CVE-2026-4538).")
+        logger.info("Unsloth: Hardened torch.export .pt2 loading.")
 
 
 def _is_custom_torch_build(raw_version_str):
@@ -10201,38 +10587,72 @@ def patch_datasets_audio_decoding_without_torchcodec():
     return True
 
 
+def _torchaudio_build_matches_torch():
+    try:
+        torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
+            "torch"
+        )
+        torch_version = str(torch_version)
+        audio_version = importlib_version("torchaudio")
+        if torch_version == audio_version:
+            return True
+        torch_v, audio_v = TrueVersion(torch_version), TrueVersion(audio_version)
+        # torchaudio stopped at 2.11 and from there builds on torch's stable ABI (torch>=2.11).
+        return (
+            torch_v.local is not None
+            and torch_v.local == audio_v.local
+            and audio_v.release[:2] >= (2, 11)
+            and torch_v.release >= audio_v.release
+            and not torch_v.is_prerelease
+        )
+    except Exception:
+        return False
+
+
+def _transformers_imports_torchaudio_at_import():
+    """transformers 5.14 to 5.24 import torchaudio at audio_utils module level, which `import unsloth_zoo` reaches."""
+    try:
+        import ast
+
+        transformers = sys.modules.get("transformers")
+        if transformers is not None:
+            roots = list(transformers.__path__)
+        else:
+            spec = importlib.util.find_spec("transformers")
+            if spec is None:
+                return False
+            roots = list(spec.submodule_search_locations or ())
+        tree = ast.parse(Path(roots[0], "audio_utils.py").read_text(encoding = "utf-8"))
+    except Exception:
+        return True
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Import) and any(
+            alias.name.split(".")[0] == "torchaudio" for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "torchaudio":
+            return True
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 
-    `torchaudio._extension.utils._check_cuda_version` compares the CUDA
-    version torchaudio was BUILT against with torch's, and raises on any
-    difference:
+    Patching out `_check_cuda_version` would leave its unusable CUDA ops importable.
 
-        RuntimeError: Detected that PyTorch and TorchAudio were compiled with
-        different CUDA versions.
-
-    That check runs at extension init, so it takes down the whole import --
-    including for callers that only ever wanted CPU-side audio I/O, and
-    including callers that never asked for torchaudio at all and merely
-    imported something that does. Measured on a Kaggle 2xT4 session running
-    `Kaggle-Muse_Glimmer_(30B)-GRPO`, a text model: it died at cell 4 on this,
-    having never reached anything to do with audio.
-
-    Same shape as `disable_torchcodec_if_broken` and for the same reason: the
-    package is present, `find_spec` says so, and the failure is at native
-    init rather than at resolution, so downstream `except ImportError`
-    handlers never get their chance. Seating the sentinel gives them one.
-
-    What this deliberately does NOT do is patch out `_check_cuda_version`.
-    The check is right -- torchaudio's CUDA ops really are unusable against a
-    different runtime -- and silencing it in place would leave those ops
-    reachable and wrong. Making the package absent is the honest version of
-    the same repair, and it is loud: the warning names both versions and the
-    wheel that would fix it.
+    A matched pair is skipped unless transformers imports torchaudio anyway; Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchaudio") is None:
+            return
+        if _torchaudio_build_matches_torch() and not _transformers_imports_torchaudio_at_import():
             return
         import torchaudio  # noqa: F401
     except ImportError:
@@ -10988,6 +11408,8 @@ _PEFT_MOE_NAMED_NOT_FUSED = frozenset(
         "granitemoehybrid",
         "granitemoeshared",
         "qwen3_5_moe_text",
+        # transformers (main, December 2026) maps it to qwen4_exp_text, built from qwen3_5_moe_text.
+        "qwen4_moe_text",
         # Keyed by class name: Qwen3-Omni MoE thinkers alias a dense thinker that peft skips.
         "Qwen3OmniMoeThinkerForConditionalGeneration",
         "Qwen3OmniMoeThinkerModel",
@@ -11498,7 +11920,7 @@ def _narrow_regex_leaf_targets(model, before, peft_config):
         peft_config.target_modules = narrowed
 
 
-def _patch_peft_moe_keep_linear_targets(twc):
+def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = False):
     original_convert = getattr(twc, "convert_peft_config_for_transformers", None)
     if original_convert is None or getattr(
         original_convert, "_unsloth_keeps_linear_targets", False
@@ -11507,6 +11929,9 @@ def _patch_peft_moe_keep_linear_targets(twc):
 
     @functools.wraps(original_convert)
     def convert_peft_config_for_transformers(peft_config, model, *args, **kwargs):
+        # Resolved target_parameters already name the fused stacks; converting again widens them.
+        if preserve_parameter_targets and getattr(peft_config, "target_parameters", None):
+            return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
         result = original_convert(peft_config, model, *args, **kwargs)
@@ -13959,16 +14384,96 @@ def _is_rocm_torch(torch) -> bool:
     )
 
 
+def _int_mm_tn_parity(out_dtype, device) -> bool:
+    import torch
+
+    gen = torch.Generator().manual_seed(0)
+    cases = (
+        (37, 256, 136, False, 0),
+        (128, 512, 64, False, 0),
+        (64, 256, 72, True, 0),
+        (96, 4096, 136, False, 8),
+    )
+    for m, k, n, a_col, offset in cases:
+        a = torch.randint(-128, 128, (m, k), dtype = torch.int8, generator = gen, device = "cpu")
+        w = torch.randint(-128, 128, (n + offset, k), dtype = torch.int8, generator = gen, device = "cpu")
+        if offset:
+            a[0].fill_(127)
+            a[0, 0] = 126
+            w[offset].fill_(127)  # one odd output past 2 ** 24 (66064257): an fp32 GEMM rounds it
+        ref = a.to(torch.int64) @ w[offset:].to(torch.int64).t()
+        a_dev = a.t().contiguous().to(device).t() if a_col else a.to(device)
+        got = out_dtype(torch.ops.aten.mm.default, torch.int32, a_dev, w.to(device)[offset:].t())
+        if not torch.equal(got.cpu().to(torch.int64), ref):
+            return False
+    return True
+
+
 def _make_safe_int_mm(mod, original):
-    """A FULL copy of torchao 0.17.0's body, not a wrapper: its very first statement IS the probe."""
     import torch
 
     out_dtype = mod.out_dtype
     dynamo_is_compiling = mod.dynamo_is_compiling
-    # ROCm (hipBLASLt) keeps torchao's row-major copy; the TN layout below is only checked on cuBLASLt.
-    keep_transposed = os.environ.get(
-        _TORCHAO_INT_MM_TRANSPOSED_ENV, "1"
-    ).strip() != "0" and not _is_rocm_torch(torch)
+    keep_transposed = os.environ.get(_TORCHAO_INT_MM_TRANSPOSED_ENV, "1").strip() != "0"
+    # ROCm takes the TN layout only on RDNA3/3.5/4, where Studio's native int8 GEMMs already run TN
+    rocm = _is_rocm_torch(torch)
+    rocm_tn: dict = {}
+    rocm_tn_bad: set = set()
+    rdna_archs = (
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+        "gfx1200",
+        "gfx1201",
+    )
+    import threading
+
+    rocm_lock = threading.Lock()
+
+    def is_oom(exc) -> bool:
+        text = str(exc)
+        return (
+            isinstance(exc, torch.cuda.OutOfMemoryError)
+            or "out of memory" in text
+            or "ALLOC_FAILED" in text
+        )
+
+    def rocm_tn_ok(device) -> bool:
+        try:
+            with torch.cuda.device(device):
+                if torch.cuda.is_current_stream_capturing():
+                    return False
+        except Exception:
+            return False
+        key = (device.type, device.index)
+        ok = rocm_tn.get(key)
+        if ok is not None:
+            return ok
+        if getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)():
+            return False  # a tracing / dispatch mode would fail the check: copy now, check on an eager call
+        with rocm_lock:
+            ok = rocm_tn.get(key)
+            if ok is not None:
+                return ok
+            try:
+                props = torch.cuda.get_device_properties(device)
+                arch = ""
+                for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+                    arch = str(getattr(props, attr, "") or "").split(":")[0].strip().lower()
+                    if arch:
+                        break
+                ok = arch in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
+            except Exception as exc:
+                if is_oom(exc):
+                    return False  # OOM says nothing about the layout: check again later
+                ok = False
+            rocm_tn[key] = ok
+        return ok
 
     @functools.wraps(original)
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
@@ -13994,16 +14499,39 @@ def _make_safe_int_mm(mod, original):
                 input.device
             )
 
-        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
-        if not mat2.is_contiguous() and not (keep_transposed and mat2.t().is_contiguous()):
-            mat2 = mat2.contiguous()  # silently gives incorrect result without this
-        if (not input.is_contiguous()) and (
-            input.shape[0] % 8 != 0
-        ):  # gives cryptic error without this
+        if (not input.is_contiguous()) and (input.shape[0] % 8 != 0):
             input = input.contiguous()
+        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
+        if not mat2.is_contiguous() and not (
+            keep_transposed
+            and mat2.t().is_contiguous()
+            and (
+                not rocm
+                or (
+                    input.shape[0] > 16
+                    and (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                    not in rocm_tn_bad
+                    and rocm_tn_ok(mat2.device)
+                )
+            )
+        ):
+            mat2 = mat2.contiguous()  # silently gives incorrect result without this
         try:
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
-        except Exception:
+        except Exception as exc:
+            if rocm and is_oom(exc):
+                raise  # an OOM is not a layout answer; the fp32 fallback needs 4x the memory
+            if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
+                # no TN solution here: the exact row-major retry (the fp32 fallback below is not exact)
+                rocm_tn_bad.add(
+                    (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                )
+                row_major = mat2 = mat2.contiguous()
+                try:
+                    return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
+                except Exception as retry_exc:
+                    if is_oom(retry_exc):
+                        raise
             # H100 float8: "addmm_cuda" not implemented for 'Float8_e4m3fn'
             return torch.matmul(input.to(torch.float32), mat2.to(torch.float32)).to(torch.int32)
 

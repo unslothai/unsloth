@@ -1118,6 +1118,37 @@ def test_mlx_refuses_a_thought_its_decoder_would_never_close():
     assert _think_prefix(prompt, closer, _CUT_THOUGHT, False) == ""
 
 
+class _ThinkCloseTokenizer:
+    def __init__(self, stripped):
+        self.stripped = stripped
+
+    def encode(
+        self,
+        text,
+        add_special_tokens = False,
+    ):
+        return [7]
+
+    def decode(
+        self,
+        ids,
+        skip_special_tokens = True,
+    ):
+        return "" if self.stripped else "</think>"
+
+
+def test_mlx_keeps_a_special_think_close_on_a_plain_reply(monkeypatch):
+    from core.inference import mlx_inference
+
+    monkeypatch.setattr(mlx_inference, "decoder_preserves_token", lambda *args, **kwargs: True)
+    keeps = mlx_inference._keeps_prefilled_think_close
+    opened = "<|im_start|>assistant\n<think>"
+    assert keeps(_ThinkCloseTokenizer(True), opened, None)
+    assert not keeps(_ThinkCloseTokenizer(False), opened, None)
+    assert not keeps(_ThinkCloseTokenizer(True), "<|im_start|>assistant\n", None)
+    assert not keeps(_ThinkCloseTokenizer(True), [1, 2, 3], None)
+
+
 def test_the_tool_loop_replays_a_resumed_thought_whole():
     from core.inference.safetensors_agentic import _append_raw_turn
 

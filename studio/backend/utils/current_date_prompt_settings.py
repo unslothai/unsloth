@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-import json
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -140,28 +139,14 @@ PROBE_TOOLS = [
 
 
 def _compile_probe(chat_template: str, today: date):
+    from core.inference.chat_template_helpers import chat_template_tojson
+
     from jinja2.exceptions import TemplateError
     from jinja2.ext import Extension
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
         raise TemplateError(message)
-
-    def tojson(
-        value,
-        ensure_ascii = False,
-        indent = None,
-        separators = None,
-        sort_keys = False,
-    ):
-        # Transformers disables HTML escaping, so the probe must match the same bytes.
-        return json.dumps(
-            value,
-            ensure_ascii = ensure_ascii,
-            indent = indent,
-            separators = separators,
-            sort_keys = sort_keys,
-        )
 
     class _GenerationTag(Extension):
         tags = {"generation"}
@@ -176,7 +161,7 @@ def _compile_probe(chat_template: str, today: date):
         lstrip_blocks = True,
         extensions = [_GenerationTag, "jinja2.ext.loopcontrols"],
     )
-    env.filters["tojson"] = tojson
+    env.filters["tojson"] = chat_template_tojson
     env.globals["raise_exception"] = raise_exception
     # the user's day, so a default that dates itself (or works out yesterday) is dated for them.
     env.globals["strftime_now"] = today.strftime

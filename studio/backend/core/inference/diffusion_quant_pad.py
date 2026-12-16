@@ -10,6 +10,7 @@ from typing import Any, Iterable, Optional
 
 import torch
 from torch import nn
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 # ``_int_mm`` wants strictly more than 16 rows.
 INT_MM_MIN_M = 17
@@ -81,7 +82,7 @@ class PadToMinM(nn.Module):
         if m == 0:
             # torchao returns a zero-row input unprojected (wrong width), so build the empty result.
             return x.new_empty((*lead, self.inner.out_features))
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             # Branch-free: `m < pad_to` would guard a dynamic row count; dynamo <= 2.8 rejects sym_max.
             rows = torch.arange((m + self.pad_to + abs(m - self.pad_to)) // 2, device = flat.device)
             out = self.inner(flat.index_select(0, torch.where(rows < m, rows, 0)))[:m]

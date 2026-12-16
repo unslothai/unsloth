@@ -30,34 +30,46 @@ from auth.authentication import (
     require_ui_session_for_local_commands,
 )
 from core.inference.mcp_client import (
+    DEFAULT_OAUTH_CALLBACK_HOST,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
+    McpAccessRefused,
+    StdioStderr,
     cache_tools,
     call_tool_structured_sync,
+    capture_stdio_stderr,
     get_cached_tools,
     in_failure_cooloff,
     clear_oauth_tokens_async,
     close_mcp_sessions,
+    complete_oauth_signin,
     invalidate_tool_cache,
     is_stdio,
     is_studio_tools,
     join_stdio_command,
     list_tools_async,
     oauth_client_kwargs,
+    oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
+    pending_oauth_signins,
+    probe_refusal,
     probe_timeout,
     read_resource_sync,
     record_probe_failure,
     serialize_mcp_server_mutation,
     stdio_mcp_disabled_reason,
     stdio_mcp_enabled,
+    stdio_probe_error,
     tool_visible_to,
+    until_signin,
 )
 from core.inference.mcp_config_import import parse_mcp_config
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
+    McpOauthComplete,
+    McpOauthSignin,
     McpServerCreate,
     McpServerImportRequest,
     McpServerImportResult,
@@ -73,6 +85,7 @@ from models.mcp_servers import (
     McpUiToolCallResult,
 )
 from storage import mcp_servers_db
+from utils.account_context import current_account_id
 from utils.utils import safe_curated_detail, log_and_http_error
 
 logger = structlog.get_logger(__name__)
@@ -232,8 +245,10 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         use_oauth = bool(row.get("use_oauth")),
         oauth_client_id = row.get("oauth_client_id"),
         has_oauth_client_secret = bool(row.get("oauth_client_secret")),
+        oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
+        probe_error = probe_refusal(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -264,6 +279,13 @@ def _require_managed_access(
     require_ui_session_for_local_commands(via_api_key or no_credential)
     if executes and not stdio_mcp_enabled():
         raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
+
+
+def _require_blender_access(via_api_key, no_credential, *, executes: bool) -> None:
+    hosted = blender.hosted.configured()
+    _require_managed_access(via_api_key, no_credential, executes = executes and not hosted)
+    if executes and hosted and not blender.hosted.authorized():
+        raise HTTPException(status_code = 403, detail = blender.unavailable_reason())
 
 
 @router.get("/builtins", response_model = list[McpBuiltinResponse])
@@ -303,14 +325,20 @@ async def test_blender(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    _require_managed_access(via_api_key, no_credential, executes = True)
+    _require_blender_access(via_api_key, no_credential, executes = True)
     row = _builtin_row()
-    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
-    if not (config.get("consent") or payload.consent):
+    config = blender.config_for(row)
+    hosted = blender.hosted.configured()
+    consented = bool(config.get("hosted")) == hosted and config.get("consent")
+    if not (consented or payload.consent):
         raise HTTPException(
             status_code = 400, detail = "Explicit consent is required before testing Blender MCP."
         )
-    settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    settings = (
+        blender.settings_for(row)
+        if hosted
+        else BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    )
     on_tools = None
     saved = bool(row) and blender.settings_for(row) == settings
     if saved:
@@ -333,15 +361,25 @@ async def setup_blender(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    _require_managed_access(via_api_key, no_credential, executes = payload.is_enabled)
+    _require_blender_access(via_api_key, no_credential, executes = payload.is_enabled)
     old = _builtin_row()
-    config = json.loads(old.get("builtin_config_json") or "{}") if old else {}
-    if payload.is_enabled and not (config.get("consent") or payload.consent):
+    config = blender.config_for(old)
+    hosted = blender.hosted.configured()
+    consented = bool(config.get("hosted")) == hosted and config.get("consent")
+    if payload.is_enabled and not (consented or payload.consent):
         raise HTTPException(
             status_code = 400, detail = "Explicit consent is required before enabling Blender MCP."
         )
-    settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
-    config = {**settings.model_dump(), "consent": bool(config.get("consent") or payload.consent)}
+    settings = (
+        blender.settings_for(old)
+        if hosted
+        else BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    )
+    config = {
+        **settings.model_dump(),
+        "hosted": hosted,
+        "consent": bool(consented or payload.consent),
+    }
     server_id = old["id"] if old else uuid.uuid4().hex[:16]
     if old:
         mcp_servers_db.update_server(
@@ -363,8 +401,8 @@ async def setup_blender(
         result = await blender.probe(
             settings, check_bridge = False, on_tools = lambda tools: cache_tools(server_id, tools)
         )
-        if not result.ok:
-            raise HTTPException(status_code = 400, detail = result.error)
+        if not result.ok or (hosted and not result.blender_ready):
+            raise HTTPException(status_code = 400, detail = result.error or result.blender_error)
         mcp_servers_db.update_server(server_id, {"is_enabled": True})
     return blender.catalog_item(mcp_servers_db.get_server(server_id))
 
@@ -374,8 +412,16 @@ def _editor_or_404(builtin_id: str) -> None:
         raise HTTPException(status_code = 404, detail = "Unknown managed MCP integration")
 
 
-def _consented(row) -> bool:
-    return bool(json.loads(row.get("builtin_config_json") or "{}").get("consent")) if row else False
+def _consented(row, *, hosted: bool) -> bool:
+    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
+    return bool(config.get("hosted")) == hosted and bool(config.get("consent"))
+
+
+def _require_editor_access(builtin_id, via_api_key, no_credential, *, executes: bool) -> None:
+    hosted = editors.hosted(builtin_id)
+    _require_managed_access(via_api_key, no_credential, executes = executes and not hosted)
+    if executes and hosted and (reason := editors.unavailable_reason(builtin_id)):
+        raise HTTPException(status_code = 403, detail = reason)
 
 
 # {editor}, not {builtin_id}: these are owner-only integration slots, not per-account objects.
@@ -390,10 +436,10 @@ async def test_editor(
 ):
     builtin_id = editor
     _editor_or_404(builtin_id)
-    _require_managed_access(via_api_key, no_credential, executes = True)
+    _require_editor_access(builtin_id, via_api_key, no_credential, executes = True)
     row = _builtin_row(builtin_id)
     name = editors.EDITORS[builtin_id].display_name
-    if not (_consented(row) or payload.consent):
+    if not (_consented(row, hosted = editors.hosted(builtin_id)) or payload.consent):
         raise HTTPException(
             status_code = 400, detail = f"Explicit consent is required before testing {name} MCP."
         )
@@ -435,16 +481,17 @@ async def setup_editor(
 ):
     builtin_id = editor
     _editor_or_404(builtin_id)
-    _require_managed_access(via_api_key, no_credential, executes = payload.is_enabled)
+    _require_editor_access(builtin_id, via_api_key, no_credential, executes = payload.is_enabled)
     old = _builtin_row(builtin_id)
     name = editors.EDITORS[builtin_id].display_name
-    consent = _consented(old) or payload.consent
+    hosted = editors.hosted(builtin_id)
+    consent = _consented(old, hosted = hosted) or payload.consent
     if payload.is_enabled and not consent:
         raise HTTPException(
             status_code = 400, detail = f"Explicit consent is required before enabling {name} MCP."
         )
     settings = editors.normalize(builtin_id, payload)
-    config = json.dumps({**settings.model_dump(), "consent": bool(consent)})
+    config = json.dumps({**settings.model_dump(), "hosted": hosted, "consent": bool(consent)})
     server_id = old["id"] if old else uuid.uuid4().hex[:16]
     if old:
         mcp_servers_db.update_server(
@@ -567,6 +614,7 @@ async def create_mcp_server(
         image_input_mappings_json = _mappings_json(payload.image_input_mappings),
         oauth_client_id = client_id,
         oauth_client_secret = client_secret,
+        oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
     )
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
@@ -603,11 +651,14 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
         changes["oauth_client_id"] = (payload.oauth_client_id or "").strip() or None
     if "oauth_client_secret" in sent:
         changes["oauth_client_secret"] = payload.oauth_client_secret or None
+    if "oauth_callback_host" in sent:
+        changes["oauth_callback_host"] = payload.oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
     # stdio is OAuth-less: drop a stale OAuth flag when switching to a command.
     if "url" in changes and is_stdio(changes["url"]):
         changes["use_oauth"] = False
     if changes.get("use_oauth") is False:
         changes["oauth_client_id"] = changes["oauth_client_secret"] = None
+        changes["oauth_callback_host"] = None
     return changes
 
 
@@ -631,6 +682,12 @@ async def update_mcp_server(
                 status_code = 400,
                 detail = "Use the managed integration setup to configure or enable this server.",
             )
+    # Only OAuth rows hold a host.
+    if not changes.get("use_oauth", old.get("use_oauth")):
+        if "oauth_callback_host" in changes:
+            changes["oauth_callback_host"] = None
+    elif not changes.get("oauth_callback_host", old.get("oauth_callback_host")):
+        changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
     # A secret belongs to one client at one origin: a new client ID or URL drops it unless replaced.
     if "oauth_client_secret" not in changes and (
@@ -668,7 +725,7 @@ async def update_mcp_server(
         or changes.get("use_oauth") is False
         or any(
             changes.get(k, old.get(k)) != old.get(k)
-            for k in ("oauth_client_id", "oauth_client_secret")
+            for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host")
         )
     ):
         await clear_oauth_tokens_async(old["url"])
@@ -760,20 +817,27 @@ async def refresh_mcp_server_tools(
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
 
+    return await _answer_before_signin(_refresh_tools(server_id, server))
+
+
+async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
     use_oauth = bool(server.get("use_oauth"))
+    stderr = StdioStderr()
     try:
-        tools = await list_tools_async(
-            url = server["url"],
-            headers = parse_server_headers(server),
-            timeout = probe_timeout(server["url"], use_oauth),
-            use_oauth = use_oauth,
-            **oauth_client_kwargs(server),
-        )
+        with capture_stdio_stderr(server["url"], stderr):
+            tools = await list_tools_async(
+                url = server["url"],
+                headers = parse_server_headers(server),
+                timeout = probe_timeout(server["url"], use_oauth),
+                use_oauth = use_oauth,
+                **oauth_client_kwargs(server),
+            )
     except Exception as exc:  # noqa: BLE001 - surface transport+timeout errors to UI
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
             error = str(exc),
+            stderr = stderr.tail or None,
             exc_info = True,
         )
         current = mcp_servers_db.get_server(server_id)
@@ -781,8 +845,9 @@ async def refresh_mcp_server_tools(
             current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
-            record_probe_failure(server_id, use_oauth)
-        return McpServerProbeResult(ok = False, error = safe_curated_detail(exc))
+            record_probe_failure(server_id, use_oauth, exc)
+        detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -866,31 +931,94 @@ async def test_mcp_server(
     headers = _normalize_headers(payload.headers)
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
-    if use_oauth and payload.server_id and client_id and not client_secret:
+    callback_host = payload.oauth_callback_host
+    oauth = {}
+    if use_oauth and payload.server_id:
         stored = mcp_servers_db.get_server(payload.server_id) or {}
-        if stored.get("url") == url and stored.get("oauth_client_id") == client_id:
-            client_secret = stored.get("oauth_client_secret")
-    try:
-        tools = await list_tools_async(
-            url = url,
-            headers = headers,
-            timeout = probe_timeout(url, use_oauth),
-            use_oauth = use_oauth,
-            **oauth_client_kwargs(
-                {"oauth_client_id": client_id, "oauth_client_secret": client_secret}
-                if use_oauth
-                else {}
-            ),
+        if stored.get("url") == url:
+            if client_id and not client_secret and stored.get("oauth_client_id") == client_id:
+                client_secret = stored.get("oauth_client_secret")
+            saved_host = stored.get("oauth_callback_host")
+            callback_host = callback_host or saved_host
+            # The saved token is keyed by URL and would answer for a host no sign-in has used yet.
+            if stored.get("use_oauth") and callback_host != saved_host:
+                oauth["oauth_isolated"] = True
+    oauth.update(
+        oauth_client_kwargs(
+            {
+                "oauth_client_id": client_id,
+                "oauth_client_secret": client_secret,
+                "oauth_callback_host": callback_host,
+            }
+            if use_oauth
+            else {}
         )
+    )
+    return await _answer_before_signin(_test_server(url, headers, use_oauth, oauth))
+
+
+async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpServerProbeResult:
+    stderr = StdioStderr()
+    try:
+        with capture_stdio_stderr(url, stderr):
+            tools = await list_tools_async(
+                url = url,
+                headers = headers,
+                timeout = probe_timeout(url, use_oauth),
+                use_oauth = use_oauth,
+                **oauth,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
+            stderr = stderr.tail or None,
             exc_info = True,
         )
-        return McpServerProbeResult(ok = False, error = safe_curated_detail(exc))
+        detail = stdio_probe_error(url, safe_curated_detail(exc), stderr)
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
+
+
+_signin_probes: dict[str, tuple[str, asyncio.Task]] = {}
+
+
+async def _answer_before_signin(probe) -> McpServerProbeResult:
+    # Behind a proxy (Cloudflare drops requests after ~100 s) the sign-in must not hold the request open.
+    task = await until_signin(probe)
+    if task.done():
+        return task.result()
+    probe_id = uuid.uuid4().hex
+    _signin_probes[probe_id] = (current_account_id(), task)
+    task.add_done_callback(
+        lambda _: asyncio.get_running_loop().call_later(600, _signin_probes.pop, probe_id, None)
+    )
+    return McpServerProbeResult(ok = False, probe_id = probe_id)
+
+
+@router.get("/probes/{probe_id}", response_model = McpServerProbeResult)
+async def get_signin_probe(probe_id: str):
+    account_id, task = _signin_probes.get(probe_id, (None, None))
+    if task is None or account_id != current_account_id():
+        raise HTTPException(status_code = 404, detail = "Connection check not found")
+    if not task.done():
+        return McpServerProbeResult(ok = False, probe_id = probe_id)
+    # Kept until the scheduled expiry: a client retrying a GET whose reply was lost must not get a 404.
+    return task.result()
+
+
+@router.get("/oauth/pending", response_model = list[McpOauthSignin])
+async def list_pending_oauth_signins():
+    return pending_oauth_signins()
+
+
+@router.post("/oauth/complete", status_code = 204)
+async def complete_pending_oauth_signin(payload: McpOauthComplete):
+    try:
+        await complete_oauth_signin(payload.callback_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
 
 _UI_TIMEOUT = 60.0
@@ -937,6 +1065,7 @@ async def _warm_tool_cache(server: dict) -> None:
         if tools is None and not in_failure_cooloff(server_id):
             use_oauth = bool(server.get("use_oauth"))
             url = server["url"]
+            error = None
             try:
                 tools = await list_tools_async(
                     url = url,
@@ -945,15 +1074,19 @@ async def _warm_tool_cache(server: dict) -> None:
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
                 )
-            except Exception:  # noqa: BLE001 - a probe failure reads as "nothing declared"
-                tools = None
+            except Exception as exc:  # noqa: BLE001
+                tools, error = None, exc
             # A row edited mid-probe: the old endpoint's answer must neither authorize a read nor be cached.
             if not _row_still_matches(server_id, server):
                 tools = None
             elif tools is None:
-                record_probe_failure(server_id, use_oauth)
+                record_probe_failure(server_id, use_oauth, error)
             else:
                 cache_tools(server_id, tools)
+
+
+def _refusal_or(message: str, error: Exception) -> str:
+    return str(error) if isinstance(error, McpAccessRefused) else message
 
 
 def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id) -> dict:
@@ -1004,7 +1137,7 @@ async def read_mcp_ui_resource(
         raise log_and_http_error(
             exc,
             502,
-            "Could not load this MCP app's interface.",
+            _refusal_or("Could not load this MCP app's interface.", exc),
             event = "mcp_servers.ui_resource_failed",
             log = logger,
         )
@@ -1026,10 +1159,10 @@ async def call_mcp_ui_tool(
         is_potentially_unsafe_tool_call,
         mcp_tool_definition,
     )
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
+        raise HTTPException(status_code = 403, detail = tools_off_message())
     server = _ui_server_or_404(server_id, via_api_key)
     await _ui_project_gate(server_id, payload.session_id)
     tool_name = (payload.tool_name or "").strip()
@@ -1068,7 +1201,7 @@ async def call_mcp_ui_tool(
         raise log_and_http_error(
             exc,
             502,
-            "The MCP app's tool call failed.",
+            _refusal_or("The MCP app's tool call failed.", exc),
             event = "mcp_servers.ui_tool_call_failed",
             log = logger,
         )

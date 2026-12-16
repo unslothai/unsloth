@@ -68,9 +68,9 @@ def test_reasoning_parser_reaches_the_engine_argv(engine):
 
 
 def _model_dir(tmp_path, template):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}), encoding = "utf-8")
     if template is not None:
-        (tmp_path / "chat_template.jinja").write_text(template)
+        (tmp_path / "chat_template.jinja").write_text(template, encoding = "utf-8")
     return SimpleNamespace(is_local = True, path = str(tmp_path), identifier = str(tmp_path))
 
 
@@ -109,6 +109,16 @@ def test_reasoning_fields():
         "chat_template_kwargs": {"preserve_thinking": False},
         "reasoning_effort": "xhigh",
     }
+    guard = "{% if reasoning_effort not in ['low', 'high', 'OFF'] %}"
+    guard += "{{ raise_exception('effort') }}{% endif %}"
+    for off in ("off", "no_think"):
+        engine.thought_template = guard.replace("OFF", off)
+        for enabled, effort in [(False, "none"), (None, "none"), (False, None)]:
+            expected = {"preserve_thinking": True, "reasoning_effort": off}
+            if enabled is False:
+                expected.update(enable_thinking = False, thinking = False)
+            fields = engine.reasoning_fields(enabled, effort, True)
+            assert fields == {"chat_template_kwargs": expected}
 
 
 def test_preserved_thinking_is_replayed_as_vllm_reads_it():
@@ -526,7 +536,7 @@ def test_tool_loop_hook_sees_the_fitted_prompt_and_its_result_is_sent():
             sent.append(kwargs["json"])
             return _Stream()
 
-    async def fitter(messages):
+    async def fitter(messages, tools = None):
         return messages[1:], None, None
 
     engine = _Engine()
@@ -628,18 +638,32 @@ _R1 = (
 
 
 @pytest.mark.parametrize(
-    "template,opens",
-    [(_R1, True), (_QWEN3, False), ("<|im_start|>assistant\n", False), ("{% if %}<think>", False)],
+    "template,closers",
+    [
+        (_R1, ("</think>",)),
+        (_R1.replace("<think>", "[THINK]"), ("[/THINK]",)),
+        (_QWEN3, ()),
+        ("<|im_start|>assistant\n", ()),
+        ("{% if %}<think>", ("</think>",)),
+    ],
 )
-def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, opens):
-    from core.inference.managed_engine import generation_prompt_opens_thought
-    assert generation_prompt_opens_thought(template) is opens
+def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, closers):
+    from core.inference.managed_engine import generation_prompt_thought_closers
+    assert generation_prompt_thought_closers(template) == closers
 
 
 def test_only_sglang_records_a_generation_prompt_that_opens_a_thought(tmp_path):
     assert validate_model(_model_dir(tmp_path, _R1), engine = "sglang")["opens_thought"] is True
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _R1), engine = "vllm")
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _QWEN3), engine = "sglang")
+
+
+@pytest.mark.parametrize("engine", ["tabbyapi", "vllm", "sglang"])
+def test_managed_engine_retains_checkpoint_template_for_bracketed_thought(tmp_path, engine):
+    template = _R1.replace("<think>", "[THINK]")
+    options = validate_model(_model_dir(tmp_path, template), engine = engine)
+    assert options["thought_template"] == template
+    assert "opens_thought" not in options
 
 
 @pytest.mark.parametrize(
@@ -804,6 +828,29 @@ def test_managed_tool_fit_counts_template_and_tools_with_a_window_sized_cap():
     assert cap is None and "context_truncated" in line
 
 
+def test_managed_tool_fit_counts_the_tools_each_pass_sends():
+    import asyncio
+
+    from routes.managed_engine_chat import _message_fitter
+
+    engine = _Engine()
+    listed = [{"type": "function", "function": {"name": "mcp_tool_search", "parameters": {}}}]
+    loaded = listed + [{"type": "function", "function": {"name": "big", "parameters": {}}}]
+    seen = []
+
+    def count_tokens(messages, **kwargs):
+        seen.append([t["function"]["name"] for t in kwargs["tools"]])
+        return 100, "m"
+
+    engine.count_tokens = count_tokens
+    fit = _message_fitter(_tool_payload(context_overflow = "truncate_oldest"), engine, "m", listed)
+    messages = [{"role": "user", "content": "q"}]
+    asyncio.run(fit(messages))
+    asyncio.run(fit(messages, loaded))
+    assert seen[0] == ["mcp_tool_search"]
+    assert seen[-1] == ["mcp_tool_search", "big"]
+
+
 def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
     import asyncio
 
@@ -857,8 +904,8 @@ def test_a_renamed_deepseek_v31_directory_keeps_its_thinking_toggle(
         "{% if thinking is defined and thinking %}<think>{% else %}</think>{% endif %}"
     )
     model = tmp_path_factory.mktemp("my-model")
-    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}))
-    (model / "chat_template.jinja").write_text(template)
+    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}), encoding = "utf-8")
+    (model / "chat_template.jinja").write_text(template, encoding = "utf-8")
     config = SimpleNamespace(is_local = True, path = str(model), identifier = str(model))
     options = validate_model(config, engine = engine)
     assert options["reasoning_parser"] == parser
@@ -899,6 +946,9 @@ def test_tokenize_receives_the_effort_inside_the_template_kwargs(monkeypatch):
     assert sent[-1]["chat_template_kwargs"] == {"reasoning_effort": "low", "enable_thinking": True}
     engine.count_tokens([{"role": "user", "content": "hi"}], enable_thinking = False)
     assert sent[-1]["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
+    engine.count_tokens([{"role": "user", "content": "hi"}], reasoning_effort = "no_think")
+    kwargs = sent[-1]["chat_template_kwargs"]
+    assert kwargs == {"reasoning_effort": "no_think", "enable_thinking": False}
 
 
 @pytest.mark.parametrize(

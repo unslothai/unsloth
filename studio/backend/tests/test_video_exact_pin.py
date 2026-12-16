@@ -226,3 +226,35 @@ def test_a_plain_tensor_still_takes_the_registered_copy(monkeypatch):
     monkeypatch.setattr(dm, "registered_host_copy", lambda t: ("registered", t))
     src = torch.randn(4)
     assert dm._registered_pin(src)[0] == "registered"
+
+
+@pytest.mark.parametrize("refuse_at", [-1, 2])
+def test_gemma_pin_releases_completed_buffer_chunks(fake, monkeypatch, refuse_at):
+    """Owned INT8 codes are buffers. No prior chunk should survive into the next allocation."""
+    import weakref
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model = torch.nn.Module()
+    for i in range(4):
+        model.register_buffer(f"codes_{i}", torch.full((128, 256), i, dtype = torch.int8))
+    original = [weakref.ref(b) for b in model.buffers()]
+    live = []
+    allocate = _FakeRegistered.__init__
+
+    def observe(self, size):
+        live.append([i for i, ref in enumerate(original) if ref() is not None])
+        allocate(self, size)
+
+    monkeypatch.setattr(_FakeRegistered, "__init__", observe)
+    monkeypatch.setattr(_FakeRegistered, "refuse_at", refuse_at)
+    monkeypatch.delenv(worker.PIN_HOST_ENV, raising = False)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 40960)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 81920)
+    pinned = worker._pin_host_copy(model, {"device": "cuda", "resident": False})
+    count = 4 if refuse_at < 0 else refuse_at
+    assert pinned == count * 32768 and not fake
+    assert live == [list(range(i, 4)) for i in range(min(count + 1, 4))]
+    for i, b in enumerate(model.buffers()):
+        assert torch.equal(b, torch.full_like(b, i))
+        assert (original[i]() is b) == (i >= count)

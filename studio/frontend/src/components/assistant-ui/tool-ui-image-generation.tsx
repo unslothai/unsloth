@@ -217,6 +217,7 @@ function SandboxMediaFigure({
   };
   return (
     <figure
+      data-chat-sandbox-path={url}
       className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
       style={{ width: INLINE_IMAGE_MAX_WIDTH, maxWidth: "100%" }}
     >
@@ -297,6 +298,7 @@ function GeneratedImagePlaceholder({ label }: { label: string }) {
 }
 
 const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   result,
   status,
@@ -459,7 +461,11 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   }
 
   return (
-    <ToolFallbackRoot open={open} onOpenChange={setOpen}>
+    <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
         status={status}
@@ -480,6 +486,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         ) : null}
         {imagePart ? (
           <figure
+            data-chat-tool-image=""
             className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
             style={imageFrameStyle}
           >
@@ -579,6 +586,7 @@ const VIDEO_FILE = /\.(mp4|webm|mov)$/i;
 
 /** `generate_video`: the .mp4 the video model loaded in Unsloth wrote into the chat's sandbox. */
 const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   result,
   status,
@@ -607,7 +615,11 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
       : "Generated video";
 
   return (
-    <ToolFallbackRoot open={open} onOpenChange={setOpen}>
+    <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
         status={status}

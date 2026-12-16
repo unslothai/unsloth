@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import random
 import re
 import time
@@ -753,6 +754,51 @@ def dit_fp16_fallback(resolved_family: str) -> bool:
         return False
 
 
+# Measured on a T4 (sm75, nf4). Z-Image fails the checkpoint recompute check ("aten._to_copy.default encountered during
+# backward but not found in storage"); Wan2.2 TI2V-5B is unmeasured.
+DIT_FP16_COMPILE_FAMILIES: frozenset[str] = frozenset({"flux.2-klein"})
+DIT_FP16_COMPILE_ENV = "UNSLOTH_STUDIO_DIT_FP16_COMPILE"
+DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
+
+
+def _triton_has_nvidia_backend() -> bool:
+    """Triton with a jit and an NVIDIA backend; an unknown backend registry (older Triton) counts as usable."""
+    try:
+        import triton  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return False
+    if not callable(getattr(triton, "jit", None)):
+        return False
+    try:
+        from triton.backends import backends  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 -- older Triton has no registry
+        return True
+    return "nvidia" in backends
+
+
+def dit_fp16_compile_ok(resolved_family: str) -> bool:
+    """Measured family on an sm75+ CUDA card, unless the kill switch is set; ``_should_compile`` decides. Never raises."""
+    if (resolved_family or "").strip().lower() not in DIT_FP16_COMPILE_FAMILIES:
+        return False
+    if os.environ.get(DIT_FP16_COMPILE_ENV, "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        import torch
+
+        if not torch.cuda.is_available() or torch_is_rocm():
+            return False
+        if tuple(torch.cuda.get_device_capability())[:2] < DIT_FP16_COMPILE_MIN_CAPABILITY:
+            return False
+        # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
+        from core.inference.diffusion_speed import torch_compile_runtime_available
+
+        if not torch_compile_runtime_available():
+            return False
+        return sys.platform != "win32" or _triton_has_nvidia_backend()
+    except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
+        return False
+
+
 def dit_fp16_dense_reason(mode: str) -> str:
     return (
         f"base_precision={mode!r} trains in bf16 compute, which this GPU does not have; on this GPU the "
@@ -1222,9 +1268,11 @@ def family_train_infos() -> list[dict[str, Any]]:
             if is_dit
             else None
         )
-        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only. The fp16 path trains eager.
+        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only.
         supports_compile = (
-            bool(not dit_block) and name in _DIT_TRAIN_FAMILIES and not dit_fp16_fallback(name)
+            bool(not dit_block)
+            and name in _DIT_TRAIN_FAMILIES
+            and (not dit_fp16_fallback(name) or dit_fp16_compile_ok(name))
         )
         if not is_dit or dit_block:
             fam_modes: list[str] = []
@@ -1375,7 +1423,7 @@ class DiffusionLoraConfig:
     log_every: int = 1
     # 0 writes no periodic checkpoints; stop-and-save writes one, so Resume stays available.
     save_steps: int = 0
-    # How many checkpoint-<N> bundles to keep in the output dir; 0 keeps every one.
+    # How many bundles to keep during training; 0 also archives every bundle after completion.
     save_total_limit: int = 2
     # 0 disables. Not part of the resume identity: previews never touch the training math.
     sample_every: int = 0

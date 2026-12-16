@@ -108,7 +108,7 @@ function harness() {
         buildLocalTokenCountExtras: async () => world.extras,
         buildLocalTokenCountReasoning: () => world.reasoning,
         hasUncountableChatAudio: () => false,
-        findLatestUserVideoBase64: () => null,
+        hasUncountableChatVideo: () => false,
         messagesContainImage: () => false,
       },
       "../api/chat-api": {

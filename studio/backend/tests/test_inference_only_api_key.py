@@ -231,11 +231,11 @@ def test_the_access_can_be_changed_after_the_key_is_shown():
 @pytest.mark.usefixtures("owner_auth")
 def test_internal_and_revoked_keys_keep_their_access():
     _raw, internal = storage.create_api_key(username = "unsloth", name = "Data recipe", internal = True)
-    assert storage.set_api_key_access("unsloth", internal["id"], "inference") is None
+    assert storage.update_api_key("unsloth", internal["id"], access = "inference") is None
     _raw, row = storage.create_api_key(username = "unsloth", name = "gone")
     storage.revoke_api_key("unsloth", row["id"])
-    assert storage.set_api_key_access("unsloth", row["id"], "inference") is None
-    assert storage.set_api_key_access("someone-else", _key_id_of("unsloth"), "inference") is None
+    assert storage.update_api_key("unsloth", row["id"], access = "inference") is None
+    assert storage.update_api_key("someone-else", _key_id_of("unsloth"), access = "inference") is None
 
 
 def _key_id_of(username):

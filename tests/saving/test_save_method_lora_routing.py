@@ -11,6 +11,7 @@ import contextlib
 import dis
 import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -47,12 +48,16 @@ def _load(*names, **env):
         # Unmerges FSDP2 streamed layers when a save raises; these fixtures never stream.
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
+        # _cast_state_dict_16bit always keeps the fp32 decay names (A_log / dt_bias) by regex.
+        "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
         "_release_nf4_dequant_cache": lambda: None,
         # Full saves add bare Params4bit quant state (fused 4-bit experts); none in these fixtures.
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
+        # FSDP2 adapter saves leave inference mode for DTensor params (#21419); no fixture is sharded.
+        "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         **env,
     }
     for name in names:
@@ -215,6 +220,9 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
+    "_merge_reads_live_4bit_base",
+    # Inkling 2 merged_16bit routing; _gguf_packed_stub reports no fixture as packed.
+    "_inkling2_writer_saves",
 )
 _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
     {
@@ -424,6 +432,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
 
     save_model = _load(
         "unsloth_save_model",
+        "_inkling2_writer_saves",
         torch = types.SimpleNamespace(save = None),
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
@@ -519,6 +528,7 @@ def test_unsloth_save_model_guards_a_respelled_merged_4bit(spelling):
     """unsloth_save_model checked the guard before lowercasing, then merged into 4bit anyway."""
     save_model = _load(
         "unsloth_save_model",
+        "_inkling2_writer_saves",
         torch = types.SimpleNamespace(save = None),
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
@@ -706,7 +716,8 @@ def _adapter_save_environment(monkeypatch):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
-        _save_mtp_head_beside_adapter = lambda model, directory: None,
+        _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
+        time = types.SimpleNamespace(time = lambda: 0.0),
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
     ), uploads

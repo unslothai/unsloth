@@ -444,6 +444,8 @@ class TestAnInheritedReasoningModeIsHonoured:
             ("auto", "medium", "medium", True),
             ("off", "medium", "medium", True),
             ("on", "none", "none", False),
+            ("off", None, "off", False),
+            ("off", None, "no_think", False),
         ],
     )
     def test_an_effort_ladder_takes_the_pinned_effort(
@@ -453,13 +455,19 @@ class TestAnInheritedReasoningModeIsHonoured:
         monkeypatch.setenv("LLAMA_ARG_REASONING", reasoning)
         if effort_env is not None:
             monkeypatch.setenv("LLAMA_ARG_REASONING_EFFORT", effort_env)
+        template = EFFORT_TEMPLATE
+        if effort in ("off", "no_think"):
+            template = (
+                "{% if reasoning_effort not in ['high', 'low', 'OFF'] %}"
+                "{{ raise_exception('effort') }}{% endif %}"
+            ).replace("OFF", effort)
         backend, cmd = _launched(
             tmp_path,
             monkeypatch,
             os_label = "linux",
             vendor = "nvidia",
             modern = True,
-            template = EFFORT_TEMPLATE,
+            template = template,
         )
         assert "--reasoning" not in cmd
         assert json.loads(_reasoning_slice(cmd)[1]) == {"reasoning_effort": effort}

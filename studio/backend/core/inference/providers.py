@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -444,6 +445,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "model_id_limit": 15,
     },
     "vllm": {
+        "heals_text_tool_calls": True,
         "display_name": "vLLM",
         # User-supplied via provider_base_url; falls back to the payload base_url when the entry has none.
         "base_url": "",
@@ -461,6 +463,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "custom": {
+        "heals_text_tool_calls": True,
         "display_name": "Custom",
         # User-supplied via provider_base_url.
         "base_url": "",
@@ -481,6 +484,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "ollama": {
+        "heals_text_tool_calls": True,
         "display_name": "Ollama",
         "base_url": "http://localhost:11434/v1",
         "default_models": [],
@@ -500,6 +504,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "llama_cpp": {
+        "heals_text_tool_calls": True,
         "display_name": "llama.cpp",
         "base_url": "http://localhost:9931/v1",
         "default_models": [],
@@ -517,7 +522,25 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "supports_chat_template_kwargs": True,
         "hidden": True,
     },
+    "unsloth_studio": {
+        "display_name": "Remote Unsloth",
+        "base_url": "",
+        "default_models": [],
+        "supports_streaming": True,
+        "supports_vision": True,
+        "supports_tool_calling": True,
+        "studio_tools": True,
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "model_list_mode": "remote",
+        "notes": (
+            "Another Unsloth Studio or Desktop on your LAN or behind HTTPS. Use a full access "
+            "sk-unsloth- API key from it; tools, MCP and RAG then run on that instance."
+        ),
+        "hidden": True,
+    },
     "lemonade": {
+        "heals_text_tool_calls": True,
         "display_name": "AMD NPU (FastFlowLM)",
         "base_url": "",
         "default_models": [],
@@ -624,12 +647,18 @@ def get_base_url(provider_type: str) -> str | None:
 
 
 def provider_runs_local_tools(provider_type: str | None) -> bool:
-    """Unsloth's tools run on the host, so any provider that carries tool schemas and results qualifies."""
     # isinstance: a list/dict from the body would raise TypeError (500 instead of 400).
     if not isinstance(provider_type, str):
         return False
     info = PROVIDER_REGISTRY.get(provider_type)
     return bool(info and info.get("studio_tools"))
+
+
+def provider_heals_text_tool_calls(provider_type: str | None) -> bool:
+    if not isinstance(provider_type, str):
+        return False
+    info = PROVIDER_REGISTRY.get(provider_type)
+    return bool(info and info.get("heals_text_tool_calls"))
 
 
 def provider_model_runs_local_tools(provider_type: str | None, model: str | None) -> bool:
@@ -924,6 +953,46 @@ def _resolves_to_metadata(hostname: str, port: int | None, scheme: str) -> bool:
 def _managed_account_caller() -> bool:
     from utils.account_context import is_owner_context
     return not is_owner_context()
+
+
+def _inference_key_caller() -> bool:
+    from utils.account_context import current_account
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    return current_account().via_api_key and current_load_policy() is LoadPolicy.NEVER
+
+
+INFERENCE_KEY_PUBLIC_ONLY_TEXT = (
+    "An inference-only API key may only use public-network provider base URLs. Save the "
+    "provider in Studio and pass its provider_id, or use a full-access key."
+)
+
+
+# Per request context: only that request's egress is pinned.
+_PUBLIC_ONLY_EGRESS: ContextVar[bool] = ContextVar("unsloth_public_only_egress", default = False)
+
+
+def public_only_egress() -> bool:
+    return _PUBLIC_ONLY_EGRESS.get()
+
+
+def pin_public_egress() -> None:
+    _PUBLIC_ONLY_EGRESS.set(True)
+
+
+def refuse_private_url_for_inference_key(base_url: str) -> bool:
+    """For request-chosen URLs only; True means pin the dial too, since a name can rebind after this check."""
+    if not _inference_key_caller():
+        return False
+    try:
+        parts = urlsplit(base_url)
+        hostname = (parts.hostname or "").rstrip(".")
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Provider base URL is malformed.") from exc
+    if _public_registry_hostname(hostname) or _managed_private_urls_allowed():
+        return False
+    _reject_non_public(hostname, port, parts.scheme.lower(), INFERENCE_KEY_PUBLIC_ONLY_TEXT)
+    return True
 
 
 def _managed_private_urls_allowed() -> bool:

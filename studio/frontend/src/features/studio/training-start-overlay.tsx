@@ -46,7 +46,7 @@ import {
   useTrainingConfigStore,
   useTrainingRuntimeStore,
 } from "@/features/training";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, MinusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { useT } from "@/i18n";
@@ -278,11 +278,13 @@ function ResourceRow({
 type TrainingStartOverlayProps = {
   message: string
   currentStep: number
+  onHide?: () => void
 }
 
 export function TrainingStartOverlay({
   message,
   currentStep,
+  onHide,
 }: TrainingStartOverlayProps): ReactElement {
   const t = useT();
   const { stopTrainingRun, dismissTrainingRun } = useTrainingActions();
@@ -374,9 +376,22 @@ export function TrainingStartOverlay({
         <MascotImg src="unsloth-gem.png" className="size-24 object-contain max-sm:size-16" />
         <div className="relative w-full">
           <AlertDialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+            {onHide ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                title={t("studio.trainingStart.hide")}
+                aria-label={t("studio.trainingStart.hide")}
+                className="absolute right-11 top-3 z-10 size-7 cursor-pointer rounded-full text-muted-foreground/90"
+                onClick={onHide}
+              >
+                <HugeiconsIcon icon={MinusSignIcon} className="size-3.5" />
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="icon"
+              title={t("studio.training.cancelTitle")}
               className="absolute right-3 top-3 z-10 size-7 cursor-pointer rounded-full text-muted-foreground/90 hover:bg-destructive/10 hover:text-destructive"
               onClick={() => setCancelDialogOpen(true)}
               disabled={cancelRequested}

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ASYM_W4A8 = "asym_w4a8_int8"
 W6A8 = "w6a8_int8"
@@ -673,7 +674,7 @@ def grouped_linear_class():
 
         def decoded_int8(self) -> Any:
             """The int8 grid ``[N, K]`` (rotated basis); a compiled graph sees one opaque op."""
-            if torch.compiler.is_compiling():
+            if _thread_compiling():
                 op = self._decode_op
                 if op is not None:
                     return op(
@@ -792,9 +793,7 @@ def grouped_linear_class():
             ws = self.weight_s_channel.view(torch.float32)
             bias = None if self.bias is None else self.bias.to(torch.bfloat16)
             rows = x2.shape[0]
-            if (
-                torch.compiler.is_compiling()
-            ):  # one graph: the compiler bounds the temporaries, no row loop
+            if _thread_compiling():  # one graph: the compiler bounds the temporaries, no row loop
                 q = convrot_act_quant(x2, self.rot_group, True)
                 if q is None:
                     return self._int8(x)
@@ -855,7 +854,7 @@ def grouped_linear_class():
                 return self._tuned_int8(x2, q8).reshape(*x.shape[:-1], self.out_features)
             bias = self.bias
             fn = None
-            if not torch.compiler.is_compiling() and not torch.cuda.is_current_stream_capturing():
+            if not _thread_compiling() and not torch.cuda.is_current_stream_capturing():
                 from .diffusion_bg_compile import eager_forced
                 fn = None if eager_forced() else _fused_w8a8(x.device)
 
@@ -874,7 +873,7 @@ def grouped_linear_class():
             rows = x2.shape[0]
             # the int32 accumulator and float32 epilogue are [rows, N]: chunk rows as the native int8 Linear does
             chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
-            if torch.compiler.is_compiling() or rows <= chunk or chunk < 2 * _MIN_ROWS:
+            if _thread_compiling() or rows <= chunk or chunk < 2 * _MIN_ROWS:
                 out = run(x2)
             else:
                 out = None
@@ -960,7 +959,7 @@ def grouped_linear_class():
             if mode != "dense" and self._int8_ok(x):
                 if mode == "int8":
                     route = "int8"
-                elif torch.compiler.is_compiling():
+                elif _thread_compiling():
                     # no eager race before a trace: rotation kernel codes into torch._int_mm
                     route = self._route or (
                         "int8r"
@@ -971,7 +970,7 @@ def grouped_linear_class():
                     route = self._race(x)
                     self._route = route
                 if route != "dense":
-                    eager = not torch.compiler.is_compiling()
+                    eager = not _thread_compiling()
                     if eager:
                         self._placed(x)
                     bf16 = x.dtype == torch.bfloat16
@@ -989,7 +988,7 @@ def grouped_linear_class():
                     if route == "int8r":
                         return self._int8r(x)
                     return self._int8(x)
-            if not torch.compiler.is_compiling():
+            if not _thread_compiling():
                 _CALLS["dense"] += 1
             return self._dense(x)
 

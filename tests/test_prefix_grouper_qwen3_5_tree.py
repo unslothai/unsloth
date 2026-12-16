@@ -46,6 +46,10 @@ def recurrent_gated_delta_rule(
     **kwargs,
 ):
     dtype = query.dtype
+    if key.shape[2] != value.shape[2]:
+        # Newer transformers (5.24) expands k heads inside the op, as torch_chunk_gated_delta_rule does.
+        query = query.repeat_interleave(value.shape[2] // key.shape[2], dim = 2)
+        key = key.repeat_interleave(value.shape[2] // key.shape[2], dim = 2)
     q, k, v, b, d = (x.transpose(1, 2) for x in (query, key, value, beta, g))
     if use_qk_l2norm_in_kernel:
         q = q * torch.rsqrt((q * q).sum(-1, keepdim = True) + 1e-6)

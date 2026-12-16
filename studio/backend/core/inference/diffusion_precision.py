@@ -21,6 +21,7 @@ from core._torchao_stub import is_stubbed, torch_is_rocm
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_disabled_message
 from .family_profile import profile_table as _profile_table
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TE_QUANT_FP8 = "fp8"
 TE_QUANT_NVFP4 = "nvfp4"
@@ -94,8 +95,7 @@ def resolve_te_quant_request(
     return (AutoTeQuant(scheme) if scheme is not None else None), True
 
 
-# Families where the int8 encoder adds most error and the bf16 encoder costs no speed once resident.
-TE_BF16_AUTO_FAMILIES = frozenset({"qwen-image"})
+# Where bf16 fits, a weight-only int8 text encoder costs time and accuracy (Qwen-Image LPIPS 0.0865).
 TE_BF16_AUTO_ENV = "UNSLOTH_DIFFUSION_TE_BF16_AUTO"
 TE_BF16_AUTO_REASON = (
     "bf16 text encoder kept automatically: the denoiser stays resident with room for it"
@@ -113,12 +113,17 @@ def te_bf16_auto_wanted(
     auto_scheme: Optional[str],
     kind: Optional[str],
 ) -> bool:
-    """Unset/auto may upgrade to bf16 if room is proven; explicit picks and kill switch win."""
     if not te_bf16_auto_enabled() or not te_quant_is_auto(raw_request):
         return False
-    if kind != "pipeline" or (family or "").lower() not in TE_BF16_AUTO_FAMILIES:
+    if kind != "pipeline":
         return False
     return normalize_te_quant(auto_scheme) == TE_QUANT_INT8
+
+
+def te_bf16_auto_can_fetch(local_files_only: bool) -> bool:
+    """The bf16 encoder may only be picked when it can be downloaded: a cache-only load keeps the cached default."""
+    from .diffusion_prequant import _LOCAL_FILES_ONLY, hub_offline
+    return not local_files_only and not hub_offline() and not _LOCAL_FILES_ONLY.get()
 
 
 def te_bf16_auto_margin_mib(required_mib: int) -> int:
@@ -726,11 +731,7 @@ def _floating_slots(module: Any) -> list:
 
 
 def _is_compiling() -> bool:
-    import torch
-
-    compiler = getattr(torch, "compiler", None)
-    fn = getattr(compiler, "is_compiling", None) or getattr(torch._dynamo, "is_compiling", None)
-    return bool(fn()) if callable(fn) else False
+    return _thread_compiling()
 
 
 def _slot_version(value: Any) -> Any:

@@ -158,6 +158,23 @@ def test_fp16_tap_overflow_matches_stock(on_cpu, frames, taps):
     assert torch.equal(got, stock), (got, stock)
 
 
+@pytest.mark.parametrize("bias", [None, 0.0, 3.0])
+def test_fp16_finite_taps_whose_rounded_sum_overflows_match_stock(bias):
+    """Each fp16 tap is finite and so is their fp32 sum, but the separately rounded taps (32752 + 32768) narrow to inf
+    while the exact sum 65505 (+ bias) rounds to 65504: the chunk must be redone in fp32 like a non-finite one."""
+    x = torch.tensor([32736, 32736, 9, 24], dtype = torch.float16).view(1, 2, 2, 1, 1)
+    w = torch.ones(1, 2, 2, 1, 1, dtype = torch.float16)
+    b = None if bias is None else torch.tensor([bias], dtype = torch.float16)
+    args = ((1, 1, 1), (0, 0, 0), (1, 1, 1))
+    stock = F.conv3d(x, w, b, *args)
+    oracle = F.conv3d(x.double(), w.double(), None if b is None else b.double(), *args).to(
+        torch.float16
+    )
+    got = P.pertap_conv3d(x, w, b, *args)
+    assert torch.isfinite(oracle).all() and torch.equal(stock, oracle)
+    assert torch.equal(got, oracle), (got, oracle)
+
+
 def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
     geom = (16, 24, (3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1), 1, 7, 10, 12)
     x, w, b = _inputs(geom, torch.float16, batch = 1)
@@ -179,6 +196,51 @@ def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
     assert torch.float32 in dtypes
     ref = F.conv3d(big.double(), w.double(), b.double(), s, p, d, g).to(torch.float16)
     assert torch.equal(torch.isfinite(got), torch.isfinite(ref))
+
+
+def _count_host_syncs(monkeypatch) -> list:
+    syncs = []
+    for name in ("__bool__", "item", "tolist", "cpu"):
+        real = getattr(torch.Tensor, name)
+
+        def spy(
+            self,
+            *a,
+            _real = real,
+            _name = name,
+            **k,
+        ):
+            syncs.append(_name)
+            return _real(self, *a, **k)
+
+        monkeypatch.setattr(torch.Tensor, name, spy)
+    return syncs
+
+
+def test_fp16_overflow_check_syncs_once_per_call_not_per_chunk(monkeypatch):
+    geom = (8, 16, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1, 11, 12, 12)
+    x, w, b = _inputs(geom, torch.float16, batch = 1)
+    _, _, _, s, p, d, g, *_ = geom
+    chunk = 16 * 12 * 12 * 4 * 2
+    big = x.clone()
+    big[:, :, 4] = 6e4
+    ref = F.conv3d(big.double(), w.double(), b.double(), s, p, d, g).to(torch.float16)
+    dtypes = []
+    real = F.conv2d
+    monkeypatch.setattr(
+        F, "conv2d", lambda inp, *a, **k: dtypes.append(inp.dtype) or real(inp, *a, **k)
+    )
+    syncs = _count_host_syncs(monkeypatch)
+    got = P.pertap_conv3d(x, w, b, s, p, d, g, chunk_bytes = chunk)
+    assert len(syncs) <= 1, syncs
+    assert torch.float32 not in dtypes
+    syncs.clear()
+    over = P.pertap_conv3d(big, w, b, s, p, d, g, chunk_bytes = chunk)
+    assert len(syncs) <= 1, syncs
+    assert 0 < dtypes.count(torch.float32) < dtypes.count(torch.float16)
+    monkeypatch.undo()
+    assert torch.equal(torch.isfinite(over), torch.isfinite(ref))
+    assert torch.isfinite(got).all()
 
 
 def test_chunking_bounds_every_op(monkeypatch):

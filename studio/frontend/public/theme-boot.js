@@ -17,6 +17,10 @@ try {
   root.classList.toggle("dark", dark);
   root.classList.toggle("light", !dark);
   root.style.colorScheme = dark ? "dark" : "light";
+  // Use the standard dark background until the stylesheet can resolve the palette.
+  if (dark) {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#181818");
+  }
   // Keep in sync with COLOR_THEME_IDS ("standard" sets no attribute).
   var palettes = [
     "blueberry", "butterfly-pea", "cherry",

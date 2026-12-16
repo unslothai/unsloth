@@ -6,6 +6,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import ts from "@typescript/typescript6";
+
 import { readSrc } from "./helpers/kit.ts";
 
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
@@ -170,7 +172,7 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /const hasIndexing =\s*threadIndexing \|\| threadListLoading \|\| projectIndexing \|\| projectListLoading;/,
+    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading;/,
   );
 });
 
@@ -201,7 +203,7 @@ test("the poll and the initial list are wired that way", () => {
   );
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /threadIndexing \|\| threadListLoading \|\| projectIndexing \|\| projectListLoading/,
+    /threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading/,
   );
 });
 
@@ -714,4 +716,76 @@ test("the work timer is armed for the earliest sender deadline", () => {
   assert.equal(armFor(), 1_000 + TTL, "A's deadline still owns the timer");
   senders.delete("tab-a");
   assert.equal(armFor(), 31_000 + TTL);
+});
+
+function threadFunction<T>(name: string, deps: Record<string, unknown>): T {
+  const file = ts.createSourceFile("thread.tsx", THREAD, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const node = file.statements.find(
+    (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name,
+  );
+  assert.ok(node, `Missing ${name} in thread.tsx`);
+  const js = ts.transpileModule(node.getText(file), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(...Object.keys(deps), `${js}\nreturn ${name};`)(...Object.values(deps));
+}
+
+test("a queued prompt waits on the knowledge base it was queued with", async () => {
+  class RagClientError extends Error {}
+  let rows: Row[] = [];
+  let uploads = 0;
+  let gone = false;
+  const listed: string[] = [];
+  const probe = threadFunction<(item: unknown) => Promise<boolean>>("targetHasIndexingDocuments", {
+    knowledgeBaseUploadCount: () => uploads,
+    listKnowledgeBaseDocuments: async (kbId: string) => {
+      listed.push(kbId);
+      if (gone) throw new RagClientError("Knowledge base not found");
+      return rows;
+    },
+    isRagClientError: (error: unknown) => error instanceof RagClientError,
+    indexingDocument: (doc: Row) => doc.status === "pending" || doc.status === "running",
+    resolveProjectId: async () => null,
+    useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
+  });
+  const queued = (knowledgeBaseId: string | null) =>
+    probe({
+      target: {
+        isIndexing: () => false,
+        getDocumentThreadId: () => "thread",
+        getQueueProjectId: () => null,
+        usesThreadDocuments: false,
+        knowledgeBaseId,
+      },
+    });
+
+  rows = [{ id: "doc", status: "running" }];
+  assert.equal(await queued("kb-x"), true);
+  assert.equal(await queued(null), false);
+  assert.deepEqual(listed, ["kb-x"]);
+  rows = [{ id: "doc", status: "failed" }];
+  assert.equal(await queued("kb-x"), false);
+  uploads = 1;
+  assert.equal(await queued("kb-x"), true, "an upload has no row yet");
+  uploads = 0;
+  gone = true;
+  assert.equal(await queued("kb-x"), false, "a knowledge base the server will not list is not waited on");
+});
+
+// The bar reports the selected KB, which a prompt queued with another one will not retrieve from.
+test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {
+  let chat: { ragEnabled: boolean; ragSource: { type: string; kbId?: string } } = {
+    ragEnabled: true,
+    ragSource: { type: "kb", kbId: "kb-b" },
+  };
+  const covers = threadFunction<(kbId: string | null) => boolean>(
+    "liveIndexingCoversKnowledgeBase",
+    { useChatRuntimeStore: { getState: () => chat } },
+  );
+  assert.equal(covers("kb-b"), true);
+  assert.equal(covers("kb-a"), false);
+  assert.equal(covers(null), false);
+  chat = { ragEnabled: true, ragSource: { type: "thread" } };
+  assert.equal(covers("kb-a"), true);
+  assert.match(THREAD, /liveIndexingCoversKnowledgeBase\(knowledgeBaseIdAtQueueStart\) &&\s*indexingActiveRef\.current/);
 });

@@ -6,6 +6,7 @@
 import math
 import re
 import sqlite3
+import unicodedata
 
 import pytest
 
@@ -78,6 +79,115 @@ def test_lexical_finds_words_in_unspaced_cjk_text(rag_conn):
     assert hits("환불은 어떻게 되나요") == ["ko:0"]
     assert hits("refund policy") == ["en:0"]
     assert hits("退") == ["zh:0"]
+
+
+@pytest.mark.parametrize(
+    "target, other, word",
+    [
+        ("अगले महीने मैं दिल्ली जा रहा हूँ।", "आज दाल और लाल चावल बनाए।", "दिल्ली"),
+        ("আমরা দিল্লি যাব।", "দই আর লাল শাক খেলাম।", "দিল্লি"),
+        ("நாங்கள் தில்லி செல்கிறோம்.", "தாலாட்டு பாடல் கேட்டேன்.", "தில்லி"),
+        ("سَافَرْنَا إِلَى القَاهِرَة فِي الصَّيْف.", "قَرَأْتُ رِوَايَةً جَمِيلَةً.", "القَاهِرَة"),
+        ("גַּרְנוּ בָּעִיר יְרוּשָׁלַיִם בַּקַּיִץ.", "הָיִינוּ בַּיָּם עִם הַיְּלָדִים.", "יְרוּשָׁלַיִם"),
+        (
+            unicodedata.normalize("NFD", "Chúng tôi sẽ đi Hà Nội vào tháng sau."),
+            "I said no to plan i.",
+            unicodedata.normalize("NFD", "Nội"),
+        ),
+    ],
+    ids = ["hindi", "bengali", "tamil", "arabic-harakat", "hebrew-niqqud", "nfd-latin"],
+)
+def test_a_word_with_combining_marks_matches_whole_not_its_letters(rag_conn, target, other, word):
+    _add_doc(rag_conn, "kb_a", "target", "t.txt", "h1", [target])
+    _add_doc(rag_conn, "kb_a", "other", "o.txt", "h2", [other])
+
+    assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", word, 10)] == ["target:0"]
+    (expression,) = store.conversation_match_queries(word)
+    assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
+
+
+@pytest.mark.parametrize(
+    "stored_nukta", ["\u095e", "\u092b\u093c"], ids = ["precomposed", "decomposed"]
+)
+@pytest.mark.parametrize(
+    "typed_nukta", ["\u095e", "\u092b\u093c"], ids = ["precomposed", "decomposed"]
+)
+def test_a_nukta_letter_matches_either_spelling(rag_conn, stored_nukta, typed_nukta):
+    _add_doc(
+        rag_conn,
+        "kb_a",
+        "target",
+        "t.txt",
+        "h1",
+        [f"{stored_nukta}\u093e\u0907\u0932 \u0916\u094b\u0932\u094b"],
+    )
+    _add_doc(rag_conn, "kb_a", "other", "o.txt", "h2", ["\u0906\u091c \u0926\u093e\u0932"])
+    word = f"{typed_nukta}\u093e\u0907\u0932"
+
+    assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", word, 10)] == ["target:0"]
+    (expression,) = store.conversation_match_queries(word)
+    assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
+
+
+def test_an_uncased_word_is_not_an_identifier():
+    assert store.conversation_match_queries("llama \u0915\u094d\u092f\u093e \u0939\u0948?") == [
+        '"llama" OR "\u0915\u094d\u092f\u093e" OR "\u0939\u0948"'
+    ]
+    assert (
+        store.conversation_match_queries("about LLAMA \u0915\u094d\u092f\u093e \u0939\u0948?")[0]
+        == '"llama"'
+    )
+
+
+def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
+    _add_doc(rag_conn, "kb_a", "en", "en.txt", "h1", ["Our refund policy covers e-mail orders."])
+    _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h2", ["我们的退款政策：购买后30天内可以退款。"])
+    _add_doc(rag_conn, "kb_a", "th", "th.txt", "h3", ["เราจะไปเชียงใหม่เดือนหน้า"])
+    _add_doc(rag_conn, "kb_a", "jv", "jv.txt", "h4", ["ꦲꦏ꧀ꦱꦫꦗꦮ"])
+
+    def hits(query):
+        return [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", query, 10)]
+
+    assert store._match_query("refund e-mail don't") == '"refund" OR "e" OR "mail" OR "don" OR "t"'
+    assert store._match_query("退款政策") == '"退 款" OR "款 政" OR "政 策"'
+    assert store.conversation_match_queries("เชียงใหม่") == ['"เช" OR "ยงใหม"']
+    assert hits("refund policy") == ["en:0"]
+    assert hits("退款") == ["zh:0"]
+    assert hits("เชียงใหม่") == ["th:0"]
+    assert hits("ꦲꦏ꧀ꦱꦫ") == ["jv:0"]
+    (expression,) = store.conversation_match_queries("ꦲꦏ꧀ꦱꦫ")
+    assert store.lexical_matching_ids(rag_conn, ["jv:0"], expression) == {"jv:0"}
+
+
+def test_an_nfd_kana_query_ranks_like_its_nfc_spelling(rag_conn):
+    _add_doc(
+        rag_conn,
+        "kb_a",
+        "target",
+        "t.txt",
+        "h0",
+        ["\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u8cb7\u3063\u305f"],
+    )
+    for i in range(4):
+        _add_doc(
+            rag_conn,
+            "kb_a",
+            f"o{i}",
+            "o.txt",
+            f"h{i + 1}",
+            ["\u30ad\u30fc\u30dd\u30a4\u30f3\u30c8\u3092\u8a71\u3057\u305f"],
+        )
+    word = unicodedata.normalize("NFD", "\u30ad\u30fc\u30dc\u30fc\u30c9")
+
+    assert "\u3099" not in store._match_query(word)
+    assert store.search_lexical(rag_conn, "kb_a", word, 10)[0][0] == "target:0"
+
+
+def test_equivalent_spellings_are_one_phrase():
+    word = "\u0b95\u0bcb\u0bb5\u0bc8"
+    assert store._spellings(word) == [word]
+    assert store._match_query(unicodedata.normalize("NFD", word)).count(" OR ") == 0
+    assert len(store._spellings("\u092b\u093c\u093e\u0907\u0932")) == 2
 
 
 def test_focused_query_keeps_a_cjk_identifier_whole(rag_conn):

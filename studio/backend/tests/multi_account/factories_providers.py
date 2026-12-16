@@ -17,6 +17,7 @@ CODEX_FLOW_ID = "prov-codex-flow"
 COPILOT_PROVIDER_ID = "prov-copilot-config"
 COPILOT_FLOW_ID = "prov-copilot-flow"
 MCP_SERVER_ID = "prov-mcp-server"
+MCP_PROBE_ID = "prov-mcp-probe"
 PROMPT_ENTRY_ID = "prov-prompt-entry"
 PROMPT_LIST_ID = "prov-prompt-list"
 RETIRABLE_USERNAME = "prov-retirable"
@@ -267,6 +268,19 @@ def seed_mcp_refresh(account) -> dict[str, str]:
     return {"server_id": MCP_SERVER_ID}
 
 
+@seeder("prov-mcp-probe")
+def seed_mcp_probe(account) -> dict[str, str]:
+    from concurrent.futures import Future
+
+    from models.mcp_servers import McpServerProbeResult
+    from routes import mcp_servers as routes_mcp
+
+    probe = Future()
+    probe.set_result(McpServerProbeResult(ok = True, tool_count = 1))
+    routes_mcp._signin_probes[MCP_PROBE_ID] = (account.account_id, probe)
+    return {"probe_id": MCP_PROBE_ID}
+
+
 @seeder("prov-prompt-entry")
 def seed_prompt_entry(account) -> dict[str, str]:
     from storage import studio_db
@@ -381,6 +395,10 @@ _ACCOUNTS_SELF_REASON = (
     "owner administration route behind require_owner, so the contract inverts: the owner "
     "succeeds against alice, both managed accounts are refused, and it cannot administer itself"
 )
+_SPEECH_MODELS_REASON = (
+    "a saved key would send the lookup to api.openai.com, so the keyless connection's 400 "
+    "shows the caller reached alice's row; every other caller is refused before that"
+)
 
 FACTORIES = {
     "routes.providers:PUT:/{provider_id}": Factory(
@@ -401,6 +419,12 @@ FACTORIES = {
         "prov-provider-with-model",
         query = {"model": WINDOW_MODEL},
         fragment = '"context_length":null',
+    ),
+    "routes.providers:GET:/{provider_id}/speech-models": Factory(
+        "prov-provider-without-key",
+        success = 400,
+        fragment = "Save an OpenAI API key",
+        reason = _SPEECH_MODELS_REASON,
     ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
@@ -436,6 +460,7 @@ FACTORIES = {
     "routes.mcp_servers:POST:/{server_id}/refresh": Factory(
         "prov-mcp-refresh", fragment = '"ok":false'
     ),
+    "routes.mcp_servers:GET:/probes/{probe_id}": Factory("prov-mcp-probe", fragment = '"ok":true'),
     "routes.prompts:PUT:/entries/{entry_id}": Factory(
         "prov-prompt-entry",
         PROMPT_ENTRY_BODY,

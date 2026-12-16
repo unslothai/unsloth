@@ -294,6 +294,68 @@ def test_activation_quantized_layers_are_bitwise_the_export(monkeypatch):
             assert torch.equal(proj(h), F.linear(base.activation_fake_quantizer(h), q))
 
 
+@pytest.mark.parametrize("scheme", ["int8-int4", "fp8-fp8"])
+@pytest.mark.parametrize(
+    "dtype,amp", [(torch.float32, False), (torch.bfloat16, False), (torch.float32, True)]
+)
+def test_activation_quantized_adapter_branch_skips_the_full_width_projection(
+    scheme, dtype, amp, monkeypatch
+):
+    """The base already holds Q(W + s B A) x: the zero valued adapter branch needs only B's two derivatives, not a
+    [tokens, out] B projection. Values and every gradient stay bitwise those of the module call branch (which a
+    hooked lora_B still takes)."""
+    model = _model(scheme, monkeypatch, dtype = dtype)
+    layers = _lora_layers(model)
+    calls = []
+    forward = torch.nn.Linear.forward
+
+    def counted(module, x):
+        if any(module is layer.lora_B["default"] for layer in layers):
+            calls.append(tuple(x.shape))
+        return forward(module, x)
+
+    monkeypatch.setattr(torch.nn.Linear, "forward", counted)
+    x = torch.randn(2, 5, DIM, dtype = dtype)
+    grad = torch.randn(2, 5, DIM, dtype = torch.bfloat16 if amp else dtype)
+
+    def run(hooked):
+        handles = (
+            [layer.lora_B["default"].register_forward_hook(lambda *args: None) for layer in layers]
+            if hooked
+            else []
+        )
+        model.zero_grad(set_to_none = True)
+        h = x.clone().requires_grad_(True)
+        calls.clear()
+        with torch.autocast("cpu", dtype = torch.bfloat16, enabled = amp):
+            out = model(h)
+        count = len(calls)
+        out.backward(grad)
+        for handle in handles:
+            handle.remove()
+        grads = [p.grad.clone() for p in model.parameters() if p.requires_grad]
+        return count, out.detach(), h.grad, grads
+
+    count, out, dx, grads = run(hooked = False)
+    ref_count, ref_out, ref_dx, ref_grads = run(hooked = True)
+    assert ref_count == len(layers) and count == 0, (ref_count, count)
+    assert torch.equal(out, ref_out) and torch.equal(dx, ref_dx)
+    assert len(grads) == 2 * len(layers)
+    assert all(torch.equal(a, b) for a, b in zip(grads, ref_grads))
+
+
+def test_merged_adapter_grad_returns_the_zero_added_output():
+    """The old branch returned out + 0: a fresh tensor with -0.0 turned into +0.0."""
+    out = torch.tensor([[-0.0, 1.5]], requires_grad = True)
+    z = torch.randn(1, 4, requires_grad = True)
+    weight = torch.randn(2, 4, requires_grad = True)
+    lora = F.linear(z, weight) * 2.0
+    ref = out + (lora - lora.detach())
+    got = qlm._MergedAdapterGrad.apply(out, z, weight, 2.0)
+    assert got.data_ptr() != out.data_ptr()
+    assert torch.equal(got.signbit(), ref.signbit()) and torch.equal(got, ref)
+
+
 def test_shared_recipe_keeps_quantizer_state_per_model(monkeypatch):
     """Two merged models with one recipe: disabling the first one's quantizers (a QAD teacher pass) must not
     switch off fake quantization in the second."""
@@ -586,6 +648,60 @@ def test_merged_weight_cache_frees_with_the_model(monkeypatch):
     assert qlm.merged_weight_cache_stats()["entries"] == 0
 
 
+def test_merged_weight_cache_skips_resharded_weights(monkeypatch):
+    model = _model("int4", monkeypatch)
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    qlm.clear_merged_weight_cache()
+    up, down = (layer.get_base_layer().weight for layer in _lora_layers(model))
+    x = _x()
+    with torch.no_grad():
+        ref = model(x)
+    assert qlm.merged_weight_cache_stats()["entries"] == 2
+    saved = up.detach().clone()
+    up.untyped_storage().resize_(0)
+    qlm._on_optimizer_step(None, (), {})
+    assert qlm.merged_weight_cache_stats()["entries"] == 1
+    up.untyped_storage().resize_(saved.numel() * saved.element_size())
+    with torch.no_grad():
+        up.copy_(saved)
+        stats = qlm.merged_weight_cache_stats()
+        assert torch.equal(model(x), ref)
+    after = qlm.merged_weight_cache_stats()
+    assert after["entries"] == 1 and after["stores"] == stats["stores"] + 1
+    assert after["resharded"] == stats["resharded"] + 1
+    qlm._ADDRESSES[down.untyped_storage()] = down.untyped_storage().data_ptr() + 1
+    qlm._on_optimizer_step(None, (), {})
+    with torch.no_grad():
+        assert torch.equal(model(x), ref)
+    final = qlm.merged_weight_cache_stats()
+    assert final["entries"] == 0 and final["stores"] == after["stores"]
+    assert final["resharded"] == after["resharded"] + 2
+    qlm.clear_merged_weight_cache()
+
+
+def test_merged_weight_cache_marks_a_resharded_weight_whose_address_is_reused(monkeypatch):
+    model = _model("int4", monkeypatch)
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    qlm.clear_merged_weight_cache()
+    up, down = (layer.get_base_layer().weight for layer in _lora_layers(model))
+    x = _x()
+    with torch.no_grad():
+        ref = model(x)
+    up_slot, down_slot = (next(s for s in qlm._CACHE if s[2] == w.data_ptr()) for w in (up, down))
+    qlm._CACHE[down_slot] = qlm._CACHE.pop(up_slot)
+    saved = up.detach().clone()
+    up.untyped_storage().resize_(0)
+    with torch.no_grad():
+        model.base_model.model.down_proj(torch.relu(saved.new_zeros(1, saved.shape[0])))
+    assert up.untyped_storage() in qlm._RESHARDED
+    assert down.untyped_storage() not in qlm._RESHARDED
+    up.untyped_storage().resize_(saved.numel() * saved.element_size())
+    with torch.no_grad():
+        up.copy_(saved)
+        assert torch.equal(model(x), ref)
+    qlm.clear_merged_weight_cache()
+
+
 def _dequantize(weight):
     """A real torchao weight's dequantized values. Int4Tensor has no dequantize: unpack its stored int4 codes
     (two per int8, low nibble first) and apply its stored group scale and zero point."""
@@ -736,3 +852,107 @@ def test_out_of_memory_while_caching_returns_the_computed_weight(monkeypatch):
     out = qlm._cached("residual", 12345, W, A, B, 1.0, compute)
     assert len(made) == 1 and isinstance(out, _NoClone)
     assert qlm._CACHE_STATE["off"] and qlm.merged_weight_cache_stats()["entries"] == 0
+
+
+def _second_adapter(model):
+    model.add_adapter(
+        "second", peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"])
+    )
+    for name, p in model.named_parameters():
+        if "lora_B.second" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_two_active_adapters_are_refused(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    _second_adapter(model)
+    model.base_model.set_adapter(["default", "second"])
+    with pytest.raises(RuntimeError, match = "2 are active"):
+        model(x)
+    model.base_model.set_adapter("second")
+    out = model(x)
+    out.square().mean().backward()
+    up = _lora_layers(model)[0]
+    assert up.lora_A["second"].weight.grad is not None
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8", "int8-int4"])
+def test_explicit_adapter_names_none_is_the_plain_call(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    up = _lora_layers(model)[0]
+    x = _x()
+    results = []
+    for kwargs in ({}, {"adapter_names": None}):
+        for p in model.parameters():
+            p.grad = None
+        out = up(x, **kwargs)
+        out.square().mean().backward()
+        results.append((out.detach(), up.lora_A["default"].weight.grad.clone()))
+    assert torch.equal(results[0][0], results[1][0])
+    assert torch.equal(results[0][1], results[1][1])
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
+    from unsloth.models._utils import _strip_torchao_fake_quantization
+
+    model = _model(scheme, monkeypatch)
+    model._torchao_config = model.base_model.model._torchao_config
+    _second_adapter(model)
+    _strip_torchao_fake_quantization(model)
+    model.base_model.set_adapter(["default", "second"])
+    up = _lora_layers(model)[0]
+    x = _x()
+    W = up.get_base_layer().weight
+    expected = F.linear(x, W) + sum(
+        up.scaling[n] * F.linear(x, up.lora_B[n].weight @ up.lora_A[n].weight)
+        for n in ("default", "second")
+    )
+    with torch.no_grad():
+        torch.testing.assert_close(up(x), expected, rtol = 1e-5, atol = 1e-5)
+        model(x)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_unload_returns_the_base_only_qat_model(scheme, monkeypatch):
+    """model.unload() drops the adapter: the plain model computes Q(W), as stock PEFT does, not a merged form
+    of the removed adapter."""
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    with torch.no_grad():
+        with model.disable_adapter():
+            base = model(x)
+        trained = model(x)
+        assert (trained - base).abs().max() > 1e-3
+        plain = model.unload()
+        torch.testing.assert_close(plain(x), base, rtol = 0, atol = 0)
+        assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in plain.modules())
+
+
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_merge_and_unload_keeps_the_trained_model_and_frees_the_adapter(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    with torch.no_grad():
+        trained = model(x)
+        merged = model.merge_and_unload()
+        torch.testing.assert_close(merged(x), trained, rtol = 1e-5, atol = 1e-5)
+        assert not any(isinstance(m, qlm.MergedLoRAWeightFakeQuantizer) for m in merged.modules())
+    # A new adapter on the merged model trains its own Q(W' + s B' A'), not the released one.
+    model = _prepare_model_for_qat(
+        peft.get_peft_model(
+            merged,
+            peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"]),
+        ),
+        _scheme(scheme),
+        lora_mode = "merged",
+    )
+    for p in model.parameters():
+        if p.requires_grad:
+            torch.nn.init.normal_(p, std = 0.02)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            model(x), _oracle_forward(model, x, split = True), rtol = 1e-5, atol = 1e-5
+        )

@@ -255,6 +255,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         strict = True,
@@ -291,6 +295,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         False,
         description = "Let every account on this installation use this connection (owner only)",
     )
+    request_usage: bool = Field(
+        False,
+        description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
 
 
 class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
@@ -306,6 +314,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
     available_models: Optional[list[str]] = Field(
         None,
         description = "Discovered catalog model IDs last fetched for this connection",
+    )
+    manual_models: Optional[list[str]] = Field(
+        None,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
     )
     max_output_tokens: Optional[int] = Field(
         None,
@@ -347,6 +359,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
         None,
         description = "Let every account on this installation use this connection (owner only)",
     )
+    request_usage: Optional[bool] = Field(
+        None,
+        description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
 
 
 class ProviderCredentialMigration(BaseModel):
@@ -383,6 +399,10 @@ class ProviderResponse(BaseModel):
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         description = "Configured maximum Max Tokens cap for this connection",
@@ -408,6 +428,10 @@ class ProviderResponse(BaseModel):
         description = "Optional request headers. Values may include {{CHAT_SESSION_ID}}.",
     )
     shared: bool = Field(False, description = "Whether every account on this installation can use it")
+    request_usage: bool = Field(
+        False,
+        description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
     shared_by_owner: bool = Field(
         False,
         description = "The installation owner shared this connection; this account can use but not edit it",
@@ -434,6 +458,12 @@ class ProviderModelReasoningInfo(BaseModel):
     mandatory: bool = False
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
+
+
+class ProviderSpeechModelInfo(BaseModel):
+    id: str
+    max_speed: float
+    shutdown_date: Optional[str] = None
 
 
 class ProviderModelCapabilityInfo(BaseModel):

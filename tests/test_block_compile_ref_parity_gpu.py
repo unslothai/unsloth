@@ -21,6 +21,8 @@ import textwrap
 
 import pytest
 
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 torch = pytest.importorskip("torch")
 if not torch.cuda.is_available() or getattr(torch.cuda, "_unsloth_consolidated_spoof", False):
     pytest.skip("needs a real CUDA GPU", allow_module_level = True)
@@ -80,7 +82,17 @@ SCRIPT = textwrap.dedent(
                               train_dataset = Dataset.from_list(rows), processing_class = tok)
     trainer.train()
     logs = [h for h in trainer.state.log_history if "loss" in h]
-    print("RESULT " + json.dumps({"loss": [h["loss"] for h in logs], "kl": [h.get("kl") for h in logs]}))
+    # Compiled-block engagement: _unsloth_block_checked gets bit 1 after a successful compiled no-grad
+    # call and bit 2 / 4 after a grad one; a demoted layer is mode 0 (stock forward).
+    layers = [m for m in model.modules() if "_unsloth_block_mode" in m.__dict__]
+    blocks = {
+        "installed": any(m.__dict__.get("_unsloth_block_compile_installed", False) for m in model.modules()),
+        "layers": len(layers),
+        "modes": [m.__dict__["_unsloth_block_mode"] for m in layers],
+        "checked": [m.__dict__.get("_unsloth_block_checked", 0) for m in layers],
+    }
+    print("RESULT " + json.dumps({"loss": [h["loss"] for h in logs], "kl": [h.get("kl") for h in logs],
+                                  "unsloth_file": unsloth.__file__, "blocks": blocks}))
     """
 )
 
@@ -94,6 +106,8 @@ def _run(tmp_path, kind, gc):
     ):
         env.pop(key, None)
     env.setdefault("UNSLOTH_COMPILE_LOCATION", str(tmp_path / "cc"))
+    # The child runs a script from tmp_path: pin it to this checkout, not whatever unsloth is installed.
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (REPO, env.get("PYTHONPATH")) if p)
     script = tmp_path / "run.py"
     script.write_text(SCRIPT, encoding = "utf-8")
     proc = subprocess.run(
@@ -105,15 +119,25 @@ def _run(tmp_path, kind, gc):
     )
     lines = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
     assert proc.returncode == 0 and lines, proc.stdout[-4000:] + proc.stderr[-4000:]
-    return json.loads(lines[-1][len("RESULT ") :])
+    out = json.loads(lines[-1][len("RESULT ") :])
+    origin = os.path.realpath(out["unsloth_file"])
+    assert origin == os.path.realpath(os.path.join(REPO, "unsloth", "__init__.py")), (origin, REPO)
+    # Correct numbers from an eager (stock) forward would pass the checks below without testing the
+    # compiled block: every decoder block must have run compiled both without and with grad.
+    blocks = out["blocks"]
+    assert blocks["installed"] and blocks["layers"] > 0, blocks
+    assert all(mode != 0 for mode in blocks["modes"]), blocks
+    assert all(c & 1 and c & 6 for c in blocks["checked"]), blocks
+    return out
 
 
 @pytest.mark.parametrize("gc", ["unsloth", "off"])
 def test_dpo_fresh_adapter_scores_log2_every_step(tmp_path, gc):
     out = _run(tmp_path, "dpo", gc)
     assert len(out["loss"]) == 3, out
+    # Trainer logs the loss rounded to 4 decimals: log 2 shows as 0.6931 (the defect showed 0.6932+).
     for step, loss in enumerate(out["loss"], 1):
-        assert abs(loss - math.log(2)) < 1e-6, (step, loss, out)
+        assert abs(loss - math.log(2)) < 5e-5, (step, loss, out)
 
 
 @pytest.mark.parametrize("gc", ["unsloth", "off"])

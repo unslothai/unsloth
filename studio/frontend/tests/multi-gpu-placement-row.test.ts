@@ -83,3 +83,19 @@ for (const page of ["features/images/images-page.tsx", "features/video/video-pag
     assert.match(source, /is not part of this release\. \$\{MULTI_GPU_BATCH_NOTE\}/);
   });
 }
+
+test("a tensor-parallel denoiser is named, with the placement it replaced", () => {
+  const row = multiGpuPlacementRow({
+    decision: {
+      chosen: "tensor_parallel",
+      summary:
+        "placement: tensor parallel: the denoiser's blocks sharded over cuda:0, cuda:1, resident on both; every step runs on both cards, so results can differ slightly from one card",
+      primary: "cuda:0",
+      rejected: [{ kind: "offload", reason: "one card with 'group' offload on cuda:0: replaced by tensor parallel" }],
+    },
+  });
+  assert.ok(row);
+  assert.equal(row.label, "Denoiser tensor parallel across cards");
+  assert.match(row.detail, /^Tensor parallel: the denoiser's blocks sharded over cuda:0, cuda:1/);
+  assert.match(row.detail, /Not chosen: one card with 'group' offload on cuda:0: replaced by tensor parallel\./);
+});

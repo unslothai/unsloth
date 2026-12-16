@@ -17,6 +17,8 @@ interface TransformersUpgradeCheckResponse {
   // biome-ignore lint/style/useNamingConvention: API schema
   requires_trust_remote_code?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
+  custom_code_fallback?: boolean | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
   latest_tier_active?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   forces_16bit?: boolean;
@@ -58,6 +60,10 @@ export async function checkTransformersUpgrade(
   return {
     upgrade,
     requiresTrustRemoteCode: Boolean(data.requires_trust_remote_code),
+    // Older backends send only the auto_map answer, which used to mean both.
+    customCodeFallback: Boolean(
+      data.custom_code_fallback ?? data.requires_trust_remote_code,
+    ),
     latestTierActive: Boolean(data.latest_tier_active),
     forces16Bit: Boolean(data.forces_16bit),
     sidecarKeeps4Bit: Boolean(data.sidecar_keeps_4bit),

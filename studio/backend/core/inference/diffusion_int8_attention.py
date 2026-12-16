@@ -36,6 +36,8 @@ If the CUDA kernel cannot be built or loaded on NVIDIA (no NVRTC, failed compile
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import os
 import threading
@@ -43,6 +45,7 @@ import weakref
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ATTENTION_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL"
 IMPL_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL"
@@ -161,7 +164,16 @@ ROCM_KERNEL_CONFIGS: dict = {
         },
         64: {"bm": 128, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
+    # R9700, Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): gfx1151's short config was within 1%
+    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only and
+    # no long variant: neither was measured on gfx1201.
+    "gfx1201": {
+        128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
+    },
 }
+# gfx1200 / gfx1100: gfx1201's config won or was within 3% of a 49-config sweep (Qwen-Image-2.1 1024^2, Triton 3.6).
+ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
+ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
 _TRITON_SM80: dict = {
@@ -209,6 +221,9 @@ _LOADED: dict = {}
 # (device index, head dim) -> why the CUDA kernel cannot run there (NVRTC, compile, module load or launch error)
 _CUDA_FAILED: dict = {}
 STATS = {"int8": 0, "native": 0, "triton": 0}
+_QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
+    "unsloth_int8_query_fallback", default = None
+)
 _OUT_KIND = {"torch.float16": 0, "torch.bfloat16": 1, "torch.float32": 2}
 _KINDS: dict = {}  # torch dtype -> _OUT_KIND, filled on first use (torch is imported lazily)
 # Card verdicts and long / mid race floors persist per card + toolchain + these sources; sink decisions stay per
@@ -1835,9 +1850,23 @@ def int8_attention_impl(
                     exc,
                 )
     STATS["native"] += 1
+    if fallback is None:
+        held = _QUERY_FALLBACK.get()
+        if held is not None and held[0] is q:
+            fallback = held[1]
     with torch.autocast(q.device.type, enabled = False):
         out = fallback() if fallback is not None else native_attention(q, k, v)
     return out if getattr(out, "dtype", v.dtype) == v.dtype else out.to(v.dtype)
+
+
+@contextlib.contextmanager
+def query_fallback(query: Any, fallback: Callable) -> Any:
+    """Eager calls on ``query`` that the kernel does not run call ``fallback()``, not torch attention on every row."""
+    token = _QUERY_FALLBACK.set((query, fallback))
+    try:
+        yield
+    finally:
+        _QUERY_FALLBACK.reset(token)
 
 
 def _tracing() -> bool:
@@ -1867,7 +1896,7 @@ def int8_attention_call(
         type(q) is torch.Tensor
         and type(k) is torch.Tensor
         and type(v) is torch.Tensor
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
         and not _tracing()
     ):
         return int8_attention_impl(q, k, v, mode) if mode else int8_attention_impl(q, k, v)
@@ -1980,6 +2009,45 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
     return {name: sorted(ts)[len(ts) // 2] for name, ts in times.items()}
 
 
+def _long_aligned_keys(config: dict) -> int:
+    """First long key count with a full last key tile: EVEN_K (a constexpr) makes it its own Triton binary."""
+    long_keys = int(config["long_keys"])
+    bn = int(select_config(config, long_keys)["bn"])
+    return -(-long_keys // bn) * bn
+
+
+def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, found: dict) -> None:
+    import torch
+
+    keys = _long_aligned_keys(config)
+    q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
+    q = q[:, :LONG_PROBE_QUERIES]
+    out = int8_attention(q, k, v, config = config)
+    # The EVEN_K binary is held to the ragged probe's accuracy bars too, not only to its block V^T layout (a common-mode miss)
+    acc = accuracy(out, reference_attention(q, k, v)) if bool(torch.isfinite(out).all()) else None
+    sharp = int8_attention(q * SHARP_GAIN, k * SHARP_GAIN, v, config = config)
+    sharp_cos = (
+        accuracy(sharp, reference_attention(q * SHARP_GAIN, k * SHARP_GAIN, v))["cos"]
+        if bool(torch.isfinite(sharp).all())
+        else 0.0
+    )
+    del sharp
+    found.update(
+        aligned_cos = acc["cos"] if acc else 0.0,
+        aligned_rel_l1 = acc["rel_l1"] if acc else float("inf"),
+        aligned_sharp_cos = sharp_cos,
+    )
+    if found.get("vblk_equal"):
+        try:
+            same = torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
+        else:
+            found["vblk_equal"] = bool(same)
+
+
 def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[dict]:
     """The accuracy check of the card's long variant (``long_keys`` / ``long`` in its config), once per card, head
     dim, dtype and implementation, or None where the config has no long variant. It compiles that kernel here,
@@ -2018,6 +2086,8 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
                 except Exception as exc:  # noqa: BLE001 -- the layout cannot run here: channel-major stays
                     found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
             del out
+            if impl == "triton":
+                _long_aligned_check(device, dtype, hd, config, found)
             q, k = q * SHARP_GAIN, k * SHARP_GAIN
             sharp = int8_attention(q, k, v, config = config)
             finite = bool(torch.isfinite(sharp).all())
@@ -2032,6 +2102,9 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             acc["cos"] >= MIN_COSINE
             and acc["rel_l1"] <= MAX_REL_L1
             and sharp_cos >= MIN_SHARP_COSINE
+            and found.get("aligned_cos", 1.0) >= MIN_COSINE
+            and found.get("aligned_rel_l1", 0.0) <= MAX_REL_L1
+            and found.get("aligned_sharp_cos", 1.0) >= MIN_SHARP_COSINE
         )
     if found["ok"]:
         _LONG_VERIFIED.add(key)
@@ -2053,7 +2126,19 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             index,
             hd,
             impl,
-            found.get("error") or {x: found.get(x) for x in ("cos", "rel_l1", "sharp_cos")},
+            found.get("error")
+            or {
+                x: found.get(x)
+                for x in (
+                    "cos",
+                    "rel_l1",
+                    "sharp_cos",
+                    "aligned_cos",
+                    "aligned_rel_l1",
+                    "aligned_sharp_cos",
+                )
+                if x in found
+            },
         )
     _LONG_CHECKS[key] = found
     return found
@@ -2132,8 +2217,8 @@ def _verdict_key(key: tuple) -> str:
 
 
 def _storable(found: dict) -> bool:
-    """Reusable only if exception-free (failures may be transient) and, when timed and passing, has all race sizes."""
-    if found.get("error") or found.get("failed") or (found.get("long") or {}).get("failed"):
+    long = found.get("long") or {}
+    if found.get("error") or found.get("failed") or long.get("failed") or long.get("vblk_error"):
         return False
     return not (
         found.get("ok") and found.get("timed") and len(found.get("ms") or {}) < len(RACE_TOKENS)
@@ -2159,9 +2244,36 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
         _run(q, k, v, impl, config = select_config(device_config(index, head_dim, impl), 0))
         if (found.get("long") or {}).get("ok"):
             config = device_config(index, head_dim, impl)
-            keys = int(config["long_keys"]) + LONG_PROBE_EXTRA
-            q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
-            _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
+            lengths = (int(config["long_keys"]) + LONG_PROBE_EXTRA,)
+            if impl == "triton":
+                lengths += (_long_aligned_keys(config),)
+            for keys in lengths:
+                q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
+                _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
+            long = found["long"]
+            if (
+                impl == "triton"
+                and long.get("vblk_equal")
+                and config.get("long_vblk_heads")
+                and vblk_enabled()
+            ):
+                try:
+                    for keys in lengths:
+                        q, k, v = probe_inputs(
+                            device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys
+                        )
+                        _run(q[:, :WARM_TOKENS], k, v, impl, config = {**config, "vblk": 1})
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    found["long"] = dict(long, vblk_equal = False, vblk_error = repr(exc)[:300])
+                    _log().warning(
+                        "diffusion.int8_attention: block V^T long kernel no longer runs on cuda:%d "
+                        "(head_dim=%d), channel-major runs: %s",
+                        index,
+                        int(head_dim),
+                        exc,
+                    )
         torch.cuda.synchronize(device)
 
 
