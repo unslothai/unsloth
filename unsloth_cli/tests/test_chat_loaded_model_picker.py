@@ -340,3 +340,27 @@ def test_speech_recognition_is_not_the_chat_default_but_switching_still_asks(stu
     assert "Switching" in result.output
     assert studio["loads"][0]["expected_resident"] == [whisper, None]
     assert studio["loads"][0]["model_path"] == GEMMA
+
+
+def test_diffusion_gemma_is_a_chat_option_with_an_empty_catalog(studio, monkeypatch):
+    gemma = "unsloth/DiffusionGemma-GGUF"
+    studio["status"].update(
+        model_identifier = gemma, active_model = gemma, loaded = [gemma], is_diffusion = True
+    )
+    monkeypatch.setattr(cat, "list_chat_models", lambda: [])
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Switching" not in result.output
+    assert studio["loads"][0]["expected_resident"] == [gemma, "Q4_K_M"]
+
+
+@pytest.mark.parametrize(
+    "capability", [{"task": "text-to-image"}, {"capabilities": {"can_chat": False}}]
+)
+def test_non_chat_diffusion_is_excluded_by_task_or_capability(studio, capability):
+    studio["status"].update(is_diffusion = True, **capability)
+    result = _chat("\ny\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Loaded in Unsloth" not in result.output
+    assert "Switching" in result.output
+    assert studio["loads"][0]["model_path"] == GEMMA
