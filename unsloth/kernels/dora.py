@@ -723,6 +723,8 @@ def _dora_combine(
             base_result = base_result - bias
     else:
         base_result = F.linear(x, weight.to(x.dtype))
+    base_result = _pad_mm_copy(base_result)
+    lora_result = _pad_mm_copy(lora_result)
 
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
@@ -775,10 +777,10 @@ def _pad_mm_slices(base_result):
 
 
 # Inductor's pad_mm (shape_padding) may pad a misaligned matmul's output columns and hand back a strided slice of the
-# padded buffer. DoRA's combine saves the base result for the magnitude gradient, and with dynamic shapes the compiled
-# backward asserted that saved slice's stride from the first traced length (Qwen4's 4-wide block_inject_weight on a
-# T4: "expected size 2==2, stride 376==512"). Copying the base result through an opaque op keeps the layer traced: the
-# copy is contiguous and is what gets saved, while the slice stays inside the forward graph.
+# padded buffer. DoRA's combine saves the base and LoRA results for the magnitude gradient, and with dynamic shapes the
+# compiled backward asserted such a saved slice's stride from the first traced length (Qwen4's 4-wide
+# block_inject_weight on a T4: "expected size 2==2, stride 376==512"). Copying them through an opaque op keeps the
+# layer traced: the contiguous copies are what get saved, while the slices stay inside the forward graph.
 _HAS_BASE_COPY_OP = bool(_OPS.get("_dora_base_copy_ready", False))
 if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
     try:
@@ -804,16 +806,23 @@ if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
 _COPY_ON_CPU = False  # tests: take the copy path on CPU
 
 
-def _contiguous_base_result(base_result):
-    """Under compile, copy a base result whose columns pad_mm may pad; None when the copy op is unavailable."""
-    device = base_result.device.type
-    if not (
+def _pad_mm_device(t):
+    device = t.device.type
+    return (
         device == "cuda" or device == "xpu" or _COPY_ON_CPU
-    ):  # pad_mm pads CUDA (ROCm too) and XPU matmuls only
-        return base_result
-    if not _HAS_BASE_COPY_OP:
-        return None
-    return torch.ops.unsloth.dora_contiguous_base(base_result)
+    )  # pad_mm pads CUDA (ROCm too) and XPU matmuls only
+
+
+def _pad_mm_copy(t):
+    """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
+    if (
+        _HAS_BASE_COPY_OP
+        and torch.compiler.is_compiling()
+        and _pad_mm_slices(t)
+        and _pad_mm_device(t)
+    ):
+        return torch.ops.unsloth.dora_contiguous_base(t)
+    return t
 
 
 def patch_peft_dora_factored_norm():
@@ -845,25 +854,25 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
-        if (
+        # PEFT's own combine (the fallback below) and torch without torch.library.custom_op cannot copy the
+        # saved results (see _pad_mm_copy), so a misaligned layer runs eagerly there and the slices leave the graph.
+        misaligned = (
             base_result is not None
             and torch.compiler.is_compiling()
             and _pad_mm_slices(base_result)
-        ):
-            copied = _contiguous_base_result(base_result)
-            if copied is None:
-                # torch without torch.library.custom_op: run this layer eagerly so the slice leaves the graph.
-                return _eager_dora_forward(
-                    self,
-                    x,
-                    lora_A = lora_A,
-                    lora_B = lora_B,
-                    scaling = scaling,
-                    base_layer = base_layer,
-                    base_result = base_result,
-                    **kwargs,
-                )
-            base_result = copied
+            and _pad_mm_device(base_result)
+        )
+        if misaligned and not _HAS_BASE_COPY_OP:
+            return _eager_dora_forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         lora_A_weight = getattr(lora_A, "weight", None)
         lora_B_weight = getattr(lora_B, "weight", None)
         weight = None
@@ -916,6 +925,17 @@ def patch_peft_dora_factored_norm():
             else:
                 weight = None
         if weight is None:
+            if misaligned:
+                return _eager_dora_forward(
+                    self,
+                    x,
+                    lora_A = lora_A,
+                    lora_B = lora_B,
+                    scaling = scaling,
+                    base_layer = base_layer,
+                    base_result = base_result,
+                    **kwargs,
+                )
             _count("fallback")
             return forward(
                 self,

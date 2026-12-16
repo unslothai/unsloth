@@ -160,3 +160,36 @@ def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
         h = torch.randn(2, length, 1024, dtype = torch.float16, device = "cuda", requires_grad = True)
         compiled(h).float().sum().backward()
         assert torch.isfinite(h.grad).all()
+
+
+def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch):
+    # The same failure on CPU: let Inductor's pad_mm pad CPU matmuls (it only pads CUDA / XPU) and take the copy path.
+    pad_mm = pytest.importorskip("torch._inductor.fx_passes.pad_mm")
+    if not hasattr(pad_mm, "check_device") or not hasattr(pad_mm, "has_triton"):
+        pytest.skip("pad_mm internals moved")
+    monkeypatch.setattr(pad_mm, "check_device", lambda a, b: True)
+    monkeypatch.setattr(pad_mm, "has_triton", lambda: True)
+    peft, mod = _load(monkeypatch)
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Linear(256, 4, bias = False))
+    cfg = peft.LoraConfig(
+        r = 8, lora_alpha = 16, use_dora = True, target_modules = ["0"], init_lora_weights = False
+    )
+    layer = peft.get_peft_model(net, cfg).to(dtype = torch.float16).base_model.model[0]
+    pre = torch.nn.Linear(256, 256, bias = False).to(dtype = torch.float16)
+    dora = _fn(layer)
+
+    def fn(h):
+        return dora(F.silu(pre(h)))
+
+    torch._dynamo.reset()
+    compiled = torch.compile(
+        fn, dynamic = True, options = {"shape_padding": True, "force_shape_pad": True}
+    )
+    for length in (64, 47, 51):
+        h = torch.randn(2, length, 256, dtype = torch.float16, requires_grad = True)
+        compiled(h).float().sum().backward()
+        ref = h.detach().clone().requires_grad_(True)
+        fn(ref).float().sum().backward()
+        torch.testing.assert_close(h.grad, ref.grad, rtol = 1e-2, atol = 1e-3)
