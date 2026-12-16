@@ -477,7 +477,7 @@ export function useMcpMenu({
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
-        if (signIn && opts.existing && !opts.enabled) {
+        if (signIn && opts.existing) {
           openConnectors(opts.existing.id, true);
           return;
         }
