@@ -34576,8 +34576,6 @@ async def _proxy_to_external_provider(
             loaded_mcp_tools = ()
             if _mcp_listing_window:
                 from core.inference.tools import mcp_restored_names
-
-                # A deferred catalog keeps the tools this thread searched or matched, as managed engines do.
                 loaded_mcp_tools = mcp_restored_names(
                     chat_messages, external_studio_tools, _mcp_listing_window
                 )
