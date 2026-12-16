@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The on-card int8 build (``quantise_host_linears_on``) uploads each host Linear without a pinned staging copy on
-an APU (gfx1151). On ROCm such an upload from the checkpoint's private mapping turns every copied page anonymous, so
-it reads a read-only shared view of the same bytes instead; the view is only the copy source and never kept."""
-
 from __future__ import annotations
 
 import logging
@@ -20,7 +16,7 @@ pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "
 
 SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
 WIDTH = 512
-SHAPES = {  # the Linears _keep quantises: (out, in)
+SHAPES = {
     "blocks.0.q": (WIDTH, WIDTH),
     "blocks.0.ff": (2 * WIDTH, WIDTH),
     "blocks.0.out": (WIDTH, 2 * WIDTH),
@@ -79,14 +75,12 @@ def dumpable():
 
 @pytest.fixture
 def rocm_mapping(monkeypatch):
-    # what shared_mapping_wanted() answers on a ROCm torch; this host's torch is not one
     monkeypatch.setenv("UNSLOTH_ROCM_SHARED_MAPPING", "1")
     monkeypatch.delenv(SHARED_SOURCE_ENV, raising = False)
 
 
 @pytest.fixture(autouse = True)
 def unstaged(monkeypatch):
-    # an APU: host_pinning_allowed() is False there, so the mover uploads without a pinned staging copy
     monkeypatch.setattr(nq._HostLinearMover, "_staging", lambda self, slot, nbytes: None)
 
 
@@ -110,7 +104,6 @@ def _mapped_dit(tmp_path, seed: int = 0):
 
 
 def _anon_copy(dit):
-    """Same weights in anonymous memory: the reference host build."""
     ref = _Dit().to(torch.bfloat16)
     ref.load_state_dict({k: v.detach().clone() for k, v in dit.state_dict().items()})
     for p in ref.parameters():
@@ -143,7 +136,6 @@ def _build(
     device = "cpu",
     logger = None,
 ) -> list:
-    """Quantise through the mover; returns the mapping perms each built Linear read its weight from."""
     seen: list = []
     real = nq.native_linear_class
 
@@ -180,7 +172,6 @@ def test_unstaged_rocm_upload_reads_a_shared_mapping(tmp_path, monkeypatch, rocm
     log = logging.getLogger("nq-shared-test")
     with caplog.at_level(logging.INFO, logger = "nq-shared-test"):
         seen = _build(dit, monkeypatch, logger = log)
-    # every upload read the read-only shared view, not the private mapping
     assert len(seen) == len(SHAPES) and all(
         p.startswith("r") and p[1] == "-" and p[3] == "s" for p in seen
     )
@@ -199,7 +190,6 @@ def test_the_shared_view_never_stays_on_the_module(tmp_path, monkeypatch, rocm_m
             assert (
                 _mapping_perms(t.data_ptr())[3:4] != "s"
             ), key  # read-only: a later in-place write would fault
-    # the source checkpoint view is untouched and still private
     assert _mapping_perms(whole.data_ptr())[3] == "p"
 
 
@@ -230,20 +220,18 @@ def test_not_on_rocm_nothing_changes(tmp_path, monkeypatch):
 
 def test_a_dirty_page_keeps_that_layers_private_source(tmp_path, monkeypatch, rocm_mapping):
     dit, whole = _mapped_dit(tmp_path)
-    # write into the first weight: its pages turn anonymous and no longer equal the file
     first = dit.get_submodule("blocks.0.q").weight
     with torch.no_grad():
         first.data[0, 0] = 1.0
     ref = _anon_copy(dit)
     _build(ref, monkeypatch, device = None)
     seen = _build(dit, monkeypatch)
-    assert seen[0][3] == "p"  # the written layer keeps its own (modified) bytes
-    assert all(p[3] == "s" for p in seen[2:])  # layers whose pages are clean read the shared view
+    assert seen[0][3] == "p"
+    assert all(p[3] == "s" for p in seen[2:])
     _assert_same_bytes(_tensors(ref), _tensors(dit))
 
 
 def test_a_staged_upload_still_reads_the_private_source(tmp_path, monkeypatch, rocm_mapping):
-    # a discrete card stages through pinned memory: a CPU read, which leaves private pages clean
     monkeypatch.setattr(
         nq._HostLinearMover,
         "_staging",
@@ -281,7 +269,6 @@ def test_shared_copy_sources_never_raise_without_proc(monkeypatch, rocm_mapping)
 
 
 def test_a_reused_window_address_reads_the_current_mapping(tmp_path, monkeypatch, rocm_mapping):
-    # The per-tensor shard build maps and unmaps one window per weight; a later window can land on a freed address.
     import gc
     import mmap
 

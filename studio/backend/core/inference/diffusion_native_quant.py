@@ -50,9 +50,7 @@ NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
 # ``0`` quantises host-resident linears on the host again instead of one at a time on the card.
 NATIVE_QUANT_ON_DEVICE_ENV = "UNSLOTH_NATIVE_QUANT_ON_DEVICE"
-# ROCm: an unstaged upload in that build reads a read-only shared view of the checkpoint, not its private mapping (a
-# ROCm copy to the card turns private mapped pages anonymous: +24 GiB host RAM at load for Krea-2's 258 Linears on
-# gfx1151). ``0`` uploads from the private mapping again.
+# Unstaged ROCm uploads read a shared view: a copy from the private mapping makes its pages anonymous (+24 GiB).
 NATIVE_QUANT_SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
 _HOST_QUANT_DEVICE: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_native_host_quant_device", default = None
@@ -1397,7 +1395,6 @@ class _HostLinearMover:
         nbytes = tensor.numel() * tensor.element_size()
         buf = self._staging("up", nbytes) if tensor.is_contiguous() else None
         if buf is None:
-            # Staging reads the source on the CPU (clean); a direct ROCm upload would dirty private mapped pages.
             shared = self._shared_source(tensor)
             return (shared if shared is not None else tensor).to(self.device)
         host = buf[:nbytes].view(tensor.dtype).view(tensor.shape)
@@ -1418,7 +1415,7 @@ class _HostLinearMover:
             try:
                 from .rocm_shared_mapping import SharedCopySources
                 self._sources = SharedCopySources()
-            except Exception:  # noqa: BLE001 -- the private source, as before
+            except Exception:  # noqa: BLE001
                 self._sources = False
         return self._sources.view(tensor) if self._sources else None
 

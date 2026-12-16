@@ -280,10 +280,8 @@ def share_mapped_weights(
 
 
 class SharedCopySources:
-    """Read-only shared views used only as the source of one copy to the card, never stored on a module, for copies
-    before ``share_pipeline_mapped_weights`` (the int8 build). ``/proc/self/maps`` is reread per view: the per-tensor
-    shard build unmaps each window, so a cached map would resolve a reused address to the old file offset. Never
-    raises; ``view`` returns None to keep the private source."""
+    """Read-only shared views for one copy's source, never kept on a module; never raises (None = private source).
+    ``/proc/self/maps`` is reread per view: a cached map resolves reused window addresses to stale offsets."""
 
     def __init__(self) -> None:
         self._ready: Optional[bool] = None
@@ -317,7 +315,7 @@ class SharedCopySources:
                 if maps
                 else None
             )
-        except Exception:  # noqa: BLE001 - that copy reads its private view
+        except Exception:  # noqa: BLE001
             return None
         if got is not None:
             self.views += 1
