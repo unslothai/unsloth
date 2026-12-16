@@ -530,8 +530,7 @@ def fit_h3_reference_image(
         H3_CANVAS_MULTIPLE, round(v * scale / H3_CANVAS_MULTIPLE) * H3_CANVAS_MULTIPLE
     )
     fitted_w, fitted_h = snap(source_w), snap(source_h)
-    # Diffusers checks the fitted image before its resize hook. Independent grid
-    # rounding can push an in-range source past 4:1. Only shorten the long edge.
+    # Diffusers checks the fitted image before its resize hook; independent grid rounding can break the 4:1 limit.
     if (
         guard_aspect
         and max(source_w, source_h) <= H3_MAX_ASPECT_RATIO * min(source_w, source_h)
