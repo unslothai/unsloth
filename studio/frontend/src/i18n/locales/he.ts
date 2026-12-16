@@ -3240,6 +3240,12 @@ export const he = {
           "במנהל ההתקן של AMD {version} יש באג ידוע שעלול להקפיא את Windows כשמעבד גרפי של AMD במצב סרק, בעיקר כשיש יותר ממעבד גרפי אחד. עדכנו ל-Adrenalin 26.9.2 ומעלה.",
         driverIdleEvictDetails: "פרטים",
         dismissNotice: "סגירה",
+        carveoutTip: "טיפ לזיכרון ה-GPU המשולב",
+        carveoutTipHidden:
+          "כיביתם את הטיפ הזה. הפעילו אותו מחדש כדי לראות אותו בפעם הבאה שמודל יזדקק ליותר זיכרון GPU.",
+        carveoutTipShowAgain: "הצגה מחדש",
+        carveoutTipRestored: "הטיפ יוצג שוב בפעם הבאה שמודל יזדקק ליותר זיכרון GPU.",
+        carveoutTipRestoreError: "לא ניתן היה להפעיל מחדש את הטיפ.",
         unusableDevice: "אינו שמיש",
         unknownDevice: "GPU לא ידוע",
         deviceWithIndex: "GPU {index}",

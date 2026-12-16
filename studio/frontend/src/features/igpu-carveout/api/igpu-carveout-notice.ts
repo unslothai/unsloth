@@ -5,6 +5,8 @@
 
 import { authFetch } from "@/features/auth";
 
+import { type IgpuCarveoutNoticeState, parseCarveoutNoticeState } from "../types";
+
 /** Never throws or retries: a failure costs at most one repeat of the notice. */
 export async function dismissCarveoutNotice(currentGb: number | null): Promise<boolean> {
   try {
@@ -17,6 +19,29 @@ export async function dismissCarveoutNotice(currentGb: number | null): Promise<b
       },
       { retryNetworkErrors: false },
     );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** null when unreadable, so Settings shows nothing rather than a guess. */
+export async function fetchCarveoutNotice(): Promise<IgpuCarveoutNoticeState | null> {
+  try {
+    const response = await authFetch("/api/settings/igpu-carveout-notice");
+    if (!response.ok) return null;
+    return parseCarveoutNoticeState(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+/** Undoes "Don't show again". False on any failure, so the caller can say it did not take. */
+export async function restoreCarveoutNotice(): Promise<boolean> {
+  try {
+    const response = await authFetch("/api/settings/igpu-carveout-notice/dismiss", {
+      method: "DELETE",
+    });
     return response.ok;
   } catch {
     return false;

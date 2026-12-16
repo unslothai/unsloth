@@ -3389,6 +3389,13 @@ export const tr = {
           "AMD sürücüsü {version}, bir AMD GPU boşta kaldığında Windows'u dondurabilen bilinen bir hataya sahiptir; bu çoğunlukla birden fazla GPU olduğunda görülür. Adrenalin 26.9.2 veya sonraki bir sürüme güncelleyin.",
         driverIdleEvictDetails: "Ayrıntılar",
         dismissNotice: "Kapat",
+        carveoutTip: "Tümleşik GPU belleği ipucu",
+        carveoutTipHidden:
+          "Bu ipucunu kapattınız. Bir model bir dahaki sefere daha fazla GPU belleğine ihtiyaç duyduğunda görmek için yeniden açın.",
+        carveoutTipShowAgain: "Yeniden göster",
+        carveoutTipRestored:
+          "Bir model bir dahaki sefere daha fazla GPU belleğine ihtiyaç duyduğunda ipucu yeniden gösterilecek.",
+        carveoutTipRestoreError: "İpucu yeniden açılamadı.",
         unusableDevice: "kullanılamaz",
         unknownDevice: "Bilinmeyen GPU",
         deviceWithIndex: "GPU {index}",

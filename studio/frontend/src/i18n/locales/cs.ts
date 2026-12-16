@@ -3410,6 +3410,13 @@ export const cs = {
           "Ovladač AMD {version} má známou chybu, která může zamrazit Windows, když je GPU AMD nečinné, nejčastěji s více než jedním GPU. Aktualizujte na Adrenalin 26.9.2 nebo novější.",
         driverIdleEvictDetails: "Podrobnosti",
         dismissNotice: "Zavřít",
+        carveoutTip: "Tip k paměti integrované GPU",
+        carveoutTipHidden:
+          "Tento tip jste vypnuli. Zapněte ho znovu, aby se zobrazil, až model bude příště potřebovat více paměti GPU.",
+        carveoutTipShowAgain: "Znovu zobrazit",
+        carveoutTipRestored:
+          "Tip se znovu zobrazí, až model bude příště potřebovat více paměti GPU.",
+        carveoutTipRestoreError: "Tip se nepodařilo znovu zapnout.",
         unusableDevice: "nelze použít",
         unknownDevice: "Neznámé GPU",
         deviceWithIndex: "GPU {index}",

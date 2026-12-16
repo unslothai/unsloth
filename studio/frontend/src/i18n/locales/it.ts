@@ -3071,6 +3071,13 @@ export const it = {
           "Il driver AMD {version} ha un bug noto che può bloccare Windows quando una GPU AMD resta inattiva, soprattutto con più di una GPU. Aggiorna ad Adrenalin 26.9.2 o successivo.",
         driverIdleEvictDetails: "Dettagli",
         dismissNotice: "Ignora",
+        carveoutTip: "Suggerimento sulla memoria della GPU integrata",
+        carveoutTipHidden:
+          "Hai disattivato questo suggerimento. Riattivalo per vederlo la prossima volta che un modello avrà bisogno di più memoria GPU.",
+        carveoutTipShowAgain: "Mostra di nuovo",
+        carveoutTipRestored:
+          "Il suggerimento verrà mostrato di nuovo la prossima volta che un modello avrà bisogno di più memoria GPU.",
+        carveoutTipRestoreError: "Impossibile riattivare il suggerimento.",
         unusableDevice: "non utilizzabile",
         unknownDevice: "GPU sconosciuta",
         deviceWithIndex: "GPU {index}",

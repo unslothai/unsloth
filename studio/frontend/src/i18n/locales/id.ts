@@ -3396,6 +3396,13 @@ export const id = {
           "Driver AMD {version} memiliki bug yang diketahui dapat membuat Windows macet saat GPU AMD menganggur, paling sering dengan lebih dari satu GPU. Perbarui ke Adrenalin 26.9.2 atau yang lebih baru.",
         driverIdleEvictDetails: "Detail",
         dismissNotice: "Tutup",
+        carveoutTip: "Tips memori GPU terintegrasi",
+        carveoutTipHidden:
+          "Anda mematikan tips ini. Aktifkan lagi untuk melihatnya saat model berikutnya membutuhkan lebih banyak memori GPU.",
+        carveoutTipShowAgain: "Tampilkan lagi",
+        carveoutTipRestored:
+          "Tips akan muncul lagi saat model berikutnya membutuhkan lebih banyak memori GPU.",
+        carveoutTipRestoreError: "Tidak dapat mengaktifkan tips lagi.",
         unusableDevice: "tidak dapat digunakan",
         unknownDevice: "GPU tidak dikenal",
         deviceWithIndex: "GPU {index}",

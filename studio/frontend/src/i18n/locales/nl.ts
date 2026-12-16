@@ -3431,6 +3431,13 @@ export const nl = {
           "AMD-stuurprogramma {version} heeft een bekende bug waardoor Windows kan vastlopen wanneer een AMD-GPU inactief is, meestal bij meer dan één GPU. Werk bij naar Adrenalin 26.9.2 of nieuwer.",
         driverIdleEvictDetails: "Details",
         dismissNotice: "Sluiten",
+        carveoutTip: "Tip voor het geheugen van de geïntegreerde GPU",
+        carveoutTipHidden:
+          "Je hebt deze tip uitgezet. Zet hem weer aan om hem te zien wanneer een model de volgende keer meer GPU-geheugen nodig heeft.",
+        carveoutTipShowAgain: "Opnieuw tonen",
+        carveoutTipRestored:
+          "De tip verschijnt weer wanneer een model de volgende keer meer GPU-geheugen nodig heeft.",
+        carveoutTipRestoreError: "Kon de tip niet weer aanzetten.",
         unusableDevice: "onbruikbaar",
         unknownDevice: "Onbekende GPU",
         deviceWithIndex: "GPU {index}",

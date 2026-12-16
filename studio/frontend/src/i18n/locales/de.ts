@@ -3231,6 +3231,13 @@ export const de = {
           "Der AMD-Treiber {version} hat einen bekannten Fehler, der Windows einfrieren kann, wenn eine AMD-GPU im Leerlauf ist, meist mit mehr als einer GPU. Aktualisieren Sie auf Adrenalin 26.9.2 oder neuer.",
         driverIdleEvictDetails: "Details",
         dismissNotice: "Ausblenden",
+        carveoutTip: "Tipp zum Speicher der integrierten GPU",
+        carveoutTipHidden:
+          "Sie haben diesen Tipp ausgeblendet. Schalten Sie ihn wieder ein, damit er erscheint, wenn ein Modell das nächste Mal mehr GPU-Speicher braucht.",
+        carveoutTipShowAgain: "Wieder anzeigen",
+        carveoutTipRestored:
+          "Der Tipp erscheint wieder, wenn ein Modell das nächste Mal mehr GPU-Speicher braucht.",
+        carveoutTipRestoreError: "Der Tipp konnte nicht wieder eingeschaltet werden.",
         unusableDevice: "nicht nutzbar",
         unknownDevice: "Unbekannte GPU",
         deviceWithIndex: "GPU {index}",

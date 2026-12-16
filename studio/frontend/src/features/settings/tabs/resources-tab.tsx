@@ -59,6 +59,7 @@ import {
 } from "../components/cache-storage-rows";
 import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
 import {
@@ -1020,6 +1021,7 @@ export function ResourcesTab() {
             </Button>
           </div>
         ) : null}
+        <IgpuCarveoutTipRow />
         {/* Physically present, torch-unusable cards. Their own block, above the
             device rows and visually separate from them, because nothing here is
             selectable: the rows below are what a model can be loaded onto. */}

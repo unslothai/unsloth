@@ -3230,6 +3230,13 @@ export const fr = {
           "Le pilote AMD {version} présente un bug connu qui peut figer Windows lorsqu'un GPU AMD reste inactif, le plus souvent avec plusieurs GPU. Mettez à jour vers Adrenalin 26.9.2 ou une version ultérieure.",
         driverIdleEvictDetails: "Détails",
         dismissNotice: "Ignorer",
+        carveoutTip: "Conseil sur la mémoire du GPU intégré",
+        carveoutTipHidden:
+          "Vous avez désactivé ce conseil. Réactivez-le pour le voir la prochaine fois qu’un modèle aura besoin de plus de mémoire GPU.",
+        carveoutTipShowAgain: "Afficher à nouveau",
+        carveoutTipRestored:
+          "Le conseil s’affichera à nouveau la prochaine fois qu’un modèle aura besoin de plus de mémoire GPU.",
+        carveoutTipRestoreError: "Impossible de réactiver le conseil.",
         unusableDevice: "inutilisable",
         unknownDevice: "GPU inconnu",
         deviceWithIndex: "GPU {index}",

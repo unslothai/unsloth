@@ -3209,6 +3209,13 @@ export const ptBR = {
           "O driver AMD {version} tem um bug conhecido que pode congelar o Windows quando uma GPU AMD fica ociosa, principalmente com mais de uma GPU. Atualize para o Adrenalin 26.9.2 ou posterior.",
         driverIdleEvictDetails: "Detalhes",
         dismissNotice: "Dispensar",
+        carveoutTip: "Dica de memória da GPU integrada",
+        carveoutTipHidden:
+          "Você desativou esta dica. Ative-a novamente para vê-la na próxima vez que um modelo precisar de mais memória da GPU.",
+        carveoutTipShowAgain: "Mostrar novamente",
+        carveoutTipRestored:
+          "A dica aparecerá novamente na próxima vez que um modelo precisar de mais memória da GPU.",
+        carveoutTipRestoreError: "Não foi possível reativar a dica.",
         unusableDevice: "inutilizável",
         unknownDevice: "GPU desconhecida",
         deviceWithIndex: "GPU {index}",

@@ -3429,6 +3429,13 @@ export const pl = {
           "Sterownik AMD {version} ma znany błąd, który może zawiesić system Windows, gdy GPU AMD jest bezczynny, najczęściej przy więcej niż jednym GPU. Zaktualizuj do Adrenalin 26.9.2 lub nowszego.",
         driverIdleEvictDetails: "Szczegóły",
         dismissNotice: "Odrzuć",
+        carveoutTip: "Wskazówka dotycząca pamięci zintegrowanego GPU",
+        carveoutTipHidden:
+          "Ta wskazówka jest wyłączona. Włącz ją ponownie, aby zobaczyć ją następnym razem, gdy model będzie potrzebował więcej pamięci GPU.",
+        carveoutTipShowAgain: "Pokaż ponownie",
+        carveoutTipRestored:
+          "Wskazówka pojawi się ponownie następnym razem, gdy model będzie potrzebował więcej pamięci GPU.",
+        carveoutTipRestoreError: "Nie udało się ponownie włączyć wskazówki.",
         unusableDevice: "bezużyteczny",
         unknownDevice: "Nieznany GPU",
         deviceWithIndex: "GPU {index}",

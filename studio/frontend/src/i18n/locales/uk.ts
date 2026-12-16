@@ -3417,6 +3417,13 @@ export const uk = {
           "Драйвер AMD {version} має відому помилку, через яку Windows може зависнути, коли GPU AMD простоює, найчастіше за наявності кількох GPU. Оновіть до Adrenalin 26.9.2 або новішої версії.",
         driverIdleEvictDetails: "Докладно",
         dismissNotice: "Закрити",
+        carveoutTip: "Порада щодо пам’яті вбудованого GPU",
+        carveoutTipHidden:
+          "Ви вимкнули цю пораду. Увімкніть її знову, щоб побачити, коли моделі наступного разу знадобиться більше пам’яті GPU.",
+        carveoutTipShowAgain: "Показати знову",
+        carveoutTipRestored:
+          "Порада знову з’явиться, коли моделі наступного разу знадобиться більше пам’яті GPU.",
+        carveoutTipRestoreError: "Не вдалося знову ввімкнути пораду.",
         unusableDevice: "непридатний",
         unknownDevice: "Невідомий GPU",
         deviceWithIndex: "GPU {index}",

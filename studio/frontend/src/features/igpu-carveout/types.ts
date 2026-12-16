@@ -38,3 +38,39 @@ export function parseCarveoutAdvice(value: unknown): IgpuCarveoutAdvice | null {
   }
   return { current_gb, needed_gb, suggested_gb, machine_gb, host_left_gb, message };
 }
+
+export interface IgpuCarveoutNoticeState {
+  /** The loaded model's advice, shown in Settings whether or not the toast was dismissed. */
+  advice: IgpuCarveoutAdvice | null;
+  /** The allocation "Don't show again" was clicked at; null while the toast is armed. */
+  dismissedAtGb: number | null;
+}
+
+/** An older backend without the GET answers with neither field: nothing to show. */
+export function parseCarveoutNoticeState(value: unknown): IgpuCarveoutNoticeState {
+  const raw =
+    value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const dismissed = raw.dismissed_at_gb;
+  return {
+    advice: parseCarveoutAdvice(raw.advice),
+    dismissedAtGb:
+      typeof dismissed === "number" && Number.isFinite(dismissed) ? dismissed : null,
+  };
+}
+
+export interface IgpuCarveoutTipRow {
+  /** The advice prose, or null when only a dismissal is left to undo. */
+  message: string | null;
+  canRestore: boolean;
+}
+
+/** Settings shows the row only with advice to repeat or a dismissal to undo. */
+export function carveoutTipRow(
+  state: IgpuCarveoutNoticeState | null,
+): IgpuCarveoutTipRow | null {
+  if (!state || (!state.advice && state.dismissedAtGb === null)) return null;
+  return {
+    message: state.advice?.message ?? null,
+    canRestore: state.dismissedAtGb !== null,
+  };
+}

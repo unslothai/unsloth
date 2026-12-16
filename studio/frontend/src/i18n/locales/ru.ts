@@ -3207,6 +3207,13 @@ export const ru = {
           "В драйвере AMD {version} есть известная ошибка, из-за которой Windows может зависнуть, когда GPU AMD простаивает, чаще всего при нескольких GPU. Обновитесь до Adrenalin 26.9.2 или новее.",
         driverIdleEvictDetails: "Подробнее",
         dismissNotice: "Скрыть",
+        carveoutTip: "Совет по памяти встроенного GPU",
+        carveoutTipHidden:
+          "Вы отключили этот совет. Включите его снова, чтобы увидеть его, когда модели в следующий раз понадобится больше памяти GPU.",
+        carveoutTipShowAgain: "Показать снова",
+        carveoutTipRestored:
+          "Совет снова появится, когда модели в следующий раз понадобится больше памяти GPU.",
+        carveoutTipRestoreError: "Не удалось снова включить совет.",
         unusableDevice: "недоступен",
         unknownDevice: "Неизвестный GPU",
         deviceWithIndex: "GPU {index}",

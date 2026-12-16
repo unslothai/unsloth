@@ -3276,6 +3276,13 @@ export const th = {
           "ไดรเวอร์ AMD {version} มีข้อบกพร่องที่ทราบแล้วซึ่งอาจทำให้ Windows ค้างเมื่อ GPU ของ AMD ไม่ได้ใช้งาน โดยมักเกิดเมื่อมี GPU มากกว่าหนึ่งตัว อัปเดตเป็น Adrenalin 26.9.2 ขึ้นไป",
         driverIdleEvictDetails: "รายละเอียด",
         dismissNotice: "ปิด",
+        carveoutTip: "เคล็ดลับหน่วยความจำ GPU ในตัว",
+        carveoutTipHidden:
+          "คุณปิดเคล็ดลับนี้แล้ว เปิดอีกครั้งเพื่อให้แสดงในครั้งถัดไปที่โมเดลต้องการหน่วยความจำ GPU มากขึ้น",
+        carveoutTipShowAgain: "แสดงอีกครั้ง",
+        carveoutTipRestored:
+          "เคล็ดลับจะแสดงอีกครั้งในครั้งถัดไปที่โมเดลต้องการหน่วยความจำ GPU มากขึ้น",
+        carveoutTipRestoreError: "ไม่สามารถเปิดเคล็ดลับอีกครั้งได้",
         unusableDevice: "ใช้งานไม่ได้",
         unknownDevice: "GPU ที่ไม่รู้จัก",
         deviceWithIndex: "GPU {index}",

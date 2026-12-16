@@ -3194,6 +3194,13 @@ export const ar = {
           "يحتوي برنامج تشغيل AMD {version} على خلل معروف قد يؤدي إلى تجمّد Windows عندما تكون وحدة GPU من AMD خاملة، وغالبًا مع وجود أكثر من GPU. حدّث إلى Adrenalin 26.9.2 أو أحدث.",
         driverIdleEvictDetails: "التفاصيل",
         dismissNotice: "إغلاق",
+        carveoutTip: "نصيحة ذاكرة GPU المدمجة",
+        carveoutTipHidden:
+          "لقد أوقفت هذه النصيحة. أعد تشغيلها لتظهر في المرة القادمة التي يحتاج فيها نموذج إلى ذاكرة GPU أكبر.",
+        carveoutTipShowAgain: "إظهار مجددًا",
+        carveoutTipRestored:
+          "ستظهر النصيحة مجددًا في المرة القادمة التي يحتاج فيها نموذج إلى ذاكرة GPU أكبر.",
+        carveoutTipRestoreError: "تعذّر إعادة تشغيل النصيحة.",
         unusableDevice: "غير قابل للاستخدام",
         unknownDevice: "GPU غير معروف",
         deviceWithIndex: "GPU {index}",

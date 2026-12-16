@@ -3396,6 +3396,12 @@ export const vi = {
           "Trình điều khiển AMD {version} có một lỗi đã biết có thể làm Windows bị treo khi GPU AMD ở trạng thái nhàn rỗi, thường gặp nhất khi có nhiều hơn một GPU. Hãy cập nhật lên Adrenalin 26.9.2 trở lên.",
         driverIdleEvictDetails: "Chi tiết",
         dismissNotice: "Bỏ qua",
+        carveoutTip: "Mẹo về bộ nhớ GPU tích hợp",
+        carveoutTipHidden:
+          "Bạn đã tắt mẹo này. Bật lại để xem mẹo vào lần tới khi một mô hình cần thêm bộ nhớ GPU.",
+        carveoutTipShowAgain: "Hiện lại",
+        carveoutTipRestored: "Mẹo sẽ hiện lại vào lần tới khi một mô hình cần thêm bộ nhớ GPU.",
+        carveoutTipRestoreError: "Không thể bật lại mẹo.",
         unusableDevice: "không dùng được",
         unknownDevice: "GPU không xác định",
         deviceWithIndex: "GPU {index}",

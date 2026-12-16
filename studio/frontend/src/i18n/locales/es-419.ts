@@ -3437,6 +3437,13 @@ export const es419 = {
           "El controlador de AMD {version} tiene un error conocido que puede congelar Windows cuando una GPU de AMD está inactiva, sobre todo con más de una GPU. Actualiza a Adrenalin 26.9.2 o posterior.",
         driverIdleEvictDetails: "Detalles",
         dismissNotice: "Descartar",
+        carveoutTip: "Consejo sobre la memoria de la GPU integrada",
+        carveoutTipHidden:
+          "Desactivaste este consejo. Vuelve a activarlo para verlo la próxima vez que un modelo necesite más memoria de GPU.",
+        carveoutTipShowAgain: "Volver a mostrar",
+        carveoutTipRestored:
+          "El consejo volverá a aparecer la próxima vez que un modelo necesite más memoria de GPU.",
+        carveoutTipRestoreError: "No se pudo volver a activar el consejo.",
         unusableDevice: "no utilizable",
         unknownDevice: "GPU desconocida",
         deviceWithIndex: "GPU {index}",

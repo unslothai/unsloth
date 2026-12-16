@@ -3233,6 +3233,12 @@ export const en = {
           "AMD driver {version} has a known bug that can freeze Windows when an AMD GPU sits idle, most often with more than one GPU. Update to Adrenalin 26.9.2 or later.",
         driverIdleEvictDetails: "Details",
         dismissNotice: "Dismiss",
+        carveoutTip: "Integrated GPU memory tip",
+        carveoutTipHidden:
+          "You turned this tip off. Turn it back on to see it the next time a model needs more GPU memory.",
+        carveoutTipShowAgain: "Show again",
+        carveoutTipRestored: "The tip will show again the next time a model needs more GPU memory.",
+        carveoutTipRestoreError: "Could not turn the tip back on.",
         unusableDevice: "unusable",
         unknownDevice: "Unknown GPU",
         deviceWithIndex: "GPU {index}",

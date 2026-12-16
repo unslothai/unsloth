@@ -3321,6 +3321,12 @@ export const sv = {
           "AMD-drivrutinen {version} har en känd bugg som kan frysa Windows när ett AMD-grafikkort står inaktivt, oftast med fler än ett grafikkort. Uppdatera till Adrenalin 26.9.2 eller senare.",
         driverIdleEvictDetails: "Detaljer",
         dismissNotice: "Stäng",
+        carveoutTip: "Tips om minnet för integrerad GPU",
+        carveoutTipHidden:
+          "Du har stängt av det här tipset. Slå på det igen för att se det nästa gång en modell behöver mer GPU-minne.",
+        carveoutTipShowAgain: "Visa igen",
+        carveoutTipRestored: "Tipset visas igen nästa gång en modell behöver mer GPU-minne.",
+        carveoutTipRestoreError: "Det gick inte att slå på tipset igen.",
         unusableDevice: "oanvändbar",
         unknownDevice: "Okänd GPU",
         deviceWithIndex: "GPU {index}",

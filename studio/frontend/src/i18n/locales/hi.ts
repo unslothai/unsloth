@@ -3199,6 +3199,13 @@ export const hi = {
           "AMD ड्राइवर {version} में एक ज्ञात बग है जिससे AMD GPU के निष्क्रिय रहने पर Windows फ़्रीज़ हो सकता है, ज़्यादातर एक से अधिक GPU होने पर। Adrenalin 26.9.2 या नए संस्करण में अपडेट करें।",
         driverIdleEvictDetails: "विवरण",
         dismissNotice: "खारिज करें",
+        carveoutTip: "इंटीग्रेटेड GPU मेमोरी टिप",
+        carveoutTipHidden:
+          "आपने यह टिप बंद कर दी है। अगली बार जब किसी मॉडल को अधिक GPU मेमोरी चाहिए, तब इसे देखने के लिए इसे फिर से चालू करें।",
+        carveoutTipShowAgain: "फिर से दिखाएँ",
+        carveoutTipRestored:
+          "अगली बार जब किसी मॉडल को अधिक GPU मेमोरी चाहिए, तब यह टिप फिर से दिखेगी।",
+        carveoutTipRestoreError: "टिप फिर से चालू नहीं हो सकी।",
         unusableDevice: "अनुपयोगी",
         unknownDevice: "अज्ञात GPU",
         deviceWithIndex: "GPU {index}",

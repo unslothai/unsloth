@@ -3379,6 +3379,13 @@ export const fa = {
           "درایور AMD {version} یک باگ شناخته‌شده دارد که وقتی GPU AMD بیکار است، به‌ویژه با بیش از یک GPU، ممکن است Windows را از کار بیندازد. به Adrenalin 26.9.2 یا جدیدتر به‌روزرسانی کنید.",
         driverIdleEvictDetails: "جزئیات",
         dismissNotice: "نادیده گرفتن",
+        carveoutTip: "نکتهٔ حافظهٔ GPU مجتمع",
+        carveoutTipHidden:
+          "این نکته را خاموش کرده‌اید. آن را دوباره روشن کنید تا دفعهٔ بعد که مدلی به حافظهٔ GPU بیشتری نیاز دارد نمایش داده شود.",
+        carveoutTipShowAgain: "نمایش دوباره",
+        carveoutTipRestored:
+          "این نکته دفعهٔ بعد که مدلی به حافظهٔ GPU بیشتری نیاز داشته باشد دوباره نمایش داده می‌شود.",
+        carveoutTipRestoreError: "روشن کردن دوبارهٔ نکته ممکن نشد.",
         unusableDevice: "غیرقابل استفاده",
         unknownDevice: "GPU ناشناخته",
         deviceWithIndex: "GPU {index}",
