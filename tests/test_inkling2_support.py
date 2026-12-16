@@ -878,6 +878,57 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         assert torch.allclose(got, expected), name
 
 
+def test_expert_delta_relative_to_residual_snapshot(tmp_path):
+    # Experts subtract the snapshot themselves: exactly zero while the factors equal it, s B A - s0 B0 A0 after.
+    from peft.tuners.lora.layer import ParamWrapper
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    torch.manual_seed(5)
+    wrappers = {n: m for n, m in model.named_modules() if isinstance(m, ParamWrapper)}
+    assert wrappers
+    for module in wrappers.values():
+        for factor in (module.lora_A["default"].weight, module.lora_B["default"].weight):
+            factor.data.normal_(0, 0.1)
+        module._unsloth_initial_lora = {
+            "default": (
+                module.lora_A["default"].weight.detach().clone(),
+                module.lora_B["default"].weight.detach().clone(),
+                module.scaling["default"],
+            )
+        }
+    inkling2 = _inkling2()
+    deltas = inkling2._inkling2_lora_deltas(model)
+    keys = {n: f"{inkling2._peft_name(n)}.{m.parameter_name}" for n, m in wrappers.items()}
+    assert all(not deltas[k]().any() for k in keys.values())
+    for name, module in wrappers.items():
+        A0, B0, s0 = module._unsloth_initial_lora["default"]
+        module.lora_A["default"].weight.data.add_(torch.randn_like(A0) * 0.01)
+        module.lora_B["default"].weight.data.add_(torch.randn_like(B0) * 0.01)
+        module.scaling["default"] = s0 * 1.5
+        E = module.num_experts
+        pattern = (
+            "o r e, e r i -> e o i"
+            if getattr(module, "_did_swap_in_out_features", False)
+            else "o r e, e r i -> e i o"
+        )
+
+        def product(A, B):
+            A, B = A.detach().double(), B.detach().double()
+            return torch.einsum(
+                pattern, B.reshape(B.shape[0], -1, E), A.reshape(E, -1, A.shape[-1])
+            )
+
+        expected = (
+            product(module.lora_A["default"].weight, module.lora_B["default"].weight) * (s0 * 1.5)
+            - product(A0, B0) * s0
+        )
+        got = inkling2._inkling2_lora_deltas(model)[keys[name]]().double()
+        assert expected.abs().max() > 1e-4
+        assert torch.allclose(got, expected, atol = 1e-6, rtol = 0), name
+        sliced = inkling2._inkling2_lora_deltas(model)[keys[name]]([0]).double()
+        assert torch.allclose(sliced, expected[:1], atol = 1e-6, rtol = 0)
+
+
 def test_float32_export_writes_float32_merge(tmp_path):
     # save_pretrained_merged(dtype = torch.float32) documents float32 safetensors with the merged delta unrounded;
     # the Inkling 2 writer must honour it (default stays bf16) and refuse dtypes it does not write.
