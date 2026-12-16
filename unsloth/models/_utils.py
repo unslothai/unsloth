@@ -12597,7 +12597,14 @@ def _record_qat_engagement(
     name = "qat:" + (scheme if isinstance(scheme, str) else "custom")
     count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__) + expert_stacks
     record(model, name, count)
-    require(name, count, "no Linear / Embedding layer matched the scheme's filters")
+    why = "no Linear / Embedding layer matched the scheme's filters"
+    if not require(name, count, why):
+        warnings.warn(
+            f"Unsloth: qat_scheme = {scheme if isinstance(scheme, str) else 'custom'!r} fake-quantizes no layer "
+            f"of this model ({why}, e.g. in_features below the scheme's group size), so training runs without "
+            "QAT. UNSLOTH_STRICT_ENGAGE=1 raises instead.",
+            stacklevel = 3,
+        )
 
 
 def patch_hf_quantizer():
