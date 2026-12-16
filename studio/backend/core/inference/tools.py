@@ -16052,12 +16052,12 @@ def execute_tool(
             return f"Error: MCP server for tool '{tool_name}' not found"
         server_id = server["id"]
         display = server.get("display_name") or server_id
-        selected = _MCP_SERVER_IDS.get()
         allow_disabled = _mcp_run_selects(server)
         if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
+        selected = _MCP_SERVER_IDS.get()
         if selected is not None and server_id not in selected:
             return f"Error: MCP server '{display}' is outside this run's selection"
         if not _mcp_server_allowed(server):
