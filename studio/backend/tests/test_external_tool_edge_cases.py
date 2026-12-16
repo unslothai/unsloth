@@ -422,6 +422,43 @@ def test_provider_error_after_short_intent_prevents_nudge(executed):
     assert lines.count(error) == 1
 
 
+_THOUGHT_ONLY = [
+    _sse({"reasoning_content": "That passed. Now I'll run the test file."}),
+    _sse(finish = "stop"),
+    _DONE,
+]
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_thought_only_turn_after_a_tool_is_nudged(executed, field):
+    thought = [_sse({field: "That passed. Now I'll run the test file."}), *_THOUGHT_ONLY[1:]]
+    transport = FakeTransport([_call_turn(), thought, _answer_turn()])
+
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 3
+    assert transport.requests[2]["messages"][-1]["role"] == "user"
+    assert _visible_text(lines) == "final answer"
+
+
+def test_thought_only_turn_is_not_nudged_when_nudging_is_off(executed):
+    transport = FakeTransport([_call_turn(), _THOUGHT_ONLY, _answer_turn()])
+
+    lines = _run(transport, nudge_tool_calls = False)
+
+    assert len(transport.requests) == 2
+    assert _visible_text(lines) == ""
+
+
+def test_thought_only_turn_is_nudged_once_per_message(executed):
+    other = [_sse({"reasoning_content": "Next I'll check the docs."}), *_THOUGHT_ONLY[1:]]
+    transport = FakeTransport([_call_turn(), _THOUGHT_ONLY, other, _answer_turn()])
+
+    _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 3
+
+
 @pytest.mark.parametrize("text", ["The inequality is x <", "Example: <tool_call> is reserved"])
 def test_provider_error_keeps_text_the_healer_held(executed, text):
     error = _raw({"error": _OPENROUTER_ERROR})
