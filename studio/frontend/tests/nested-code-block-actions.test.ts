@@ -6,7 +6,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Streamdown, useIsCodeFenceIncomplete } from "streamdown";
+import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown";
 import ts from "@typescript/typescript6";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -15,7 +15,7 @@ const MARKDOWN_TEXT = readSrc("components/assistant-ui/markdown-text.tsx");
 
 type Actions = { disabled: boolean; language: string | null; source: string };
 
-function chatPre(): React.ComponentType<{ children?: React.ReactNode }> | undefined {
+function chatPre(): Components["pre"] {
   const parsed = ts.createSourceFile("markdown-text.tsx", MARKDOWN_TEXT, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const components = parsed.statements
     .filter(ts.isVariableStatement)
@@ -36,7 +36,7 @@ function chatPre(): React.ComponentType<{ children?: React.ReactNode }> | undefi
     { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
   );
   const context = {
-    exports: {} as { render: React.ComponentType<{ children?: React.ReactNode }> },
+    exports: {} as { render: Components["pre"] },
     React,
     cloneElement: React.cloneElement,
     isValidElement: React.isValidElement,
