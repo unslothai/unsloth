@@ -176,7 +176,6 @@ test("a GGUF on a managed engine omits the precision; llama.cpp keeps it", () =>
   const gguf = { isGguf: true, isDiffusion: false };
   const strata = llamaServerLoadFields(settings, { ...gguf, engine: "strata" });
   assert.equal("engram_precision" in strata, false);
-  // Only the table is dropped, not the other llama-server knobs.
   assert.equal(strata.load_mode, "mmap");
   for (const engine of [undefined, "auto", "vllm"]) {
     assert.equal(
