@@ -209,9 +209,8 @@ _E2E = textwrap.dedent(
         model._unsloth_gradient_checkpointing = recorded
         model.enable_input_require_grads()
         layers = [m for m in model.modules() if type(m).__name__.endswith("DecoderLayer")]
-        # Count each layer's attention call, made inside the layer forward: transformers 5.27+ checkpoints the layer's
-        # `forward` rather than `__call__` (module hooks stay outside the checkpoint), so a hook on the layer itself
-        # no longer sees the backward recompute, while its submodules' hooks run on both passes on every version.
+        # Hook the attention call, not the layer: transformers 5.23+ checkpoints the layer's `forward`, not `__call__`,
+        # so a layer hook misses the backward recompute while submodule hooks see both passes on every version.
         for layer in layers:
             layer.self_attn.register_forward_pre_hook(lambda m, i: calls.__setitem__("fwd", calls["fwd"] + 1))
         dataset = Dataset.from_dict({"text": [f"hello world this is sentence number {i}" for i in range(8)]})
