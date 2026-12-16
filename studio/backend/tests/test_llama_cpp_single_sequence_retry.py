@@ -153,7 +153,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
     assert "_capability_crash = _tensor_capability_crash or self._is_kv_unified_refused" in src
     # Every startup-crash recovery rung except HIP uses the full gate; a new rung needs no count
     # bump.
-    full, narrow, ungated = [], [], []
+    full, narrow, ungated, plan_reverts = [], [], [], []
     for node in ast.walk(ast.parse(textwrap.dedent(src))):
         if not (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)):
             continue
@@ -163,6 +163,11 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         others = [t for t in terms if t != "_startup_crashed"]
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
+        if others == ["_grow_plain"]:
+            # The 48K resident-KV plan falling back to the stock plan (#23953), not a --fit rung: it runs before
+            # the crash is classified, and the stock plan then meets the gated rungs below.
+            plan_reverts.append(node.lineno)
+            continue
         if "not _capability_crash" in terms:
             full.append(node.lineno)
         elif "not _tensor_capability_crash" in terms and "_hip_rocr_mismatch" in terms:
@@ -170,6 +175,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         else:
             ungated.append((node.lineno, terms))
     assert ungated == []
+    assert len(plan_reverts) <= 1
     assert len(narrow) == 1
     assert len(full) >= 4
 
