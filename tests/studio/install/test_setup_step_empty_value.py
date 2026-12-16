@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""setup.ps1's status line survives a tool that prints nothing.
-
-Smart App Control blocks Git for Windows ARM64's own DLLs, so `git --version` prints nothing and
-`step "git" "$(git --version)"` used to abort the whole Studio setup on a mandatory empty value.
-"""
-
 import shutil
 import subprocess
 from pathlib import Path

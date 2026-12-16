@@ -3202,8 +3202,7 @@ function step {
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
         [string]$Color = "Green"
     )
-    # A tool on PATH that Windows will not run (Smart App Control, App Control) prints no version;
-    # that is a status line, never a reason to abort setup.
+    # A PATH tool Windows blocks (Smart App Control) prints no version: report it, never abort setup.
     if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "found, but it did not run"; $Color = "Yellow" }
     $padded = if ($Label.Length -ge 15) { $Label.Substring(0, 15) } else { $Label.PadRight(15) }
     if ($script:StudioStdoutRedirected) {
