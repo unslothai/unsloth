@@ -8138,6 +8138,7 @@ _TRAINER_INIT_ORDER = (
     "compute_metrics",
     "callbacks",
     "optimizers",
+    "optimizer_cls_and_kwargs",
 )
 
 
