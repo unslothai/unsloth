@@ -145,12 +145,12 @@ def _case(rank, world, tmp, ckpt, moe, seeds):
                 "down_proj",
             ]
         model = get_peft_model(model, LoraConfig(**kwargs))
-        digest = hashlib.sha256()
-        for n, p in sorted(model.named_parameters()):
-            if "lora_" in n and not p.is_meta:  # transformers 4 expert parallel leaves some on meta
-                digest.update(n.encode())
-                digest.update(p.detach().float().numpy().tobytes())
-        drawn["init"] = digest.hexdigest()
+        # Per tensor: under transformers 4 expert parallel a rank leaves the experts it does not own on meta.
+        drawn["init"] = {
+            n: hashlib.sha256(p.detach().float().numpy().tobytes()).hexdigest()
+            for n, p in model.named_parameters()
+            if "lora_" in n and not p.is_meta
+        }
         return model
 
     load = tp_env.tensor_parallel_env_load(load)
@@ -313,17 +313,23 @@ def test_ranks_draw_one_adapter_without_a_seed(route):
         pytest.fail(json.dumps(report)[:4000])
     s, d = _pairs_equal(same), _pairs_equal(omitted)
     broken = {n: sorted(s[n] - d.get(n, set())) for n in s if s[n] - d.get(n, set())}
-    inits = [r["init"] for r in omitted]
+    held = {}
+    for r in omitted:
+        for n, digest in r["init"].items():
+            held.setdefault(n, set()).add(digest)
+    split = sorted(n for n, digests in held.items() if len(digests) > 1)
     report.update(
         wrapper = same[0]["wrapper"],
         tensors = len(s),
         replicated = sum(1 for p in s.values() if p),
         diverged = len(broken),
         diverged_examples = dict(list(sorted(broken.items()))[:6]),
-        distinct_inits = len(set(inits)),
+        init_tensors = len(held),
+        init_split = len(split),
+        init_split_examples = split[:6],
         caller_rng_kept = [r["caller_rng_kept"] for r in omitted],
     )
     print("SEED_ROUTE " + json.dumps(report))
-    assert len(set(inits)) == 1, json.dumps(report)[:4000]
+    assert held and not split, json.dumps(report)[:4000]
     assert all(r["caller_rng_kept"] for r in omitted), json.dumps(report)[:4000]
     assert not broken, json.dumps(report)[:4000]
