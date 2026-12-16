@@ -10,6 +10,7 @@ import operator
 import re
 import secrets
 import unicodedata
+from collections.abc import Callable
 from contextvars import ContextVar
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
@@ -3235,6 +3236,29 @@ def _render_body(
     return rendered
 
 
+def _read_disclosures(
+    render: Callable[[], tuple[int, str]], site_links: SiteLinks | None
+) -> tuple[tuple[int, str], tuple[int, str] | None]:
+    """(chosen, closed): the render with disclosures read unless that drops text the closed render keeps"""
+    kept: list[bool] = []
+    token = _DISCLOSURES_KEPT.set(kept)
+    try:
+        opened = render()
+    finally:
+        _DISCLOSURES_KEPT.reset(token)
+    if not kept:
+        return opened, None
+    token = _DISCLOSURES_OFF.set(True)
+    try:
+        closed = render()
+    finally:
+        _DISCLOSURES_OFF.reset(token)
+    clean = site_links.clean if site_links is not None else str
+    if closed[1].strip() and not _keeps_in_order(clean(opened[1]), clean(closed[1])):
+        return closed, closed
+    return opened, closed
+
+
 def html_to_markdown(
     source_html: str,
     *,
@@ -3248,38 +3272,27 @@ def html_to_markdown(
     span_limit = 2 * len(source_html)
     if max_span_chars is not None:
         span_limit = min(span_limit, max_span_chars)
-    kept: list[bool] = []
-    token = _DISCLOSURES_KEPT.set(kept)
-    try:
-        rendered = _render_body(source_html, main_content, site_links, span_limit)
-    finally:
-        _DISCLOSURES_KEPT.reset(token)
-    opened = rendered
     has_noscript = _NOSCRIPT_TAG.search(source_html) is not None
-    if kept:
-        token = _DISCLOSURES_OFF.set(True)
-        try:
-            closed = _render_body(source_html, main_content, site_links, span_limit)
-        finally:
-            _DISCLOSURES_OFF.reset(token)
-        clean = site_links.clean if site_links is not None else str
-        # opening disclosures may only add text: whatever the closed page reads must survive
-        if (has_noscript and not closed.strip()) or (
-            closed.strip() and not _keeps_in_order(clean(rendered), clean(closed))
-        ):
-            rendered = closed
+    opened, closed = _read_disclosures(
+        lambda: (0, _render_body(source_html, main_content, site_links, span_limit)), site_links
+    )
+    rendered = opened[1]
+    # an empty closed page keeps its noscript fallback, as before disclosures were read
+    if closed is not None and (has_noscript and not closed[1].strip()):
+        rendered = closed[1]
     if has_noscript and not rendered.strip():
         # read whole: scoped, a link card's <article> inside one post would stand in for the thread
         exposed = _NOSCRIPT_TAG.sub(r"<\1div", source_html)
-        if main_content:
-            visible, fallback = _render_main_document(exposed, site_links, span_limit)
-        else:
-            fallback = _render(exposed, None, site_links = site_links, span_char_limit = span_limit)
-            visible = _visible_chars(
-                site_links.clean(fallback) if site_links is not None else fallback
-            )
+
+        def render_fallback() -> tuple[int, str]:
+            if main_content:
+                return _render_main_document(exposed, site_links, span_limit)
+            text = _render(exposed, None, site_links = site_links, span_char_limit = span_limit)
+            return _visible_chars(site_links.clean(text) if site_links is not None else text), text
+
+        (visible, fallback), _ = _read_disclosures(render_fallback, site_links)
         if visible >= _MIN_MAIN_CONTENT_CHARS:
             rendered = fallback
-        elif opened.strip():
-            rendered = opened
+        elif opened[1].strip():
+            rendered = opened[1]
     return site_links.finish(rendered) if site_links is not None else rendered

@@ -371,3 +371,20 @@ def test_inline_disclosure_label_keeps_the_faq_open(main_content):
     )
     out = html_to_markdown(html, main_content = main_content)
     assert "details" in out and "for terms." in out and "Yes, within 30 days." in out
+
+
+def test_noscript_fallback_keeps_its_byline_when_links_open():
+    links = "".join(
+        f'<li><a href="/s{i}">Primary source document number {i} for this story</a></li>'
+        for i in range(10)
+    )
+    body = " ".join(f"Story sentence {i} reports the news." for i in range(12))
+    html = (
+        '<html><body><div id="root"></div><noscript><article>'
+        '<button aria-expanded="false" aria-controls="src">Sources</button>'
+        f'<header><p>By Jane Doe</p><div id="src" hidden><ul>{links}</ul></div></header>'
+        f"<p>{body}</p></article></noscript></body></html>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "Story sentence 11" in out
+    assert "By Jane Doe" in out
