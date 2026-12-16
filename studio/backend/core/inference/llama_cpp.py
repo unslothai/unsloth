@@ -14479,29 +14479,28 @@ class LlamaCppBackend:
             self._requested_gpu_ids = full if moved else (full[:1] if full else None)
         else:
             self._requested_gpu_ids = [int(x) for x in gpu_ids] if gpu_ids else None
-        if self._last_load_intent is not None:
-            self._record_load_intent(
-                replace(
-                    self._last_load_intent,
-                    gpu_ids = tuple(self._requested_gpu_ids) if self._requested_gpu_ids else None,
-                ),
-                matching = True,
+        previous = self._last_load_intent
+        if previous is not None:
+            self._last_load_intent = replace(
+                previous,
+                gpu_ids = tuple(self._requested_gpu_ids) if self._requested_gpu_ids else None,
             )
+            self._refresh_reused_gguf(previous, matching = True)
 
-    def _record_load_intent(
+    def _refresh_reused_gguf(
         self,
-        intent: GgufLoadIntent,
+        previous: Optional[GgufLoadIntent],
         *,
         matching: bool = False,
     ) -> None:
         """Only matching requests and automatic recovery continue the same advertised model."""
-        previous = self._last_load_intent
-        self._last_load_intent = intent
         reused = getattr(self, "_openai_reused_gguf", None)
         if reused is not None:
             same_load = matching or getattr(_AUTO_RECOVERY_LOAD, "active", False)
             self._openai_reused_gguf = (
-                (intent, *reused[1:]) if same_load and reused[0] is previous else None
+                (self._last_load_intent, *reused[1:])
+                if same_load and reused[0] is previous
+                else None
             )
 
     @property
@@ -47261,7 +47260,9 @@ class LlamaCppBackend:
                 self._requested_cache_ram = intent.cache_ram
                 # Commit the known-good snapshot and MTP liveness; the verified-cache hint is
                 # dropped since a respawn replays the snapshot later and must re-resolve the file.
-                self._record_load_intent(replace(intent, verified_gguf = None))
+                previous_intent = self._last_load_intent
+                self._last_load_intent = replace(intent, verified_gguf = None)
+                self._refresh_reused_gguf(previous_intent)
                 self._crash_pinned_ask_n_ctx = None
                 if not getattr(_AUTO_RECOVERY_LOAD, "active", False):
                     self._metal_oom_strikes = None

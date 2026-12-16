@@ -698,9 +698,12 @@ def test_folder_reuse_survives_automatic_recovery_only():
     resident._last_load_intent = intent
     resident._openai_reused_gguf = (intent, "model", "folder")
     with llama_cpp_mod._automatic_recovery_load():
-        resident._record_load_intent(replace(intent))
+        resident._last_load_intent = replace(intent)
+        resident._refresh_reused_gguf(intent)
     assert inference_route._gguf_sampling_identifier(resident, "model") == "folder"
-    resident._record_load_intent(replace(intent))
+    previous = resident.last_load_intent
+    resident._last_load_intent = replace(intent)
+    resident._refresh_reused_gguf(previous)
     assert inference_route._gguf_sampling_identifier(resident, "model") == "model/file.gguf"
 
 
