@@ -35,6 +35,29 @@ export function persistReasoningEnabled(
   }
 }
 
+// Qwen3.5/3.6 small models default thinking off; anchored so "qwen3.5" itself does not match.
+export function reasoningDefaultOnLoad(
+  modelId: string,
+  supportsReasoning: boolean,
+): boolean {
+  if (!supportsReasoning) return false;
+  const mid = modelId.toLowerCase();
+  if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return true;
+  // Scan segments right to left; the trailing boundary stops "8bit".
+  const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
+  const sizeMatch = mid
+    .replace(/\\/g, "/")
+    .split("/")
+    .reduceRight<RegExpMatchArray | null>(
+      (found, seg) => found ?? seg.match(sizeRe),
+      null,
+    );
+  if (!sizeMatch) return true;
+  const size = parseFloat(sizeMatch[1]);
+  const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
+  return sizeB > 9;
+}
+
 export function resolveReasoningEnabledOnLoad(options: {
   reasoningAlwaysOn: boolean;
   supportsReasoning: boolean;

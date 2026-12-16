@@ -777,7 +777,7 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
+    // Anchored size regex; mirrors reasoning-enabled-pin.ts and the inline regex in llama_cpp.py.
     let reasoningDefault = true;
     const mid = checkpointId.toLowerCase();
     if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {

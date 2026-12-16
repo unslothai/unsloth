@@ -375,6 +375,12 @@ import {
   replayMaxTokensCap,
 } from "../presets/preset-policy";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+  resolveReasoningEnabledOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
@@ -3172,10 +3178,28 @@ type AutoLoadOptions = {
   abortSignal?: AbortSignal;
 };
 
+function autoLoadReasoningEnabled(
+  loadResp: LoadModelResponse,
+  modelId: string,
+  loadPath = modelId,
+): boolean {
+  const supportsReasoning = loadResp.supports_reasoning ?? false;
+  return resolveReasoningEnabledOnLoad({
+    reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+    supportsReasoning,
+    supportsReasoningOff: reasoningCapsFromLoad(loadResp).supportsReasoningOff,
+    pinned: pinnedReasoningEnabled(loadPath) ?? pinnedReasoningEnabled(modelId),
+    reloadingSameModel: false,
+    previousEnabled: false,
+    reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
+  });
+}
+
 function withLoadRecommendedSampling(
   current: InferenceParams,
   loadResp: LoadModelResponse,
   modelId: string,
+  reasoningEnabled: boolean,
 ): InferenceParams {
   const { activePresetSource, presetEditedKeys, activeGgufVariant } = useChatRuntimeStore.getState();
   return {
@@ -3189,7 +3213,7 @@ function withLoadRecommendedSampling(
     }),
     ...(loadResp.supports_reasoning
       ? recommendedValuesForPick(
-          resolveQwenThinkingParams(modelId, true, loadResp.gguf_variant ?? activeGgufVariant),
+          resolveQwenThinkingParams(modelId, reasoningEnabled, loadResp.gguf_variant ?? activeGgufVariant),
           activePresetSource,
           presetEditedKeys,
         )
@@ -4229,6 +4253,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       // Self-gates on is_gguf (skips diffusion), so persists only for a real GGUF load.
       persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
       const loadedModelId = loadResp.model || modelPath;
+      const reasoningEnabled = autoLoadReasoningEnabled(loadResp, loadedModelId, modelPath);
       // The identity stays the backend's; the pin is recorded alongside it so a later reload finds the same directory.
       useChatRuntimeStore.setState({
         activeLoadId: modelPath === candidate.id ? null : modelPath,
@@ -4250,7 +4275,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       );
       store.setParams(
         {
-          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId),
+          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId, reasoningEnabled),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -4290,7 +4315,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
-          reasoningEnabled: loadResp.supports_reasoning ?? false,
+          reasoningEnabled,
           ...reasoningCapsFromLoad(loadResp),
           supportsPreserveThinking:
             loadResp.supports_preserve_thinking ?? false,
@@ -4369,7 +4394,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
-          reasoningEnabled: loadResp.supports_reasoning ?? false,
+          reasoningEnabled,
           ...reasoningCapsFromLoad(loadResp),
           supportsPreserveThinking:
             loadResp.supports_preserve_thinking ?? false,
@@ -4685,6 +4710,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       applyAutoLoadRuntimeState(options, () => {
         saveSpeculativeType(specSettings.speculativeType);
         persistGpuMemoryModeOnLoad(loadResp, rt.gpuMemoryMode);
+        const reasoningEnabled = autoLoadReasoningEnabled(loadResp, DEFAULT_CHAT_MODEL_REPO);
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {
@@ -4700,6 +4726,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
               store.params,
               loadResp,
               DEFAULT_CHAT_MODEL_REPO,
+              reasoningEnabled,
             ),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
@@ -4724,7 +4751,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
-          reasoningEnabled: loadResp.supports_reasoning ?? false,
+          reasoningEnabled,
           ...reasoningCapsFromLoad(loadResp),
           supportsPreserveThinking:
             loadResp.supports_preserve_thinking ?? false,
