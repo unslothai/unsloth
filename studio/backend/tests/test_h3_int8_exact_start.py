@@ -635,7 +635,6 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch):
 
 
 def _gfx1151_video_load(monkeypatch, times):
-    """A 50-block gfx1151 H3 video load on mocks (native backend): ``(install, stock processors, races run)``."""
     import logging
     import sys
     from types import SimpleNamespace
@@ -686,10 +685,9 @@ def test_gfx1151_video_race_reruns_when_the_kernel_layout_changes(monkeypatch):
     assert install() == 50 and len(raced) == 1
     for m, proc in saved.items():
         m.set_processor(proc)
-    assert install() == 50 and len(raced) == 1  # same layout: the race is reused
+    assert install() == 50 and len(raced) == 1
     for m, proc in saved.items():
         m.set_processor(proc)
-    # V^T channel-major: a different long kernel, timed on its own (here it no longer clears the margin)
     monkeypatch.setenv(I8.VBLK_ENV, "0")
     times["int8"] = 90.0
     assert install() == 0 and len(raced) == 2

@@ -557,12 +557,11 @@ def install_strided_attention(
 # Use a ragged length so timing includes the last partial key tile.
 _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
-# {(card index, flash load, native backend, INT8 kernel layout): INT8 won}
 _GFX1151_VIDEO_RACES: dict = {}
 
 
 def _video_race_layout(index: int) -> tuple:
-    """The switches that pick the INT8 long kernel's layout on this card (read per call): a flip re-races."""
+    """Read per call: flipping any of these re-races this card."""
     return (_i8.vblk_enabled(), _i8.native_p_enabled(), (index, 128, "triton") in _i8._VBLK_BROKEN)
 
 
@@ -625,7 +624,6 @@ def install_gfx1151_video_auto(
             check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
             if not check.get("ok") or not (check.get("long") or {}).get("ok"):
                 return 0
-            # One race per card, incumbent and kernel layout per process: a reload reuses it
             key = (index, flash, native) + _video_race_layout(index)
             if key not in _GFX1151_VIDEO_RACES:
                 q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
@@ -948,7 +946,6 @@ def finish_h3_int8_auto(
         except Exception:  # noqa: BLE001
             pass
         _i8.remove_int8_attention(transformer)
-        # the gfx1151 video route replaced the stock processors only for INT8: put them back
         for m, proc in getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, {}).items():
             m.set_processor(proc)
         if logger is not None:

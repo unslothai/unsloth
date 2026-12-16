@@ -16,7 +16,6 @@ import core.inference.diffusion_vae_strips as strips  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _fresh_card_cap():
-    # _card_cap is a process-wide lru_cache keyed by ordinal: keep the mocked sm_121 out of later tests.
     strips._card_cap.cache_clear()
     yield
     strips._card_cap.cache_clear()
