@@ -347,8 +347,6 @@ def test_spawn_site_gates_and_order():
         assert gate in site, gate
 
 
-# Studio's Auto plan for Qwen4-35B-A3B UD-Q4_K_XL on an RTX 4090 24 GB (2 slots, DFlash drafter, spilled MoE, -ub 2048,
-# -b left at 2048 for libllama-common's post-fit raise to 4096): the measured "P line".
 _QWEN4_24 = (
     "--parallel 2 --flash-attn on --no-context-shift -c 152576 --ubatch-size 2048 --cache-ram 8672 --fit on "
     "--fit-target 736 --model-draft /m/dflash-Qwen4-35B-A3B-Q8_0.gguf --spec-type draft-dflash "
@@ -372,7 +370,6 @@ def test_24gb_dflash_plan_gets_the_reserve(lib):
     env = {"A": "1"}
     assert _env24(lib, env = env) == {"A": "1", **_RESERVE_24}
     assert env == {"A": "1"}
-    # 23.5-24.5 GiB total, any SM (Studio's 3090 plan is -ub 1536 and falls out on the ubatch).
     for total in (24064, 24564, 24576, 25088):
         assert _env24(lib, total_mib = total) == {"A": "1", **_RESERVE_24}
     for sm in (86, 89, 120, None):
@@ -399,12 +396,10 @@ def test_24gb_kill_switch_reads_process_env(lib, monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("UNSLOTH_QWEN4_24G_LM_RESERVE", "0")
     assert _env24(lib, switch_env = None) is None
-    # The 24 GB switch leaves the 12 / 16 GB rows alone.
     assert _env(lib, switch_env = None) == {"A": "1", **_TRIO}
     assert _env(lib, _QWEN4_16, total_mib = 16380, switch_env = None) == {"A": "1", **_TRIO}
     monkeypatch.delenv("UNSLOTH_QWEN4_24G_LM_RESERVE")
     assert _env24(lib, switch_env = None) is not None
-    # The 12 GB alias only switches the 12 GB row.
     assert _env24(lib, switch_env = {"UNSLOTH_QWEN4_12GB_PAIR_RESERVE": "0"}) is not None
 
 
@@ -445,17 +440,14 @@ def test_24gb_build_without_a_marker_unchanged(lib, missing):
 
 
 def test_24gb_needs_the_post_fit_batch_raise(lib):
-    # Without libllama-common's LLAMA_MOE_LAYER_MAJOR_BATCH reader n_batch stays at -ub and no group can form.
     (lib / "libllama-common.so.1").write_bytes(b"x\0LLAMA_MOE_LAYER_MAJOR_BATCH_X\0")
     assert _env24(lib) is None
     (lib / "libllama-common.so.1").unlink()
     assert _env24(lib) is None
-    # The 12 GB row does not need it.
     assert _env(lib) == {"A": "1", **_TRIO}
 
 
 def test_24gb_needs_only_its_own_markers(lib):
-    # A build with the reserve and the #705 floor but neither the MTP head view nor partial groups.
     _write_lib(lib, _MARKERS_24)
     assert _env24(lib) == {"A": "1", **_RESERVE_24}
     assert _env(lib) is None
@@ -464,10 +456,10 @@ def test_24gb_needs_only_its_own_markers(lib):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(total_mib = 23552),  # 23.0 GiB
+        dict(total_mib = 23552),
         dict(total_mib = 24063),
         dict(total_mib = 25089),
-        dict(total_mib = 32607),  # RTX 5090
+        dict(total_mib = 32607),
         dict(total_mib = 16380),
         dict(total_mib = 12227),
         dict(total_mib = None),
@@ -498,7 +490,6 @@ def _set(cmd, flag, value):
 @pytest.mark.parametrize(
     "cmd",
     [
-        # The np 4 / -ub 1536 plan (>= 24.15 GB free) and the -ub 1536 band at 23.0-23.5 GB free.
         _set(_set(_QWEN4_24, "--parallel", "4"), "--ubatch-size", "1536"),
         _set(_QWEN4_24, "--ubatch-size", "1536"),
         _set(_QWEN4_24, "--ubatch-size", "1536") + ["--batch-size", "2048"],
@@ -532,7 +523,6 @@ def test_24gb_row_leaves_the_12_16gb_trio_alone():
     t24 = lc._qwen4_spill_prefill_class(24564)
     assert t24["env"] == _RESERVE_24 and t24["ubatch"] == 2048 and t24["spec"] == "dflash"
     assert t24["switches"] == ("UNSLOTH_QWEN4_24G_LM_RESERVE",)
-    # The DFlash plan never matches the MTP rows and the MTP plans never match the 24 GB row.
 
 
 def test_24gb_never_stacks_with_the_other_rules(lib):
@@ -553,5 +543,4 @@ def test_24gb_never_stacks_with_the_other_rules(lib):
         is None
     )
     assert _pair(out, lib, _QWEN4_24, total_mib = 24564) is None
-    # A later launch attempt starts from the base env again, so Studio's value never reads as a user override.
     assert _env24(lib, env = {"A": "1"}) == out

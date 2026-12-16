@@ -82,8 +82,6 @@ PROFILES = {
         "qsa_rows": True,
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
-    # A build whose libllama reads the layer-major reserve, partial-group, union and #705 grow-floor variables and whose
-    # libllama-common reads LLAMA_MOE_LAYER_MAJOR_BATCH (the Qwen4 spilled-prefill classes: 12 / 16 GB MTP, 24 GB DFlash).
     "lmr": {"lm_reserve_lib": True},
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).

@@ -10176,7 +10176,6 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 # output unchanged (#23906). On 16 GB this replaces the pair-batch rule below, which stands down on these variables
 # (both together are slower) and stays the fallback for builds without the markers or with this rule off.
 _QWEN4_PAIR_RESERVE_ENV = "UNSLOTH_QWEN4_PAIR_RESERVE"
-# 24 GB row only: =0 keeps the library's layer-major reserve on Studio's 24 GB Qwen4 DFlash plan.
 _QWEN4_24G_LM_RESERVE_ENV = "UNSLOTH_QWEN4_24G_LM_RESERVE"
 _QWEN4_PAIR_RESERVE_SET = {
     "LLAMA_MTP_DRAFT_HEAD_VIEW": "1",
@@ -10212,13 +10211,8 @@ _QWEN4_SPILL_PREFILL_CLASSES = (
         "markers": _QWEN4_PAIR_RESERVE_MARKERS,
     },
     {
-        # Studio's 24 GB plan with the DFlash drafter at -ub 2048 (Studio argv leaves -b at 2048; libllama-common's
-        # post-fit raise takes n_batch to 4096, so each batch is a 2-ubatch group). On the stock group guard and the
-        # #705 512 MiB grow floor the library forms 0 of 48 groups: about 550 MiB stays free after load, under its
-        # 520 MiB ask plus the floor. 448 MiB lets all 48 form with no compute growth. RTX 4090, UD-Q4_K_XL: pp8k first
-        # prompt +16-18%, pp32k +3-6%, decode inside the A/A spread, min free VRAM 912 vs 558 MiB, MoE cache 15,165 ->
-        # 14,717 MiB, logprobs bitwise identical (384 MiB still refused 21 groups). The 24 GB -ub 1536 plans
-        # (np 4 at >= 24.15 GB free, the 23.0-23.5 GB band) cannot group yet and keep the library default.
+        # 448 MiB: with #705's 512 MiB grow floor, 384 refuses 21 of 48 groups and 448 forms all 48.
+        # The post-fit n_batch raise (libllama-common) makes each batch a 2-ubatch group; -ub 1536 can't group yet.
         "switches": (_QWEN4_24G_LM_RESERVE_ENV,),
         "vram_mib": (24064, 25088),
         "sm": None,
@@ -10227,7 +10221,6 @@ _QWEN4_SPILL_PREFILL_CLASSES = (
         "models": ("35b-a3b-ud-q4_k_xl",),
         "spec": "dflash",
         "env": {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "448"},
-        # The #705 grow floor in libllama, and the post-fit n_batch raise in libllama-common.
         "markers": ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",),
         "common_markers": ("LLAMA_MOE_LAYER_MAJOR_BATCH",),
     },
@@ -10258,10 +10251,8 @@ def _qwen4_spill_prefill_env(
     switch_env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
 ) -> Optional[dict]:
-    """``env`` plus the VRAM class's env set for Studio's spilled Qwen4 plan on one 12 or 16 GB CUDA card (MTP drafter)
-    or 24 GB card (DFlash drafter), or None. ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in
-    host RAM). Any LLAMA_MOE_LAYER_MAJOR_* or LLAMA_MTP_* already in ``env`` is the user's and wins; the value set
-    here lives only in this launch attempt's env, so it never reads as a user override on a later attempt."""
+    """``env`` plus the VRAM class's env set for this spilled Qwen4 plan, or None.
+    Don't pass the result back in as ``env``: its own values would read as user overrides."""
     entry = _qwen4_spill_prefill_class(total_mib)
     name = os.path.basename(model_path or "").lower()
     if (
