@@ -227,11 +227,19 @@ const MATH_LIMITS: Record<string, [string, string]> = {
   int: ["integral", "from"],
   lim: ["limit", "as"],
 };
-const MATH_TEXT = new Set(
-  "text textrm textbf textit mathrm operatorname mbox".split(" "),
-);
+const MATH_TEXT = new Set("text textrm textbf textit mbox".split(" "));
+const MATH_ACCENTS: Record<string, string> = {
+  hat: "hat",
+  widehat: "hat",
+  bar: "bar",
+  overline: "bar",
+  tilde: "tilde",
+  widetilde: "tilde",
+  dot: "dot",
+  ddot: "double dot",
+};
 const MATH_SILENT = new Set(
-  "left right big Big bigg Bigg displaystyle textstyle quad qquad mathbf mathit mathsf mathtt mathcal mathbb mathfrak boldsymbol bm boxed hat bar vec tilde overline underline dot ddot limits nolimits".split(
+  "left right big Big bigg Bigg displaystyle textstyle quad qquad mathbf mathit mathsf mathtt mathrm operatorname mathcal mathbb mathfrak boldsymbol bm boxed underline limits nolimits".split(
     " ",
   ),
 );
@@ -286,16 +294,27 @@ function mathToSpeech(tex: string): string {
             : `${index}th root`;
         return ` ${root} of ${group()} `;
       }
+      case "vec":
+        return ` vector ${group()} `;
       case "begin":
       case "end":
         rawGroup();
         return " ";
     }
     if (MATH_TEXT.has(name)) return rawGroup();
+    const accent = MATH_ACCENTS[name];
+    if (accent) return ` ${group()} ${accent} `;
     const limits = MATH_LIMITS[name];
     if (limits) {
       let spoken = ` ${limits[0]} `;
-      for (skipSpace(); tex[at] === "_" || tex[at] === "^"; skipSpace()) {
+      const placement = /\\(?:no)?limits(?![A-Za-z])/y;
+      const skip = () => {
+        skipSpace();
+        placement.lastIndex = at;
+        if (placement.test(tex)) at = placement.lastIndex;
+        skipSpace();
+      };
+      for (skip(); tex[at] === "_" || tex[at] === "^"; skip()) {
         const word = tex[at++] === "_" ? limits[1] : "to";
         spoken += ` ${word} ${group()} `;
       }

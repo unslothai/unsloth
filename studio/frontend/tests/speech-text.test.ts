@@ -104,6 +104,23 @@ test("read-aloud speaks LaTeX math as words, not backslash commands", () => {
   }
 });
 
+test("read-aloud keeps accents, roman-font math and limit bounds", () => {
+  const cases: [string, string][] = [
+    ["$\\dot{x} = v$", "x dot equals v"],
+    ["$\\bar{x}$ and $\\hat{\\beta}$", "x bar and beta hat"],
+    ["$\\vec{v}$", "vector v"],
+    [
+      "$g = 9.8\\,\\mathrm{m\\,s^{-2}}$",
+      "g equals 9.8 m s to the power of minus 2",
+    ],
+    ["$\\sum\\limits_{i=1}^{n} i$", "sum from i equals 1 to n i"],
+    ["$\\int\\nolimits_0^1 x$", "integral from 0 to 1 x"],
+  ];
+  for (const [input, spoken] of cases) {
+    assert.equal(markdownToSpeechText(input), spoken, input);
+  }
+});
+
 test("text inside raw HTML and footnotes is read, as the page shows it", () => {
   assert.equal(
     markdownToSpeechText(
