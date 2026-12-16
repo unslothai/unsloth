@@ -1069,15 +1069,13 @@ def _cpu_ulysses_collate(collator, examples):
     from .utils.packing import _mask_padding_free_boundary_labels
 
     if not collator.padding_free:
-        # A dataset packed in advance with trl.pack_dataset has document lengths even
-        # with packing=False. Train and eval share this collator, so flatten only this batch.
+        # pack_dataset rows keep seq_lengths with packing=False; the collator is shared with eval, so copy, don't mutate.
         if "seq_lengths" not in examples[0]:
             return type(collator).torch_call(collator, examples)
         from dataclasses import replace
         from unsloth_zoo.cpu.trainer import cpu_packing_supported
 
-        # Stale lengths (truncate_dataset slices input_ids, not seq_lengths; older TRL's
-        # in-collator truncation) would misplace boundaries: keep the plain path then.
+        # Stale seq_lengths (truncate_dataset or in-collator truncation) would misplace boundaries: use the plain path.
         limit = getattr(collator, "max_length", None)
         if not cpu_packing_supported() or any(
             sum(row["seq_lengths"]) != len(row["input_ids"])
@@ -1335,8 +1333,7 @@ def _install_cpu_context_parallel():
             for key, value in cp.items():
                 setattr(config, key, value)
         result = original_init(self, *args, **kwargs)
-        # TRL rebuilds plain TrainingArguments via to_dict(), dropping these non-dataclass
-        # fields. Restore them on the actual SFTConfig before the CP manager is created.
+        # TRL's to_dict() rebuild drops these non-dataclass fields: restore them on self.args before the CP manager.
         resolved = getattr(self, "args", None)
         if config is not None and resolved is not None and resolved is not config:
             for key in cp_keys:
