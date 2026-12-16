@@ -30,6 +30,8 @@ from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
+    _EMBEDDING_LORA_SPLIT,
+    _input_embedding_lora_ids,
     _embedding_module_weight_ids,
     _group_layout,
     _install_legacy_resume,
@@ -1599,8 +1601,9 @@ def _create_unsloth_optimizer(
     getter_ids = _embedding_weight_ids(model)
     # trainable_token_indices rows: the getters' merged .weight is never the parameter the optimizer steps.
     row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
+    factor_ids = _input_embedding_lora_ids(model) if split_embeddings else set()
     embedding_ids = (
-        getter_ids | _embedding_module_weight_ids(model) | row_ids
+        getter_ids | _embedding_module_weight_ids(model) | row_ids | factor_ids
         if split_embeddings
         else getter_ids
     )
@@ -1609,6 +1612,7 @@ def _create_unsloth_optimizer(
     base_groups = {"non_embeddings": {}, "embeddings": {}}
     # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
     module_groups = {"non_embeddings": {}, "embeddings": {}}
+    row_groups = {"non_embeddings": {}, "embeddings": {}}
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
@@ -1617,8 +1621,11 @@ def _create_unsloth_optimizer(
         was_embedding = by_name or id(param) in getter_ids
         base_groups["embeddings" if was_embedding else "non_embeddings"][name] = param
         is_embedding = id(param) in embedding_ids if split_embeddings else was_embedding
-        by_module = is_embedding and id(param) not in row_ids
+        by_rows = is_embedding and id(param) not in factor_ids
+        by_module = by_rows and id(param) not in row_ids
         module_groups["embeddings" if by_module else "non_embeddings"][name] = param
+        if factor_ids and row_ids:
+            row_groups["embeddings" if by_rows else "non_embeddings"][name] = param
         if is_embedding:
             partial_name = name.split(".token_adapter.")[0] if id(param) in row_ids else name
             partial_name = partial_name.removesuffix(".modules_to_save.default.weight")
@@ -1626,6 +1633,8 @@ def _create_unsloth_optimizer(
             partial_name = partial_name[partial_name.rfind(".") + 1 :]
             if id(param) in row_ids:
                 partial_name += " trainable token rows"
+            elif id(param) in factor_ids:
+                partial_name = name
             if embedding_lr != lr:
                 print(
                     f"Unsloth: Setting lr = {embedding_lr:.2e} instead of {lr:.2e} for {partial_name}."
@@ -1695,8 +1704,12 @@ def _create_unsloth_optimizer(
     module_keys = module_groups["embeddings"].keys()
     if module_keys != current and module_keys != before:
         previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(_layout(module_groups)[0])
+    if factor_ids and row_ids:
+        previous_layouts[_TOKEN_ROWS_SPLIT] = _group_layout(_layout(row_groups)[0])
     if previous_layouts:
-        if module_keys != current:
+        if factor_ids:
+            marker = _EMBEDDING_LORA_SPLIT
+        elif module_keys != current:
             marker = _TOKEN_ROWS_SPLIT
         else:
             marker = _MODULE_IDENTITY_SPLIT if before != current else True
