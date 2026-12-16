@@ -1113,6 +1113,7 @@ class _MarkdownRenderer(HTMLParser):
         self.panel_labels: dict[str, str] = {}
         self.order_labels: dict[tuple[int, int], str] = {}
         self._disclosure_panels: set[str] = set()
+        self.scope_hid_disclosure = False
         self._title_scan: _TitleButtonScan | None = None
         self._site_links = site_links
         self._out: list[str] = []
@@ -2021,8 +2022,11 @@ class _MarkdownRenderer(HTMLParser):
 
         disclosure = _disclosure_targets(tag, attr_dict) if attr_dict else []
         if disclosure and (
-            self._text_suppressed() or (_is_hidden_element(attr_dict) if hidden is None else hidden)
+            self._hidden_marks or (_is_hidden_element(attr_dict) if hidden is None else hidden)
         ):
+            disclosure = []
+        elif disclosure and self._text_suppressed():
+            self.scope_hid_disclosure = True
             disclosure = []
         self._disclosure_panels.update(disclosure)
         if tag in _SKIP_TAGS and not (
@@ -2654,9 +2658,11 @@ def _new_renderer(
     renderer = build(frozenset(), scan)
     scan.finish()
     keep = frozenset(scan.keep)
-    if len(_TITLE_BUTTON_CACHE) >= _TITLE_BUTTON_CACHE_SIZE:
-        _TITLE_BUTTON_CACHE.clear()  # safe under concurrent fetches, unlike evicting one by one
-    _TITLE_BUTTON_CACHE[key] = keep
+    # a panel hidden only by this pass's scope was not scanned, so a wider pass must scan again
+    if not renderer.scope_hid_disclosure:
+        if len(_TITLE_BUTTON_CACHE) >= _TITLE_BUTTON_CACHE_SIZE:
+            _TITLE_BUTTON_CACHE.clear()  # safe under concurrent fetches, unlike evicting one by one
+        _TITLE_BUTTON_CACHE[key] = keep
     # only a page that has accordion titles pays a second pass
     return build(keep, None) if keep else renderer
 

@@ -138,3 +138,17 @@ def test_disclosed_article_does_not_replace_the_main_content():
         "Free forever.",
     ):
         assert kept in out
+
+
+def test_heading_question_in_a_disclosed_panel_survives_an_article_pass():
+    import core.inference._html_to_md as h2m
+
+    html = (
+        f"<html><body><main><h1>Help</h1><p>{_INTRO}</p>"
+        '<button aria-expanded="false" aria-controls="p">Billing</button>'
+        '<div id="p" hidden><h3><button aria-expanded="false" aria-controls="q">Inner question</button></h3>'
+        '<div id="q"><p>Inner answer.</p></div></div>'
+        f"<article><p>Short card.</p></article><p>{_INTRO}</p></main></body></html>"
+    )
+    h2m._TITLE_BUTTON_CACHE.clear()
+    assert "### Inner question\n\nInner answer." in html_to_markdown(html, main_content = True)
