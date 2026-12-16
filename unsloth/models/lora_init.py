@@ -298,9 +298,13 @@ SIDECAR = "unsloth_lora_init.json"
 
 
 def _rewrites_base(init):
-    # LoRA inits that move part of the base weight into the adapter (residual base).
-    return isinstance(init, str) and (
-        init.startswith("pissa") or init in ("olora", "corda", "loftq")
+    # LoRA inits that write the base weight (residual or requantized base), matched as LoraLayer.update_layer does.
+    if not isinstance(init, str):
+        return False
+    return (
+        init.startswith(("pissa", "corda", "astra"))
+        or init.lower() == "olora"
+        or init in ("loftq", "lora_ga")
     )
 
 

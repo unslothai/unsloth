@@ -511,6 +511,7 @@ def _cpu_from_pretrained(
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
     }
     lora_init = _cpu_lora_init()
+    lora_init.guard_copied_adapter_init()
     fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
     pissa_init = lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
     # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.

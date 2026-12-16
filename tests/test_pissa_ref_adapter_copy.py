@@ -96,7 +96,9 @@ def test_dpo_ref_adapter_keeps_pissa_residual_base(tmp_path):
     )
     out = json.loads((tmp_path / "results.json").read_text())
     if "ref" not in out["adapters"]:
-        pytest.skip(f"this TRL adds no 'ref' adapter copy: {out['adapters']}")
+        pytest.skip(
+            reason = f"this TRL keeps no 'ref' adapter (reference = adapters disabled): {out['adapters']}"
+        )
     # Exact: nothing may write the base the "default" PiSSA adapter was built against.
     assert out["base_moved"] == 0.0, out
     assert out["reload_maxdiff"] <= 1e-4 * max(out["scale"], 1.0), out
