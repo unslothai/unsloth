@@ -766,6 +766,14 @@ def _traced_base_weight(base_layer, x):
     return U.fast_dequantize(weight, quant_state)
 
 
+def _pad_mm_slices(base_result):
+    """True when Inductor's pad_mm would pad this output's columns (16-bit: multiples of 8, float32: of 4)."""
+    if not isinstance(base_result, torch.Tensor) or base_result.dim() == 0:
+        return False
+    align = 4 if base_result.dtype == torch.float32 else 8
+    return int(base_result.shape[-1]) % align != 0
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
@@ -795,6 +803,25 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
+        if (
+            base_result is not None
+            and _pad_mm_slices(base_result)
+            and torch.compiler.is_compiling()
+        ):
+            # Inductor's pad_mm pads this layer's output columns and hands back a strided slice, which the
+            # combine saves for backward. With dynamic shapes the compiled backward then asserts that slice's
+            # stride from the first traced length (e.g. Qwen4's 4-wide block_inject_weight on a T4:
+            # "expected size 2==2, stride 376==512"). Run this layer eagerly so the slice leaves the graph.
+            return _eager_dora_forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         lora_A_weight = getattr(lora_A, "weight", None)
         lora_B_weight = getattr(lora_B, "weight", None)
         weight = None
@@ -871,6 +898,8 @@ def patch_peft_dora_factored_norm():
         return _dora_combine(
             magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
         )
+
+    _eager_dora_forward = torch.compiler.disable(dora_forward)
 
     dora_forward._unsloth_factored_norm = True
     dora_forward._unsloth_original = forward
