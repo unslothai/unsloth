@@ -292,6 +292,7 @@ ROUTES = {
 
 @pytest.mark.parametrize("route", sorted(ROUTES))
 def test_ranks_draw_one_adapter_without_a_seed(route):
+    pytest.importorskip("unsloth_zoo.lora_init_seed")
     world, env, moe = ROUTES[route]
     same = _spawn(world, env, moe, "same")
     omitted = _spawn(world, env, moe, "omitted")
