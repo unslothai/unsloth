@@ -804,6 +804,101 @@ def test_switch_off_refuses_an_audio_cpp_model_that_is_not_loaded(monkeypatch, a
     assert excinfo.value.headers["X-Unsloth-Problem"].startswith(problem) and rec.calls == []
 
 
+@pytest.fixture
+def _asr_gguf(tmp_path, monkeypatch):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    repo = "someone/AudioCPP-Voxtral-GGUF"
+    gguf = _put(
+        _snapshot(tmp_path, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
+    assert acm.resolve(repo, network = False).task == "asr"
+    yield repo, str(gguf)
+    acm.forget()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_speech_to_text_model_named_on_a_chat_route_says_where_it_runs(
+    monkeypatch, _asr_gguf, enabled
+):
+    repo, gguf = _asr_gguf
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (gguf, "Q8_0", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    with pytest.raises(HTTPException) as excinfo:
+        _run_hook(repo)
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert "/v1/audio/transcriptions" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_spec_vouched_asr_repo_with_an_llm_header_says_where_it_runs(
+    tmp_path, monkeypatch, enabled
+):
+    """Jmica's Nemotron Transcribe decoder says nemotron_h_moe; only the runtime spec makes it audio.cpp."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    repo = "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF"
+    decoder, encoder = (
+        "nemotron-transcribe-30b-a4b-experts-IQ4_NL.gguf",
+        "mmproj-NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-Encoder-F16.gguf",
+    )
+    spec = {
+        "family": "nemotron_transcribe",
+        "category": "asr",
+        "tasks": ["asr"],
+        "package_defaults": {"download": {"kind": "huggingface_snapshot", "repo": repo}},
+        "packages": [
+            {"id": "iq4_nl", "default": True, "format": "gguf", "files": [decoder, encoder]}
+        ],
+    }
+    specs = {"nemotron_transcribe": spec}
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_specs", lambda: specs)
+    monkeypatch.setattr(acm, "runtime_spec", specs.get)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: family in specs or None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    monkeypatch.setattr(acm, "_vouched_cache", [])
+    acm.forget()
+    snap = _snapshot(tmp_path, repo)
+    gguf = _put(snap, decoder, _gguf_bytes(arch = "nemotron_h_moe", family = "nemotron_transcribe"))
+    _put(snap, encoder, _gguf_bytes(arch = "pee"))
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (str(gguf), "IQ4_NL", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    try:
+        with pytest.raises(HTTPException) as excinfo:
+            _run_hook(repo)
+    finally:
+        acm.forget()
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
+
+
 def test_known_unloaded_model_switches_once(monkeypatch):
     backend, rec = _wired(
         monkeypatch, _FakeBackend("unsloth/A-GGUF"), ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF")
@@ -7912,7 +8007,7 @@ def test_chat_names_undownloaded_model_404s_with_available_ids(monkeypatch):
     assert "unsloth/gemma-4-E4B-it-GGUF:UD-Q5_K_XL" in detail
     assert "org/A-GGUF, org/B-GGUF" in detail
     assert "GET /v1/models" in detail
-    assert "POST /inference/load" not in detail
+    assert "POST /models/load" not in detail
 
 
 def test_chat_undownloaded_model_with_empty_catalog(monkeypatch):
@@ -7990,7 +8085,7 @@ def test_chat_error_unchanged_when_auto_switch_off(monkeypatch):
     _wire_unloaded_chat(monkeypatch, enabled = False)
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 400
-    assert detail.startswith("No model loaded. Call POST /inference/load first.")
+    assert detail.startswith("No model loaded. Call POST /models/load first.")
     assert "Model auto-switch" in detail
 
 
@@ -7998,7 +8093,20 @@ def test_chat_error_unchanged_when_no_model_named(monkeypatch):
     _wire_unloaded_chat(monkeypatch, enabled = True)
     status, detail = _chat_error(_chat_request())
     assert status == 400
-    assert detail == "No model loaded. Call POST /inference/load first."
+    assert detail == "No model loaded. Call POST /models/load first."
+
+
+def test_no_model_loaded_hint_names_a_served_route(monkeypatch):
+    # The hint once named POST /inference/load, which no router serves; a POST there 405s.
+    import re
+
+    from routes.llama_compat import router as llama_compat_router
+
+    _wire_unloaded_chat(monkeypatch, enabled = True)
+    _, detail = _chat_error(_chat_request())
+    method, path = re.search(r"Call (POST) (/\S+) first\.", detail).groups()
+    served = {(m, route.path) for route in llama_compat_router.routes for m in route.methods}
+    assert (method, path) in served
 
 
 def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
@@ -8010,7 +8118,7 @@ def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
     monkeypatch.setattr(inference_route, "_openai_catalog_objects", _boom)
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 400
-    assert detail.startswith("No model loaded. Call POST /inference/load first.")
+    assert detail.startswith("No model loaded. Call POST /models/load first.")
 
 
 def test_chat_available_id_list_is_capped(monkeypatch):
@@ -14248,14 +14356,9 @@ def test_a_speech_switch_keeps_the_chat_model_loaded(monkeypatch, mode):
     assert backend.model_identifier == "org/A-GGUF"
 
 
-@pytest.mark.parametrize(
-    "mode,primary_speaks",
-    [("off", False), ("fit", True), ("always", True)],
-)
-def test_a_speech_switch_still_replaces_under_off_or_another_speech_model(
-    monkeypatch, mode, primary_speaks
-):
-    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks)
+@pytest.mark.parametrize("primary_speaks", [False, True])
+def test_a_speech_switch_still_replaces_under_off(monkeypatch, primary_speaks):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", primary_speaks)
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/B-GGUF", object(), "tester", require_speech = True
@@ -14273,16 +14376,29 @@ def test_a_chat_switch_keeps_a_loaded_speech_model(monkeypatch):
     assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
 
 
-@pytest.mark.parametrize("primary_speaks", [False, True])
-def test_a_chat_request_naming_a_speech_model_is_classified_by_its_target(
-    monkeypatch, primary_speaks
+@pytest.mark.parametrize(
+    "mode,primary_speaks,audio_type",
+    [
+        ("fit", False, None),
+        ("always", False, None),
+        ("fit", True, "snac"),
+        ("always", True, "snac"),
+    ],
+)
+def test_a_request_naming_another_model_loads_it_beside_under_multiple_models(
+    monkeypatch, mode, primary_speaks, audio_type
 ):
-    _backend, recorder, _slot, gated = _beside_case(monkeypatch, "fit", primary_speaks)
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks, audio_type)
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
-    if primary_speaks:
-        assert gated == [] and len(recorder.calls) == 1
-    else:
-        assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert backend.model_identifier == "org/A-GGUF"
+
+
+def test_a_request_naming_another_model_replaces_it_under_off(monkeypatch):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", False, None)
+    asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
+    assert gated == [] and len(recorder.calls) == 1
+    assert not recorder.calls[0].alongside
 
 
 def test_a_kept_slot_unloaded_before_it_is_reserved_refuses_the_request(monkeypatch):
@@ -14346,6 +14462,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     from contextlib import asynccontextmanager
     from starlette.requests import Request
     from core.scheduled_tasks import scheduler
+    from utils import multi_model_settings
 
     _reset_keepwarm()
     monkeypatch.setattr(kw, "_inflight", 1)
@@ -14354,7 +14471,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     loads = []
     backend, _ = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", None, "org/B-GGUF"))
     monkeypatch.setattr(kw, "attended_stamp", lambda: stamp[0])
-    monkeypatch.setattr(inference_route, "_switch_loads_beside", lambda *_: True)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
     monkeypatch.setattr(inference_route, "_raise_if_sidecar_swap_in_progress", lambda: None)
 
     @asynccontextmanager

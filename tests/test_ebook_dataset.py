@@ -276,6 +276,24 @@ def test_mathml_annotation_is_not_appended_to_the_formula(ebooks):
     assert ebooks._html_text(html.encode()) == "Area x+2 units."
 
 
+def test_epub_uses_mathml_alttext_for_a_fraction(ebooks, tokenizer, tmp_path):
+    body = (
+        '<p>The ratio is <math xmlns="http://www.w3.org/1998/Math/MathML" alttext="1/2">'
+        "<mfrac><mn>1</mn><mn>2</mn></mfrac></math>.</p>"
+    )
+    book = make_epub(tmp_path / "fraction.epub", chapters = {"chapter.xhtml": body})
+    dataset = ebooks.load_ebook_dataset(book, tokenizer = tokenizer)
+    assert dataset[0]["text"] == "The ratio is 1/2."
+
+
+def test_blank_mathml_alttext_and_hidden_math(ebooks):
+    html = (
+        b'<p><math alttext=" "><mi>x</mi></math>'
+        b'<span hidden><math alttext="secret"><mi>y</mi></math></span>.</p>'
+    )
+    assert ebooks._html_text(html) == "x."
+
+
 def test_bom_is_dropped_when_xml_declares_utf8(ebooks):
     data = b'\xef\xbb\xbf<?xml version="1.0" encoding="UTF-8"?><html><body><p>Chapter</p></body></html>'
     assert ebooks._html_text(data) == "Chapter"

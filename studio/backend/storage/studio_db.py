@@ -398,6 +398,8 @@ def _memory_peak_values(memory_peaks: Optional[dict]) -> list[Optional[int]]:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
+    # Only takes effect on a new file, and only when set before WAL.
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         """
@@ -1019,7 +1021,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             project_id TEXT,
             web_search INTEGER NOT NULL DEFAULT 0,
             mcp_server_ids_json TEXT NOT NULL DEFAULT '[]',
-            thread_id TEXT
+            thread_id TEXT,
+            tools_json TEXT NOT NULL DEFAULT '[]',
+            skills_json TEXT,
+            access TEXT NOT NULL DEFAULT 'sandboxed',
+            sandbox_level TEXT NOT NULL DEFAULT 'high',
+            max_tool_calls INTEGER NOT NULL DEFAULT 50,
+            max_run_minutes INTEGER NOT NULL DEFAULT 30
         )
         """
     )
@@ -1052,6 +1060,36 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "tools_json" not in scheduled_task_cols:
+        # One unit: the column marks the migration done, so it can't land without the backfill.
+        conn.execute("SAVEPOINT scheduled_task_tools")
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN tools_json TEXT NOT NULL DEFAULT '[]'")
+        conn.execute(
+            "UPDATE scheduled_tasks SET tools_json = ? WHERE web_search = 1",
+            ('["web_search"]',),
+        )
+        conn.execute("RELEASE scheduled_task_tools")
+    if "skills_json" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN skills_json TEXT")
+    if "access" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN access TEXT NOT NULL DEFAULT 'sandboxed'"
+        )
+    if "sandbox_level" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN sandbox_level TEXT NOT NULL DEFAULT 'high'"
+        )
+    if "max_tool_calls" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN max_tool_calls INTEGER NOT NULL DEFAULT 50"
+        )
+    if "max_run_minutes" not in scheduled_task_cols:
+        conn.execute("SAVEPOINT scheduled_task_run_minutes")
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN max_run_minutes INTEGER NOT NULL DEFAULT 30"
+        )
+        conn.execute("UPDATE scheduled_tasks SET max_run_minutes = 360")
+        conn.execute("RELEASE scheduled_task_run_minutes")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run ON scheduled_tasks(next_run_at)"
     )
@@ -3721,6 +3759,52 @@ def clear_chat_history_with_replay_status(
         raise
     finally:
         conn.close()
+
+
+_RECLAIM_MIN_FREE_BYTES = 8 * 1024 * 1024
+_RECLAIM_CHUNK_PAGES = 4096
+_RECLAIM_BUSY_TIMEOUT_SECONDS = 1.0
+_RECLAIM_ACTIVE_WORK_SQL = """
+    SELECT 1 FROM chat_generation_runs WHERE status IN ('queued', 'running', 'cancelling')
+    UNION ALL SELECT 1 FROM research_runs WHERE status IN (
+        'planning', 'awaiting_approval', 'queued', 'running', 'paused', 'cancelling'
+    )
+    UNION ALL SELECT 1 FROM scheduled_task_runs WHERE status IN ('queued', 'running')
+    UNION ALL SELECT 1 FROM training_runs WHERE status = 'running'
+    LIMIT 1
+"""
+
+
+def reclaim_free_space() -> None:
+    try:
+        conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
+        try:
+            page_size, pages, free = (
+                conn.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("page_size", "page_count", "freelist_count")
+            )
+            if free * page_size < _RECLAIM_MIN_FREE_BYTES:
+                return
+            if conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+                for _ in range(0, free, _RECLAIM_CHUNK_PAGES):
+                    conn.execute(f"PRAGMA incremental_vacuum({_RECLAIM_CHUNK_PAGES})").fetchall()
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            else:
+                live_bytes = (pages - free) * page_size
+                # A full rewrite holds the writer lock past a live run's busy timeout.
+                if (
+                    free * 4 < pages
+                    or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
+                    or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
+                ):
+                    return
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        logger.info("Skipped reclaiming free space in studio.db: %s", exc)
 
 
 def count_chat_threads() -> int:

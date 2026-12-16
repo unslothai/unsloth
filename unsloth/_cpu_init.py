@@ -17,10 +17,13 @@ from ._version import __version__
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
+    _TOKEN_ROWS_SPLIT,
     _embedding_module_weight_ids,
     _group_layout,
     _install_legacy_resume,
     _install_legacy_scheduler_resume,
+    _token_rows,
+    _trainable_token_row_ids,
 )
 from unsloth_zoo.cpu import (
     FastCPUModel,
@@ -57,6 +60,36 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
+
+# TRL's availability checks are always-truthy tuples on transformers >= 5.3; trl is optional.
+from .import_fixes import fix_trl_vllm_ascend
+
+try:
+    fix_trl_vllm_ascend()
+except Exception:
+    pass
+del fix_trl_vllm_ascend
+
+# peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
+from .import_fixes import fix_peft_stale_torchao_import_error
+
+fix_peft_stale_torchao_import_error()
+del fix_peft_stale_torchao_import_error
+
+from .import_fixes import fix_peft_torchao_missing_tensor_subclass
+
+fix_peft_torchao_missing_tensor_subclass()
+del fix_peft_torchao_missing_tensor_subclass
+
+# PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
+try:
+    from peft.utils import transformers_weight_conversion as _twc
+except (ImportError, AttributeError):
+    pass
+else:
+    from .import_fixes import _patch_peft_moe_keep_linear_targets
+    _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
+    del _patch_peft_moe_keep_linear_targets, _twc
 
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
@@ -107,6 +140,15 @@ def _patch_cpu_dora_factored_norm():
 _patch_cpu_dora_factored_norm()
 
 
+def _patch_cpu_rms_norms(model):
+    try:
+        return _load_by_file("_cpu_rms_norm", "kernels", "cpu_rms_norm.py").patch_model_rms_norms(
+            model
+        )
+    except Exception:
+        return []
+
+
 def _cpu_run_report():
     return _load_by_file("_cpu_run_report", "utils", "run_report.py")
 
@@ -115,10 +157,11 @@ def _cpu_lora_init():
     return _load_by_file("_cpu_lora_init", "models", "lora_init.py")
 
 
-def _adapter_used_fast_pissa(lora_init, args, kwargs):
+def _cpu_adapter_info(lora_init, args, kwargs):
+    """Return the fast PiSSA flag and the adapter's base model as (name, revision), or None."""
     name = args[0] if args else kwargs.get("model_name")
     if name is None:
-        return False
+        return False, None
     name = str(name)
     hub = {
         k: kwargs[k]
@@ -127,13 +170,16 @@ def _adapter_used_fast_pissa(lora_init, args, kwargs):
     }
     token = kwargs.get("token") or os.environ.get("HF_TOKEN")
     revision = kwargs.get("revision")
-    if os.path.isdir(name):
-        name = os.path.join(name, hub.pop("subfolder", ""))
-    else:
+    local = os.path.isdir(name)
+    base = None
+    if not local or kwargs.get("gguf_file"):
         from unsloth_zoo.cpu.loader import _adapter_base_model
-        if _adapter_base_model(name, token, revision, **hub) is None:
-            return False
-    return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub)
+        base = _adapter_base_model(name, token, revision, **hub)
+        if not local and base is None:
+            return False, None
+    if local:
+        name = os.path.join(name, hub.pop("subfolder", ""))
+    return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub), base
 
 
 def _report_cpu_memory(stage, owner):
@@ -263,6 +309,56 @@ def _raise_if_transformers_too_old(error, handling = None):
     minimum.raise_if_transformers_too_old_in_chain(error, handling)
 
 
+def _drop_cpu_offload_kwargs(kwargs, where):
+    """offload_layers (and its old name block_swap_layers) keeps layers in host RAM and streams them to the GPU;
+    on CPU every layer already lives in host RAM, so there is nothing to offload. Validated as on GPU, then
+    dropped: transformers would hand it to the model constructor, which refuses it."""
+    offload = kwargs.pop("offload_layers", None)
+    legacy = kwargs.pop("block_swap_layers", None)
+    if offload is None:
+        offload = legacy
+    kwargs.pop("prefetch_depth", None)
+    if offload is None or offload is False or offload == 0 or offload == "auto":
+        return
+    if isinstance(offload, bool) or not isinstance(offload, int) or offload < 0:
+        raise ValueError(
+            f"Unsloth: offload_layers must be a layer count (0 = off) or 'auto', not {offload!r}."
+        )
+    print(
+        f"Unsloth (CPU): {where}(offload_layers = {offload}) is ignored: on CPU every layer is "
+        "already in host RAM."
+    )
+
+
+def _cpu_skip_checkpointing(model, layers):
+    """K evenly spaced layers ("max" = all) skip checkpointing as on GPU; 0 / "auto" keep the CPU trainer's RAM choice."""
+    if not layers or layers == "auto":
+        return []
+    from transformers.modeling_layers import GradientCheckpointingLayer
+    from ._gc_kwargs import _skip_aware_flag
+
+    eligible = [
+        m
+        for m in model.modules()
+        if isinstance(m, GradientCheckpointingLayer) and hasattr(m, "gradient_checkpointing")
+    ]
+    if layers == "max":
+        chosen = eligible
+    else:
+        count = max(0, min(int(layers), len(eligible)))
+        chosen = (
+            [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)] if count else []
+        )
+    for layer in chosen:
+        # The flag reads False while marked, so Trainer / for_training re-enabling checkpointing keeps it.
+        current = layer.__dict__.pop("gradient_checkpointing", None)
+        _skip_aware_flag(type(layer))
+        if current is not None:
+            layer.__dict__["_unsloth_gc_flag"] = current
+        layer.__dict__["_unsloth_skip_checkpoint"] = True
+    return chosen
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -271,6 +367,7 @@ class FastLanguageModel(FastCPUModel):
         **kwargs,
     ):
         handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
+        _drop_cpu_offload_kwargs(kwargs, "from_pretrained")
         try:
             return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
@@ -280,11 +377,15 @@ class FastLanguageModel(FastCPUModel):
     @staticmethod
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
+        _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
+        # A GPU get_peft_model option, not a LoraConfig field: LoraConfig would refuse it.
+        checkpoint_skip_layers = kwargs.pop("checkpoint_skip_layers", 0)
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
+        _cpu_skip_checkpointing(model, checkpoint_skip_layers)
         return _attach_cpu_lora_gguf(model)
 
 
@@ -323,6 +424,80 @@ def _cpu_load(
     return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
 
 
+@functools.lru_cache(maxsize = None)
+def _zoo_takes_architecture_skip_modules():
+    # An older unsloth_zoo would hand the kwarg to transformers, which refuses it.
+    import inspect
+    from unsloth_zoo.cpu import loader
+    return (
+        "architecture_skip_modules"
+        in inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    )
+
+
+@functools.lru_cache(maxsize = None)
+def _zoo_takes_rope_scaling_resolver():
+    # An older unsloth_zoo would hand the kwarg to transformers, which refuses it.
+    import inspect
+    from unsloth_zoo.cpu import loader
+    return (
+        "rope_scaling_resolver" in inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    )
+
+
+def _cpu_rope_scaling_resolver(
+    config,
+    rope_scaling,
+    max_seq_length,
+    gguf_source = None,
+):
+    """The GPU loader's RoPE overrides for the checkpoint the CPU route loads: a caller's rope_scaling normalized
+    as on GPU, and automatic linear scaling when max_seq_length is past the checkpoint's window. `gguf_source`
+    (name, gguf_file, hub kwargs): a Llama 3 GGUF keeps its native scaling there, as on GPU."""
+    rope = _load_by_file("_rope_scaling", "models", "_rope_scaling.py")
+    native_type = None
+    window = getattr(config, "max_position_embeddings", None)
+    if (
+        gguf_source is not None
+        and rope_scaling is None
+        and isinstance(window, int)
+        and isinstance(max_seq_length, int)
+        and max_seq_length > window
+    ):
+        name, gguf_file, where = gguf_source
+        native_type = _gguf_packed_module().gguf_native_rope_type(config, name, gguf_file, **where)
+    overrides = rope.load_rope_overrides(config, rope_scaling, max_seq_length, native_type)
+    if rope_scaling is None and "rope_scaling" in overrides:
+        print(
+            f"Unsloth (CPU): this model handles {config.max_position_embeddings} tokens; RoPE scaling of "
+            f"{round(overrides['rope_scaling']['factor'], 3)} extends it to max_seq_length = {max_seq_length}."
+        )
+    return overrides
+
+
+def _attach_inkling2_lora_targets(model):
+    """Inkling 2's q/k/v/o_proj wrap .linear, which PEFT cannot target; expose the GPU loader's alias map."""
+    config = getattr(model, "config", None)
+    types_ = {getattr(config, "model_type", None)}
+    text = getattr(config, "text_config", None)
+    if text is not None:
+        types_.add(getattr(text, "model_type", None))
+    if not any(isinstance(t, str) and t.startswith("inkling2") for t in types_):
+        return
+    inkling2 = _load_by_file("_cpu_inkling2", "models", "inkling2.py")
+    if inkling2.is_inkling2_config(config):
+        type(model).unsloth_lora_target_modules = inkling2._unsloth_lora_target_modules
+
+
+def _cpu_requested_float32(args, kwargs):
+    dtype = args[2] if len(args) > 2 else kwargs.get("dtype")
+    if dtype is None:
+        dtype = kwargs.get("torch_dtype")
+    if isinstance(dtype, str):
+        dtype = getattr(torch, dtype.removeprefix("torch."), None)
+    return dtype is torch.float32
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -340,7 +515,10 @@ def _cpu_from_pretrained(
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
     }
     lora_init = _cpu_lora_init()
-    fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
+    fast_pissa, adapter_base = _cpu_adapter_info(lora_init, args, kwargs)
+    if kwargs.get("gguf_file") and adapter_base is not None:
+        # The adapter's revision and subfolder do not locate the base GGUF.
+        where.update(revision = adapter_base[1], subfolder = None)
     pissa_init = lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
     # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.
     tokenizer_overrides = (
@@ -348,15 +526,39 @@ def _cpu_from_pretrained(
         if packed_load is None and kwargs.get("gguf_file")
         else contextlib.nullcontext()
     )
+    if _zoo_takes_architecture_skip_modules() and "architecture_skip_modules" not in kwargs:
+        # The GPU loaders' per-architecture skip list (Qwen4 hyper-connections, Mamba projections, ...), so a
+        # CPU NF4 load keeps the same modules 16-bit.
+        kwargs["architecture_skip_modules"] = _load_by_file(
+            "_quantization_skip", "models", "_quantization_skip.py"
+        )._architecture_skip_modules
+    if _zoo_takes_rope_scaling_resolver() and "rope_scaling_resolver" not in kwargs:
+        # The GPU loaders' RoPE handling (legacy "type", rope_theta on transformers 5, automatic scaling).
+        kwargs["rope_scaling_resolver"] = _cpu_rope_scaling_resolver
+        name = kwargs.get("model_name", args[0] if args else None)
+        if adapter_base is not None:
+            name = adapter_base[0]
+        if kwargs.get("gguf_file") and isinstance(name, (str, os.PathLike)):
+            kwargs["rope_scaling_resolver"] = functools.partial(
+                _cpu_rope_scaling_resolver,
+                gguf_source = (os.fspath(name), kwargs["gguf_file"], dict(where)),
+            )
+        # The resolver reads rope_scaling only: fold the transformers 5 spelling as the GPU loaders do, else
+        # automatic linear scaling replaces a YaRN request (and with config= it reaches the model constructor).
+        if kwargs.get("rope_parameters") is not None:
+            kwargs["rope_scaling"] = _load_by_file(
+                "_rope_scaling", "models", "_rope_scaling.py"
+            )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+    if _cpu_requested_float32(args, kwargs):
+        # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
+        model._unsloth_user_float32 = True
     if packed_load is not None:
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
     if kwargs.get("gguf_file"):
-        _gguf_packed_module()._remember_gguf_load(
-            model, kwargs["gguf_file"], kwargs.get("subfolder")
-        )
+        _gguf_packed_module()._remember_gguf_load(model, kwargs["gguf_file"], where["subfolder"])
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     # As the GPU loaders: transformers v5 can replace a byte-level pre-tokenizer, dropping every space and newline.
@@ -365,7 +567,9 @@ def _cpu_from_pretrained(
         cache_dir = kwargs.get("cache_dir"),
         revision = kwargs.get("revision"),
     )
+    _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
+    _patch_cpu_rms_norms(model)
     _report_cpu_memory("load", model)
     return _attach_cpu_lora_gguf(model), tokenizer
 
@@ -426,6 +630,11 @@ def to_sharegpt(*args, **kwargs):
     return _to_sharegpt(*args, **kwargs)
 
 
+def add_new_tokens(*args, **kwargs):
+    from unsloth_zoo.tokenizer_utils import add_new_tokens as _add_new_tokens
+    return _add_new_tokens(*args, **kwargs)
+
+
 def PatchDPOTrainer():
     """No-op like the GPU route: TRL's DPO / ORPO / CPO trainers run as is on CPU."""
 
@@ -449,7 +658,7 @@ import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParse
 import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
 
 
-def _install_cpu_muon():
+def _install_cpu_muon(config_cls = _SFTConfig):
     # Stock trl.SFTConfig rejects optim = "muon" on CPU; unsloth_zoo's CPU rounding covers torch AdamW only.
     import functools
 
@@ -458,10 +667,10 @@ def _install_cpu_muon():
         UnslothMuon,
         is_muon,
         is_muon_8bit,
+        is_muon_marked,
         mark_muon,
     )
 
-    config_cls = _SFTConfig
     if isinstance(config_cls, type) and not getattr(config_cls, "_unsloth_accepts_muon", False):
         original_init = config_cls.__init__
 
@@ -472,12 +681,14 @@ def _install_cpu_muon():
             if muon:
                 kwargs["optim"] = _MUON_PLACEHOLDER
             original_init(self, *args, **kwargs)
-            if muon:
+            if muon or is_muon_marked(self):
                 mark_muon(self, eight_bit = eight_bit)
 
         config_cls.__init__ = __init__
         config_cls._unsloth_accepts_muon = True
 
+    if config_cls is not _SFTConfig:
+        return  # Trainer.create_optimizer is shared across configs.
     try:
         from transformers import Trainer
     except ImportError:
@@ -510,14 +721,13 @@ def _install_cpu_muon():
 _install_cpu_muon()
 
 
-def _install_cpu_adamw_4bit():
+def _install_cpu_adamw_4bit(config_cls = _SFTConfig):
     # Stock trl.SFTConfig rejects optim = "adamw_4bit_unsloth": build with the placeholder, then mark, like UnslothTrainingArguments.
     import functools
     from types import SimpleNamespace
 
     from unsloth.optimizers.adamw_4bit import is_adamw_4bit, is_adamw_4bit_marked, mark_adamw_4bit
 
-    config_cls = _SFTConfig
     if not isinstance(config_cls, type) or getattr(
         config_cls, "_unsloth_accepts_adamw_4bit", False
     ):
@@ -541,7 +751,36 @@ def _install_cpu_adamw_4bit():
 
 
 _install_cpu_adamw_4bit()
-del _install_cpu_muon, _install_cpu_adamw_4bit
+
+
+def _install_cpu_max_steps_none(config_cls = _SFTConfig):
+    import functools
+
+    if not isinstance(config_cls, type) or getattr(config_cls, "_unsloth_max_steps_none", False):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        if "max_steps" in kwargs and kwargs["max_steps"] is None:
+            kwargs["max_steps"] = -1
+        original_init(self, *args, **kwargs)
+
+    config_cls.__init__ = __init__
+    config_cls._unsloth_max_steps_none = True
+
+
+_install_cpu_max_steps_none()
+for _name in ("DPOConfig", "KTOConfig", "ORPOConfig", "CPOConfig", "GRPOConfig", "RLOOConfig"):
+    try:
+        _config = getattr(sys.modules.get("trl"), _name, None)
+    except Exception:  # trl's lazy import of one config can fail on an optional dependency
+        _config = None
+    if isinstance(_config, type):
+        _install_cpu_muon(_config)
+        _install_cpu_adamw_4bit(_config)
+        _install_cpu_max_steps_none(_config)
+del _name, _config, _install_cpu_muon, _install_cpu_adamw_4bit, _install_cpu_max_steps_none
 
 
 class UnslothTrainingArguments(_SFTConfig):
@@ -556,12 +795,16 @@ class UnslothTrainingArguments(_SFTConfig):
         loraplus_lr_ratio = None,
         **kwargs,
     ):
-        # Same positional order as the GPU class; Q-GaLore and LoRA+ are GPU-only, so they must stay unset.
-        if q_galore_config is not None or loraplus_lr_ratio is not None:
+        if q_galore_config is not None:
             raise NotImplementedError(
-                "Unsloth: q_galore_config / loraplus_lr_ratio are not supported on the CPU backend."
+                "Unsloth: q_galore_config is not supported on the CPU backend."
+            )
+        if loraplus_lr_ratio is not None and not loraplus_lr_ratio > 0:
+            raise ValueError(
+                f"Unsloth: loraplus_lr_ratio must be a positive number, got {loraplus_lr_ratio!r}."
             )
         self.embedding_learning_rate = embedding_learning_rate
+        self.loraplus_lr_ratio = loraplus_lr_ratio
         from unsloth.optimizers.muon import (
             _MUON_PLACEHOLDER,
             is_muon,
@@ -605,7 +848,8 @@ class UnslothTrainingArguments(_SFTConfig):
 class UnslothTrainer(_SFTTrainer):
     def create_optimizer(self, *args, **kwargs):
         embedding_lr = getattr(self.args, "embedding_learning_rate", None)
-        if embedding_lr is None or self.optimizer is not None:
+        ratio = getattr(self.args, "loraplus_lr_ratio", None)
+        if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return super().create_optimizer(*args, **kwargs)
         model = self.model
         decay = set(self.get_decay_parameter_names(model))
@@ -618,19 +862,27 @@ class UnslothTrainer(_SFTTrainer):
             )
         if any(key in optimizer_kwargs for key in ("params", "model", "optimizer_dict")):
             raise NotImplementedError(
-                f"Unsloth: embedding_learning_rate cannot be combined with optim = {self.args.optim!r} on CPU."
+                "Unsloth: embedding_learning_rate / loraplus_lr_ratio cannot be combined with "
+                f"optim = {self.args.optim!r} on CPU."
             )
         getter_ids = set()
-        for getter in ("get_input_embeddings", "get_output_embeddings"):
-            module = getattr(model, getter, lambda: None)()
-            if getattr(module, "weight", None) is not None:
-                getter_ids.add(id(module.weight))
+        modules = [
+            getattr(model, getter, lambda: None)()
+            for getter in ("get_input_embeddings", "get_output_embeddings")
+        ]
         for owner in (model, getattr(getattr(model, "base_model", None), "model", None)):
-            weight = getattr(getattr(owner, "lm_head", None), "weight", None)
+            modules.append(getattr(owner, "lm_head", None))
+        for module in modules:
+            # A trainable_token_indices wrapper's .weight is a merged copy, never a parameter: skip building it.
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             if weight is not None:
                 getter_ids.add(id(weight))
-        embedding_ids = getter_ids | _embedding_module_weight_ids(model)
-        groups, previous_groups = {}, {}
+        # LoRA+ alone keeps the GPU's plain embedding split (by name or getter) at the base rate.
+        split_embeddings = embedding_lr is not None
+        row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
+        embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids
+        lora_b_ids = set()
+        groups, previous_groups, module_groups = {}, {}, {}
         layout_changed = False
         for name, param in model.named_parameters():
             if not param.requires_grad:
@@ -639,35 +891,70 @@ class UnslothTrainer(_SFTTrainer):
             was_embedding = (
                 name.endswith("modules_to_save.default.weight") or id(param) in getter_ids
             )
+            if not split_embeddings:
+                is_embedding = was_embedding
+            if ratio is not None and not is_embedding and ".lora_B." in name:
+                lora_b_ids.add(id(param))
             decays = name in decay
             groups.setdefault((is_embedding, decays), []).append(param)
             previous_groups.setdefault((was_embedding, decays), []).append(param)
+            # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
+            by_module = is_embedding and id(param) not in row_ids
+            module_groups.setdefault((by_module, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
+        if ratio is not None and not lora_b_ids:
+            raise ValueError(
+                "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
+                "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
+            )
+        lr = optimizer_kwargs.get("lr", self.args.learning_rate)
+        if embedding_lr is None:
+            embedding_lr = lr
+
         def layout(groups):
-            # Match the GPU optimizer's parameter order.
-            return [
-                {
-                    "params": params,
-                    "lr": embedding_lr if is_embedding else self.args.learning_rate,
-                    "weight_decay": self.args.weight_decay if decays else 0.0,
-                }
-                for (is_embedding, decays), params in sorted(
-                    groups.items(), key = lambda kv: (kv[0][0], not kv[0][1])
-                )
-            ]
+            # Match the GPU optimizer's param-group order: base, LoRA+ B factors, embeddings; decay first.
+            result = []
+            for is_embedding, plus, group_lr in (
+                (False, False, lr),
+                (False, True, lr * (ratio or 1.0)),
+                (True, False, embedding_lr),
+            ):
+                for decays in (True, False):
+                    params = [
+                        param
+                        for param in groups.get((is_embedding, decays), ())
+                        if (id(param) in lora_b_ids) is plus
+                    ]
+                    if params:
+                        result.append(
+                            {
+                                "params": params,
+                                "lr": group_lr,
+                                "weight_decay": self.args.weight_decay if decays else 0.0,
+                            }
+                        )
+            return result
 
         grouped = layout(groups)
         if layout_changed:
+            marker = _TOKEN_ROWS_SPLIT if row_ids else _MODULE_IDENTITY_SPLIT
             for group in grouped:
-                group[_EMBEDDING_SPLIT_MARKER] = _MODULE_IDENTITY_SPLIT
+                group[_EMBEDDING_SPLIT_MARKER] = marker
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
+        # Trainer.create_optimizer skips its embedding override once self.optimizer exists; mirror unsloth/trainer.py.
+        if "bitsandbytes" in str(optimizer_cls) and optimizer_kwargs.get("optim_bits", None) == 8:
+            import bitsandbytes
+            manager = bitsandbytes.optim.GlobalOptimManager.get_instance()
+            for module in model.modules():
+                if isinstance(module, torch.nn.Embedding):
+                    manager.register_module_override(module, "weight", {"optim_bits": 32})
         if layout_changed:
             previous_layout = _group_layout(layout(previous_groups))
-            _install_legacy_resume(
-                self.optimizer,
-                previous_layouts = {None: previous_layout, True: previous_layout},
-            )
+            previous_layouts = {None: previous_layout, True: previous_layout}
+            if row_ids:
+                previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
+            _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
         # super() returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
         return super().create_optimizer(*args, **kwargs)
 
@@ -723,6 +1010,217 @@ def _cpu_cp_requested(args, kwargs) -> bool:
     return env_cp_size() > 1
 
 
+def _cpu_ulysses_collate(collator, examples):
+    # Module-level, not a closure: the partial over it must pickle for spawn DataLoader workers.
+    from .utils.packing import _mask_padding_free_boundary_labels
+
+    batch = type(collator).torch_call(collator, examples)
+    if "seq_lengths" in examples[0]:
+        lengths = [n for row in examples for n in row["seq_lengths"]]
+    else:
+        lengths = [len(row["input_ids"]) for row in examples]
+    batch["packed_seq_lengths"] = torch.tensor(lengths, dtype = torch.int32)
+    _mask_padding_free_boundary_labels(batch)
+    return batch
+
+
+def _install_cpu_parallel_resume_guard():
+    # CPU twin of install_portable_resume's refusal: without it the stock Trainer finds no optimizer.pt
+    # beside unsloth_tp/ or unsloth_ep/ shards and silently restarts AdamW. Parallel trainers override
+    # this method per instance, so only a plain resume reaches the check.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    original = getattr(Trainer, "_load_optimizer_and_scheduler", None)
+    if original is None or getattr(original, "_unsloth_cpu_resume_guard", False):
+        return
+
+    @functools.wraps(original)
+    def _load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
+        if (
+            checkpoint is not None
+            and getattr(self, "optimizer", None) is not None
+            and not getattr(self, "is_deepspeed_enabled", False)
+            and not getattr(self, "is_fsdp_enabled", False)
+            and not os.path.isfile(os.path.join(checkpoint, "optimizer.pt"))
+            and any(
+                os.path.isdir(os.path.join(checkpoint, d)) for d in ("unsloth_tp", "unsloth_ep")
+            )
+        ):
+            raise RuntimeError(
+                f"Unsloth: {checkpoint} was written under tensor / pipeline / expert parallel without the "
+                "1-GPU optimizer.pt, so its optimizer state only resumes on the layout it was saved on. "
+                "Resume with the same UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_EP_SIZE and process "
+                "count, or save there with UNSLOTH_PORTABLE_RESUME=1. To start a new run from these "
+                "weights, load the checkpoint with from_pretrained and train without resume_from_checkpoint."
+            )
+        if (
+            checkpoint is not None
+            and getattr(self, "optimizer", None) is not None
+            and not self.__dict__.get("_unsloth_portable_resume")
+            and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
+        ):
+            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP optimizer.pt
+            # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
+            try:
+                installed = _import_without_triton(
+                    "models.portable_resume"
+                ).install_portable_resume(self)
+            except Exception as e:
+                print(f"Unsloth: layout-portable resume not installed ({e}).")
+                installed = False
+            if installed:
+                return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
+        return original(self, checkpoint, *args, **kwargs)
+
+    _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
+    Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler
+
+    add = Trainer.add_callback
+    _SYNC_REF_TRAINER_MODULES = tuple(
+        f"trl.trainer.{name}_trainer" for name in ("dpo", "kto", "grpo", "rloo")
+    )
+    # Generated trainers (unsloth_compiled_cache) replace the TRL class and live in their own module.
+    _SYNC_REF_GENERATED_TRAINERS = (
+        "_UnslothDPOTrainer",
+        "_UnslothKTOTrainer",
+        "_UnslothGRPOTrainer",
+        "_UnslothRLOOTrainer",
+    )
+
+    @functools.wraps(add)
+    def add_callback(self, callback):
+        result = add(self, callback)
+        if (
+            type(callback).__name__ == "SyncRefModelCallback"
+            and type(callback).__module__ == "trl.trainer.callbacks"
+            and any(
+                c.__module__ in _SYNC_REF_TRAINER_MODULES
+                or c.__name__ in _SYNC_REF_GENERATED_TRAINERS
+                for c in type(self).__mro__
+            )
+            and getattr(self.args, "sync_ref_model", False)
+            and callback.ref_model is not None
+            and callback.ref_model is getattr(self, "ref_model", None)
+        ):
+            portable = _import_without_triton("models.portable_resume")
+            if not portable._sharded_trainer(self):
+                # Install the optimizer loader first so it stays inside the reference loader.
+                portable.install_portable_resume(self)
+                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
+                    self, callback.ref_model
+                )
+        return result
+
+    Trainer.add_callback = add_callback
+
+
+_install_cpu_parallel_resume_guard()
+del _install_cpu_parallel_resume_guard
+
+
+def _install_cpu_ademamix_layout_record():
+    # Records the row absmax1 layout of CPU AdEMAMix 8-bit checkpoints, so a CUDA resume does not read it as flat.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    save = getattr(Trainer, "_save_optimizer_and_scheduler", None)
+    if save is None or getattr(save, "_unsloth_cpu_layout_record", False):
+        return
+
+    @functools.wraps(save)
+    def _save_optimizer_and_scheduler(self, *args, **kwargs):
+        inner = getattr(self, "optimizer", None)
+        if inner is not None:
+            inner = _import_without_triton("models.portable_resume")._inner(inner)
+        register = getattr(inner, "register_state_dict_post_hook", None)
+        if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
+            return save(self, *args, **kwargs)
+        handle = register(_import_without_triton("models.fsdp2_bnb_optim").ademamix_layout_hook)
+        try:
+            return save(self, *args, **kwargs)
+        finally:
+            handle.remove()
+
+    _save_optimizer_and_scheduler._unsloth_cpu_layout_record = True
+    Trainer._save_optimizer_and_scheduler = _save_optimizer_and_scheduler
+
+
+_install_cpu_ademamix_layout_record()
+del _install_cpu_ademamix_layout_record
+
+
+def _checkpoint_lora_is_float32(checkpoint):
+    path = os.path.join(checkpoint, "adapter_model.safetensors")
+    if not os.path.isfile(path):
+        return False
+    try:
+        from safetensors import safe_open
+        with safe_open(path, framework = "pt") as f:
+            for key in f.keys():
+                if ".lora_" in key:
+                    return f.get_slice(key).get_dtype() == "F32"
+    except Exception:
+        return False
+    return False
+
+
+def _install_cpu_float32_lora_resume():
+    # bf16 lora_dtype runs save float32 adapters; reloading them into bf16 params rounds updates away.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    load = getattr(Trainer, "_load_from_checkpoint", None)
+    if load is None or getattr(load, "_unsloth_cpu_float32_lora", False):
+        return
+
+    @functools.wraps(load)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        *args,
+        **kwargs,
+    ):
+        target = self.model if model is None else model
+        marked = any(
+            vars(c).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+            for c in (target, getattr(target, "base_model", None))
+            if c is not None and hasattr(c, "__dict__")
+        )
+        if (
+            marked
+            and isinstance(resume_from_checkpoint, (str, os.PathLike))
+            and _checkpoint_lora_is_float32(resume_from_checkpoint)
+        ):
+            from unsloth_zoo.cpu.loader import _cast_lora_adapters
+            _cast_lora_adapters(target, torch.float32)
+        return load(self, resume_from_checkpoint, model, *args, **kwargs)
+
+    _load_from_checkpoint._unsloth_cpu_float32_lora = True
+    Trainer._load_from_checkpoint = _load_from_checkpoint
+
+
+_install_cpu_float32_lora_resume()
+del _install_cpu_float32_lora_resume
+
+
+def _cpu_router_collate(collator, examples):
+    # A real attention_mask would disable packed-document isolation.
+    batch = type(collator).torch_call(collator, examples)
+    if "attention_mask" not in batch:
+        lengths = [len(row["input_ids"]) for row in examples]
+        if collator.padding_free:
+            lengths = [sum(lengths)]
+        width = batch["input_ids"].shape[1]
+        # Every batch carries the key: Accelerate's dispatch_batches concatenates by the first batch's keys.
+        batch["_unsloth_router_mask"] = torch.arange(width) < torch.tensor(lengths)[:, None]
+    return batch
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.
@@ -737,6 +1235,23 @@ def _install_cpu_context_parallel():
         "context_parallel_backend",
         "context_parallel_rotate_method",
     )
+    cp_defaults = (1, "auto", "allgather")
+    config_init = _SFTConfig.__init__
+    config_fields = getattr(_SFTConfig, "__dataclass_fields__", {})
+
+    @functools.wraps(config_init)
+    def config_with_cp_fields(self, *args, **kwargs):
+        # Stock TRL lacks the GPU route's CP fields (same defaults); validated when a trainer requests CP.
+        cp = {
+            key: kwargs.pop(key, default)
+            for key, default in zip(cp_keys, cp_defaults)
+            if key not in config_fields
+        }
+        config_init(self, *args, **kwargs)
+        for key, value in cp.items():
+            setattr(self, key, value)
+
+    _SFTConfig.__init__ = config_with_cp_fields
     state = {}
 
     @functools.wraps(original_init)
@@ -774,6 +1289,44 @@ def _install_cpu_context_parallel():
             # context_parallel_size = 1 / None opts out, but stock TRL still rejects the keyword.
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
         init(self, *args, **kwargs)
+        manager = getattr(self, "_context_parallel_manager", None)
+        ulysses = manager is not None and manager.backend == "ulysses"
+        model = getattr(self, "model", None)
+        model_config = getattr(model, "config", None)
+        aux = manager is None and (
+            getattr(self, "aux_loss_enabled", False)
+            or getattr(
+                getattr(model_config, "text_config", None) or model_config,
+                "output_router_logits",
+                False,
+            )
+        )
+        if ulysses or aux:
+            collator = getattr(self, "data_collator", None)
+            config = getattr(self, "args", None)
+            bfd = getattr(config, "packing", False) and getattr(
+                config, "packing_strategy", None
+            ) in ("bfd", "bfd_split")
+            if bfd or getattr(collator, "padding_free", False):
+                try:
+                    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+                except ImportError:
+                    DataCollatorForLanguageModeling = None
+                if (
+                    DataCollatorForLanguageModeling is not None
+                    and type(collator) is DataCollatorForLanguageModeling
+                    and "torch_call" not in vars(collator)
+                ):
+                    if ulysses:
+                        # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
+                        collator.padding_free = True
+                        collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
+                    else:
+                        router = _load_by_file(
+                            "models._cpu_router_aux", "models", "moe_router_aux.py"
+                        )
+                        if router.install_packed_router_aux_mask(model, cpu = True):
+                            collator.torch_call = functools.partial(_cpu_router_collate, collator)
         if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
             try:
                 _cpu_run_report().install_memory_report(self, cpu = True)
@@ -839,6 +1392,7 @@ __all__ = [
     "train_on_responses_only",
     "check_dataset",
     "to_sharegpt",
+    "add_new_tokens",
     "PatchDPOTrainer",
     "PatchKTOTrainer",
     "UnslothTrainer",

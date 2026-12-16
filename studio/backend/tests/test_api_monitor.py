@@ -1763,3 +1763,31 @@ def test_mistral_thinking_part_starts_token_generation(monkeypatch):
     row = monitor.snapshot()[0]
     assert row["running_phase"] == "token_generation"
     assert row["reply"] == ""
+
+
+def test_remove_drops_one_own_row_and_keeps_others_and_running():
+    """Per-row delete follows clear's scoping: own finished rows go, running and foreign rows stay."""
+    monitor = ApiMonitor(max_entries = 10)
+    first = _start(monitor, prompt = "one", subject = "alice")
+    monitor.finish(first)
+    second = _start(monitor, prompt = "two", subject = "alice")
+    monitor.finish(second)
+    live = _start(monitor, prompt = "live", subject = "alice")
+    bob = _start(monitor, prompt = "bob", subject = "bob")
+    monitor.finish(bob)
+
+    assert monitor.remove(first, subject = "alice") == "removed"
+    assert {e["id"] for e in monitor.snapshot(subject = "alice")} == {second, live}
+    assert monitor.remove(live, subject = "alice") == "running"
+    assert monitor.remove(bob, subject = "alice") == "missing"
+    assert monitor.remove(first, subject = "alice") == "missing"
+    assert {e["id"] for e in monitor.snapshot(subject = "bob")} == {bob}
+
+
+def test_remove_hides_a_shared_row_for_that_caller_only():
+    monitor = ApiMonitor(max_entries = 10)
+    shared = monitor.record_lifecycle(event = "unload", model = "org/A")
+
+    assert monitor.remove(shared, subject = "alice") == "removed"
+    assert monitor.get(shared, subject = "alice") is None
+    assert monitor.get(shared, subject = "bob") is not None

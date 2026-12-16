@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,12 +38,27 @@ _HELP = (
 )
 
 
+def _names_a_file(path: str) -> bool:
+    # Not Path.exists: it raises on names over 255 bytes, ending the chat.
+    return os.path.exists(os.path.expanduser(path))
+
+
 def _image_path(argument: str) -> str:
     # A path dragged into a terminal arrives quoted when it has spaces.
     argument = argument.strip()
-    if len(argument) >= 2 and argument[0] == argument[-1] and argument[0] in "\"'":
-        argument = argument[1:-1]
-    return argument
+    path = argument
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1]
+    if _names_a_file(path):
+        return path
+    # Or shell-escaped (Terminal.app / iTerm2 `\ `, GNOME `'\''`), which input() leaves in place.
+    try:
+        words = shlex.split(argument)
+    except ValueError:
+        return path
+    if len(words) == 1 and _names_a_file(words[0]):
+        return words[0]
+    return path
 
 
 def _you_prompt(colors: bool) -> str:
@@ -345,7 +362,11 @@ def chat(
     else:
         # Resolve first so --compare can be rejected before the slow load.
         with quiet_if_nonzero_mlx_rank():
-            model_config = resolve_model_config(model, hf_token = hf_token)
+            model_config = resolve_model_config(
+                model,
+                hf_token = hf_token,
+                defer_hub_errors = not (no_server or is_mlx_distributed),
+            )
     compare_blocked = _compare_blocked_reason(model_config)
     if is_mlx_distributed:
         compare_blocked = (
@@ -400,6 +421,8 @@ def chat(
             style = "bright_black",
         )
     else:
+        if getattr(model_config, "unresolved", False):
+            model_config = resolve_model_config(model, hf_token = hf_token)
         chat_backend = load_chat_backend(model, model_config = model_config, **load_opts)
 
     name = model_config.display_name or model

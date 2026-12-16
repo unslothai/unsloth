@@ -20,6 +20,7 @@ import uuid
 import weakref
 import wave
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -137,6 +138,16 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
     return _positive_int(meta.get("n_ctx") if isinstance(meta, dict) else None) or _positive_int(
         entry.get("max_model_len")
     )
+
+
+def reported_listing_window(entry: dict[str, Any], entries: list[dict[str, Any]]) -> Optional[int]:
+    """The window a self-hosted server serves for one /models entry; a LoRA adapter uses its base's."""
+    window = _reported_window(entry)
+    parent = entry.get("parent")
+    if window is None and isinstance(parent, str):
+        base = next((e for e in entries if e.get("id") == parent), None)
+        window = _reported_window(base) if base is not None else None
+    return window
 
 
 def _listed_window(entry: dict[str, Any]) -> Optional[int]:
@@ -1213,8 +1224,58 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
+# 504 is left out: it arrives after a full server-side deadline, so resending multiplies the wait.
+_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503})
+_GEMINI_RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+_GEMINI_RETRY_AFTER_MAX_S = 10.0
+
+
+def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[float]:
+    """Seconds before resending, or None to surface the error (a longer Retry-After included)."""
+    if response.status_code not in _GEMINI_RETRY_STATUSES or attempt >= len(_GEMINI_RETRY_DELAYS_S):
+        return None
+    raw = response.headers.get("Retry-After", "").strip()
+    try:
+        requested = float(raw)
+    except ValueError:
+        try:
+            requested = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError, IndexError):
+            requested = math.nan  # Absent or malformed.
+    if math.isfinite(requested):
+        return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
+    return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
+
+
 @contextlib.asynccontextmanager
 async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend transient failures (503 "high demand") on the status alone, before any reply byte is read."""
+    attempt = 0
+    while True:
+        gen_config = body.get("generationConfig") or {}
+        if model_lc in _gemini_penalty_refused and "presencePenalty" in gen_config:
+            retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+            body = {**body, "generationConfig": retry_config}
+        async with _gemini_stream_post_once(http, url, body, model_lc, **kwargs) as response:
+            delay = _gemini_retry_delay(response, attempt)
+            if delay is None:
+                yield response
+                return
+        attempt += 1
+        logger.warning(
+            "Gemini returned %d for %s; retry %d in %.1fs",
+            response.status_code,
+            model_lc,
+            attempt,
+            delay,
+        )
+        await asyncio.sleep(delay)
+
+
+@contextlib.asynccontextmanager
+async def _gemini_stream_post_once(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
 ):
     """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
@@ -1287,13 +1348,31 @@ def _slim_openrouter_models(payload: Any) -> list[dict[str, Any]]:
     return models
 
 
+# Per loop: a pool's connections are bound to the loop that opened them.
+_owner_public_clients: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _owner_public_client() -> httpx.AsyncClient:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+    with _managed_clients_lock:
+        client = _owner_public_clients.get(loop)
+        if client is None:
+            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            _owner_public_clients[loop] = client
+        return client
+
+
 def _client() -> httpx.AsyncClient:
     """The shared client for the owner; a screening client of its own for each managed account."""
     from utils.account_context import current_account_id, is_owner_context
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
     if is_owner_context():
-        return _http_client
+        from core.inference.providers import public_only_egress
+        return _owner_public_client() if public_only_egress() else _http_client
     # Read per call, so a flip takes effect without a restart.
     allowed = get_managed_private_provider_urls_allowed()
     account_id = current_account_id()
@@ -8761,17 +8840,54 @@ def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
     return reasoning, answer, in_think
 
 
+class StudioTimingClock:
+    """Studio's own clock over an OpenAI chunk stream, for a server that reports no timings."""
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+        self._streamed = _Span()
+        self._answer = _Span()
+        self._in_think = False
+        self._generated_image = False
+
+    def observe(self, chunk: dict[str, Any]) -> None:
+        event = chunk.get("_toolEvent")
+        if isinstance(event, dict) and event.get("image_b64"):
+            self._generated_image = True
+        reasoning_chars = answer_chars = 0
+        choices = chunk.get("choices")
+        for choice in choices if isinstance(choices, list) else ():
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict):
+                r, a, self._in_think = _delta_text(delta, self._in_think)
+                reasoning_chars += r
+                answer_chars += a
+        if reasoning_chars or answer_chars:
+            now = time.monotonic()
+            self._streamed.add(now, reasoning_chars + answer_chars)
+            self._answer.add(now, answer_chars)
+
+    def timings(self, usage: Any) -> Optional[dict[str, Any]]:
+        if self._streamed.first is None or not isinstance(usage, dict):
+            return None
+        # Generation ends at the last delta, not the trailing usage chunk.
+        timings = _studio_timings(usage, self._start, self._streamed, self._answer)
+        # Usage counts a generated image's tokens, which never enter the text spans.
+        if timings is not None and self._generated_image:
+            timings.pop("predicted_per_second", None)
+        return timings
+
+
 async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
     """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
-    start = time.monotonic()
-    streamed = _Span()
-    answer = _Span()
-    in_think = False
+    clock = StudioTimingClock()
     upstream_timed = False
-    generated_image = False
+    native: Optional[dict[str, Any]] = None
     try:
         async for line in upstream:
-            if upstream_timed or not line.startswith("data:"):
+            if not line.startswith("data:") or (
+                upstream_timed and '"usage"' not in line and '"timings"' not in line
+            ):
                 yield line
                 continue
             try:
@@ -8782,35 +8898,24 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
             if not isinstance(chunk, dict):
                 yield line
                 continue
-            if "timings" in chunk:
+            # A null timings field is no report: keep measuring.
+            if isinstance(chunk.get("timings"), dict):
                 upstream_timed = True
+                native = chunk["timings"]
                 yield line
                 continue
-            event = chunk.get("_toolEvent")
-            if isinstance(event, dict) and event.get("image_b64"):
-                generated_image = True
-            reasoning_chars = answer_chars = 0
-            choices = chunk.get("choices")
-            for choice in choices if isinstance(choices, list) else ():
-                delta = choice.get("delta") if isinstance(choice, dict) else None
-                if isinstance(delta, dict):
-                    r, a, in_think = _delta_text(delta, in_think)
-                    reasoning_chars += r
-                    answer_chars += a
-            if reasoning_chars or answer_chars:
-                now = time.monotonic()
-                streamed.add(now, reasoning_chars + answer_chars)
-                answer.add(now, answer_chars)
-            usage = chunk.get("usage")
-            if streamed.first is not None and isinstance(usage, dict):
-                # Generation ends at the last delta, not the trailing usage chunk.
-                timings = _studio_timings(usage, start, streamed, answer)
-                # Usage counts a generated image's tokens, which never enter the text spans.
-                if timings is not None and generated_image:
-                    timings.pop("predicted_per_second", None)
-                if timings is not None:
-                    chunk["timings"] = timings
+            if upstream_timed:
+                # Strata sends its timings on the finish chunk and usage on the next one.
+                if isinstance(chunk.get("usage"), dict):
+                    chunk["timings"] = native
                     line = "data: " + _json.dumps(chunk)
+                yield line
+                continue
+            clock.observe(chunk)
+            timings = clock.timings(chunk.get("usage"))
+            if timings is not None:
+                chunk["timings"] = timings
+                line = "data: " + _json.dumps(chunk)
             yield line
     finally:
         aclose = getattr(upstream, "aclose", None)

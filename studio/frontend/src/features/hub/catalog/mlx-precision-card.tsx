@@ -3,48 +3,80 @@
 
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { selectActiveJob, useDownloadManagerStore } from "../download-manager";
+import { useOnlineStatus } from "../hooks/use-online-status";
 import { type GgufVariantsResponse, listGgufVariants } from "../inventory/api";
+import { useGgufVariantsCacheVersion } from "../inventory/use-gguf-variants-cache-version";
 import type { HubModelRunSelection } from "../lib/model-run-selection";
 import { formatBytes } from "../lib/format";
+import { fingerprintToken } from "../lib/token-fingerprint";
 import { useHfTokenStore } from "../stores/hf-token-store";
 import { DotTag } from "./dot-tag";
 import { ModelRunActionButton } from "./download-card";
+import { MlxUpdateAction } from "./mlx-update-action";
 
 export function MlxPrecisionCard({
   repoId,
   onRun,
   runPending = false,
+  cachePath,
+  activeQuant = null,
+  isLoadingThisModel = false,
 }: {
   repoId: string;
   onRun?: (selection: HubModelRunSelection) => void;
   runPending?: boolean;
+  /** The cached copy an update writes into. */
+  cachePath?: string | null;
+  activeQuant?: string | null;
+  isLoadingThisModel?: boolean;
 }) {
   const hfToken = useHfTokenStore((s) => s.token);
-  const [listing, setListing] = useState<GgufVariantsResponse | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
+  const online = useOnlineStatus();
+  const version = useGgufVariantsCacheVersion(repoId);
+  const jobActive = useDownloadManagerStore((s) =>
+    Boolean(selectActiveJob(s, "model", repoId)),
+  );
+  // Scoped, so a refetch after a download keeps the card and its pick, and another repo starts afresh.
+  const scope = `${repoId}::${fingerprintToken(hfToken)}`;
+  const [fetched, setFetched] = useState<{
+    scope: string;
+    version: string;
+    listing: GgufVariantsResponse | null;
+  }>();
+  const [picked, setPicked] = useState<{ scope: string; quant: string }>();
 
   useEffect(() => {
     const controller = new AbortController();
-    setListing(null);
-    setPicked(null);
     listGgufVariants(repoId, hfToken || undefined, {
       signal: controller.signal,
     })
       .then((res) => {
         if (controller.signal.aborted) return;
-        if (res.variant_format === "mlx" && res.variants.length > 0) {
-          setListing(res);
-          setPicked(res.default_variant ?? res.variants[0].quant);
-        }
+        const mlx = res.variant_format === "mlx" && res.variants.length > 0;
+        setFetched({ scope, version, listing: mlx ? res : null });
       })
-      .catch(() => {
-      });
+      .catch(() => undefined);
     return () => controller.abort();
-  }, [repoId, hfToken]);
+  }, [repoId, hfToken, version, scope]);
 
+  const listing = fetched?.scope === scope ? fetched.listing : null;
   if (!listing) return null;
+  const pickedQuant =
+    picked?.scope === scope ? picked.quant : listing.default_variant;
   const chosen =
-    listing.variants.find((v) => v.quant === picked) ?? listing.variants[0];
+    listing.variants.find((v) => v.quant === pickedQuant) ??
+    listing.variants[0];
+  // A listing read before the last download ended still calls the updated folder stale.
+  const canUpdate =
+    fetched?.version === version &&
+    online &&
+    chosen.downloaded === true &&
+    chosen.update_available === true &&
+    !jobActive &&
+    !runPending &&
+    !isLoadingThisModel &&
+    activeQuant?.toLowerCase() !== chosen.quant.toLowerCase();
 
   return (
     <div className="hub-download-card" data-mlx-precision-card={true}>
@@ -62,7 +94,7 @@ export function MlxPrecisionCard({
             type="button"
             role="radio"
             aria-checked={v.quant === chosen.quant}
-            onClick={() => setPicked(v.quant)}
+            onClick={() => setPicked({ scope, quant: v.quant })}
             className={cn(
               "flex h-8 items-center gap-2 rounded-md px-1.5 text-left text-ui-12",
               v.quant === chosen.quant
@@ -81,21 +113,31 @@ export function MlxPrecisionCard({
           </button>
         ))}
       </div>
-      {onRun && (
+      {(onRun || canUpdate) && (
         <div className="flex items-center justify-end">
-          <ModelRunActionButton
-            label={`Configure and run ${repoId} ${chosen.quant}`}
-            loading={runPending}
-            onClick={() =>
-              onRun({
-                ggufVariant: chosen.quant,
-                ggufFilename: chosen.filename,
-                expectedBytes: chosen.size_bytes,
-                precisionFolder: true,
-                downloaded: chosen.downloaded === true,
-              })
-            }
-          />
+          {canUpdate && (
+            <MlxUpdateAction
+              repoId={repoId}
+              variant={chosen.quant}
+              expectedBytes={chosen.download_size_bytes ?? chosen.size_bytes}
+              cachePath={cachePath}
+            />
+          )}
+          {onRun && (
+            <ModelRunActionButton
+              label={`Configure and run ${repoId} ${chosen.quant}`}
+              loading={runPending}
+              onClick={() =>
+                onRun({
+                  ggufVariant: chosen.quant,
+                  ggufFilename: chosen.filename,
+                  expectedBytes: chosen.size_bytes,
+                  precisionFolder: true,
+                  downloaded: chosen.downloaded === true,
+                })
+              }
+            />
+          )}
         </div>
       )}
     </div>

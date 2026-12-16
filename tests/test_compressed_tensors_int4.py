@@ -932,3 +932,218 @@ def test_training_linear_traces_inside_torch_compile(layout):
         assert sum(dynamo_utils.counters["graph_break"].values()) == 0
     finally:
         torch._dynamo.reset()
+
+
+def _random_words(
+    N,
+    K,
+    group,
+    sym,
+    seed = 0,
+):
+    g = torch.Generator(device = "cuda").manual_seed(seed)
+    words = torch.randint(
+        -(2**31), 2**31 - 1, (N, K // 8), device = "cuda", dtype = torch.int32, generator = g
+    )
+    scale = (torch.rand(N, K // group, device = "cuda", generator = g) * 0.01 + 1e-3).to(torch.bfloat16)
+    zp = None
+    if not sym:
+        zp = torch.randint(
+            -(2**31),
+            2**31 - 1,
+            ((N + 7) // 8, K // group),
+            device = "cuda",
+            dtype = torch.int32,
+            generator = g,
+        )
+    return words, scale, zp
+
+
+def _peak_mib(fn):
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    out = fn()
+    torch.cuda.synchronize()
+    return out, (torch.cuda.max_memory_allocated() - before) / 2**20
+
+
+def _marlin_words(ip, words, N, K):
+    TN, TK, _, bits = ip._LAYOUTS["marlin"]
+    codes = (
+        (words.unsqueeze(-1) >> torch.arange(0, 32, 4, device = "cuda", dtype = torch.int32)) & 15
+    ).reshape(-1)
+    e = torch.arange(N * K, device = "cuda", dtype = torch.int64)
+    tile, local = e // 1024, e % 1024
+    tn, tk = tile % (N // TN), tile // (N // TN)
+    dest = torch.zeros_like(local)
+    for b, d in enumerate(bits):
+        dest |= ((local >> b) & 1) << d
+    v = codes[(tn * TN + dest // TK) * K + tk * TK + dest % TK].view(-1, 8).to(torch.int32)
+    out = torch.zeros(v.shape[0], dtype = torch.int32, device = "cuda")
+    for i in range(8):
+        out |= v[:, i] << (4 * i)
+    return out.view(N, K // 8)
+
+
+@needs_gpu
+@needs_sm80
+@pytest.mark.parametrize("layout", ["tinygemm", "marlin"])
+@pytest.mark.parametrize("sym", [True, False])
+def test_repack_checks_every_value_in_row_chunks(layout, sym, monkeypatch):
+    import unsloth.kernels.int4_packed as ip
+
+    N, K = 1088, 1024
+    words, scale, zp = _random_words(N, K, 128, sym)
+    if layout == "tinygemm":
+        if not hasattr(torch, "_convert_weight_to_int4pack"):
+            pytest.skip(
+                reason = "this torch build has no _convert_weight_to_int4pack, so no tinygemm repack to check"
+            )
+        good = ip._repack_words("tinygemm", words, N, K)
+    else:
+        good = _marlin_words(ip, words, N, K)
+    monkeypatch.setattr(ip, "_pick_layout", lambda packed, qs: layout)
+    monkeypatch.setattr(ip, "_layout_verified", lambda layout, device: True)
+    monkeypatch.setattr(ip, "_REPACK_CHECK_BYTES", 128 * K * 2, raising = False)
+    ref = ip.int4_dequantize(
+        words, ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
+    )
+    for row in (None, 0, N - 1):
+        bad = good.clone()
+        if row is not None:
+            if layout == "marlin":
+                bad.view(K // 16, N // 64, 128)[-1, row // 64, -1] ^= 1 << 29
+            else:
+                bad[row, -1] ^= 1 << 29
+        monkeypatch.setattr(ip, "_repack_words", lambda *a, w = bad: w.clone())
+        W = words.clone()
+        qs = ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
+        got = ip.int4_repack_(W, qs)
+        if row is None:
+            assert got == layout and qs.layout == layout and torch.equal(W, good)
+            assert torch.equal(ip.int4_dequantize(W, qs), ref)
+        else:
+            assert got is None and qs.layout is None and torch.equal(W, words), row
+
+
+@needs_gpu
+@needs_sm80
+def test_repack_check_does_not_decode_the_whole_weight_twice(monkeypatch):
+    import unsloth.kernels.int4_packed as ip
+
+    N, K = 8192, 4096
+    words, scale, zp = _random_words(N, K, 128, False)
+    good = _marlin_words(ip, words, N, K)
+    monkeypatch.setattr(ip, "_pick_layout", lambda packed, qs: "marlin")
+    monkeypatch.setattr(ip, "_layout_verified", lambda layout, device: True)
+    monkeypatch.setattr(ip, "_repack_words", lambda *a: good.clone())
+    qs = ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
+    got, peak = _peak_mib(lambda: ip.int4_repack_(words, qs))
+    assert got == "marlin"
+    # 16 MiB words + 3 x 16 MiB chunk budget (chunk, two decodes) + 8 MiB mask; whole decodes took 176 MiB.
+    assert peak <= words.nbytes / 2**20 + 3 * 16 + 8, peak
+
+
+@needs_gpu
+@needs_sm80
+def test_tinygemm_repack_swaps_nibbles_in_bytes():
+    import unsloth.kernels.int4_packed as ip
+
+    if not hasattr(torch, "_convert_weight_to_int4pack"):
+        pytest.skip(
+            reason = "torch build lacks _convert_weight_to_int4pack, so there is no tinygemm repack to test"
+        )
+    N, K = 2048, 4096
+    words, _, _ = _random_words(N, K, 128, True)
+    # Old int32-widening swap as the reference.
+    b = words.unsqueeze(-1) >> torch.arange(0, 32, 8, device = "cuda", dtype = torch.int32)
+    pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
+    want = torch._convert_weight_to_int4pack(pairs, 8).reshape(N, K // 8)
+    del b, pairs
+    checkpoint = words.clone()
+    got, peak = _peak_mib(lambda: ip._repack_words("tinygemm", words, N, K))
+    assert torch.equal(got, want) and torch.equal(words, checkpoint)
+    # Output plus two byte buffers; the old int32 widening needed 16x the words.
+    assert peak <= 4 * words.nbytes / 2**20, peak
+    strided = words.t().contiguous().t()
+    assert torch.equal(ip._repack_words("tinygemm", strided, N, K), want)
+
+
+@needs_gpu
+@needs_sm80
+@pytest.mark.parametrize("sym", [True, False])
+def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
+    import unsloth.kernels.int4_packed as ip
+
+    if not hasattr(torch, "_convert_weight_to_int4pack"):
+        pytest.skip(reason = "torch lacks _convert_weight_to_int4pack (tinygemm layout)")
+    monkeypatch.setattr(ip, "_MARLIN_API", False)
+    N, K = 2048, 4096
+    words, scale, zp = _random_words(N, K, 128, sym)
+    checkpoint = words.clone()
+    qs = ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
+    assert ip.int4_repack_(words, qs) == "tinygemm"
+    got, peak = _peak_mib(lambda: ip.int4_unpack(words, qs))
+    assert got.dtype == torch.int32 and got.is_contiguous() and torch.equal(got, checkpoint)
+    # Output only: dense int8 codes plus their int32 cast would be ~11x the words.
+    assert peak <= 1.5 * words.nbytes / 2**20, peak
+
+
+@needs_gpu
+@needs_ct
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.parametrize(
+    "out_f", [64, 4096]
+)  # split-K (atomics) on any GPU over 8 SMs, and single-pass
+def test_decode_gemv_traces_inside_torch_compile(out_f, symmetric):
+    import torch._dynamo.utils as dynamo_utils
+    from unsloth.kernels.int4_packed import int4_matmul
+    from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
+
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
+    torch.manual_seed(0)
+    packed, _, gs = _packed_layer(out_f, 1024, 4, 128, symmetric, False, dtype)
+    lin = Int4PackedLinear.__new__(Int4PackedLinear)
+    torch.nn.Module.__init__(lin)
+    lin.in_features, lin.out_features = 1024, out_f
+    for name, tensor in packed.items():
+        lin.register_parameter(name, torch.nn.Parameter(tensor.clone(), requires_grad = False))
+    lin.register_parameter("bias", None)
+    lin._int4_bits, lin._int4_group_size, lin._int4_dtype = 4, gs, dtype
+    lin.eval()
+    qs = lin.quant_state
+    assert qs.layout is None and not qs.training
+
+    def step(x):
+        return lin(x * 1)
+
+    def step_out(x, out):
+        return int4_matmul(x, lin.weight, qs, out = out)
+
+    torch._dynamo.reset()
+    dynamo_utils.counters.clear()
+    compiled = torch.compile(step, fullgraph = True)
+    compiled_out = torch.compile(step_out, fullgraph = True)
+    try:
+        with torch.no_grad():
+            for shape in ((1, 1, 1024), (1, 1024)):
+                g = torch.Generator(device = "cuda").manual_seed(len(shape))
+                x = torch.randn(*shape, device = "cuda", dtype = dtype, generator = g)
+                ye = step(x)
+                ref = x.float().reshape(-1, 1024) @ lin.dequantize_weight(torch.float32).t()
+                assert (ye.float().reshape(-1, out_f) - ref).abs().max() < 0.05
+                yc = compiled(x)
+                torch.testing.assert_close(yc, ye, rtol = 0, atol = 1e-2, msg = lambda m: f"{out_f}: {m}")
+                out = torch.empty((*shape[:-1], out_f), device = "cuda", dtype = dtype)
+                yo = compiled_out(x, out)
+                torch.testing.assert_close(
+                    out, ye, rtol = 0, atol = 1e-2, msg = lambda m: f"{out_f} out=: {m}"
+                )
+                assert yo.data_ptr() == out.data_ptr()
+        assert sum(dynamo_utils.counters["graph_break"].values()) == 0, dict(
+            dynamo_utils.counters["graph_break"]
+        )
+    finally:
+        torch._dynamo.reset()

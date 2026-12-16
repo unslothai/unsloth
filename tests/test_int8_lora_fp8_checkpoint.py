@@ -91,8 +91,10 @@ def test_auto_reason_takes_a_block_fp8_base(geforce):
     assert f8t.int8_lora_auto_reason(_fp8_model(dtype = torch.float16)) == (
         "the base is not a 16-bit model"
     )
-    geforce.update(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition")
+    geforce.update(name = "NVIDIA RTX PRO 5000 Blackwell")
     assert "GeForce" in f8t.int8_lora_auto_reason(_fp8_model())
+    geforce.update(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition")
+    assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
     # Data-center cards were measured on 16-bit bases: a loaded FP8 checkpoint keeps its precision.
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
     assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())

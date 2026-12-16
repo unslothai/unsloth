@@ -466,6 +466,14 @@ function isTitleWord(word: string): boolean {
   return word.length >= 3 && !TITLE_STOPWORDS.has(word.toLowerCase()) && !/^\d+$/.test(word);
 }
 
+const THANKS_WORDS = new Set("gracias merci danke dank obrigado obrigada grazie спасибо धन्यवाद शुक्रिया".split(" "));
+const THANKS_INTENSIFIERS = new Set("muchas muchísimas mil beaucoup vielen herzlichen muito mille большое огромное बहुत".split(" "));
+
+function isOnlyThanks(text: string): boolean {
+  const words = (text.match(TITLE_WORD) ?? []).map((w) => w.toLowerCase());
+  return words.some((w) => THANKS_WORDS.has(w)) && words.every((w) => THANKS_WORDS.has(w) || THANKS_INTENSIFIERS.has(w));
+}
+
 /** Title without a model: the newest real user message's phrase the latest turns keep repeating. Open WebUI
  *  uses the first message instead, the topic a drifted chat has left. */
 export function heuristicChatTitle(messages: readonly MessageRecord[]): string | null {
@@ -493,7 +501,8 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   });
   const users = turns.filter((t) => t.role === "user").reverse();
   const anchor =
-    users.find((t) => (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ?? users[0];
+    users.find((t) => !isOnlyThanks(t.text) && (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ??
+    users[0];
   if (!anchor) return null;
   let best: { score: number; words: string[] } | null = null;
   for (const clause of anchor.text.split(/[.?!;:,\n()"“”]+/)) {

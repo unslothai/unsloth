@@ -466,9 +466,9 @@ async def hosted_socket(socket: WebSocket, session_id: str):
                 continue
             try:
                 await asyncio.wait_for(preview.changed.wait(), timeout = 0.5)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 pass
-    except (TimeoutError, WebSocketDisconnect, OSError):
+    except (asyncio.TimeoutError, WebSocketDisconnect, OSError):
         pass
     finally:
         preview.socket_viewers -= 1

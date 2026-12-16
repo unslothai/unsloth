@@ -150,9 +150,8 @@ jobs:
             trl_spec: "trl>=0.18.2,<1.0.0"
           - id: tlatest5-trl1latest
             label: "HF=latest + TRL=latest"
-            # Held below 5.24 until unsloth-zoo's patches are ported: 5.24.0 rewrote the sources they
-            # match (GLM-5-Next, Qwen4-Exp, DSA indexers, Cache.update, masking_utils). pyproject caps <=5.18.
-            transformers_spec: "transformers>=5,<5.24"
+            # Newest release inside the published window (pyproject caps <=5.27.1).
+            transformers_spec: "transformers>=5,<=5.27.1"
             trl_spec: "trl>=1,<2"
           - id: pyproject
             label: "HF=default + TRL=default"
@@ -2062,9 +2061,8 @@ jobs:
             trl_spec: "trl>=0.18.2,<1.0.0"
           - id: tlatest5-trl1latest
             label: "HF=latest + TRL=latest"
-            # Held below 5.24 until unsloth-zoo's patches are ported: 5.24.0 rewrote the sources they
-            # match (GLM-5-Next, Qwen4-Exp, DSA indexers, Cache.update, masking_utils). pyproject caps <=5.18.
-            transformers_spec: "transformers>=5,<5.24"
+            # Newest release inside the published window (pyproject caps <=5.27.1).
+            transformers_spec: "transformers>=5,<=5.27.1"
             trl_spec: "trl>=1,<2"
           - id: pyproject
             label: "HF=default + TRL=default"
