@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_GC_KEEP_LAYERS = K with full finetuning: from_pretrained(full_finetuning = True) never reaches
-get_peft_model, so the keep count has to be applied when the loaded model is prepared for training."""
-
 from __future__ import annotations
 
 import pytest
