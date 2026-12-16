@@ -10,6 +10,7 @@ const { store, fireWindowEvent } = installLocalStorageFake();
 
 const {
   TEMPERATURE_UNIT_STORAGE_KEY,
+  defaultTemperatureUnit,
   getTemperatureUnit,
   setTemperatureUnit,
   subscribeTemperatureUnit,
@@ -21,9 +22,31 @@ const { monitorSummary } = await import(
   "../src/features/monitor/monitor-summary.ts"
 );
 
-test("an untouched install shows Celsius", () => {
+const LANGS = "unsloth_system_languages";
+store.set(LANGS, JSON.stringify(["en-GB"]));
+
+test("an untouched install outside the US shows Celsius", () => {
   assert.equal(getTemperatureUnit(), "C");
   assert.equal(formatTemperature(61.4), "61°C");
+});
+
+test("an untouched install with a US locale defaults to Fahrenheit", () => {
+  store.set(LANGS, JSON.stringify(["en-US", "fr-FR"]));
+  assert.equal(defaultTemperatureUnit(), "F");
+  assert.equal(formatTemperature(61.4), "143°F");
+  store.set(LANGS, JSON.stringify(["es", "es-US"]));
+  assert.equal(defaultTemperatureUnit(), "F");
+  for (const tags of [["en-CA"], ["en-GB", "en-US"], ["es-MX"]]) {
+    store.set(LANGS, JSON.stringify(tags));
+    assert.equal(defaultTemperatureUnit(), "C", tags.join());
+  }
+  store.set(LANGS, JSON.stringify(["en-US"]));
+  setTemperatureUnit("C");
+  assert.equal(store.get(TEMPERATURE_UNIT_STORAGE_KEY), "C");
+  assert.equal(getTemperatureUnit(), "C", "an explicit C beats the US default");
+  store.delete(TEMPERATURE_UNIT_STORAGE_KEY);
+  assert.equal(getTemperatureUnit(), "F", "reset falls back to the locale");
+  store.set(LANGS, JSON.stringify(["en-GB"]));
 });
 
 test("Fahrenheit converts before rounding", () => {
@@ -47,8 +70,9 @@ test("the toggle persists, notifies, and switching back clears the key", () => {
   assert.equal(getTemperatureUnit(), "F");
   assert.equal(formatTemperature(100), "212°F");
   setTemperatureUnit("C");
-  assert.equal(store.has(TEMPERATURE_UNIT_STORAGE_KEY), false);
+  assert.equal(store.get(TEMPERATURE_UNIT_STORAGE_KEY), "C");
   assert.equal(calls, 2);
+  store.delete(TEMPERATURE_UNIT_STORAGE_KEY);
 
   store.set(TEMPERATURE_UNIT_STORAGE_KEY, "F");
   fireWindowEvent("storage", { key: TEMPERATURE_UNIT_STORAGE_KEY });
@@ -60,7 +84,7 @@ test("the toggle persists, notifies, and switching back clears the key", () => {
   store.delete(TEMPERATURE_UNIT_STORAGE_KEY);
 });
 
-test("garbage in storage falls back to Celsius", () => {
+test("garbage in storage falls back to the locale default", () => {
   store.set(TEMPERATURE_UNIT_STORAGE_KEY, "kelvin");
   assert.equal(getTemperatureUnit(), "C");
   store.delete(TEMPERATURE_UNIT_STORAGE_KEY);
@@ -79,7 +103,7 @@ test("the copied monitor summary follows the preference", () => {
   assert.match(lines(), /CPU: 12%, 50°C/);
   setTemperatureUnit("F");
   assert.match(lines(), /CPU: 12%, 122°F/);
-  setTemperatureUnit("C");
+  store.delete(TEMPERATURE_UNIT_STORAGE_KEY);
 });
 
 test("Reset all local preferences clears the unit", () => {
