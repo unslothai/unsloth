@@ -45,7 +45,7 @@ def _scaled_tokens():
         if path.suffix != ".css":
             continue
         text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding = "utf-8"), flags = re.S)
-        for m in re.finditer(r"(--[\w-]+)\s*:\s*([^;{}]+);", text):
+        for m in re.finditer(r"(?<![\w-])(--[\w-]+)\s*:\s*([^;{}]+?)\s*(?:;|(?=\}))", text):
             defs.setdefault(m.group(1), []).append(m.group(2))
     scaled = {"--ui-font-scale"}
     changed = True
@@ -54,7 +54,7 @@ def _scaled_tokens():
         for name, values in defs.items():
             if name in scaled or name in _NOT_A_TYPE_TOKEN:
                 continue
-            if all(set(re.findall(r"var\((--[\w-]+)", v)) & scaled for v in values):
+            if all(set(re.findall(r"var\(\s*(--[\w-]+)", v)) & scaled for v in values):
                 scaled.add(name)
                 changed = True
     return scaled
@@ -62,7 +62,17 @@ def _scaled_tokens():
 
 def _scales(value, scaled):
     """True when the value multiplies by --ui-font-scale or reads a token that does."""
-    return "--ui-font-scale" in value or bool(set(re.findall(r"var\((--[\w-]+)", value)) & scaled)
+    return "--ui-font-scale" in value or bool(
+        set(re.findall(r"var\(\s*(--[\w-]+)", value)) & scaled
+    )
+
+
+def test_scaled_token_resolver():
+    scaled = _scaled_tokens()
+    assert {"--plus-font", "--text-ui-14"} <= scaled
+    assert not {"--ui-space-scale", "--plus-s"} & scaled
+    assert not _scales("calc(13px - 2px * var(--ui-space-scale, 1))", scaled)
+    assert _scales("var(\n  --text-ui-14)", scaled)
 
 
 def _css_selector_before(text, pos):
