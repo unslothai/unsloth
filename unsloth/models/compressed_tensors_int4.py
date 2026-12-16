@@ -447,8 +447,7 @@ def patch_peft_merge_for_int4_packed_linears() -> bool:
 
 
 def _patch_peft_dequantize_for_int4_packed_linears():
-    # DoRA reads the base weight through dequantize_module_weight, which knows bitsandbytes / HQQ / torchao
-    # only: it would hand back the packed int32 words. DoRA imports the name, so wrap both bindings.
+    # PEFT's dequantize_module_weight lacks packed int4 and DoRA imports it by name: wrap both bindings.
     try:
         from peft.utils import integrations as peft_integrations
         from peft.tuners.lora import dora as peft_dora

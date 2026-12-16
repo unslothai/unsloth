@@ -749,8 +749,7 @@ def _traced_base_weight(base_layer, x):
         and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
         and not hasattr(base_layer, "W_q")
     ):
-        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight. Float only: packed
-        # int4 (int32 words) and fp8 linears keep a plain Parameter too, and need dequantize_module_weight.
+        # Exact types (HQQ's W_q, torchao/bnb subclasses are out); float only (packed int4/fp8 are plain Parameters).
         return weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is None or type(quant_state) is list:

@@ -787,8 +787,6 @@ def test_a_mixed_packed_layout_refuses_a_full_save():
 
 
 def test_dora_reads_the_dequantized_weight_of_a_packed_linear(monkeypatch):
-    # PEFT's dequantize_module_weight knows bitsandbytes / HQQ / torchao only; the packed int32 words
-    # (out, in // 8) are not the weight, and DoRA's B @ A + W crashed on the shape.
     from torch import nn
     import peft
     from peft.tuners.lora import dora as peft_dora
@@ -802,7 +800,7 @@ def test_dora_reads_the_dequantized_weight_of_a_packed_linear(monkeypatch):
     nn.Module.__init__(layer)
     layer.in_features, layer.out_features = 64, 32
     packed = nn.Parameter(torch.zeros(32, 8, dtype = torch.int32), requires_grad = False)
-    packed.quant_state = object()  # the CPU test never runs the kernels
+    packed.quant_state = object()
     layer.register_parameter("weight_packed", packed)
     layer.register_parameter("bias", None)
     for owner in (peft_integrations, peft_dora):
@@ -846,7 +844,6 @@ def test_packed_route_dora_matches_the_dequantized_checkpoint(tmp_path, monkeypa
         bf16_dir, load_in_4bit = False, load_in_16bit = True, **kw
     )
     dense = FastLanguageModel.get_peft_model(dense, **lora)
-    # The base weights are the exact dequantized checkpoint; the dense model gets the same adapters.
     adapters = {n: p for n, p in dense.named_parameters() if p.requires_grad}
     n_magnitude = 0
     with torch.no_grad():

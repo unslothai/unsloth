@@ -119,7 +119,6 @@ def test_unquantized_weight_is_used_as_is(monkeypatch):
     [torch.int32, torch.uint8] + ([torch.float8_e4m3fn] if hasattr(torch, "float8_e4m3fn") else []),
 )
 def test_packed_or_fp8_plain_weight_keeps_peft_dequant(monkeypatch, dtype):
-    # Packed int4 words (int32) and fp8 linears store a plain Parameter: it is not the dense weight.
     mod = _load(monkeypatch)
     calls = _stub_helpers(mod, eligible = False)
     layer = torch.nn.Linear(2, 4)
