@@ -3549,6 +3549,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll search the docs now. If you'd like a summary afterwards, I'll provide one too.",
             "I'll query the API and wait to hear back from the server before reporting the result.",
             "I'll check the build. If that looks good, I'll deploy the app.",
+            "I'll run the tests; if you'd like, I'll also add a coverage report.",
+            "I'll run the tests. If you'd like, I'll also add a coverage report.",
             'I\'ll update the button label to:\n"Approve"',
             "I'll rename the action to:\n`approve`",
         ):
