@@ -36,7 +36,7 @@ class Rule:
     dir_only: bool
 
 
-def _character_class(pattern: str, start: int) -> tuple[str, int]:
+def _character_class(pattern: str, start: int, unclosed: set[int]) -> tuple[str, int]:
     """Match one character, with POSIX classes using Git's ASCII definitions."""
     index = start + 1
     negate = pattern[index : index + 1] in ("!", "^")
@@ -47,7 +47,9 @@ def _character_class(pattern: str, start: int) -> tuple[str, int]:
         index += 1
     choices = []
     unknown = False
-    while match := _CLASS_TOKEN.match(pattern, index):
+    visited = []
+    while index not in unclosed and (match := _CLASS_TOKEN.match(pattern, index)):
+        visited.append(index)
         token, name = match[0], match[1]
         if name is None:
             literals.append(token if token == "-" else re.escape(token[-1]))
@@ -61,7 +63,9 @@ def _character_class(pattern: str, start: int) -> tuple[str, int]:
             else:
                 choices.append(f"[{chars}]")
         index = match.end()
-    if index == len(pattern):
+    if index == len(pattern) or index in unclosed:
+        # Later scans can stop at these token boundaries without looking at the suffix again.
+        unclosed.update(visited)
         return r"\[", start
     if unknown:
         return "(?!)", index
@@ -76,6 +80,7 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     i, n = 0, len(pattern)
     last_bracket = pattern.rfind("]")
+    unclosed: set[int] = set()
     while i < n:
         c = pattern[i]
         if c == "*":
@@ -94,7 +99,7 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
         elif c == "?":
             out.append(("char", "[^/]"))
         elif c == "[" and i < last_bracket:
-            regex, i = _character_class(pattern, i)
+            regex, i = _character_class(pattern, i, unclosed)
             out.append(("char", regex))
         else:
             if c == "\\" and i + 1 < n:

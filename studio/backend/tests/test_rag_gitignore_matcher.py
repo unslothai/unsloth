@@ -153,6 +153,32 @@ def test_unknown_posix_class_matches_nothing():
     assert not gitignore.Matcher(rules).is_ignored("b.md", False)
 
 
+def test_unterminated_classes_do_not_rescan_the_same_suffix(monkeypatch):
+    token = gitignore._CLASS_TOKEN
+
+    class CountingToken:
+        calls = 0
+
+        def match(self, *args):
+            self.calls += 1
+            return token.match(*args)
+
+    counting_token = CountingToken()
+    monkeypatch.setattr(gitignore, "_CLASS_TOKEN", counting_token)
+    pattern = "[" * 256 + r"\].md"
+    rules = gitignore.parse(pattern, "")
+
+    assert gitignore.Matcher(rules).is_ignored(pattern.replace("\\", ""), False)
+    assert counting_token.calls <= len(pattern)
+
+
+def test_unterminated_outer_class_can_leave_a_closed_inner_class():
+    rules = gitignore.parse("[[:digit:]", "")
+    matcher = gitignore.Matcher(rules)
+    assert matcher.is_ignored("[d", False)
+    assert not matcher.is_ignored("[7", False)
+
+
 def _write(
     root: Path,
     rel: str,
