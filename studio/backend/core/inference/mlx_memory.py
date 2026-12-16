@@ -542,10 +542,21 @@ def _routes_to_diffusion(config: dict) -> bool:
 
 def _declines_to_chunk(model_class, model) -> bool:
     """Whether this model's runtime feeds the whole prompt to a single step."""
-    return bool(
-        getattr(model_class, "no_chunked_prefill", False)
-        or getattr(model, "no_chunked_prefill", False)
-    )
+    if getattr(model_class, "no_chunked_prefill", False) or getattr(
+        model, "no_chunked_prefill", False
+    ):
+        return True
+    # mlx-vlm >= 0.8.5 Gemma 3 prefills an image prompt whole through its chunked_prefill_policy.
+    for host in (model, getattr(model, "language_model", None)):
+        policy = getattr(host, "chunked_prefill_policy", None)
+        if callable(policy):
+            try:
+                return policy(prefill_kwargs = {"has_image_tokens": True}) is False and bool(
+                    policy(prefill_kwargs = {"has_image_tokens": False})
+                )
+            except Exception:
+                return False
+    return False
 
 
 def _tower_needs_parent(arch) -> bool:
