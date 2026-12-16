@@ -29,8 +29,6 @@ def _stock_flex_mask():
     return builder
 
 
-# Builders that apply the padding mask without reading its values (transformers 5.5) need no fix, so the patch
-# leaves them registered as they are.
 STOCK_READS_PADDING = NEW_SIGNATURE and _flex_mask_reads_padding_values(
     masking_utils, _stock_flex_mask()
 )
