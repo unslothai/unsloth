@@ -49654,6 +49654,9 @@ async def chat_count_tokens(
     Unlike the /v1 count endpoints this never auto-switches: ``model`` is informational. The
     caller is a background recount with no abort signal, so switching could drag the backend back
     to the model loaded when the count started, a reload the client's guards cannot undo."""
+    # Recovery can change both the visible resident and whether its slot is idle.
+    await _route_to_extra_slot(payload.model, touch = False)
+    await _await_crash_reload(request)
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -49661,7 +49664,6 @@ async def chat_count_tokens(
     # Admitted only while idle, not atomic by design; also blocks second-tab and /api runs the UI misses.
     from core.chat_memory import apply_to_request
 
-    await _route_to_extra_slot(payload.model, touch = False)
     if model_slots.routed_generation_count() > 0:
         raise HTTPException(
             status_code = 503,
@@ -49727,7 +49729,6 @@ async def chat_count_tokens(
             detail = "Token counting is not available for NPU models.",
         )
 
-    await _await_crash_reload(request)
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded:
         # The refusals above are about the request and so are shared; the ones below are

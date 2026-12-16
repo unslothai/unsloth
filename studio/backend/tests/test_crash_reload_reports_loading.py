@@ -152,3 +152,23 @@ def test_stop_interrupts_only_its_waiter_without_tying_up_the_executor(monkeypat
     asyncio.run(exercise())
     thread.join(3)
     assert b.is_loaded
+
+
+def test_token_count_checks_the_recovered_resident_before_using_it(monkeypatch):
+    resident = None
+
+    async def recover(request):
+        nonlocal resident
+        resident = MODEL
+
+    monkeypatch.setattr(inference_route, "_await_crash_reload", recover)
+    monkeypatch.setattr(inference_route, "_loaded_slot_ident", lambda: resident)
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(
+        inference_route.account_access, "resident_hidden", lambda kind, ref = None: ref == MODEL
+    )
+    payload = inference_route.ChatCountTokensRequest(messages = [{"role": "user", "content": "Hi"}])
+    with pytest.raises(inference_route.HTTPException) as exc:
+        asyncio.run(inference_route.chat_count_tokens(payload, current_subject = "tester"))
+    assert resident == MODEL
+    assert exc.value.status_code == 404
