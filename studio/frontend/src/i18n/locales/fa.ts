@@ -6150,6 +6150,7 @@ export const fa = {
       assistantTitle: "گفتگو با دستیارها",
       empty: "هنوز شخصیتی نیست.",
       import: "وارد کردن کارت‌ها",
+      new: "جدید",
       group: "چند شخصیت را برای گفتگوی گروهی انتخاب کنید",
       startGroup: "شروع گفتگوی گروهی ({count})",
       add: "افزودن به این گفتگو",
@@ -8266,6 +8267,7 @@ export const fa = {
       share: "سهم",
       moveEarlier: "انتقال GPU {index} به جلو",
       moveLater: "انتقال GPU {index} به عقب",
+      orderAria: "ترتیب GPU {index}",
     },
     diskOffload: {
       experts: "متخصص‌ها روی دیسک",

@@ -6197,6 +6197,7 @@ export const cs = {
       assistantTitle: "Chat s asistenty",
       empty: "Zatím žádné postavy.",
       import: "Importovat karty",
+      new: "Nový",
       group: "Vyberte několik postav pro skupinový chat",
       startGroup: "Zahájit skupinový chat ({count})",
       add: "Přidat do tohoto chatu",
@@ -8316,6 +8317,7 @@ export const cs = {
       share: "podíl",
       moveEarlier: "Posunout GPU {index} dopředu",
       moveLater: "Posunout GPU {index} dozadu",
+      orderAria: "Pořadí GPU {index}",
     },
     diskOffload: {
       experts: "Experti na disku",

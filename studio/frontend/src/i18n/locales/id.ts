@@ -6176,6 +6176,7 @@ export const id = {
       assistantTitle: "Chat Asisten",
       empty: "Belum ada karakter.",
       import: "Impor kartu",
+      new: "Baru",
       group: "Pilih beberapa untuk chat grup",
       startGroup: "Mulai chat grup ({count})",
       add: "Tambahkan ke chat ini",
@@ -8303,6 +8304,7 @@ export const id = {
       share: "porsi",
       moveEarlier: "Pindahkan GPU {index} lebih awal",
       moveLater: "Pindahkan GPU {index} lebih akhir",
+      orderAria: "Urutan GPU {index}",
     },
     diskOffload: {
       experts: "Expert di Disk",

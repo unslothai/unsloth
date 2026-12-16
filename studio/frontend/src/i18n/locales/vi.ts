@@ -6171,6 +6171,7 @@ export const vi = {
       assistantTitle: "Trò chuyện với trợ lý",
       empty: "Chưa có nhân vật nào.",
       import: "Nhập thẻ",
+      new: "Mới",
       group: "Chọn nhiều nhân vật để trò chuyện nhóm",
       startGroup: "Bắt đầu trò chuyện nhóm ({count})",
       add: "Thêm vào cuộc trò chuyện này",
@@ -8299,6 +8300,7 @@ export const vi = {
       share: "phần",
       moveEarlier: "Đưa GPU {index} lên trước",
       moveLater: "Đưa GPU {index} xuống sau",
+      orderAria: "Thứ tự GPU {index}",
     },
     diskOffload: {
       experts: "Expert trên ổ đĩa",

@@ -6226,6 +6226,7 @@ export const pl = {
       assistantTitle: "Czat z asystentami",
       empty: "Nie ma jeszcze postaci.",
       import: "Importuj karty",
+      new: "Nowy",
       group: "Wybierz kilka do czatu grupowego",
       startGroup: "Rozpocznij czat grupowy ({count})",
       add: "Dodaj do tego czatu",
@@ -8356,6 +8357,7 @@ export const pl = {
       share: "udział",
       moveEarlier: "Przesuń GPU {index} wcześniej",
       moveLater: "Przesuń GPU {index} później",
+      orderAria: "Kolejność GPU {index}",
     },
     diskOffload: {
       experts: "Eksperci na dysku",

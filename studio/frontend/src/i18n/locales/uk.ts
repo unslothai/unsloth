@@ -6214,6 +6214,7 @@ export const uk = {
       assistantTitle: "Чат з асистентами",
       empty: "Персонажів ще немає.",
       import: "Імпортувати картки",
+      new: "Створити",
       group: "Виберіть кількох для групового чату",
       startGroup: "Почати груповий чат ({count})",
       add: "Додати до цього чату",
@@ -8343,6 +8344,7 @@ export const uk = {
       share: "частка",
       moveEarlier: "Перемістити GPU {index} вище",
       moveLater: "Перемістити GPU {index} нижче",
+      orderAria: "Порядок GPU {index}",
     },
     diskOffload: {
       experts: "Експерти на диску",

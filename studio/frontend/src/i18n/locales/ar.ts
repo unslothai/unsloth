@@ -5836,6 +5836,7 @@ export const ar = {
       assistantTitle: "دردشة المساعدين",
       empty: "لا توجد شخصيات بعد.",
       import: "استيراد بطاقات",
+      new: "جديد",
       group: "اختر عدة شخصيات لمحادثة جماعية",
       startGroup: "بدء محادثة جماعية ({count})",
       add: "إضافة إلى هذه المحادثة",
@@ -7883,6 +7884,7 @@ export const ar = {
       share: "الحصة",
       moveEarlier: "نقل GPU {index} إلى الأمام",
       moveLater: "نقل GPU {index} إلى الخلف",
+      orderAria: "ترتيب GPU {index}",
     },
     diskOffload: {
       experts: "الخبراء على القرص",

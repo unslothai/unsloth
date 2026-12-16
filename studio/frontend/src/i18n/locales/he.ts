@@ -5909,6 +5909,7 @@ export const he = {
       assistantTitle: "צ'אט עוזרים",
       empty: "אין עדיין דמויות.",
       import: "ייבוא כרטיסים",
+      new: "חדש",
       group: "בחר כמה דמויות לצ'אט קבוצתי",
       startGroup: "התחל צ'אט קבוצתי ({count})",
       add: "הוסף לצ'אט הזה",
@@ -7969,6 +7970,7 @@ export const he = {
       share: "חלק",
       moveEarlier: "הזז את GPU {index} מוקדם יותר",
       moveLater: "הזז את GPU {index} מאוחר יותר",
+      orderAria: "הסדר של GPU {index}",
     },
     diskOffload: {
       experts: "מומחים בדיסק",

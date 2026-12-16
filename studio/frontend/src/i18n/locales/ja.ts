@@ -5770,6 +5770,7 @@ export const ja = {
       assistantTitle: "アシスタントチャット",
       empty: "キャラクターはまだいません。",
       import: "カードをインポート",
+      new: "新規",
       group: "複数選んでグループチャット",
       startGroup: "グループチャットを開始 ({count})",
       add: "このチャットに追加",
@@ -7797,6 +7798,7 @@ export const ja = {
       share: "割合",
       moveEarlier: "GPU {index} を前へ移動",
       moveLater: "GPU {index} を後ろへ移動",
+      orderAria: "GPU {index} の順序",
     },
     diskOffload: {
       experts: "ディスク上のエキスパート",

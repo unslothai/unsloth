@@ -6052,6 +6052,7 @@ export const sv = {
       assistantTitle: "Assistentchatt",
       empty: "Inga karaktärer än.",
       import: "Importera kort",
+      new: "Ny",
       group: "Välj flera för en gruppchatt",
       startGroup: "Starta gruppchatt ({count})",
       add: "Lägg till i den här chatten",
@@ -8144,6 +8145,7 @@ export const sv = {
       share: "andel",
       moveEarlier: "Flytta GPU {index} tidigare",
       moveLater: "Flytta GPU {index} senare",
+      orderAria: "Ordning för GPU {index}",
     },
     diskOffload: {
       experts: "Experter på disk",

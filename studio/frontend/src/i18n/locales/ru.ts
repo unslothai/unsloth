@@ -5865,6 +5865,7 @@ export const ru = {
       assistantTitle: "Чат с ассистентами",
       empty: "Персонажей пока нет.",
       import: "Импортировать карточки",
+      new: "Новое",
       group: "Выберите нескольких для группового чата",
       startGroup: "Начать групповой чат ({count})",
       add: "Добавить в этот чат",
@@ -7927,6 +7928,7 @@ export const ru = {
       share: "доля",
       moveEarlier: "Переместить GPU {index} выше",
       moveLater: "Переместить GPU {index} ниже",
+      orderAria: "Порядок GPU {index}",
     },
     diskOffload: {
       experts: "Эксперты на диске",

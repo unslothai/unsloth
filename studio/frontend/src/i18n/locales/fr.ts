@@ -5926,6 +5926,7 @@ export const fr = {
       assistantTitle: "Discussion avec un assistant",
       empty: "Aucun personnage pour l'instant.",
       import: "Importer des cartes",
+      new: "Nouveau",
       group: "En choisir plusieurs pour une discussion de groupe",
       startGroup: "Démarrer une discussion de groupe ({count})",
       add: "Ajouter à cette discussion",
@@ -8000,6 +8001,7 @@ export const fr = {
       share: "part",
       moveEarlier: "Monter le GPU {index}",
       moveLater: "Descendre le GPU {index}",
+      orderAria: "Ordre du GPU {index}",
     },
     diskOffload: {
       experts: "Experts sur disque",

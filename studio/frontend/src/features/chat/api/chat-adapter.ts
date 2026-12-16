@@ -35,7 +35,7 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/features/auth";
 import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
@@ -512,6 +512,7 @@ import {
   listGgufVariants,
   LoadModelError,
   loadModel,
+  newResumableStreamId,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
@@ -565,6 +566,33 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+/** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
+function resumableLegacyStream(): { id: string; stop: () => void } {
+  const id = newResumableStreamId();
+  let refreshed = false;
+  const stop = async (attempt = 0): Promise<void> => {
+    try {
+      // Plain fetch, as for the legacy cancel: a 401 must not log the user out mid-stop.
+      const token = getAuthToken();
+      const response = await fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        keepalive: true,
+      });
+      // A phone asleep past its token's lifetime still has to stop the reply.
+      if (response.status === 401 && !refreshed) {
+        refreshed = true;
+        if (await refreshSession()) return stop(attempt);
+      }
+      if (response.status < 500) return;
+    } catch {
+      // Offline: retry below.
+    }
+    if (attempt < 20) setTimeout(() => void stop(attempt + 1), Math.min(1_000 * 2 ** attempt, 30_000));
+  };
+  return { id, stop: () => void stop() };
+}
 
 /** Say what an automatic chat load unloaded to make room, e.g. the speech model read aloud uses. */
 function reportEvicted(loadResp: unknown): void {
@@ -7966,6 +7994,11 @@ export function createOpenAIStreamAdapter(
                     runSignal,
                     servedContextLength,
                     kvCacheHint,
+                    // Browser-panel tools run in this tab, so those turns still end with it.
+                    runtime.keepRunningWhenTabClosed === true &&
+                      !turnRequiresLegacyStream(requestPayload)
+                      ? { resumable: resumableLegacyStream() }
+                      : undefined,
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();

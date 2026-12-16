@@ -138,6 +138,28 @@ def _is_aria_heading(attr_dict: dict) -> bool:
     return bool(role) and "heading" in role.lower().split()
 
 
+_ARIA_TABLE_PARTS = {
+    "table": "table",
+    "grid": "table",
+    "treegrid": "table",
+    "rowgroup": "tbody",
+    "row": "tr",
+    "cell": "td",
+    "gridcell": "td",
+    "columnheader": "th",
+    "rowheader": "th",
+}
+
+
+def _aria_table_part(attr_dict: dict) -> str | None:
+    role = attr_dict.get("role")
+    if not role:
+        return None
+    return next(
+        (_ARIA_TABLE_PARTS[r] for r in role.lower().split() if r in _ARIA_TABLE_PARTS), None
+    )
+
+
 # HTML5 optional end tags: a listed start tag implicitly closes an open element of the key type, else an unclosed p hidden swallows later siblings
 _P_CLOSING_TAGS = frozenset(
     {
@@ -734,6 +756,8 @@ class _TableFrame:
     __slots__ = (
         "current_row",
         "cell_parts",
+        "cell_icons",
+        "cell_marks",
         "in_cell",
         "cell_seq",
         "header_row_done",
@@ -750,6 +774,8 @@ class _TableFrame:
     def __init__(self, renderer: _MarkdownRenderer):
         self.current_row = renderer._current_row
         self.cell_parts = renderer._cell_parts
+        self.cell_icons = renderer._cell_icons
+        self.cell_marks = renderer._cell_marks
         self.in_cell = renderer._in_cell
         self.cell_seq = renderer._cell_seq
         self.header_row_done = renderer._header_row_done
@@ -1125,6 +1151,8 @@ class _MarkdownRenderer(HTMLParser):
         # one boundary per top-level scope element, so a swarm of tiny cards cannot clear the gate
         self.scope_segments: list[str] = []
         self._scope_seg_start: int | None = None
+        self.scope_starts: list[tuple[int, int]] = []
+        self.h1_starts: list[tuple[int, int]] = []
 
         # open non-void tags plus hidden-start indices, so an omitted </p>/</li> cannot leave the renderer stuck hidden
         self._open_tags: list[str] = []
@@ -1175,8 +1203,13 @@ class _MarkdownRenderer(HTMLParser):
         self._li_marker_pending: bool = False
 
         self._in_table: bool = False
+        self._aria_table_at: list[tuple[int, str]] = []
+        self._row_link: str | None = None
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
+        self._cell_icons: list[list[str]] = []
+        self._cell_marks: int = 0
+        self._svg_title: list[str] | None = None
         self._in_cell: bool = False
         self._cell_seq: int = 0
         self._next_cell_seq: int = 0
@@ -1386,6 +1419,8 @@ class _MarkdownRenderer(HTMLParser):
         self._in_table = True
         self._current_row = []
         self._cell_parts = []
+        self._cell_icons = []
+        self._cell_marks = 0
         self._in_cell = False
         self._header_row_done = False
         self._row_has_th = False
@@ -1409,6 +1444,8 @@ class _MarkdownRenderer(HTMLParser):
         nested = "".join(frame.parts)
         self._current_row = frame.current_row
         self._cell_parts = frame.cell_parts
+        self._cell_icons = frame.cell_icons
+        self._cell_marks = frame.cell_marks
         self._in_cell = frame.in_cell
         self._cell_seq = frame.cell_seq
         self._header_row_done = frame.header_row_done
@@ -1426,6 +1463,12 @@ class _MarkdownRenderer(HTMLParser):
             return
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
+        # an empty <i role="img"> leaves only its emphasis markers; keep any literal * footnote
+        if self._cell_icons and not cell_text.strip("*"):
+            labels = (_COLLAPSIBLE_RUN.sub(" ", "".join(icon)).strip() for icon in self._cell_icons)
+            label = " ".join(filter(None, labels))
+            if label:
+                cell_text = label + "*" * max(0, len(cell_text) - self._cell_marks)
         if not self._table_stack:
             cell_text = cell_text.replace("|", "\\|")
         self._cell_parts = []
@@ -1823,6 +1866,7 @@ class _MarkdownRenderer(HTMLParser):
                     )
                 self._span_chars = 0
                 self._scope_seg_start = len(self._out)
+                self.scope_starts.append(self.getpos())
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
                 at = len(self._open_tags) - 1
@@ -1833,6 +1877,9 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth += 1
         if self._hidden_marks:
             return False
+        # a linked h1 is a logo; one in an aside is a sidebar's
+        if tag == "h1" and "a" not in self._open_tags[-4:-1] and not self._open_at.get("aside"):
+            self.h1_starts.append(self.getpos())
         if self._scope_tags is not None and self._scope_depth == 0:
             return False
         return True
@@ -1888,6 +1935,29 @@ class _MarkdownRenderer(HTMLParser):
         for name in reversed(names):
             self._close_rendered_tag(name)
 
+    def _release_aria_wrappers(self, target: int) -> None:
+        # a native table directly in an ARIA grid is the table itself, not one nested in a cell
+        i = len(self._aria_table_at)
+        while i and self._aria_table_at[i - 1][0] > target:
+            depth, part = self._aria_table_at[i - 1]
+            if part not in ("table", "tbody"):
+                return
+            if part == "table":
+                self._finish_table()
+            self._aria_table_at[i - 1] = (depth, "div")
+            i -= 1
+
+    def _take_table_link(self) -> str | None:
+        # Markdown cannot link a row, so a wrapping anchor links the first cell
+        if not self._in_link:
+            return None
+        cell, table_depth = self._link_open_state[4:6]
+        if cell != -1 or table_depth != self._table_depth():
+            return None
+        href = self._link_href
+        self._finish_link_closed_at(self._link_depth)
+        return href
+
     def _prepare_heading_start(self, tag: str) -> None:
         if tag not in _HEADING_TAGS or not self._open_tags:
             return
@@ -1902,6 +1972,8 @@ class _MarkdownRenderer(HTMLParser):
             return False
         tables = self._open_at.get("table")
         target = tables[-1] if tables else -1
+        if self._aria_table_at and self._aria_table_at[-1][0] > target:
+            return False
         if target < 0:
             return True
         if self._latest_indexed_open_tag(_TABLE_NESTING_TAGS, target):
@@ -2022,6 +2094,16 @@ class _MarkdownRenderer(HTMLParser):
                 self._math = [[]]
                 self._math_tex = (attr_dict.get("alttext") or "").strip()
                 self._math_block = (attr_dict.get("display") or "").strip().lower() == "block"
+            self._svg_title = None
+            if (
+                tag == "svg"
+                and self._in_cell
+                and not self._text_suppressed()
+                and not _is_hidden_element(attr_dict)
+            ):
+                label = (attr_dict.get("aria-label") or "").strip()
+                self._svg_title = [] if not label else None
+                self._cell_icons.append([label] if label else self._svg_title)
             self._skip_tags.append(tag)
             self._skip_at = {tag: [0]}
             namespace = self._html_start_namespace(tag)
@@ -2049,6 +2131,17 @@ class _MarkdownRenderer(HTMLParser):
             self._finish_link()
             # the closing anchor still records its own heading as one inside a link, as before
             self._closed_link_for = True
+        part = (
+            None
+            if tag == "table" or tag in _TABLE_ONLY_START_TAGS or tag in _VOID_TAGS
+            else _aria_table_part(attr_dict)
+        )
+        if part and not (part == "table" or self._in_table):
+            part = None
+        # aria-hidden only hides a cell from screen readers; dropping it would shift the row's columns
+        if (part or tag) in _TABLE_CELL_TAGS and "aria-hidden" in attr_dict:
+            attr_dict = {k: v for k, v in attr_dict.items() if k != "aria-hidden"}
+            hidden = None
         entered = self._enter_tag(tag, attr_dict, hidden, aria_heading)
         if self._closed_link_for:
             self._closed_link_for = False
@@ -2079,22 +2172,31 @@ class _MarkdownRenderer(HTMLParser):
             if label:
                 self._emit(f"\n\n**{label}**\n\n")
 
+        if self._in_cell and (tag == "img" or _has_role(attr_dict, "img")):
+            self._cell_icons.append([attr_dict.get("aria-label") or attr_dict.get("alt") or ""])
+
+        anchor_href = None
+        if part:
+            self._aria_table_at.append((len(self._open_tags) - 1, part))
+            if tag == "a":
+                anchor_href = attr_dict.get("href")
+            tag = part
+            attr_dict = {
+                "colspan": attr_dict.get("aria-colspan"),
+                "rowspan": attr_dict.get("aria-rowspan"),
+            }
+
         if tag in _HEADING_TAGS:
             level = int(tag[1])
             self._emit("\n\n" + "#" * level + " ")
 
         elif tag == "a":
-            self._link_href = attr_dict.get("href")
-            self._link_text_parts = []
-            self._link_heading_parts = []
-            self._in_link = True
-            self._link_depth = len(self._open_tags) - 1
-            self._link_seq += 1
-            self._link_header_chars = 0
-            self._link_open_state = self._link_output_state()
+            self._start_link(attr_dict.get("href"))
 
         elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
+            if self._in_cell:
+                self._cell_marks += len(_INLINE_EMPHASIS[tag])
 
         elif tag == "br":
             self._emit("\n")
@@ -2165,12 +2267,21 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag == "table":
+            if not part and self._aria_table_at:
+                self._release_aria_wrappers(
+                    max(
+                        (i for i, t in enumerate(self._open_tags[:-1]) if t == "table"),
+                        default = -1,
+                    )
+                )
             self._start_table()
 
         elif tag == "tr":
+            taken = self._take_table_link()
             self._finish_cell()
             self._finish_row()
             self._in_row = True
+            self._row_link = anchor_href or taken
 
         elif tag in ("thead", "tbody", "tfoot"):
             self._finish_cell()
@@ -2178,8 +2289,11 @@ class _MarkdownRenderer(HTMLParser):
             self._row_spans = {}
 
         elif tag in ("th", "td"):
+            taken = self._take_table_link()
             self._finish_cell()
             self._cell_parts = []
+            self._cell_icons = []
+            self._cell_marks = 0
             self._in_cell = True
             self._next_cell_seq += 1
             self._cell_seq = self._next_cell_seq
@@ -2188,9 +2302,23 @@ class _MarkdownRenderer(HTMLParser):
             self._cell_rowspan = _span_attr(attr_dict, "rowspan") or 65534
             if tag == "th":
                 self._row_has_th = True
+            row_href, self._row_link = self._row_link, None
+            anchor_href = anchor_href or row_href or taken
+            if anchor_href is not None:
+                self._start_link(anchor_href)
 
         elif tag == "img":
             return
+
+    def _start_link(self, href: str | None) -> None:
+        self._link_href = href
+        self._link_text_parts = []
+        self._link_heading_parts = []
+        self._in_link = True
+        self._link_depth = len(self._open_tags) - 1
+        self._link_seq += 1
+        self._link_header_chars = 0
+        self._link_open_state = self._link_output_state()
 
     def handle_endtag(self, tag: str) -> None:
         if self._record is not None:
@@ -2269,6 +2397,13 @@ class _MarkdownRenderer(HTMLParser):
         if not self._exit_tag(tag):
             return
 
+        depth = len(self._open_tags)
+        while self._aria_table_at and self._aria_table_at[-1][0] > depth:
+            if self._aria_table_at.pop()[1] == "table":
+                self._finish_table()
+        if self._aria_table_at and self._aria_table_at[-1][0] == depth:
+            tag = self._aria_table_at.pop()[1]
+
         if tag == "li":
             self._li_marker_pending = False
 
@@ -2282,6 +2417,8 @@ class _MarkdownRenderer(HTMLParser):
 
         elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
+            if self._in_cell:
+                self._cell_marks += len(_INLINE_EMPHASIS[tag])
 
         elif tag == "sup":
             self._finish_sup(closing_sup)
@@ -2314,9 +2451,11 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag in ("th", "td"):
+            self._finish_link_closed_at(len(self._open_tags))
             self._finish_cell()
 
         elif tag == "tr":
+            self._row_link = None
             self._finish_cell()
             self._finish_row()
 
@@ -2390,6 +2529,8 @@ class _MarkdownRenderer(HTMLParser):
         if self._title_scan is not None:
             self._title_scan.data(data)
         if self._skip_tags or self._hidden_marks or self._text_suppressed():
+            if self._svg_title is not None and self._skip_tags[1:] == ["title"]:
+                self._svg_title.append(data)
             if self._math is None:
                 return
             if len(self._skip_tags) - 1 == self._math_tex_at:
@@ -2676,8 +2817,8 @@ def _select_main_scope_render(
     site_links: SiteLinks | None,
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
-) -> tuple[int, str, int, int, list[tuple[int, int, str, str, tuple]]]:
-    """return the best eligible score, subtree, count, visible length, and the non-empty segments; cap header credit at retained prose."""
+) -> tuple[int, str, int, int, tuple[int, str] | None]:
+    """return the best eligible score, subtree, count, visible length, and a two-post thread's score and render; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2702,6 +2843,7 @@ def _select_main_scope_render(
     best_len = 0
     best_render = ""
     best_visible = 0
+    best_at = 0
     segments = []
     for i, seg in enumerate(renderer.scope_segments):
         rendered = _strip_boilerplate_lines(_cleanup(seg), site_links)
@@ -2717,24 +2859,45 @@ def _select_main_scope_render(
         prose = visible - scoring.scope_heading_prose[i]
         size = len(scored) + min(scoring.scope_dropped[i], len(scored))
         if seg.strip():
-            segments.append((size, prose, rendered, scored, renderer.scope_signatures[i]))
+            segments.append(
+                (size, prose, rendered, scored, renderer.scope_signatures[i], i, visible)
+            )
         if prose < _MIN_MAIN_CONTENT_CHARS:
             continue
         if size > best_len:
             best_len = size
             best_render = rendered
             best_visible = visible
+            best_at = i
+
+    def with_headline(at: int, render: str, visible: int) -> str:
+        if not render or _has_h1(site_links.clean(render) if site_links is not None else render):
+            return render
+        return (
+            _headline_before(source_html, renderer, at, visible, site_links, span_char_limit)
+            + render
+        )
+
+    pair = None
+    if len(segments) == 2 and _is_thread_pair(segments):
+        (size0, _, render0, _, _, at0, visible0), (size1, _, render1, _, _, _, visible1) = segments
+        # the page headline leads the opening post even when the reply has a heading of its own
+        lead = with_headline(at0, render0, visible0 + visible1)
+        pair = (size0 + size1, lead + "\n\n" + render1)
     return (
         best_len,
-        best_render,
+        with_headline(best_at, best_render, best_visible),
         sum(1 for seg in renderer.scope_segments if seg.strip()),
         best_visible,
-        segments,
+        pair,
     )
 
 
 def _is_thread_pair(segments: list) -> bool:
-    (_, prose0, _, text0, (shape0, parent0)), (_, prose1, _, text1, (shape1, parent1)) = segments
+    (
+        (_, prose0, _, text0, (shape0, parent0), _, _),
+        (_, prose1, _, text1, (shape1, parent1), _, _),
+    ) = segments
     return (
         parent0 == parent1
         and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
@@ -2744,6 +2907,67 @@ def _is_thread_pair(segments: list) -> bool:
         and not set(shape0[0]).isdisjoint(shape1[0])
         and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
     )
+
+
+_H1_LINE = re.compile(r"\[?#[ \t]+\S")
+# a logo heading opens with a link; a forum's literal [SOLVED] prefix does not
+_PLAIN_H1 = re.compile(r"#[ \t]+(?!\[[^\]\n]*\]\()\S")
+_LINK_TEXT = re.compile(r"\[([^\[\]]*)\]\(")
+_LINK_ONLY_ITEM = re.compile(r"[ \t]*[*-] \[[^\]]*\]\([^)]*\)[ \t]*$")
+
+
+def _has_h1(markdown: str) -> bool:
+    fence = 0
+    for line in markdown.split("\n"):
+        moved = _fence_state(line, fence)
+        if moved == fence and not fence and _H1_LINE.match(line):
+            return True
+        fence = moved
+    return False
+
+
+def _source_index(source_html: str, pos: tuple[int, int]) -> int:
+    line, offset = pos
+    at = 0
+    for _ in range(line - 1):
+        at = source_html.index("\n", at) + 1
+    return at + offset
+
+
+def _headline_before(
+    source_html: str,
+    renderer: _MarkdownRenderer,
+    at: int,
+    seg_visible: int,
+    site_links: SiteLinks | None,
+    span_char_limit: int | None,
+) -> str:
+    h1 = max((pos for pos in renderer.h1_starts if pos < renderer.scope_starts[at]), default = None)
+    if h1 is None:
+        return ""
+    # a sibling scope in between is the selection's call, not part of the headline
+    end = min(pos for pos in renderer.scope_starts if pos > h1)
+    # rendered directly: _render would evict the page from the title-button and tab-label caches
+    lead_renderer = _MarkdownRenderer(
+        strip_header = True,
+        site_links = site_links,
+        span_char_limit = _MAX_SPAN_CHARS if span_char_limit is None else span_char_limit,
+    )
+    lead_renderer.feed(
+        source_html[_source_index(source_html, h1) : _source_index(source_html, end)]
+    )
+    lead_renderer.close()
+    lead_renderer.flush_pending()
+    lead = _strip_boilerplate_lines(_cleanup("".join(lead_renderer._out)), site_links)
+    clean = site_links.clean if site_links is not None else str
+    lead = "\n".join(line for line in lead.split("\n") if not _LINK_ONLY_ITEM.match(clean(line)))
+    measured = clean(lead)
+    visible = _visible_chars(measured)
+    linked = sum(len(text) for text in _LINK_TEXT.findall(measured))
+    # a logo h1 and the menu after it are mostly link text
+    if not _PLAIN_H1.match(measured) or visible > seg_visible or 2 * linked > visible:
+        return ""
+    return _BLANK_LINE_RUN.sub("\n\n", lead).strip() + "\n\n"
 
 
 def _render_main_document(
@@ -2911,11 +3135,11 @@ def html_to_markdown(
         # without <article> the first pass may be followed by a title rescan or the whole-page pass
         tokens = _TokenLog(armed = not has_article)
         if has_article:
-            length, rendered, articles, article_visible, segments = _select_main_scope_render(
+            length, rendered, articles, article_visible, pair = _select_main_scope_render(
                 source_html, "article", site_links, span_limit, tokens
             )
         else:
-            length, rendered, articles, article_visible, segments = 0, "", 0, 0, []
+            length, rendered, articles, article_visible, pair = 0, "", 0, 0, None
         if length < _MIN_MAIN_CONTENT_CHARS or articles > 1:
             if _MAIN_START.search(source_html) is not None:
                 main_length, main_rendered, _, main_visible, _ = _select_main_scope_render(
@@ -2925,13 +3149,8 @@ def html_to_markdown(
                 main_length, main_rendered, main_visible = 0, "", 0
                 # the whole-page pass follows and re-renders span pages to score them
                 tokens.armed = tokens.armed or _SPAN_ATTR.search(source_html) is not None
-            if (
-                articles == 2 == len(segments)
-                and main_length < _MIN_MAIN_CONTENT_CHARS
-                and _is_thread_pair(segments)
-            ):
-                length = segments[0][0] + segments[1][0]
-                rendered = segments[0][2] + "\n\n" + segments[1][2]
+            if pair is not None and main_length < _MIN_MAIN_CONTENT_CHARS:
+                length, rendered = pair
             if articles > 2 and main_length < _MIN_MAIN_CONTENT_CHARS:
                 main_length, full_rendered = _render_main_document(
                     source_html, site_links, span_limit, tokens

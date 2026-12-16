@@ -91,8 +91,7 @@ export function useResidentRunTarget(
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   return useMemo(() => {
     const { id, ggufVariant: monitorVariant } = monitorSelection(activeModel);
-    // The picker's own test for handing Run settings the live config (runtimeIsResident).
-    if (!id || checkpoint == null || publicModelId(checkpoint) !== id) {
+    if (!id || checkpoint == null) {
       return null;
     }
     const model = models.find((entry) => entry.id === checkpoint);

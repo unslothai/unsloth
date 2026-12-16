@@ -5915,6 +5915,7 @@ export const de = {
       assistantTitle: "Assistenten-Chat",
       empty: "Noch keine Charaktere.",
       import: "Karten importieren",
+      new: "Neu",
       group: "Mehrere für einen Gruppenchat auswählen",
       startGroup: "Gruppenchat starten ({count})",
       add: "Zu diesem Chat hinzufügen",
@@ -7992,6 +7993,7 @@ export const de = {
       share: "Anteil",
       moveEarlier: "GPU {index} nach vorn verschieben",
       moveLater: "GPU {index} nach hinten verschieben",
+      orderAria: "Reihenfolge von GPU {index}",
     },
     diskOffload: {
       experts: "Experten auf der Festplatte",
