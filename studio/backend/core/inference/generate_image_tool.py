@@ -460,6 +460,23 @@ def _save_to_workdir(image, workdir: str, account) -> dict:
     return {"name": name, "size": os.path.getsize(target), "gallery_image_id": image.id}
 
 
+def _names_resident(selected: str, status: dict) -> bool:
+    """Whether a name the model index cannot resolve still names the loaded model. Chat names a
+    loaded file ``<repo>:<file>`` from status, and a loose local file is never indexed that way."""
+    from core.inference.media_model_index import same_identity
+
+    repo = str(status.get("repo_id") or "")
+    if same_identity(selected, repo):
+        return True
+    filename = str(status.get("gguf_filename") or "").strip()
+    for name in (repo, status.get("display_repo_id")):
+        name = str(name or "").strip()
+        # the filename is part of the name: a sibling file in the same folder is another model
+        if name and same_identity(selected, f"{name}:{filename}" if filename else name):
+            return True
+    return False
+
+
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
     import asyncio
 
@@ -496,7 +513,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         if pick is not None:
             matches = resident_is_pick(status, selected, _retired_copy_as_base(pick))
         else:
-            matches = same_identity(selected, status.get("repo_id") or "")
+            matches = _names_resident(selected, status)
         if not matches:
             return "Error: a different image model is loaded. Unload it before using the selected generator."
         pinned_resident = _resident_load(status)
