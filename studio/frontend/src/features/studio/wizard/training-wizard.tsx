@@ -108,11 +108,16 @@ function TrainingMethodSelect() {
       (s.decisionLayout === "clef" || s.decisionLayout === "llm"),
   );
   const deviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) =>
+    state.isCpuTrainingHost(),
+  );
   // GRPO trains text models on a GPU; the card stays listed while it is the selection.
   const grpoAvailable = useTrainingConfigStore(
     (s) =>
       s.trainingMethod === "grpo" ||
-      (s.modelFormat !== "gguf" && isGrpoSupported(s.modelType, deviceType, s)),
+      (!cpuTrainingHost &&
+        s.modelFormat !== "gguf" &&
+        isGrpoSupported(s.modelType, deviceType, s)),
   );
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
