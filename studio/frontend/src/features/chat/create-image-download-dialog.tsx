@@ -69,8 +69,7 @@ function loadRequest(pick: CreateImagePick) {
   } as const;
 }
 
-// A load toast like the Images page's, from the parts the pick toast uses; its Cancel is Create
-// image's Eject, which stops a load in flight.
+// Its Cancel is Create image's Eject, which stops a load in flight.
 const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadProgress | null }>({
   toastOptions: ({ name, progress }, onCancel) => ({
     description: (
@@ -131,7 +130,6 @@ async function loadPick(
     close();
     toast.error(`Couldn't load ${pick.name}`, { description: message });
   };
-  // Ejected, or another model picked, while this one loaded: the newer choice wins.
   const superseded = () =>
     !useCreateImageStore.getState().enabled ||
     useCreateImageConfirmStore.getState().latest !== pick;
@@ -150,7 +148,7 @@ async function loadPick(
   const until = Date.now() + LOAD_WATCH_MS;
   while (Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, LOAD_POLL_MS));
-    // Load progress is the server's one load, which a newer pick's load has taken over.
+    // The server has one load, which a newer pick's load takes over.
     if (superseded()) return close();
     let progress;
     try {
@@ -158,6 +156,7 @@ async function loadPick(
     } catch {
       continue;
     }
+    if (superseded()) return close();
     if (progress.phase === "error") {
       fail(progress.error ?? "The image model failed to load.");
       return;
@@ -211,8 +210,7 @@ export function CreateImageDownloads() {
   });
   usePickToastProgress(pickToast, progress);
 
-  // The pick's "Preparing download" toast while its plan is read, as on the Images page; a running
-  // download keeps its own toast.
+  // "Preparing download" while the plan is read; a running download keeps its own toast.
   const preparing = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!pending) return;

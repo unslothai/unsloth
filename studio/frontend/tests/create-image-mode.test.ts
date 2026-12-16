@@ -158,7 +158,7 @@ test("a send with Create image on offers the image tool; a hosted image model ke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
+    /let createImageEnabled =[^;]*?\(queuedRunSettings\?\.createImageEnabled \?\? true\) &&\s*useCreateImageStore\.getState\(\)\.enabled &&\s*!deepResearchArmed;/,
   );
   // An Eject during the MCP setup drops the server and its image tool.
   assert.match(
@@ -244,7 +244,7 @@ test("Create image with no image model answers in text instead of blocking the s
   );
   assert.match(
     adapter,
-    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*createImageHasNoModel\(\);/,
+    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*(?:\/\/[^\n]*\n\s*)?if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else createImageHasNoModel\(\);/,
   );
   assert.match(
     adapter,

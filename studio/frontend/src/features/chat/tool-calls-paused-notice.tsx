@@ -23,8 +23,7 @@ export function ToolCallsPausedNotice({
           )
         : selectedToolsRunInStudio(s)),
   );
-  // Create image runs as a tool call too, so a paused server answers it in text. A hosted
-  // image model renders with its own image_generation instead.
+  // A hosted image model still renders through its own image_generation.
   const createImageOn = useCreateImageStore((s) => s.enabled);
   const createImageBlocked = useChatRuntimeStore(
     (s) =>
