@@ -261,10 +261,12 @@ export function useComposerReasoning(
   };
   const setPreserve = (next: boolean) => {
     if (next && externalSelection === null) {
-      applyQwenThinkingParams(true, () => {
-        setPreserveThinking(true);
-        setReasoningEnabled(true);
-      });
+      guard({ enabled: true }, () =>
+        applyQwenThinkingParams(true, () => {
+          setPreserveThinking(true);
+          setReasoningEnabled(true);
+        }),
+      );
     } else {
       setPreserveThinking(next);
     }

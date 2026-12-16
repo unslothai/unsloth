@@ -2982,6 +2982,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningPrefixGroups",
   "reasoningEffortDefault",
   "supportsPreserveThinking",
   "preserveThinking",

@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { register } from "node:module";
+import test from "node:test";
+
+import { installLocalStorageFake } from "./helpers/kit.ts";
+
+const { store: localStorageFake } = installLocalStorageFake();
+localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
+register("./store-settings-resolver.mjs", import.meta.url);
+
+const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+const { guardReasoningChange, useReasoningPrefixGuardStore } = await import(
+  "../src/features/chat/lib/reasoning-prefix-guard.ts"
+);
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("turning thinking on in a long chat waits for the confirm", async () => {
+  useChatRuntimeStore.setState({
+    reasoningEnabled: false,
+    reasoningPrefixGroups: { off: 0, on: 1 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  let applied = 0;
+  guardReasoningChange({ enabled: true }, () => applied++);
+  await tick();
+  assert.equal(applied, 0);
+  useReasoningPrefixGuardStore.getState().pending?.apply();
+  assert.equal(applied, 1);
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});
+
+test("Preserve thinking turns thinking on through the guard", () => {
+  const src = readFileSync(
+    new URL(
+      "../src/components/assistant-ui/composer-model-picker/use-composer-reasoning.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const body = src.slice(src.indexOf("const setPreserve"), src.indexOf("const modelLoaded"));
+  assert.match(body, /guard\(\{ enabled: true \}/);
+});
+
+test("a background load restores the visible model's prefix groups", () => {
+  const src = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
+  const list = src.slice(
+    src.indexOf("const VISIBLE_MODEL_RUNTIME_KEYS = ["),
+    src.indexOf("] as const satisfies"),
+  );
+  assert.match(list, /"reasoningPrefixGroups"/);
+});
