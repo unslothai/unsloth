@@ -40,7 +40,7 @@ test("both composers take @ mentions in the + menu, not a separate popover", () 
     );
     assert.match(
       src,
-      /usePlusSkillMatches\(query, supportsTools && skillsSwitchOn\)/,
+      /usePlusSkillMatches\(\s*query,\s*supportsTools && skillsSwitchOn,?\s*\)/,
       file,
     );
     assert.match(src, /<PlusSkillRows skills=\{skillMatches\}/, file);

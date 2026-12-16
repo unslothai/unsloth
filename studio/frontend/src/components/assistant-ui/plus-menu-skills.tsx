@@ -9,7 +9,7 @@ import {
 } from "@/features/chat";
 import { Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type RefObject, useEffect, useMemo } from "react";
+import { type RefObject, useEffect, useMemo, useState } from "react";
 import { PlusItemText } from "./plus-menu-parts";
 import {
   mentionableSkills,
@@ -22,20 +22,30 @@ const MAX_SKILL_ROWS = 5;
 export function usePlusSkillMatches(
   query: string,
   enabled: boolean,
-): SkillRecord[] {
-  const { skills } = useSkillsCatalog();
+): { matches: SkillRecord[]; pending: boolean } {
+  const { skills, loading } = useSkillsCatalog();
   // Picks up skills written since page load (throttled).
   const searching = enabled && query !== "";
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
-    if (searching) refreshSkillsCatalog();
+    if (!searching) {
+      setSettled(false);
+      return;
+    }
+    refreshSkillsCatalog();
   }, [searching]);
-  return useMemo(
+  useEffect(() => {
+    if (searching && !loading) setSettled(true);
+  }, [searching, loading]);
+  const matches = useMemo(
     () =>
       enabled && query
         ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS)
         : [],
     [enabled, query, skills],
   );
+  // Until the refresh lands, "no match" may only mean a skill not fetched yet.
+  return { matches, pending: searching && (!settled || loading) };
 }
 
 export function PlusSkillRows({

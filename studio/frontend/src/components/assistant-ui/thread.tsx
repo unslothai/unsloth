@@ -7891,8 +7891,8 @@ const ComposerToolsMenu: FC<{
       rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
     }))
     .filter((group) => group.rows.length > 0);
-  const skillMatches = usePlusSkillMatches(query, supportsTools && skillsSwitchOn);
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !imagePickerOpen;
+  const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(query, supportsTools && skillsSwitchOn);
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (

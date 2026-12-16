@@ -63,6 +63,6 @@ test("an unset switch is pinned before a change can untick, delete or bulk-disab
 });
 
 test("skill @mentions are offered only while Skills is on, in both composers", () => {
-  assert.match(THREAD, /usePlusSkillMatches\(query, supportsTools && skillsSwitchOn\)/);
-  assert.match(SHARED, /usePlusSkillMatches\(query, supportsTools && skillsSwitchOn\)/);
+  assert.match(THREAD, /usePlusSkillMatches\(\s*query,\s*supportsTools && skillsSwitchOn,?\s*\)/);
+  assert.match(SHARED, /usePlusSkillMatches\(\s*query,\s*supportsTools && skillsSwitchOn,?\s*\)/);
 });

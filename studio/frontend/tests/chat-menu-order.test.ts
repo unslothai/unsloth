@@ -249,7 +249,12 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   // On the document, checked against the current node: dictation remounts the textarea.
   assert.match(parts, /document\.addEventListener\("input", onInput, true\);/);
   assert.match(parts, /if \(!input \|\| event\.target !== input\) return;/);
-  assert.match(readSrc("components/assistant-ui/plus-menu-skills.tsx"), /if \(searching\) refreshSkillsCatalog\(\);/);
+  assert.match(readSrc("components/assistant-ui/plus-menu-skills.tsx"), /refreshSkillsCatalog\(\);\s*\}, \[searching\]\);/);
+  // A refresh in flight holds the no-match close, or a skill written since load could never show.
+  assert.match(readSrc("components/assistant-ui/plus-menu-skills.tsx"), /pending: searching && \(!settled \|\| loading\)/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /skillMatches\.length === 0 && !skillsPending && !imagePickerOpen/, file);
+  }
   // Enhance's own field runs without a menu pick, so it restores the draft before rewriting it.
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /onClose=\{\(\) => \{[\s\S]{0,140}search\.restoreDraft\(\);\s*setPlusMenuOpen\(false\);/);
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
