@@ -170,10 +170,10 @@ def _inkling2_lora_deltas(model):
             # Bound now: lora_relative_to_original_base swaps these factors while the writer runs.
             terms = []
             for a in adapters:
-                terms.append((module.lora_A[a].weight, module.lora_B[a].weight, module.scaling[a]))
+                term = (module.lora_A[a].weight, module.lora_B[a].weight, module.scaling[a])
                 if a in initial and initial[a][2]:
-                    A0, B0, scaling0 = initial[a]
-                    terms.append((A0, B0, -scaling0))
+                    term += initial[a]
+                terms.append(term)
 
             def expert_delta(
                 experts = None,
@@ -188,13 +188,26 @@ def _inkling2_lora_deltas(model):
                     if getattr(module, "_did_swap_in_out_features", False)
                     else "o r e, e r i -> e i o"
                 )
-                for A, B, scaling in terms:
+
+                def factors(A, B):
                     A = A.detach().float().cpu().reshape(E, -1, A.shape[-1])
                     B = B.detach().float().cpu()
                     B = B.reshape(B.shape[0], -1, E)
                     if experts is not None:
                         A, B = A[experts], B[..., experts]
-                    d = torch.einsum(pattern, B, A) * scaling
+                    return A, B
+
+                for A, B, scaling, *snapshot in terms:
+                    A, B = factors(A, B)
+                    if snapshot:
+                        # s * B @ A - s0 * B0 @ A0 as (s * B - s0 * B0) @ A + s0 * B0 @ (A - A0): exactly zero
+                        # before training, where two separate products only cancel to the CPU's GEMM rounding.
+                        A0, B0, scaling0 = snapshot
+                        A0, B0 = factors(A0, B0)
+                        d = torch.einsum(pattern, B * scaling - B0 * scaling0, A)
+                        d = d + torch.einsum(pattern, B0, A - A0) * scaling0
+                    else:
+                        d = torch.einsum(pattern, B, A) * scaling
                     total = d if total is None else total + d
                 return total
 

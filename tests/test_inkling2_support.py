@@ -738,10 +738,16 @@ def test_residual_init_export_before_training_is_the_checkpoint(tmp_path, init):
     # PiSSA / OLoRA subtract the initial adapter from the live base. The writer rereads the original checkpoint, so
     # it must add the delta relative to it (zero before training), not the adapter's full contribution.
     import unsloth  # noqa: F401
-    from unsloth.models._utils import snapshot_residual_lora_init
+    from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
     model = _export_setup(tmp_path, init_lora_weights = init)
     snapshot_residual_lora_init(model, init)
+    # Exactly zero before the bf16 cast too: a delta that only cancels to the GEMM's rounding moves a near-zero
+    # weight by an ulp on CPUs whose BLAS accumulates in another order, which this host's rounding may hide.
+    deltas = _inkling2()._inkling2_lora_deltas(model)
+    with lora_relative_to_original_base(model):
+        residue = {k: float(f().abs().max()) for k, f in deltas.items()}
+    assert residue and not any(residue.values()), max(residue.items(), key = lambda kv: kv[1])
     _inkling2().save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
     original, merged = _checkpoint(tmp_path / "base"), _checkpoint(tmp_path / "merged")
     assert original.keys() == merged.keys()
