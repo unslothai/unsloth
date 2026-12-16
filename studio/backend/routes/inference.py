@@ -12127,11 +12127,12 @@ def _local_gguf_load_identity(
     resident: tuple[str, Optional[str], Optional[str], Optional[str], Any],
 ) -> Optional[tuple]:
     """What a load of this local GGUF would hand llama-server, as the resident records it:
-    (weights and projector, adapter). None unless that load would also search the resident's
-    companion folder, find the drafters the resident launched with and read its saved settings."""
+    (weights and projector, adapter, Engram precision). Require the same companion folder,
+    drafters and saved settings as the resident."""
     from core.inference.llama_cpp import _lora_file_identity
     from utils.models import ModelConfig
     from utils.models.model_config import _local_gguf_companion_search_root
+    from utils.openai_auto_switch_settings import resolve_override_for_load
 
     resident_id, resident_file, resident_variant, resident_alias, resident_intent = resident
     if not _looks_like_local_path(load_path) or not os.path.exists(os.path.expanduser(load_path)):
@@ -12165,33 +12166,16 @@ def _local_gguf_load_identity(
         )
         if tuple(map(_drafter, drafters)) != tuple(map(_drafter, resident_drafters)):
             return None
-        # One model under two names only while this name reads the resident's saved-settings row:
-        # then it is served like the resident's own id, which keeps the resident whatever it launched with.
-        if _reads_other_settings_row(
-            load_path, alias_id, variant, (resident_id, resident_variant, resident_alias)
-        ):
+        # A separate settings row always requires a fresh load, even for the same files.
+        key, override = resolve_override_for_load(load_path, alias_id, variant)
+        if key != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]:
             return None
     except Exception:
         return None
     return (
         LlamaCppBackend._gguf_load_source_identity(config.gguf_file, config.gguf_mmproj_file),
         _lora_file_identity(config.gguf_lora_file),
-    )
-
-
-def _reads_other_settings_row(
-    load_path: str,
-    alias_id: Optional[str],
-    variant: Optional[str],
-    resident: tuple[str, Optional[str], Optional[str]],
-) -> bool:
-    """Whether this load's saved-settings lookup lands on another row than the resident's own lookup."""
-    from utils.openai_auto_switch_settings import resolve_override_for_load
-
-    resident_id, resident_variant, resident_alias = resident
-    return (
-        resolve_override_for_load(load_path, alias_id, variant)[0]
-        != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]
+        (override.get("engram_precision") or "").upper(),
     )
 
 
@@ -13478,6 +13462,8 @@ async def _maybe_auto_switch_model(
                 resident = (
                     getattr(backend, "_gguf_load_identity", None),
                     getattr(backend, "_gguf_lora_identity", None),
+                    # A one-off Engram swap changes the weights without changing any GGUF shard.
+                    (getattr(backend, "_engram_precision", None) or "").upper(),
                 )
                 if (
                     not target_sources

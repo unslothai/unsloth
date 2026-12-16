@@ -527,6 +527,22 @@ def test_folder_name_serves_resident_picked_file(monkeypatch, tmp_path):
     assert backend._openai_advertised_id == "Qwen4-35B-A3b/abliterated"
 
 
+@pytest.mark.parametrize(
+    "loaded, saved, reload",
+    [("Q5_1", None, True), (None, "Q5_1", True), ("Q5_1", "Q8_0", True), ("Q5_1", "q5_1", False)],
+)
+def test_folder_reuse_checks_the_engram_table(monkeypatch, tmp_path, loaded, saved, reload):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "models--org--M-GGUF/snapshots/abc/Q6_K")
+    backend._engram_precision = loaded
+    backend.last_load_intent = replace(backend.last_load_intent, engram_precision = loaded)
+    if saved:
+        settings.set_model_override(str(weights), engram_precision = saved)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "Q6_K", False))
+    _run_hook("Q6_K:Q6_K")
+    assert [call.engram_precision for call in rec.calls] == ([saved] if reload else [])
+
+
 def _one_companion_root(monkeypatch, tmp_path):
     """Both sides search one empty root, so only the check under test can refuse the reuse."""
     from utils.models import model_config
