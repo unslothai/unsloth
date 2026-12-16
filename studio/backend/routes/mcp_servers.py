@@ -33,6 +33,7 @@ from core.inference.mcp_client import (
     DEFAULT_OAUTH_CALLBACK_HOST,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
+    McpAccessRefused,
     StdioStderr,
     cache_tools,
     call_tool_structured_sync,
@@ -41,6 +42,7 @@ from core.inference.mcp_client import (
     in_failure_cooloff,
     clear_oauth_tokens_async,
     close_mcp_sessions,
+    complete_oauth_signin,
     invalidate_tool_cache,
     is_stdio,
     is_studio_tools,
@@ -50,6 +52,8 @@ from core.inference.mcp_client import (
     oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
+    pending_oauth_signins,
+    probe_refusal,
     probe_timeout,
     read_resource_sync,
     record_probe_failure,
@@ -58,11 +62,14 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     stdio_probe_error,
     tool_visible_to,
+    until_signin,
 )
 from core.inference.mcp_config_import import parse_mcp_config
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
+    McpOauthComplete,
+    McpOauthSignin,
     McpServerCreate,
     McpServerImportRequest,
     McpServerImportResult,
@@ -78,6 +85,7 @@ from models.mcp_servers import (
     McpUiToolCallResult,
 )
 from storage import mcp_servers_db
+from utils.account_context import current_account_id
 from utils.utils import safe_curated_detail, log_and_http_error
 
 logger = structlog.get_logger(__name__)
@@ -240,6 +248,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
+        probe_error = probe_refusal(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -808,6 +817,10 @@ async def refresh_mcp_server_tools(
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
 
+    return await _answer_before_signin(_refresh_tools(server_id, server))
+
+
+async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
     use_oauth = bool(server.get("use_oauth"))
     stderr = StdioStderr()
     try:
@@ -832,7 +845,7 @@ async def refresh_mcp_server_tools(
             current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
-            record_probe_failure(server_id, use_oauth)
+            record_probe_failure(server_id, use_oauth, exc)
         detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
         return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
@@ -930,6 +943,21 @@ async def test_mcp_server(
             # The saved token is keyed by URL and would answer for a host no sign-in has used yet.
             if stored.get("use_oauth") and callback_host != saved_host:
                 oauth["oauth_isolated"] = True
+    oauth.update(
+        oauth_client_kwargs(
+            {
+                "oauth_client_id": client_id,
+                "oauth_client_secret": client_secret,
+                "oauth_callback_host": callback_host,
+            }
+            if use_oauth
+            else {}
+        )
+    )
+    return await _answer_before_signin(_test_server(url, headers, use_oauth, oauth))
+
+
+async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpServerProbeResult:
     stderr = StdioStderr()
     try:
         with capture_stdio_stderr(url, stderr):
@@ -938,15 +966,6 @@ async def test_mcp_server(
                 headers = headers,
                 timeout = probe_timeout(url, use_oauth),
                 use_oauth = use_oauth,
-                **oauth_client_kwargs(
-                    {
-                        "oauth_client_id": client_id,
-                        "oauth_client_secret": client_secret,
-                        "oauth_callback_host": callback_host,
-                    }
-                    if use_oauth
-                    else {}
-                ),
                 **oauth,
             )
     except Exception as exc:  # noqa: BLE001
@@ -960,6 +979,46 @@ async def test_mcp_server(
         return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
+
+
+_signin_probes: dict[str, tuple[str, asyncio.Task]] = {}
+
+
+async def _answer_before_signin(probe) -> McpServerProbeResult:
+    # Behind a proxy (Cloudflare drops requests after ~100 s) the sign-in must not hold the request open.
+    task = await until_signin(probe)
+    if task.done():
+        return task.result()
+    probe_id = uuid.uuid4().hex
+    _signin_probes[probe_id] = (current_account_id(), task)
+    task.add_done_callback(
+        lambda _: asyncio.get_running_loop().call_later(600, _signin_probes.pop, probe_id, None)
+    )
+    return McpServerProbeResult(ok = False, probe_id = probe_id)
+
+
+@router.get("/probes/{probe_id}", response_model = McpServerProbeResult)
+async def get_signin_probe(probe_id: str):
+    account_id, task = _signin_probes.get(probe_id, (None, None))
+    if task is None or account_id != current_account_id():
+        raise HTTPException(status_code = 404, detail = "Connection check not found")
+    if not task.done():
+        return McpServerProbeResult(ok = False, probe_id = probe_id)
+    # Kept until the scheduled expiry: a client retrying a GET whose reply was lost must not get a 404.
+    return task.result()
+
+
+@router.get("/oauth/pending", response_model = list[McpOauthSignin])
+async def list_pending_oauth_signins():
+    return pending_oauth_signins()
+
+
+@router.post("/oauth/complete", status_code = 204)
+async def complete_pending_oauth_signin(payload: McpOauthComplete):
+    try:
+        await complete_oauth_signin(payload.callback_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
 
 _UI_TIMEOUT = 60.0
@@ -1006,6 +1065,7 @@ async def _warm_tool_cache(server: dict) -> None:
         if tools is None and not in_failure_cooloff(server_id):
             use_oauth = bool(server.get("use_oauth"))
             url = server["url"]
+            error = None
             try:
                 tools = await list_tools_async(
                     url = url,
@@ -1014,15 +1074,19 @@ async def _warm_tool_cache(server: dict) -> None:
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
                 )
-            except Exception:  # noqa: BLE001 - a probe failure reads as "nothing declared"
-                tools = None
+            except Exception as exc:  # noqa: BLE001
+                tools, error = None, exc
             # A row edited mid-probe: the old endpoint's answer must neither authorize a read nor be cached.
             if not _row_still_matches(server_id, server):
                 tools = None
             elif tools is None:
-                record_probe_failure(server_id, use_oauth)
+                record_probe_failure(server_id, use_oauth, error)
             else:
                 cache_tools(server_id, tools)
+
+
+def _refusal_or(message: str, error: Exception) -> str:
+    return str(error) if isinstance(error, McpAccessRefused) else message
 
 
 def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id) -> dict:
@@ -1073,7 +1137,7 @@ async def read_mcp_ui_resource(
         raise log_and_http_error(
             exc,
             502,
-            "Could not load this MCP app's interface.",
+            _refusal_or("Could not load this MCP app's interface.", exc),
             event = "mcp_servers.ui_resource_failed",
             log = logger,
         )
@@ -1137,7 +1201,7 @@ async def call_mcp_ui_tool(
         raise log_and_http_error(
             exc,
             502,
-            "The MCP app's tool call failed.",
+            _refusal_or("The MCP app's tool call failed.", exc),
             event = "mcp_servers.ui_tool_call_failed",
             log = logger,
         )

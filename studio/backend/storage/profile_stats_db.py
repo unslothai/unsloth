@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
+from core.inference.model_ids import hf_cache_repo_id
 from storage.api_usage_db import canonical_api_subject
 from storage.studio_db import count_chat_message_attachments, get_connection
 from utils.account_context import current_account_id
@@ -125,11 +126,17 @@ def _streaks(days: set[date], today: date) -> dict[str, Any]:
     return {"current": current_streak, "longest": longest, "lastActiveDay": _iso(last)}
 
 
+def _row_model_id(model_id: str) -> str:
+    # Only the snapshot folder itself merges: files and subfolders inside it are other quants or checkpoints.
+    if model_id.replace("\\", "/").rstrip("/").split("/")[-2:-1] == ["snapshots"]:
+        return hf_cache_repo_id(model_id) or model_id
+    return model_id
+
+
 def _model_label(model_id: str) -> str:
     """Last path segment of a repo id, e.g. ``unsloth/gpt-oss-20b`` -> ``gpt-oss-20b``."""
-    cleaned = model_id.strip().replace("\\", "/")
-    tail = cleaned.rstrip("/").split("/")[-1]
-    return tail or cleaned
+    cleaned = model_id.strip().replace("\\", "/").rstrip("/")
+    return _row_model_id(cleaned).split("/")[-1] or cleaned
 
 
 class _MessageFold:
@@ -162,6 +169,7 @@ class _MessageFold:
         self.first_token_ms: list[float] = []
 
     def note_model(self, model_id: str, tokens: int) -> None:
+        model_id = _row_model_id(model_id)
         entry = self.models.setdefault(
             model_id, {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0}
         )
@@ -225,6 +233,7 @@ def _fold_api_usage(
         if on_usage is not None:
             on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
         if model_id:
+            model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
                 model_id,
                 {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0},

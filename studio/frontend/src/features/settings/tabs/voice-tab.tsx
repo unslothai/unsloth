@@ -82,9 +82,14 @@ import {
 } from "../api/multi-model";
 import {
   type AudioApiModel,
+  applyStudioVoicePick,
+  builtinVoiceFor,
+  builtinVoiceTarget,
   loadedSpeechModelId,
+  studioVoiceValue,
   watchAudioModels,
 } from "../api/openai-model-catalog";
+import { audioVoiceLabel } from "../../audio/audio-options";
 import { listOpenAIAudioModels } from "../api/openai-models";
 import { DictationDictionaryView } from "../components/dictation-dictionary-view";
 import { PickerRow, PickerTrigger } from "../components/picker";
@@ -105,7 +110,6 @@ import {
   RECOMMENDED_STT_MODELS,
   STT_KEEP_ALIVE_OPTIONS,
   STT_CONTEXT_LENGTHS,
-  STT_PICKER_MODELS,
   type SttModel,
   type TtsEngine,
   getSttModelRepo,
@@ -117,6 +121,7 @@ import {
   sttModelName,
   sttModelSize,
   sttModelVariant,
+  sttPickerModels,
   sttShownVariant,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
@@ -170,12 +175,14 @@ function SttModelPicker({
   language,
   downloadedModels,
   loadedModels,
+  audioCppModels,
   onChange,
 }: {
   value: SttModel;
   language: string;
   downloadedModels: ReadonlySet<string>;
   loadedModels: ReadonlySet<string>;
+  audioCppModels: readonly string[];
   onChange: (model: SttModel) => void;
 }) {
   const t = useT();
@@ -225,9 +232,13 @@ function SttModelPicker({
     ownerScope: "all",
   });
 
+  const pickerModels = useMemo(
+    () => sttPickerModels(audioCppModels),
+    [audioCppModels],
+  );
   const items = useMemo(() => {
     if (!debouncedQuery) {
-      const defaults: string[] = STT_PICKER_MODELS.filter((model) =>
+      const defaults: string[] = pickerModels.filter((model) =>
         isSttModelLanguageCompatible(model, language),
       );
       if (!defaults.includes(value)) {
@@ -237,7 +248,7 @@ function SttModelPicker({
     }
     // Listed models match by name; the Hub search below only finds Whisper repos.
     const needle = debouncedQuery.toLowerCase();
-    const ids: string[] = STT_PICKER_MODELS.filter(
+    const ids: string[] = pickerModels.filter(
       (model) =>
         (sttModelName(model).toLowerCase().includes(needle) ||
           model.toLowerCase().includes(needle)) &&
@@ -260,7 +271,7 @@ function SttModelPicker({
       }
     }
     return ids;
-  }, [debouncedQuery, language, results, value]);
+  }, [debouncedQuery, language, pickerModels, results, value]);
 
   const groupedItems = useMemo(() => {
     const downloaded: string[] = [];
@@ -614,6 +625,16 @@ export function VoiceTab() {
   const setTtsStudioVoiceId = useVoiceSettingsStore(
     (s) => s.setTtsStudioVoiceId,
   );
+  const ttsStudioBuiltinVoices = useVoiceSettingsStore(
+    (s) => s.ttsStudioBuiltinVoices,
+  );
+  const setTtsStudioBuiltinVoice = useVoiceSettingsStore(
+    (s) => s.setTtsStudioBuiltinVoice,
+  );
+  const ttsStudioBuiltinFamilies = useVoiceSettingsStore(
+    (s) => s.ttsStudioBuiltinFamilies,
+  );
+  const ttsStudioLastModel = useVoiceSettingsStore((s) => s.ttsStudioLastModel);
   const savedVoices = useAudioVoicesStore((s) => s.voices);
   const savedVoicesListed = useAudioVoicesStore((s) => s.loaded && !s.error);
   const ttsProviderId = useVoiceSettingsStore((s) => s.ttsProviderId);
@@ -796,6 +817,20 @@ export function VoiceTab() {
     audioModels,
     Boolean(ttsStudioVoiceId),
   );
+  const builtinTarget = builtinVoiceTarget(audioModels, ttsStudioLastModel);
+  const builtinVoices = builtinTarget.voices;
+  const builtinVoiceFamily =
+    builtinTarget.family ??
+    (builtinVoiceFor(ttsStudioBuiltinFamilies, builtinTarget.model) || null);
+  const ttsStudioBuiltinVoice = builtinVoiceFor(
+    ttsStudioBuiltinVoices,
+    builtinTarget.model,
+  );
+  const selectStudioVoice = (value: string) =>
+    applyStudioVoicePick(value, builtinTarget, {
+      setTtsStudioVoiceId,
+      setTtsStudioBuiltinVoice,
+    });
   const keepBothLoaded = async () => {
     setSavingMultiModel(true);
     try {
@@ -872,6 +907,9 @@ export function VoiceTab() {
   const [loadedSttModels, setLoadedSttModels] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [audioCppSttModels, setAudioCppSttModels] = useState<
+    readonly string[]
+  >([]);
   // Was a bare two-sample delta over ~800ms with no window or stability gate,
   // so one throttled timer or bursty poll set the displayed speed outright.
   // Model whose download this tab watched; completion auto-loads it.
@@ -1016,6 +1054,15 @@ export function VoiceTab() {
           }
         }
 
+        setAudioCppSttModels(
+          (status.audiocpp?.downloaded_models ?? []).filter(
+            (model) => sttEngineFor(model) === "audiocpp",
+          ),
+        );
+        // A curated model prefers the GGUF (whisper.cpp) engine, but without whisper-server the
+        // backend serves it through Transformers instead of failing. Fall back to the Transformers
+        // status here too, or the model shows as unavailable and download is blocked even though it
+        // works. mtmd and audio.cpp models run nowhere else, so they never fall back.
         const engineStatus = sttEngineStatusFor(status, sttModel);
         if (
           !engineStatus?.available &&
@@ -1609,6 +1656,7 @@ export function VoiceTab() {
                       language={dictationLanguage}
                       downloadedModels={downloadedSttModels}
                       loadedModels={loadedSttModels}
+                      audioCppModels={audioCppSttModels}
                       onChange={(next) => {
                         setSttModel(next);
                         const nextRepo = getSttModelRepo(next);
@@ -2161,10 +2209,11 @@ export function VoiceTab() {
                   )}
                 >
                   <Select
-                    value={ttsStudioVoiceId || "model"}
-                    onValueChange={(value) =>
-                      setTtsStudioVoiceId(value === "model" ? "" : value)
-                    }
+                    value={studioVoiceValue(
+                      ttsStudioVoiceId,
+                      ttsStudioBuiltinVoice,
+                    )}
+                    onValueChange={selectStudioVoice}
                   >
                     <SelectTrigger
                       aria-label={t("settings.voice.readAloud.voiceLabel")}
@@ -2177,15 +2226,26 @@ export function VoiceTab() {
                       <SelectItem value="model">
                         {t("settings.voice.readAloud.studioVoiceDefault")}
                       </SelectItem>
+                      {builtinVoices.map((voice) => (
+                        <SelectItem key={voice} value={`builtin:${voice}`}>
+                          {audioVoiceLabel(voice, builtinVoiceFamily)}
+                        </SelectItem>
+                      ))}
+                      {ttsStudioBuiltinVoice &&
+                      !builtinVoices.includes(ttsStudioBuiltinVoice) ? (
+                        <SelectItem value={`builtin:${ttsStudioBuiltinVoice}`}>
+                          {audioVoiceLabel(ttsStudioBuiltinVoice, builtinVoiceFamily)}
+                        </SelectItem>
+                      ) : null}
                       {savedVoices.length > 0 ? <SelectSeparator /> : null}
                       {savedVoices.map((voice) => (
-                        <SelectItem key={voice.id} value={voice.id}>
+                        <SelectItem key={voice.id} value={`saved:${voice.id}`}>
                           {voice.name}
                         </SelectItem>
                       ))}
                       {/* Until the list loads, or if it fails, keep the stored choice visible. */}
                       {ttsStudioVoiceId && !hasSelectedStudioVoice ? (
-                        <SelectItem value={ttsStudioVoiceId}>
+                        <SelectItem value={`saved:${ttsStudioVoiceId}`}>
                           {t("settings.voice.readAloud.studioVoiceSaved")}
                         </SelectItem>
                       ) : null}

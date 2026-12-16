@@ -12,6 +12,7 @@ import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -818,6 +819,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const shown = tab && currentEntry(tab);
       if (shown?.kind !== "file") return;
+      const previous = files.get(shown.fileId);
+      const origin = previous && sandboxHtmlOrigins.get(previous);
+      if (origin) sandboxHtmlOrigins.set(blob, origin);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.
