@@ -2267,7 +2267,7 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag == "table":
-            if not part:
+            if not part and self._aria_table_at:
                 self._release_aria_wrappers(
                     max(
                         (i for i, t in enumerate(self._open_tags[:-1]) if t == "table"),
