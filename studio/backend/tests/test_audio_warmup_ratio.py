@@ -61,6 +61,7 @@ CASES = [
     (10, 0.1, 10, None),
     (None, None, 5, None),
     (0, None, 0, None),
+    (0, 0.1, 0, None),
     (None, 0.0, None, 0.0),
 ]
 
