@@ -296,17 +296,25 @@ def test_already_loaded_does_not_reload(monkeypatch):
     assert rec.calls == []
 
 
-def _picked_file(tmp_path, folder):
+def _picked_file(
+    tmp_path,
+    folder,
+    filename = "abliterated-Q6_K.gguf",
+):
     """A .gguf the picker loads by its file path, while a scan root lists its folder."""
-    weights = tmp_path / folder / "abliterated-Q6_K.gguf"
+    weights = tmp_path / folder / filename
     weights.parent.mkdir(parents = True)
     weights.write_bytes(b"GGUF" + b"\0" * 64)
     return weights
 
 
-def _picked_file_resident(tmp_path, folder):
+def _picked_file_resident(
+    tmp_path,
+    folder,
+    filename = "abliterated-Q6_K.gguf",
+):
     """The picker's load of that file, resident."""
-    weights = _picked_file(tmp_path, folder)
+    weights = _picked_file(tmp_path, folder, filename)
     backend = _FakeBackend(str(weights), hf_variant = "Q6_K")
     backend._gguf_path = str(weights)
     backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
@@ -626,6 +634,25 @@ def test_folder_reuse_respects_sampling_defaults(
     assert [call.model_path for call in rec.calls] == (
         [] if file_temp == folder_temp else [str(weights.parent)]
     )
+
+
+@pytest.mark.parametrize(
+    "folder, file_stem, reload",
+    [
+        ("Qwen3.5", "Qwen3.5-9B", True),
+        ("Qwen3.6", "Qwen3.6-800M", True),
+        ("Qwen3.5-9B", "Qwen3.5-9B", False),
+        ("Qwen3.5", "Qwen3.5-35B-A3B", False),
+    ],
+)
+def test_folder_reuse_checks_the_default_thinking_mode(
+    override_store, monkeypatch, tmp_path, folder, file_stem, reload
+):
+    backend, weights = _picked_file_resident(tmp_path, folder, f"{file_stem}-Q6_K.gguf")
+    backend.chat_template = "{{ enable_thinking }}"
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", folder))
+    _run_hook(f"{folder}:Q6_K")
+    assert [call.model_path for call in rec.calls] == ([str(weights.parent)] if reload else [])
 
 
 def _one_companion_root(monkeypatch, tmp_path):

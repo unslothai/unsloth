@@ -12125,10 +12125,16 @@ def _local_gguf_load_identity(
     companion_roots: tuple[str, ...],
     alias_id: Optional[str],
     resident: tuple[str, Optional[str], Optional[str], Optional[str], Any],
+    chat_template: Optional[str],
 ) -> Optional[tuple]:
     """What a load of this local GGUF would hand llama-server, as the resident records it:
     the same weights, adapter and generation settings. Capacity and placement may differ."""
-    from core.inference.llama_cpp import _canonicalize_spec_mode, _lora_file_identity
+    from core.inference.llama_cpp import (
+        _canonicalize_spec_mode,
+        _default_thinking_for_identifier,
+        _lora_file_identity,
+        detect_reasoning_flags,
+    )
     from utils.inference.inference_config import resolve_effective_sampling
     from utils.models import ModelConfig
     from utils.models.model_config import _local_gguf_companion_search_root
@@ -12172,6 +12178,16 @@ def _local_gguf_load_identity(
         # A separate settings row always requires a fresh load, even for the same files.
         key, override = resolve_override_for_load(load_path, alias_id, variant)
         if key != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]:
+            return None
+        # The same template can launch with different reasoning defaults when only the
+        # picked filename names the model family or size.
+        if _default_thinking_for_identifier(load_path) != _default_thinking_for_identifier(
+            resident_id
+        ):
+            return None
+        if chat_template and detect_reasoning_flags(
+            chat_template, load_path, log_level = "debug"
+        ) != detect_reasoning_flags(chat_template, resident_id, log_level = "debug"):
             return None
         # Chat and completions fill omitted fields using the resident identifier. A folder
         # can have its own sampling defaults even when it shares the file's launch settings.
@@ -13392,6 +13408,7 @@ async def _maybe_auto_switch_model(
                     probed_alias,
                     probed_intent,
                 ),
+                getattr(backend, "chat_template", None),
             )
             if target_is_gguf
             and not ollama_target
