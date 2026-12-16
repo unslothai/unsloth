@@ -3,7 +3,7 @@
 
 # PEFT's ParamWrapper (target_parameters, fused MoE experts) raises for any lora_dropout != 0.
 
-__all__ = ["lora_config_dropout"]
+__all__ = ["lora_config_dropout", "drop_blocked_expert_targets"]
 
 
 def lora_config_dropout(
@@ -19,3 +19,57 @@ def lora_config_dropout(
             "(target_parameters); training with lora_dropout = 0."
         )
     return 0.0
+
+
+# LoRA options PEFT's ParamWrapper rejects outright ("lora.ParamWrapper does not work with use_dora=True.").
+_PARAM_WRAPPER_BLOCKERS = ("use_dora", "lora_bias", "fan_in_fan_out")
+_MOE_MLP_LEAVES = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj", "w1", "w2", "w3"))
+
+
+def drop_blocked_expert_targets(
+    model,
+    target_modules,
+    target_parameters,
+    lora_kwargs,
+    user_given = False,
+):
+    """(target_modules, target_parameters) with the stacked MoE expert weights left out when a LoRA option has no
+    expert (ParamWrapper) form, e.g. use_dora = True: the dense / attention layers keep the option and the routed
+    experts stay frozen, as on the CPU route. Explicit target_parameters with such an option raise a worded error.
+    Bare MLP leaf names are rewritten to parent-qualified suffixes of the real Linear modules, because PEFT's
+    transformers v5 MoE conversion would otherwise map them back onto the expert stacks."""
+    blockers = [
+        f"{key} = {lora_kwargs[key]!r}" for key in _PARAM_WRAPPER_BLOCKERS if lora_kwargs.get(key)
+    ]
+    if not blockers or not target_parameters:
+        return target_modules, target_parameters
+    names = ", ".join(blockers)
+    if user_given:
+        raise ValueError(
+            f"Unsloth: {names} cannot apply to the stacked MoE expert weights target_parameters = "
+            f"{list(target_parameters)}: PEFT's expert LoRA has no such variant. Drop target_parameters to "
+            f"train only the other layers with it, or drop {names} to train the experts."
+        )
+    if isinstance(target_modules, (list, tuple, set)):
+        leaves = _MOE_MLP_LEAVES.intersection(target_modules)
+        if leaves:
+            live = sorted(
+                {
+                    ".".join(name.split(".")[-2:])
+                    for name, _ in model.named_modules()
+                    if name.rsplit(".", 1)[-1] in leaves
+                }
+            )
+            target_modules = [t for t in target_modules if t not in leaves] + live
+        if not target_modules:
+            raise ValueError(
+                f"Unsloth: {names} cannot apply to the stacked MoE expert weights {list(target_parameters)}, "
+                f"and target_modules names nothing else to train. Drop {names} to train the experts, or add "
+                "attention modules."
+            )
+    print(
+        f"Unsloth: {names} cannot apply to the stacked MoE expert weights {list(target_parameters)} "
+        f"(PEFT target_parameters), so they will NOT be trained; the other layers train with it. Drop "
+        f"{'it' if len(blockers) == 1 else 'them'} to train the experts too."
+    )
+    return target_modules, None
