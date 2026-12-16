@@ -7240,9 +7240,32 @@ def decode_need_mib(
     return int(math.ceil(float(decode_mib) * scale * _MEASURED_PEAK_MARGIN))
 
 
+# Physical page an expandable segment maps and unmaps (PyTorch kLargeBuffer / kSmallBuffer).
+_EXPANDABLE_PAGE_BYTES = {"large": 20 << 20, "small": 2 << 20}
+
+
+def _expandable_releasable_bytes(seg: dict) -> int:
+    """Releasable bytes: whole pages in inactive blocks, plus the largest block in full (it can back one allocation)."""
+    page = _EXPANDABLE_PAGE_BYTES.get(str(seg.get("segment_type") or "large"), 20 << 20)
+    base = seg.get("address")
+    offset = 0
+    pages = largest = largest_pages = 0
+    for block in seg.get("blocks", ()):
+        size = int(block.get("size", 0))
+        addr = block.get("address")
+        start = int(addr) - int(base) if addr is not None and base is not None else offset
+        offset = start + size
+        if block.get("state") != "inactive" or size <= 0:
+            continue
+        whole = max(0, (start + size) // page - (start + page - 1) // page) * page
+        pages += whole
+        if size > largest:
+            largest, largest_pages = size, whole
+    return pages - largest_pages + largest
+
+
 def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
-    """Default-pool cache one large allocation can use after the OOM retry: whole free fixed segments plus free
-    expandable blocks; a partly used fixed segment's split blocks cannot back it. None if unreadable."""
+    """Usable cache after the OOM retry; split blocks of a partly used fixed segment cannot back a large allocation."""
     try:
         from .diffusion_cuda_graph import _allocator_segments
 
@@ -7253,11 +7276,7 @@ def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
             if tuple(seg.get("segment_pool_id") or (0, 0)) != (0, 0):
                 continue
             if seg.get("is_expandable"):
-                usable += sum(
-                    int(b.get("size", 0))
-                    for b in seg.get("blocks", ())
-                    if b.get("state") == "inactive"
-                )
+                usable += _expandable_releasable_bytes(seg)
             elif int(seg.get("active_size", 1)) == 0:
                 usable += int(seg.get("total_size", 0))
         return usable
@@ -7335,6 +7354,7 @@ def release_for_decode(
 # "0": re-pin the lent encoder groups after every VAE decode, even when each planned-size decode calls them back.
 DECODE_LEND_KEEP_STREAMED_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
 _DECODE_RECALLS_ATTR = "_unsloth_decode_lend_recalls"
+_DECODE_RECALLED_GROUPS_ATTR = "_unsloth_decode_lend_recalled_groups"
 # Planned-size decodes in a row that called the encoder lend back before its groups stay streamed.
 _DECODE_RECALLS_TO_KEEP = 2
 
@@ -7356,9 +7376,30 @@ def _keep_recalled_lend_streamed(
         return restore
     count = int(getattr(pipe, _DECODE_RECALLS_ATTR, 0) or 0) + 1
     _set_decode_recalls(pipe, 0 if count >= _DECODE_RECALLS_TO_KEEP else count)
+    parts = getattr(restore, "parts", None)
+    ids = frozenset(i for _module, members in (parts or ()) for i in members)
+    previous = getattr(pipe, _DECODE_RECALLED_GROUPS_ATTR, None) or frozenset()
+    try:
+        setattr(pipe, _DECODE_RECALLED_GROUPS_ATTR, ids)
+    except Exception:  # noqa: BLE001
+        pass
     if count < _DECODE_RECALLS_TO_KEEP:
         return restore
+    # Only groups every one of those decodes called back stay streamed; a bigger shortfall's extra groups re-pin.
+    extra = []
+    if parts is not None:
+        keep_ids = ids & previous
+        if not keep_ids:
+            _set_decode_recalls(pipe, 1)
+            return restore
+        extra = [(module, members - keep_ids) for module, members in parts if members - keep_ids]
     released = int(getattr(restore, "released_mib", 0) or 0)
+    repinned = 0
+    for module, members in extra:
+        for group in _offload_groups(module) or []:
+            if id(group) in members:
+                repinned += int(getattr(group, "_unsloth_resident_bytes", 0))
+    released = max(0, released - (repinned >> 20))
     if logger is not None:
         logger.info(
             "diffusion.memory: the VAE decode called back %d MiB of lent encoder groups on %d renders of the size "
@@ -7368,11 +7409,18 @@ def _keep_recalled_lend_streamed(
             DECODE_LEND_KEEP_STREAMED_ENV,
         )
 
-    def kept() -> None:
-        return None
+    def kept(strict: bool = False) -> None:
+        for module, members in extra:
+            _keep_groups_resident(
+                module,
+                module._unsloth_resident_room,
+                module._unsloth_resident_device,
+                logger,
+                only = members,
+            )
 
-    kept.released_mib = 0
-    kept.parts = []
+    kept.released_mib = repinned >> 20
+    kept.parts = extra
     kept.encoders_only = True
     kept.copied_before = bool(getattr(restore, "copied_before", False))
     return kept
