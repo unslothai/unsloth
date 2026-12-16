@@ -13242,6 +13242,33 @@ class LlamaCppBackend:
         counts[(width, height)] = count - base
         return counts[(width, height)]
 
+    def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
+        """One clip's prompt tokens as llama-server counts them; None if it cannot say."""
+
+        def tokens(client, content) -> Optional[int]:
+            reply = client.post(
+                f"{self.base_url}/v1/chat/completions/input_tokens",
+                json = {"messages": [{"role": "user", "content": content}]},
+            )
+            count = reply.json().get("input_tokens") if reply.status_code == 200 else None
+            return count if type(count) is int else None
+
+        text = {"type": "text", "text": "audio"}
+        clip = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        try:
+            with httpx.Client(
+                timeout = 30,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            ) as client:
+                base = tokens(client, [text])
+                count = tokens(client, [text, clip]) if base is not None else None
+        except Exception as exc:  # noqa: BLE001 -- the clip then stays unpriced, as before
+            logger.debug("audio token count failed: %s", exc)
+            return None
+        return None if count is None or count <= base else count - base
+
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
         from core.inference.mcp_images import prepare_image_turn_boundaries
