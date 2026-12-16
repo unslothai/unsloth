@@ -337,6 +337,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
             </Select>
           ) : (
             <ConnectionVoicePicker
+              key={`${target.providerId}\n${target.model}`}
               value={current.providerVoice ?? ""}
               voices={connectionVoices}
               fallback={(target.providerId === settingsProviderId && target.model === settingsProviderModel.trim() ? settingsProviderVoice.trim() : "") || "alloy"}

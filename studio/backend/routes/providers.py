@@ -1965,6 +1965,10 @@ async def list_connection_voices(
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
+    model = (model or "").strip() or None
+    if model:
+        # Synthesis refuses a model the owner didn't share; so does discovery.
+        account_access.require_connection_model_allowed(config, model)
     shared = bool(config.get("shared_by_owner"))
     async with provider_config_guard(provider_id, shared_by_owner = shared):
         # Keep the saved key and extra headers bound to the checked endpoint across edits.
@@ -1980,7 +1984,7 @@ async def list_connection_voices(
         timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
     )
     try:
-        voices = await client.list_voices((model or "").strip() or None)
+        voices = await client.list_voices(model)
     finally:
         await client.close()
     if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:

@@ -52,6 +52,11 @@ export function useSpeechCatalog(connection: ExternalProviderConfig | undefined)
 export function useConnectionVoices(providerId: string, model: string): ConnectionVoice[] {
   // The off switch is browser-only, so the backend would still contact the endpoint.
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
-  const key = enabled && providerId ? `${providerId}\n${model}` : "";
+  // An edited connection (endpoint, key) offers other voices under the same id.
+  const revision = useExternalProvidersStore((s) => {
+    const c = s.providers.find((p) => p.id === providerId);
+    return c ? `${c.updatedAt}\n${c.baseUrl}\n${c.hasApiKey}` : "";
+  });
+  const key = enabled && providerId ? `${providerId}\n${model}\n${revision}` : "";
   return useKeyed(key, () => fetchConnectionVoices(providerId, model).catch(() => [])) ?? [];
 }
