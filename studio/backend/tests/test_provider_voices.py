@@ -137,5 +137,6 @@ def test_voice_listing_shapes():
 def test_a_shared_connection_lists_voices_only_for_granted_models(voices):
     client, config, state = voices
     config["shared_by_owner"] = True
-    assert client.get("/providers/mac/voices", params = {"model": "not-shared"}).status_code == 403
+    for params in ({"model": "not-shared"}, {}, {"model": "  "}):
+        assert client.get("/providers/mac/voices", params = params).status_code == 403
     assert state["requests"] == []

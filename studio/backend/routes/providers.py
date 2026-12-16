@@ -1966,9 +1966,8 @@ async def list_connection_voices(
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
     model = (model or "").strip() or None
-    if model:
-        # Synthesis refuses a model the owner didn't share; so does discovery.
-        account_access.require_connection_model_allowed(config, model)
+    # A shared connection only answers for a model the owner shared, as synthesis does.
+    account_access.require_connection_model_allowed(config, model)
     shared = bool(config.get("shared_by_owner"))
     async with provider_config_guard(provider_id, shared_by_owner = shared):
         # Keep the saved key and extra headers bound to the checked endpoint across edits.
