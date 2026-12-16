@@ -5521,17 +5521,14 @@ def _weak_link_cache_cap(
     cap_of,
     share: float,
     want: int,
-    q8_cap_of = None,
+    keep_ctx: int = 0,
 ) -> tuple[int, Optional[float]]:
-    """Weak-link share where f16, or else q8_0 (``q8_cap_of``, when the KV cache may step), holds it above the slot
-    floor; where neither does, the default share keeps the context."""
+    """Weak-link share where it holds above the slot floor; else the default share keeps the context. A q8_0 walk
+    after the weak-link KV step passes the f16 plan's context as ``keep_ctx`` and never plans below it."""
     got, got_share = cap_of(want)
+    if keep_ctx > 0 and got < min(want, keep_ctx):
+        return cap_of(min(want, keep_ctx), min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
     if got_share is not None and got_share < share - 1e-9:
-        if q8_cap_of is not None:
-            _q8_got, q8_share = q8_cap_of(want)
-            if q8_share is not None and q8_share >= share - 1e-9:
-                # The KV selection steps to q8_0.
-                return got, got_share
         return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
     return got, got_share
 
@@ -32521,6 +32518,8 @@ class LlamaCppBackend:
             _spill_cache_floor_kv: dict[str, bool] = {}
             # Per KV walk: whether the spilled-MoE cache cap held the weak-link share.
             _weak_link_met: dict[str, bool] = {}
+            # "ctx": the f16 plan's context a weak-link q8_0 step keeps (0 = none).
+            _weak_link_keep: dict[str, int] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
@@ -36572,39 +36571,14 @@ class LlamaCppBackend:
                                             )
 
                                             if _cache_share > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
-                                                # f16 first, then q8_0 where the KV cache may step, then the 0.75 fallback.
-                                                _q8_cap_of = (
-                                                    functools.partial(
-                                                        _cache_cap_of,
-                                                        kv_bytes = lambda c: _kv_bytes(
-                                                            c, kv_type = "q8_0"
-                                                        ),
-                                                        cc_bytes = lambda c, n = 1: _cc_bytes(
-                                                            c, n, cache_type = "q8_0"
-                                                        ),
-                                                    )
-                                                    if (cache_type_kv or "f16") == "f16"
-                                                    and "q8_0" in _KV_STEP_TYPES
-                                                    and _kv_can_step()
-                                                    # Only where q8_0 decodes near f16 (#501), as for the floor step below.
-                                                    and (
-                                                        planned_kv_unified
-                                                        or max(
-                                                            n_parallel,
-                                                            _extra_args_n_parallel(extra_args) or 1,
-                                                        )
-                                                        <= 1
-                                                    )
-                                                    and self._cuda_quant_kv_decodes_near_f16(
-                                                        binary, gpu_ids = [g[0] for g in ranked]
-                                                    )
-                                                    else None
-                                                )
                                                 _cache_cap_of = functools.partial(
                                                     _weak_link_cache_cap,
                                                     _cache_cap_of,
                                                     _cache_share,
-                                                    q8_cap_of = _q8_cap_of,
+                                                    # The weak-link q8_0 step keeps the f16 plan's context.
+                                                    keep_ctx = _weak_link_keep.get("ctx", 0)
+                                                    if (cache_type_kv or "f16") == "q8_0"
+                                                    else 0,
                                                 )
 
                                             _window_ok = (
@@ -36964,18 +36938,19 @@ class LlamaCppBackend:
                                 )
                             ):
                                 _f16_reach = dict(_kv_step_reaches).get("f16", 0)
-                                # The pick stops at f16 once f16 reaches the f16-enough context, before walking q8_0.
-                                _q8_reach = dict(_kv_step_reaches).get("q8_0") or _kv_step_reach(
-                                    "q8_0"
-                                )
-                                if _weak_link_met.get("q8_0") and 0 < _f16_reach <= _q8_reach:
-                                    # A tie at the slot floor goes to f16 in the pick; only q8_0 holds the share.
+                                # Walked afresh: q8_0 keeps the f16 context and gives the expert cache what f16 took.
+                                _weak_link_keep["ctx"] = _f16_reach
+                                _q8_reach = _kv_step_reach("q8_0") if _f16_reach > 0 else 0
+                                if 0 < _f16_reach <= _q8_reach:
                                     _kv_step_chosen = "q8_0"
                                     _cache_kv_stepped = True
                                     logger.info(
-                                        f"KV cache stepped to q8_0 (K and V): at {_q8_reach:,} tokens it keeps "
-                                        f"the weak-link expert cache share f16 misses at {_f16_reach:,}."
+                                        f"KV cache stepped to q8_0 (K and V) at the {_f16_reach:,}-token Auto "
+                                        "context: f16 leaves the expert cache under the weak-link share, and "
+                                        "q8_0 gives it the VRAM f16 would take."
                                     )
+                                else:
+                                    _weak_link_keep.clear()
                             if (
                                 _kv_step_chosen is None
                                 and _qwen4_ctx_policy
