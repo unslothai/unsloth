@@ -72,7 +72,7 @@ test("the eviction branch is behind the same guard", () => {
 test("a model the server is reloading after a crash keeps its pick", () => {
   const eviction = SYNC.slice(SYNC.indexOf("const { residentCheckpoint: wasResident"));
   const keepAt = eviction.search(
-    /if \(\s*wasResident &&\s*statusRes\.loading\?\.includes\(publicModelId\(wasResident\)\)\s*\)\s*return;/,
+    /if \(\s*wasResident &&\s*statusRes\.loading\?\.includes\(loadingModelId\(wasResident\)\)\s*\)\s*return;/,
   );
   assert.ok(keepAt !== -1, "a resident still loading must not be cleared");
   assert.ok(keepAt < eviction.indexOf("residentCheckpoint: null,"));

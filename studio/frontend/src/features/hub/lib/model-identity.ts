@@ -272,6 +272,11 @@ export function isNativeFileLabel(modelId: string | null | undefined): boolean {
   return modelId != null && NATIVE_FILE_LABEL_RE.test(modelId);
 }
 
+/** Mirrors _loading_public_id in routes/inference.py during a reload. */
+export function loadingModelId(checkpoint: string): string {
+  return isNativeFileLabel(checkpoint) ? checkpoint : publicModelId(checkpoint);
+}
+
 // A scanned standalone .gguf has no variant. Repo ids may end in .gguf too, so require a local path.
 export function isStandaloneGgufPath(
   modelId: string | null | undefined,

@@ -10,6 +10,7 @@ import {
   isOllamaMlxModelId,
   isOllamaModelId,
   isStandaloneGgufPath,
+  loadingModelId,
   modelDisplayName,
   modelIdsMatch,
   normalizeModelIdentity,
@@ -488,4 +489,14 @@ test("an audio.cpp umbrella folder id is a Hub id, not a path", () => {
     "kokoro-Q8_0",
   );
   assert.equal(publicModelId("audio-cpp/audio.cpp-gguf/../x"), "x");
+});
+
+test("loading status keeps a native GGUF label but shortens a local path", () => {
+  const label = "Qwen3-Q4_K_M.gguf";
+  assert.equal(loadingModelId(label), label);
+  assert.equal(loadingModelId("/models/" + label), "Qwen3-Q4_K_M");
+  assert.equal(
+    loadingModelId("/cache/models--org--repo/snapshots/abc/" + label),
+    "org/repo",
+  );
 });
