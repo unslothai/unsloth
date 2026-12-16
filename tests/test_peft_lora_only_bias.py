@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Training a base bias with LoRA must survive PEFT adapter checkpoints."""
-
 import pytest
 import torch
 import unsloth  # noqa: F401
@@ -53,8 +51,6 @@ def test_lora_only_uses_caller_state():
 
 
 def test_tp_selection_keeps_lora_only_bias_after_unwrapping():
-    # save_tp_adapter unwraps every get_peft_model_state_dict wrapper (zoo's expert factor swap returns new
-    # tensors its identity match cannot find), then re-adds only the bias fix, so the bias is gathered too.
     import inspect
     from unsloth.import_fixes import peft_lora_only_bias_selector
 
@@ -64,7 +60,6 @@ def test_tp_selection_keeps_lora_only_bias_after_unwrapping():
     selector = peft_lora_only_bias_selector(inspect.unwrap(peft.get_peft_model_state_dict))
     saved = selector(model, state_dict = state)
     assert saved[key] is state[key]
-    # Newer PEFT selects the bias itself: the stock function is then returned unchanged.
     from peft.tuners.tuners_utils import BaseTuner
 
     if hasattr(BaseTuner, "_get_learnable_bias_state_dict"):

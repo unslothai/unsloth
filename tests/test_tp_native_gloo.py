@@ -136,7 +136,6 @@ def _case_parity(
             for p in m.parameters():
                 p.requires_grad_(False)
     if (lora_kwargs or {}).get("bias") == "lora_only":
-        # What `import unsloth` installs: PEFT < 0.21 would select neither side's trained base_layer.bias.
         from unsloth.import_fixes import patch_peft_lora_only_bias
         patch_peft_lora_only_bias()
     ref_dir, tp_dir = os.path.join(tmp, f"ref{rank}"), os.path.join(tmp, "tp")
@@ -1758,7 +1757,6 @@ def test_tp2_adapter_save_matches_peft_selection(lora_kwargs, save_kwargs):
     if lora_kwargs.get("bias") == "all":
         assert any("o_proj" in k and k.endswith("bias") for k in saved), sorted(saved)[:8]
     if lora_kwargs.get("bias") == "lora_only":
-        # PEFT < 0.21 selects proj.bias instead of the trained proj.base_layer.bias: Unsloth re-adds it.
         assert any(k.endswith("base_layer.bias") for k in saved), sorted(saved)[:8]
     if "modules_to_save" in lora_kwargs:
         assert any("modules_to_save" in k or "lm_head" in k for k in saved), sorted(saved)[:8]

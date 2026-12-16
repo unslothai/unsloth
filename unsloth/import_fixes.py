@@ -11664,7 +11664,6 @@ def patch_peft_float8_adapter_upcast():
 
 
 def _include_lora_only_bias(selected, state_dict):
-    """Match the bias to the *selected* adapter's factors, using the caller's gathered tensors."""
     for key in tuple(selected):
         if key.endswith(".lora_A.weight"):
             bias = key.removesuffix("lora_A.weight") + "base_layer.bias"
@@ -11673,9 +11672,7 @@ def _include_lora_only_bias(selected, state_dict):
 
 
 def peft_lora_only_bias_selector(original):
-    """`original` (a get_peft_model_state_dict) that also keeps bias = "lora_only" biases. PEFT < 0.21 trains
-    proj.base_layer.bias but selects proj.bias, so those trained biases never reached a saved adapter. Newer PEFT
-    selects them itself (BaseTuner._get_learnable_bias_state_dict): `original` is returned unchanged there."""
+    """Also keep bias = "lora_only" biases; PEFT < 0.21 selects proj.bias, not the trained base_layer.bias."""
     try:
         from peft.tuners.tuners_utils import BaseTuner
         from peft.utils import save_and_load
@@ -11698,7 +11695,7 @@ def peft_lora_only_bias_selector(original):
         root = getattr(model, "_orig_mod", model) if unwrap_compiled else model
         config = getattr(root, "peft_config", {}).get(adapter_name)
         repair = getattr(config, "bias", None) == "lora_only"
-        # HF tensor parallelism gathers inside PEFT. Its input can still contain local shards.
+        # HF TP gathers inside PEFT, but the input may still hold local shards: skip the repair.
         get_tp_info = getattr(save_and_load, "_get_tp_info", None)
         if repair and get_tp_info is not None and get_tp_info(root) is not None:
             repair = False
@@ -11714,7 +11711,6 @@ def peft_lora_only_bias_selector(original):
 
 
 def patch_peft_lora_only_bias():
-    """Keep bias = "lora_only" trained biases in saved adapters on PEFT < 0.21 (peft_lora_only_bias_selector)."""
     try:
         import peft
         from peft.utils import save_and_load

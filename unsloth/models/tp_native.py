@@ -6477,7 +6477,7 @@ def _peft_state_dict(model, **kwargs):
     from peft import get_peft_model_state_dict
 
     # Wrappers (zoo's expert factor swap) return new tensors the id match cannot find; save_pretrained converts.
-    # PEFT < 0.21 drops bias = "lora_only" biases; re-add the fix the unwrap just peeled off, so they are gathered too.
+    # The unwrap just peeled off the lora_only bias fix; re-apply it so those biases are gathered too.
     from ..import_fixes import peft_lora_only_bias_selector
 
     get_peft_model_state_dict = peft_lora_only_bias_selector(
