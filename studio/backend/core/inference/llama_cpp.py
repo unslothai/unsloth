@@ -10034,17 +10034,9 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
-# Spilled Qwen4 MTP prompts on 12 and 16 GB CUDA cards, one env set per VRAM class. A view of the draft head rows
-# (LLAMA_MTP_DRAFT_HEAD_VIEW), partial groups (LLAMA_MOE_LAYER_MAJOR_PARTIAL) and a 224 MiB reserve free room for
-# layer-major prompt groups on Studio's Auto plan (MTP drafter, experts in the MoE cache); ubatch boundaries, context
-# and greedy text unchanged, top-20 logprob KL 0, decode within A/A.
-# - 12 GB, RTX 5070, Qwen4-35B-A3B UD-Q4_K_XL, -ub 1536, n_batch 2048: every prompt ran one ubatch at a time; now the
-#   1536 + 512 pair is one group. pp8k +21.6%, pp32k +30.3%, 16K TTFT -23%, peak VRAM -490 MiB.
-# - 16 GB, RTX 4060 Ti, -ub 1024, n_batch left at the library's 4096: groups of up to 4 ubatches with 0 refusals (40
-#   before). pp8k +42.2%, pp32k +59.5%, 16K TTFT -36%, peak VRAM -178 MiB. It replaces the pair-batch rule below
-#   (LLAMA_MOE_LAYER_MAJOR_BATCH=2048), which stands down on the variables set here: both together were only +24% /
-#   +33%. That rule stays the fallback for builds without these markers or with this rule switched off.
-# UNSLOTH_QWEN4_PAIR_RESERVE=0 turns every class off; a class may also name an alias switch.
+# Spilled Qwen4 MTP prompts on 12 / 16 GB CUDA cards: free room for layer-major prompt groups; ubatch boundaries and
+# output unchanged (#23906). On 16 GB this replaces the pair-batch rule below, which stands down on these variables
+# (both together are slower) and stays the fallback for builds without the markers or with this rule off.
 _QWEN4_PAIR_RESERVE_ENV = "UNSLOTH_QWEN4_PAIR_RESERVE"
 _QWEN4_PAIR_RESERVE_SET = {
     "LLAMA_MTP_DRAFT_HEAD_VIEW": "1",
