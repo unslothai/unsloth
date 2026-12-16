@@ -78,13 +78,13 @@ function PickerSection({
   return (
     <DropdownMenuLabel
       className="plus-menu-section flex items-center gap-1.5"
-      // Starts at the row dots' left edge; the glyph's ink sits a pixel low, hence the lift.
-      style={{ position: "static", paddingLeft: "calc(13px * var(--ui-space-scale, 1))" }}
+      // Starts at the row dots' left edge.
+      style={{ position: "static", paddingLeft: "calc(13px * var(--ui-space-scale, 1))", fontSize: "var(--plus-font)" }}
     >
       <HugeiconsIcon
         icon={icon}
         strokeWidth={1.75}
-        className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 -translate-y-px"
+        className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0"
       />
       {children}
     </DropdownMenuLabel>
@@ -503,7 +503,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       {loadedChoice ? rows([loadedChoice], true) : null}
       {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>On device</PickerSection> : null}
       {rows(onDevice, true)}
-      <PickerSection icon={Navigation05Icon}>Discover</PickerSection>
+      <PickerSection icon={Navigation05Icon}>Discover models</PickerSection>
       {rows(recommended, false)}
       <div className="plus-menu-dock" />
       <div className="create-image-hints" aria-hidden="true">
