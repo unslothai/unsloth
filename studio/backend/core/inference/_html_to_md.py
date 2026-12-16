@@ -2744,7 +2744,6 @@ def _is_thread_pair(segments: list) -> bool:
         or max(prose0, prose1) < _MIN_MAIN_CONTENT_CHARS
     ):
         return False
-    # posts share markup; a related card is built differently
     if any(part and part == other for part, other in zip(sig0[0], sig1[0])):
         return True
     # a shorter first post without header furniture opens the thread
