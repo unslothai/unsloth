@@ -322,6 +322,7 @@ async function postResult(action: BrowserAction, result: Result): Promise<void> 
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const FOCUS_SETTLE_MS = 120;
 
 const findTab = (tabId: string) => useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
 
@@ -1074,6 +1075,11 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
+    // Focused a beat ahead, as a person clicks and then types: an editor that renders what focus
+    // changed (Slate, Draft.js) would otherwise place the text where its caret was before.
+    const focused = await pageCall(ready, { op: "focus", ref });
+    if (!focused.ok) return { ok: false, error: focused.error };
+    await sleep(FOCUS_SETTLE_MS);
     const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "", submit: action.submit === true });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
