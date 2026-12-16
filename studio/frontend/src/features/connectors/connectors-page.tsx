@@ -439,7 +439,9 @@ export function ConnectorsPage() {
     }
   }
 
-  async function connect(entry: ConnectorEntry | null, values: ConnectValues, editing: McpServerConfig | null) {
+  async function connect(
+    entry: ConnectorEntry | null, values: ConnectValues, editing: McpServerConfig | null, origin = viewRef.current,
+  ) {
     setConnectError(null);
     const auth = entry ? entry.auth : values.auth;
     const url = (entry?.url ?? values.url).trim();
@@ -506,7 +508,7 @@ export function ConnectorsPage() {
 
     if (auth === "oauth") {
       const key = `new:${entry?.id ?? "custom"}`;
-      beginSignIn(key, viewRef.current, {
+      beginSignIn(key, origin, {
         create: async () => {
           const created = await createMcpServer(payload);
           newServers.current.set(created.id, created.updated_at);
@@ -793,7 +795,15 @@ export function ConnectorsPage() {
           addedIds={new Set(listed.flatMap((server) => entryFor(server)?.id ?? []))}
           query={query}
           hasSavedResults={matches.length > 0}
-          onPick={(entry) => navigate({ kind: "connect", entryId: entry.id })}
+          onPick={(entry) => {
+            const next: View = { kind: "connect", entryId: entry.id };
+            navigate(next);
+            if (entry.id === "dropbox" && !entry.needs_client) {
+              void connect(entry, {
+                name: entry.name, url: entry.url, auth: "oauth", tokenHeader: "", token: "", clientId: "", clientSecret: "",
+              }, null, next);
+            }
+          }}
           onWorkspace={(provider) => navigate({ kind: provider })}
         />
       )}

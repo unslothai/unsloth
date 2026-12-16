@@ -1238,3 +1238,149 @@ def test_microsoft_workspace_shared_client_and_independent_apps(provider_api):
     for row in ids.values():
         assert _kwargs(row)["oauth_client_id"] == "new"
         assert states[row] == "signed_out" and mcp_client.get_cached_tools(row) is None
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed):
+    import base64
+    import hashlib
+    from models.mcp_servers import McpDropboxCode
+
+    monkeypatch.delenv("UNSLOTH_DROPBOX_MCP_CLIENT_SECRET", raising = False)
+    monkeypatch.delenv("UNSLOTH_DROPBOX_MCP_CLIENT_ID", raising = False)
+    if managed:
+        monkeypatch.setenv("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "dropbox-public")
+    monkeypatch.setenv("UNSLOTH_DROPBOX_MCP_REDIRECT_URI", "https://other.example/api/mcp/servers/oauth/callback")
+    entry = next(c for c in mcp_connectors.catalog() if c["id"] == "dropbox")
+    assert entry["needs_client"] is not managed
+    server = _create(entry["url"], connector_id = "dropbox", oauth_client_id = None if managed else "dropbox-public")
+
+    async def exercise():
+        flow = await _start(server)
+        assert flow["status"] == "waiting" and flow["dropbox_code_required"]
+        query = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert query["client_id"] == ["dropbox-public"]
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["token_access_type"] == ["offline"]
+        assert set(query["scope"][0].split()) == {"account_info.read", "files.metadata.read", "files.content.read"}
+        assert not {"client_secret", "redirect_uri", "state", "code_verifier"}.intersection(query)
+        key = flow["flow_id"]
+        live = mcp_connectors.get_flow(key)
+        assert live.state is None
+        payload = McpDropboxCode(code = " approved-code ")
+        with pytest.raises(HTTPException) as error:
+            await routes.submit_dropbox_code(key, payload, current_subject = "u", via_api_key = True)
+        assert error.value.status_code == 403
+        with monkeypatch.context() as patch:
+            patch.setattr(mcp_connectors, "_account", lambda: "someone-else")
+            with pytest.raises(HTTPException) as error:
+                await routes.submit_dropbox_code(key, payload, current_subject = "u")
+            assert error.value.status_code == 404
+        with pytest.raises(HTTPException) as error:
+            await routes.submit_dropbox_code(key, McpDropboxCode(code = "https://example.com"), current_subject = "u")
+        assert error.value.status_code == 400
+        await routes.submit_dropbox_code(key, payload, current_subject = "u")
+        with pytest.raises(HTTPException) as error:
+            await routes.submit_dropbox_code(key, payload, current_subject = "u")
+        assert error.value.status_code == 409
+        await asyncio.wait_for(live.task, 10)
+        assert live.status == "connected", live.error
+        assert "approved-code" not in json.dumps(live.public())
+        exchange = next(r for r in provider_api.requests if r.url.path.endswith("/token"))
+        form = parse_qs(exchange.content.decode())
+        assert form["code"] == ["approved-code"] and "redirect_uri" not in form
+        digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
+        assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == query["code_challenge"][0]
+
+    asyncio.run(exercise())
+    provider_api.reject_once = True
+    assert "Notes from Dropbox" in _chat(server, "read_file", path = "/report.txt")
+    assert provider_api.requests[-1].headers["authorization"] == "Bearer rotated"
+
+
+def test_dropbox_public_client_registered_callback_and_fallback(provider_api, monkeypatch):
+    from models.mcp_servers import McpDropboxCode
+
+    monkeypatch.setenv("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "dropbox-public")
+    monkeypatch.delenv("UNSLOTH_DROPBOX_MCP_CLIENT_SECRET", raising = False)
+    monkeypatch.setenv("UNSLOTH_DROPBOX_MCP_REDIRECT_URI", CALLBACK)
+    server = _create(mcp_connectors.DROPBOX_URL, connector_id = "dropbox")
+    query = asyncio.run(_provider_login(server, provider_api))
+    assert query["client_id"] == ["dropbox-public"]
+
+    async def retry():
+        monkeypatch.delenv("UNSLOTH_DROPBOX_MCP_REDIRECT_URI")
+        started = await _start(server, fresh = True)
+        key = started["flow_id"]
+        assert started["dropbox_code_required"]
+        assert "force_reapprove=true" in started["authorization_url"]
+        await routes.submit_dropbox_code(key, McpDropboxCode(code = "invalid-code"), current_subject = "u")
+        flow = mcp_connectors.get_flow(key)
+        await asyncio.wait_for(flow.task, 10)
+        assert flow.status == "failed" and "invalid-code" not in flow.error
+        pending = await _start(server)
+        await routes.cancel_oauth_flow(pending["flow_id"], current_subject = "u")
+        with pytest.raises(HTTPException) as error:
+            await routes.submit_dropbox_code(pending["flow_id"], McpDropboxCode(code = "late"), current_subject = "u")
+        assert error.value.status_code == 409
+
+    asyncio.run(retry())
+
+
+def test_microsoft_device_sign_in_without_secret_or_callback(provider_api, monkeypatch):
+    from models.mcp_servers import McpWorkspaceClientUpdate
+
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "ms-public")
+    monkeypatch.delenv("UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET", raising = False)
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_TENANT_ID", "example.org")
+    entry = next(c for c in mcp_connectors.catalog() if c["id"] == "microsoft-mail")
+    assert not entry["needs_client"]
+    server = _create(entry["url"], connector_id = "microsoft-mail")
+
+    async def exercise():
+        flow = await _start(server)
+        assert flow["status"] == "waiting" and flow["microsoft_user_code"] == "TESTCODE"
+        assert flow["authorization_url"] == "https://microsoft.com/devicelogin"
+        assert "private-device-code" not in json.dumps(flow)
+        assert "state" not in flow and not flow["dropbox_code_required"]
+        assert provider_api.requests[0].url.path == "/example.org/oauth2/v2.0/devicecode"
+        assert provider_api.scopes["login.microsoftonline.com"] == "offline_access User.Read Mail.Read"
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        await asyncio.wait_for(live.task, 10)
+        assert live.status == "connected", live.error
+        assert live.public()["microsoft_user_code"] is None
+        assert not provider_api.device_errors
+
+    asyncio.run(exercise())
+    provider_api.reject_once = True
+    assert "Agenda" in _chat(server, "list_mail")
+    assert provider_api.requests[-1].headers["authorization"] == "Bearer rotated"
+    personal = _provider_row("microsoft-calendar")
+    update = McpWorkspaceClientUpdate(previous_client_id = "test-client", client_id = "ms-public", client_secret = "")
+    asyncio.run(routes.replace_microsoft_client(update, current_subject = "u"))
+    assert not _kwargs(personal)["oauth_client_secret"]
+    with pytest.raises(HTTPException):
+        asyncio.run(routes.replace_google_client(update, current_subject = "u"))
+
+
+@pytest.mark.parametrize("reason", ["authorization_declined", "expired_token", "cancelled"])
+def test_microsoft_device_sign_in_stops(provider_api, reason):
+    entry = mcp_connectors.get_connector("microsoft-teams")
+    server = _create(entry.url, connector_id = entry.id, oauth_client_id = "ms-public")
+    provider_api.device_errors = [reason]
+
+    async def exercise():
+        flow = await _start(server)
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        if reason == "cancelled":
+            await routes.cancel_oauth_flow(live.id, current_subject = "u")
+            await asyncio.gather(live.task, return_exceptions = True)
+            assert live.status == "cancelled" and len(provider_api.requests) == 1
+        else:
+            await asyncio.wait_for(live.task, 10)
+            assert live.status == "failed"
+            assert ("expired" if reason == "expired_token" else "declined") in live.error
+        assert live.microsoft_user_code is None
+
+    asyncio.run(exercise())
+    assert _states()[server] == "signed_out"

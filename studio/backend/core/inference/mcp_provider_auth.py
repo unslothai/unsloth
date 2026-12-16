@@ -9,9 +9,10 @@ import asyncio
 import os
 import re
 import time
+from urllib.parse import urlencode
 
 from core.inference import mcp_client
-from core.inference.mcp_connectors import DROPBOX_URL, MICROSOFT_BY_URL, SignInError
+from core.inference.mcp_connectors import DROPBOX_URL, MICROSOFT_BY_URL, SIGN_IN_WINDOW_SECONDS, SignInError
 
 
 def http_client():
@@ -41,25 +42,126 @@ def metadata(url):
         issuer = issuer,
         authorization_endpoint = authorize,
         token_endpoint = token,
-        token_endpoint_auth_methods_supported = ["client_secret_post"],
+        token_endpoint_auth_methods_supported = ["client_secret_post", "none"],
     )
 
 
+def _dropbox_redirect(flow, oauth):
+    # Existing confidential clients already registered their callback. Public
+    # clients opt in to an exact return URL, otherwise Dropbox displays a code.
+    registered = os.environ.get("UNSLOTH_DROPBOX_MCP_REDIRECT_URI", "").strip()
+    if registered:
+        return (
+            flow.redirect_uri == registered
+            and oauth["oauth_client_id"] == os.environ.get("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "").strip()
+        )
+    return bool(oauth.get("oauth_client_secret"))
+
+
+async def _dropbox_code(auth, flow, oauth):
+    """Dropbox's no-redirect PKCE grant for local, LAN and remote Studio."""
+    from mcp.client.auth.oauth2 import PKCEParameters
+
+    pkce = PKCEParameters.generate()
+    endpoint = auth.context.oauth_metadata
+    params = {
+        "client_id": oauth["oauth_client_id"],
+        "response_type": "code",
+        "scope": " ".join(oauth["oauth_scopes"]),
+        "token_access_type": "offline",
+        "code_challenge": pkce.code_challenge,
+        "code_challenge_method": "S256",
+    }
+    if flow.fresh:
+        params["force_reapprove"] = "true"
+    # This flow never sets OAuth state, so it cannot be completed by the
+    # public browser callback. Only the account-scoped Studio route accepts it.
+    flow.dropbox_code_required = True
+    await flow.authorize(auth, f"{endpoint.authorization_endpoint}?{urlencode(params)}")
+    result = await flow.wait_for_callback()
+    async with http_client() as client:
+        return await client.post(str(endpoint.token_endpoint), data = {
+            "grant_type": "authorization_code",
+            "client_id": oauth["oauth_client_id"],
+            "code": result.code,
+            "code_verifier": pkce.code_verifier,
+        }, follow_redirects = False)
+
+
+async def _microsoft_device(auth, flow, oauth):
+    """Entra public clients have no secret or return address. Only the short user code leaves Studio."""
+    endpoint = auth.context.oauth_metadata
+    client_id = oauth["oauth_client_id"]
+    async with http_client() as client:
+        response = await client.post(
+            str(endpoint.issuer).rstrip("/") + "/oauth2/v2.0/devicecode",
+            data = {"client_id": client_id, "scope": " ".join(oauth["oauth_scopes"])},
+            follow_redirects = False,
+        )
+        if response.status_code != 200:
+            raise SignInError("Microsoft declined device sign-in. Check the application ID, tenant and public client settings.")
+        grant = response.json()
+        interval = max(1, int(grant.get("interval", 5)))
+        deadline = time.monotonic() + min(int(grant["expires_in"]), SIGN_IN_WINDOW_SECONDS)
+        flow.microsoft_user_code = grant["user_code"]
+        flow.authorization_url = "https://microsoft.com/devicelogin"
+        flow.status = "waiting"
+        flow.url_ready.set()
+        try:
+            while time.monotonic() + interval < deadline:
+                await asyncio.sleep(interval)
+                response = await client.post(str(endpoint.token_endpoint), data = {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "client_id": client_id,
+                    "device_code": grant["device_code"],
+                }, follow_redirects = False)
+                if response.status_code == 200:
+                    return response
+                if response.status_code == 429:
+                    interval += 5
+                    continue
+                if response.status_code != 400:
+                    raise SignInError("Could not check the Microsoft sign-in. Try again.")
+                error = response.json().get("error")
+                if error == "authorization_pending":
+                    continue
+                if error == "slow_down":
+                    interval += 5
+                    continue
+                if error in ("authorization_declined", "access_denied"):
+                    raise SignInError("Microsoft sign-in was declined.")
+                if error == "expired_token":
+                    break
+                raise SignInError("Microsoft declined device sign-in. Enable public client flows or use a web client.")
+            raise SignInError("The Microsoft code expired. Sign in again for a new code.")
+        finally:
+            flow.microsoft_user_code = None
+            if flow.status == "waiting":
+                flow.status = "finishing"
+
+
 async def sign_in(url, flow, oauth):
-    if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
+    if not oauth.get("oauth_client_id"):
         raise SignInError("Configure the app credentials before signing in.")
     auth = mcp_client._oauth(url, oauth_web = flow, **oauth)
     auth.httpx_client_factory = http_client
     await auth._initialize()
     auth.context.oauth_metadata = metadata(url)
-    if url == DROPBOX_URL:
-        async def authorize(link):
-            extra = "&force_reapprove=true" if flow.fresh else ""
-            await flow.authorize(auth, link + "&token_access_type=offline" + extra)
-        auth.context.redirect_handler = authorize
-    request = await auth._perform_authorization()
-    async with http_client() as client:
-        response = await client.send(request, follow_redirects = False)
+    if url in MICROSOFT_BY_URL and not oauth.get("oauth_client_secret"):
+        response = await _microsoft_device(auth, flow, oauth)
+    elif url == DROPBOX_URL and not _dropbox_redirect(flow, oauth):
+        response = await _dropbox_code(auth, flow, oauth)
+        if response.status_code in (400, 401):
+            raise SignInError("Dropbox declined the code. Sign in again and paste the new code.")
+    else:
+        if url == DROPBOX_URL:
+            async def authorize(link):
+                extra = "&force_reapprove=true" if flow.fresh else ""
+                await flow.authorize(auth, link + "&token_access_type=offline" + extra)
+            auth.context.redirect_handler = authorize
+        request = await auth._perform_authorization()
+        async with http_client() as client:
+            response = await client.send(request, follow_redirects = False)
     if response.status_code != 200:
         raise SignInError("Sign-in failed. Check the app credentials, redirect URL and permissions.")
     await auth._handle_token_response(response)

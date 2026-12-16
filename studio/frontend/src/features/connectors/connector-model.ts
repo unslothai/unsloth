@@ -327,6 +327,11 @@ export function slackAppSetup(
   return { url: url.href, scopes: user };
 }
 
+export function googleDesktopCallback(callbackUrl: string): boolean {
+  const url = parseUrl(callbackUrl);
+  return Boolean(url && url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+}
+
 export function googlePersonalSetup(desktop: boolean): string {
   const type = desktop ? "desktop" : "web";
   return `https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=${type}&isAgent=true`;

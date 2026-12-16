@@ -93,6 +93,7 @@ from models.mcp_servers import (
     McpWorkspaceClientUpdate,
     McpConnectorResponse,
     McpOAuthFlowResponse,
+    McpDropboxCode,
     McpOAuthStart,
     McpStdioDecodeRequest,
     McpStdioEncodeResponse,
@@ -1439,13 +1440,13 @@ async def _replace_workspace_client(provider, payload, via_api_key, no_credentia
     if via_api_key or no_credential:
         raise HTTPException(status_code = 403, detail = "Change the app in Studio settings.")
     client_id = payload.client_id.strip()
-    if not client_id or not payload.client_secret.strip():
+    if not client_id or (provider == "google" and not payload.client_secret.strip()):
         raise HTTPException(status_code = 400, detail = "Enter the client ID and secret.")
     rows = mcp_connectors.workspace_rows(provider, payload.previous_client_id, mcp_servers_db.list_servers())
     if not rows:
         raise HTTPException(status_code = 409, detail = "The saved app has changed.")
     mcp_servers_db.replace_workspace_client(
-        [row["id"] for row in rows], client_id, payload.client_secret
+        [row["id"] for row in rows], client_id, payload.client_secret.strip() or None
     )
     for row in rows:
         mcp_connectors.cancel_server_flows(row["id"])
@@ -1521,6 +1522,30 @@ async def get_oauth_flow(flow_id: str, current_subject: str = Depends(get_curren
     if flow is None:
         raise HTTPException(status_code = 404, detail = "This sign-in is no longer running.")
     return flow.public()
+
+
+@router.post("/oauth/flows/{flow_id}/dropbox-code", status_code = 204)
+async def submit_dropbox_code(
+    flow_id: str,
+    payload: McpDropboxCode,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    if via_api_key or no_credential:
+        raise HTTPException(status_code = 403, detail = "Finish Dropbox sign-in from the Unsloth UI.")
+    flow = mcp_connectors.get_flow(flow_id)
+    if flow is None:
+        raise HTTPException(status_code = 404, detail = "This sign-in is no longer running.")
+    if not flow.dropbox_code_required or flow.status != "waiting":
+        raise HTTPException(status_code = 409, detail = "This sign-in is not waiting for a Dropbox code.")
+    code = payload.code.strip()
+    if not code or not code.isascii() or not code.isprintable() or " " in code or "://" in code:
+        raise HTTPException(status_code = 400, detail = "Paste only the code shown by Dropbox.")
+    try:
+        mcp_connectors.complete_callback(flow, {"code": code})
+    except mcp_connectors.SignInError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc))
 
 
 @router.delete("/oauth/flows/{flow_id}", status_code = 204)

@@ -180,7 +180,7 @@ export function FieldRow({ id, label, description, stacked, children }: {
   );
 }
 
-export function CopyField({ id, value }: { id: string; value: string }) {
+export function CopyField({ id, value, label }: { id: string; value: string; label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   return (
@@ -189,7 +189,7 @@ export function CopyField({ id, value }: { id: string; value: string }) {
         id={id}
         readOnly
         value={value}
-        aria-label={t("settings.connectors.redirect")}
+        aria-label={label ?? t("settings.connectors.redirect")}
         onFocus={(event) => event.target.select()}
         dir="ltr"
         className="h-9 pr-10 font-mono text-xs md:text-xs"

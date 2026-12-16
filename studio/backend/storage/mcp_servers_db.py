@@ -170,7 +170,7 @@ def update_server(id: str, changes: dict) -> bool:
         conn.close()
 
 
-def replace_workspace_client(server_ids: list[str], client_id: str, secret: str) -> None:
+def replace_workspace_client(server_ids: list[str], client_id: str, secret: Optional[str]) -> None:
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()

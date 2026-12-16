@@ -9,13 +9,12 @@ import { Spinner } from "@/components/ui/spinner";
 import { ConnectionStatusLine } from "@/features/chat";
 import type { McpServerConfig } from "@/features/chat";
 import { SettingsSection } from "@/features/settings";
-import { isTauri } from "@/lib/api-base";
 import { useRef, useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry, WorkspaceProvider } from "./api";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileUpIcon } from "lucide-react";
 import { SecretInput, SignInWaiting } from "./connector-connect";
 import { ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
-import { type ConnectorStatus, googlePersonalSetup, parseGoogleClient, WORKSPACES } from "./connector-model";
+import { type ConnectorStatus, googleDesktopCallback, googlePersonalSetup, parseGoogleClient, WORKSPACES } from "./connector-model";
 import { connectorCallbackUrl, type useConnectorSignIn } from "./use-connector-sign-in";
 
 const ENABLE_APIS_URL =
@@ -46,11 +45,15 @@ export function Workspace({
   const workspace = WORKSPACES.find((item) => item.provider === provider)!;
   const google = provider === "google";
   const callbackUrl = connectorCallbackUrl();
+  const desktop = googleDesktopCallback(callbackUrl);
   const openLabel = t("shell.search.footer.open");
   const saved = [...servers.values()].find((server) => server.oauth_client_id);
   const needsClient = entries.some((entry) => entry.needs_client);
   const [editingSaved, setEditing] = useState(false);
   const editing = !saved || editingSaved;
+  const [manualGoogle, setManualGoogle] = useState(false);
+  const [webMicrosoft, setWebMicrosoft] = useState(false);
+  const needsSecret = google || webMicrosoft;
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -65,7 +68,9 @@ export function Workspace({
     !needsClient ||
     (!reading &&
       !importError &&
-      (editing ? Boolean(clientId.trim() && clientSecret.trim()) : Boolean(saved.has_oauth_client_secret)));
+      (editing
+        ? Boolean(clientId.trim() && (!needsSecret || clientSecret.trim()))
+        : !google || Boolean(saved.has_oauth_client_secret)));
   const connected = [...servers.values()].filter((row) => authState[row.id] === "signed_in").length;
 
   return (
@@ -94,22 +99,39 @@ export function Workspace({
                   <SetupStep
                     n={1}
                     title={t("settings.connectors.personal")}
-                    link={{ label: "Google Cloud", url: googlePersonalSetup(isTauri) }}
+                    link={{ label: "Google Cloud", url: googlePersonalSetup(desktop) }}
                   >
-                    {isTauri ? t("settings.connectors.desktopClient") : t("settings.connectors.client")}
-                    {!isTauri && <CopyField id="google-redirect" value={callbackUrl} />}
+                    {desktop ? t("settings.connectors.desktopClient") : t("settings.connectors.client")}
+                    {!desktop && <CopyField id="google-redirect" value={callbackUrl} />}
+                    {!desktop && new URL(callbackUrl).hostname.endsWith(".trycloudflare.com") && (
+                      <p>{t("settings.connectors.temporaryRedirect", { provider: workspace.name })}</p>
+                    )}
                     <p>{t("settings.connectors.personalAccount")}</p>
                   </SetupStep>
                 ) : (
                   <SetupStep n={1} title="Microsoft Entra" link={{ label: openLabel, url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" }}>
-                    <p>{entries[0]?.client_hint}</p>
-                    <CopyField id="microsoft-redirect" value={callbackUrl} />
-                    {new URL(callbackUrl).hostname.endsWith(".trycloudflare.com") && (
-                      <p>{t("settings.connectors.temporaryRedirect", { provider: workspace.name })}</p>
-                    )}
+                    {webMicrosoft ? (
+                      <>
+                        <p>{t("settings.connectors.microsoftWeb")}</p>
+                        <CopyField id="microsoft-redirect" value={callbackUrl} />
+                        {new URL(callbackUrl).hostname.endsWith(".trycloudflare.com") && (
+                          <p>{t("settings.connectors.temporaryRedirect", { provider: workspace.name })}</p>
+                        )}
+                      </>
+                    ) : <p>{entries[0]?.client_hint}</p>}
+                    <button
+                      type="button" className="self-start font-medium text-foreground hover:underline"
+                      disabled={busy}
+                      onClick={() => {
+                        setWebMicrosoft(!webMicrosoft);
+                        setClientSecret("");
+                      }}
+                    >
+                      {webMicrosoft ? t("settings.connectors.microsoftDevice") : t("settings.connectors.microsoftWebSwitch")}
+                    </button>
                   </SetupStep>
                 )}
-                <SetupStep n={2} title={t("settings.connectors.paste")}>
+                <SetupStep n={2} title={needsSecret ? t("settings.connectors.paste") : "Application (client) ID"}>
                   {google && (
                     <>
                       <input
@@ -125,10 +147,11 @@ export function Workspace({
                           clearImport();
                           try {
                             const text = file.size <= 64 * 1024 ? await file.text() : "";
-                            const client = parseGoogleClient(text, isTauri, callbackUrl);
+                            const client = parseGoogleClient(text, desktop, callbackUrl);
                             setImportError(!client);
                             if (client) {
                               setImported(true);
+                              setManualGoogle(false);
                               setClientId(client.id);
                               setClientSecret(client.secret);
                             }
@@ -153,38 +176,52 @@ export function Workspace({
                         )}
                         {t("settings.connectors.importClient")}
                       </Button>
+                      <button
+                        type="button" className="self-start font-medium text-foreground hover:underline"
+                        disabled={busy || reading} aria-expanded={manualGoogle}
+                        onClick={() => setManualGoogle(!manualGoogle)}
+                      >
+                        {manualGoogle ? t("common.cancel") : t("settings.connectors.manualClient")}
+                      </button>
                       {importError && <ConnectorError>{t("settings.connectors.invalidClient")}</ConnectorError>}
                     </>
                   )}
-                  <fieldset
-                    disabled={busy || reading}
-                    className="mt-1 grid min-w-0 grid-cols-1 gap-3 text-foreground @min-[570px]:grid-cols-2"
-                  >
-                    <FieldRow stacked id={`${provider}-client-id`} label="Client ID">
-                      <Input
-                        id={`${provider}-client-id`}
-                        value={clientId}
-                        spellCheck={false}
-                        placeholder={google ? "1234-abc.apps.googleusercontent.com" : undefined}
-                        autoComplete="off"
-                        onChange={(event) => {
-                          clearImport();
-                          setClientId(event.target.value);
-                        }}
-                        className="h-10 font-mono text-xs md:text-xs"
-                      />
-                    </FieldRow>
-                    <FieldRow stacked id={`${provider}-client-secret`} label={t("settings.connectors.secret")}>
-                      <SecretInput
-                        id={`${provider}-client-secret`}
-                        value={clientSecret}
-                        onChange={(value) => {
-                          clearImport();
-                          setClientSecret(value);
-                        }}
-                      />
-                    </FieldRow>
-                  </fieldset>
+                  {(!google || manualGoogle) && (
+                    <fieldset
+                      disabled={busy || reading}
+                      className={needsSecret ? "mt-1 grid min-w-0 grid-cols-1 gap-3 text-foreground @min-[570px]:grid-cols-2" : "text-foreground"}
+                    >
+                      <div className="flex min-w-0 flex-col gap-2">
+                        <label className={needsSecret ? "text-sm font-medium" : "sr-only"} htmlFor={`${provider}-client-id`}>
+                          {google ? "Client ID" : "Application (client) ID"}
+                        </label>
+                        <Input
+                          id={`${provider}-client-id`}
+                          value={clientId}
+                          spellCheck={false}
+                          placeholder={google ? "1234-abc.apps.googleusercontent.com" : undefined}
+                          autoComplete="off"
+                          onChange={(event) => {
+                            clearImport();
+                            setClientId(event.target.value);
+                          }}
+                          className="h-10 font-mono text-xs md:text-xs"
+                        />
+                      </div>
+                      {needsSecret && (
+                        <FieldRow stacked id={`${provider}-client-secret`} label={t("settings.connectors.secret")}>
+                          <SecretInput
+                            id={`${provider}-client-secret`}
+                            value={clientSecret}
+                            onChange={(value) => {
+                              clearImport();
+                              setClientSecret(value);
+                            }}
+                          />
+                        </FieldRow>
+                      )}
+                    </fieldset>
+                  )}
                   {saved && (
                     <p className="text-amber-700 dark:text-amber-400">{t("settings.connectors.workspaceChange", { provider: workspace.name })}</p>
                   )}
@@ -264,6 +301,8 @@ export function Workspace({
                   onClick={() => {
                     setClientId(saved.oauth_client_id ?? "");
                     setClientSecret("");
+                    setManualGoogle(false);
+                    setWebMicrosoft(!google && Boolean(saved.has_oauth_client_secret));
                     setEditing(true);
                   }}
                 >

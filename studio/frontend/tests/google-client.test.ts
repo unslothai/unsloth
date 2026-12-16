@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseGoogleClient } from "../src/features/connectors/connector-model.ts";
+import { googleDesktopCallback, googlePersonalSetup, parseGoogleClient } from "../src/features/connectors/connector-model.ts";
 
 const callback = "http://127.0.0.1:8888/api/mcp/servers/oauth/callback";
 const client = { client_id: "123-example.apps.googleusercontent.com", client_secret: "test" };
@@ -31,5 +31,17 @@ test("reject malformed or ambiguous Google credentials", () => {
     JSON.stringify({ web: { ...client, redirect_uris: callback + "/suffix" } }),
   ]) {
     assert.equal(parseGoogleClient(file, true, callback), null);
+  }
+});
+
+test("Google personal setup uses desktop clients only on HTTP loopback callbacks", () => {
+  for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+    const local = googleDesktopCallback(callback.replace("127.0.0.1", host));
+    assert.equal(local, true);
+    assert.equal(new URL(googlePersonalSetup(local)).searchParams.get("clientType"), "desktop");
+  }
+  for (const remote of ["https://studio.example", "http://192.168.1.1", "http://localhost.example", "https://example.trycloudflare.com"]) {
+    assert.equal(googleDesktopCallback(remote), false);
+    assert.equal(new URL(googlePersonalSetup(googleDesktopCallback(remote))).searchParams.get("clientType"), "web");
   }
 });

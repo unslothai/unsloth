@@ -14,6 +14,7 @@ class ProviderAPI:
     def __init__(self):
         self.requests = []
         self.scopes = {}
+        self.device_errors = ["authorization_pending"]
         self.reject_once = False
         self.reject_refresh = False
         self.status = 200
@@ -30,9 +31,32 @@ class ProviderAPI:
         if path.endswith("/authorize"):
             self.scopes[host] = request.url.params["scope"]
             return http.Response(200, text = "Approve")
+        if path.endswith("/devicecode"):
+            assert host == "login.microsoftonline.com" and request.method == "POST"
+            fields = parse_qs(request.content.decode())
+            assert set(fields) == {"client_id", "scope"}
+            self.scopes[host] = fields["scope"][0]
+            return http.Response(200, json = {
+                "user_code": "TESTCODE", "device_code": "private-device-code",
+                "verification_uri": "https://microsoft.com/devicelogin", "interval": 1, "expires_in": 60,
+            })
         if path.endswith("/token"):
             fields = parse_qs(request.content.decode())
-            assert fields["client_secret"] == ["test-secret"]
+            if fields.get("client_id") == ["ms-public"]:
+                assert host == "login.microsoftonline.com"
+                assert "client_secret" not in fields and "authorization" not in request.headers
+                if fields["grant_type"] != ["refresh_token"]:
+                    assert fields["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
+                    assert fields["device_code"] == ["private-device-code"]
+                    if self.device_errors:
+                        return http.Response(400, json = {"error": self.device_errors.pop(0)})
+            elif fields.get("client_id") == ["dropbox-public"]:
+                assert host == "api.dropboxapi.com"
+                assert "client_secret" not in fields and "authorization" not in request.headers
+                if fields.get("code") == ["invalid-code"]:
+                    return http.Response(400, json = {"error": "invalid_grant"})
+            else:
+                assert fields["client_secret"] == ["test-secret"]
             if fields["grant_type"] == ["refresh_token"]:
                 if self.reject_refresh:
                     return http.Response(400, json = {"error": "invalid_grant"})

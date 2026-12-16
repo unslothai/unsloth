@@ -262,7 +262,7 @@ class McpGoogleApproval(BaseModel):
 class McpWorkspaceClientUpdate(BaseModel):
     previous_client_id: StrictStr = Field(min_length = 1)
     client_id: StrictStr = Field(min_length = 1)
-    client_secret: StrictStr = Field(min_length = 1)
+    client_secret: StrictStr
 
 
 class McpOAuthStart(BaseModel):
@@ -270,7 +270,13 @@ class McpOAuthStart(BaseModel):
     fresh: bool = False
 
 
+class McpDropboxCode(BaseModel):
+    code: StrictStr = Field(min_length = 1, max_length = 1024, repr = False)
+
+
 class McpOAuthFlowResponse(BaseModel):
+    dropbox_code_required: bool = False
+    microsoft_user_code: Optional[str] = None
     flow_id: str
     server_id: str
     status: Literal["starting", "waiting", "finishing", "connected", "failed", "cancelled"]

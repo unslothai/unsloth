@@ -37,16 +37,24 @@ saved by earlier development builds may need a new sign-in.
 
 ### Google Workspace
 
-The six services share one Google OAuth client, with a separate grant per service.
+Open **Settings → Connectors → Google Workspace**. If your operator has supplied
+a client, click **Connect** beside an app. Otherwise, set up one client for all
+six services. Studio requests access separately for each app.
 
-1. In **Settings → Connectors → Google Workspace**, use the Google Cloud links to create
-   a project and enable the Workspace APIs and their MCP endpoints.
-2. Configure the OAuth consent screen and audience. For an app in testing, add your
-   Google account as a test user.
-3. Create a **Web application** client. Paste Studio's redirect URL under **Authorized
-   redirect URIs** and select **Use this client for an AI-powered agent**.
-4. Enter the client ID and secret in Studio, then choose **Connect** for each service and
-   review the requested permissions.
+1. Choose **Google Cloud** to open [Google's personal setup](https://developers.google.com/workspace/guides/configure-mcp-servers).
+   Leave **Use this client for an AI-powered agent** enabled.
+2. On desktop or when Studio is open at HTTP localhost or a loopback IP,
+   select **Desktop app**. Google handles the local return address. For a remote
+   HTTPS installation, choose **Web application** and register the exact redirect
+   URL Studio displays. A changed hostname requires an updated URL.
+3. Download the client JSON and choose **Import client JSON** in Studio. You can
+   also enter credentials manually. Select **Connect** beside an app and sign in
+   with the account that created the personal client.
+
+For a shared installation, use a web client with your own stable HTTPS domain
+and configure the Google Cloud audience and consent screen. The **Advanced**
+section links to project creation and API settings. For an app in testing, add
+the users as test users.
 
 Studio requests Gmail read and draft access, read-only Drive and Calendar access, and
 editing access for Sheets, Docs and Slides, plus offline access so the backend can refresh
@@ -112,16 +120,21 @@ Open **Settings → Connectors → Microsoft 365**. If your operator has already
 configured an app, choose **Connect** beside the first app you want to use.
 Otherwise, set up one registration for all six apps.
 
-1. In [Microsoft Entra](https://entra.microsoft.com/), register an application for
-   accounts in any organization and personal Microsoft accounts. Add a **Web**
-   redirect URI matching the URL Studio shows. When working locally, open Studio
-   at `http://localhost` with its port before copying the URL. Use stable HTTPS for
-   remote installations. Update the URI if your Cloudflare address changes.
-2. Create a client secret under **Certificates & secrets**. Enter the application
-   (client) ID and secret **value** in Studio.
-3. Choose **Connect** beside an app and approve its
-   [delegated permissions](https://learn.microsoft.com/graph/auth-v2-user).
-   Connect more apps from the same list. Studio reuses the registration.
+1. In [Microsoft Entra](https://entra.microsoft.com/), register an app for the
+   accounts you support. The default `common` authority supports accounts from
+   any organization and personal Microsoft accounts.
+2. Under **Authentication → Advanced settings**, enable **Allow public client
+   flows**. Copy the **Application (client) ID** from **Overview** into Studio.
+3. Choose **Connect** beside an app, copy the displayed code and choose
+   **Open Microsoft**. Enter the code on Microsoft's page and review the
+   requested permissions. Studio detects completion automatically.
+
+[Device sign-in](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-device-code)
+works without a client secret, redirect URL or public Studio address. If your
+organization blocks device sign-in, choose **Use a web client**. Register the
+displayed URL under **Web** and enter your client ID and the secret **value**
+from **Certificates & secrets**. For local web redirects, use
+`http://localhost` with the Studio port. For remote redirects, use stable HTTPS.
 
 Each app requests `User.Read` to verify the account and `offline_access` to
 refresh sign-in, plus the [Microsoft Graph permissions](https://learn.microsoft.com/graph/permissions-reference)
@@ -149,24 +162,37 @@ app. Microsoft can combine consent for the registration. Revoke access in
 Microsoft to remove that consent. **Change → Save** replaces the registration and
 signs out the Microsoft apps using it.
 
-Operators can provide a shared registration with `UNSLOTH_MICROSOFT_MCP_CLIENT_ID`
-and `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET`. Set `UNSLOTH_MICROSOFT_TENANT_ID`
-for a single tenant. The default authority is `common`.
+Operators can set `UNSLOTH_MICROSOFT_MCP_CLIENT_ID` for device sign-in.
+For direct browser sign-in, also set `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET`
+and register the Studio web callback. Set `UNSLOTH_MICROSOFT_TENANT_ID`
+for a single tenant.
 
 #### Dropbox
+
+Choose **Settings → Connectors → Dropbox**. With an operator-supplied app,
+this opens Dropbox consent directly. If Studio asks for an app key, set it up
+once for your account.
 
 1. Create a [scoped app](https://www.dropbox.com/developers/apps/create). Use
    **App folder** for a dedicated folder or **Full Dropbox** to read existing files.
 2. Enable `account_info.read`, `files.metadata.read` and `files.content.read`
-   under **Permissions** and submit the changes. Add the exact Studio redirect URL
-   in **Settings**.
-3. Open **Settings → Connectors → Dropbox**, enter the app key and app secret
-   and sign in. Try “Find my project notes and summarize the latest file.”
+   under **Permissions** and submit the changes. Copy **App key** from **Settings**.
+3. Enter the key in Studio and choose **Sign in**. Approve access in Dropbox,
+   paste the one-time code back into Studio and choose **Connect**.
 
-Operators can set `UNSLOTH_DROPBOX_MCP_CLIENT_ID` to the app key and
-`UNSLOTH_DROPBOX_MCP_CLIENT_SECRET` to the app secret. Restart Studio after changing
-the environment. Shared registrations still require each user to authorize their
-own account. An existing personal registration takes precedence.
+This uses [Dropbox's no-redirect PKCE flow](https://dropbox-sdk-python.readthedocs.io/en/latest/api/oauth.html).
+The personal setup needs no app secret, registered callback or public address.
+Try “Find my project notes and summarize the latest file.”
+
+Operators can set `UNSLOTH_DROPBOX_MCP_CLIENT_ID` to the app key. To skip
+copying a code, add the Studio URL ending in `/api/mcp/servers/oauth/callback`
+to the Dropbox app's **Redirect URIs** and set `UNSLOTH_DROPBOX_MCP_REDIRECT_URI`
+to that exact value. For example, use
+`http://localhost:8888/api/mcp/servers/oauth/callback` for a local server
+on port 8888. Studio uses the code flow on other addresses. Existing clients
+configured with `UNSLOTH_DROPBOX_MCP_CLIENT_SECRET` and no explicit redirect
+setting retain browser redirects. Restart Studio after changing environment
+variables. Each Studio user still authorizes their own account.
 
 Dropbox, OneDrive and SharePoint support UTF-8 text (including CSV), text-based
 PDF, DOCX and XLSX previews up to 8 MiB per file. Excel previews read stored cell

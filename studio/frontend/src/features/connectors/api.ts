@@ -29,6 +29,8 @@ export type ConnectorAuthState = "signed_in" | "signed_out" | "expired" | "not_a
 
 export interface SignInFlow {
   flow_id: string;
+  dropbox_code_required?: boolean;
+  microsoft_user_code?: string | null;
   server_id: string;
   status: "starting" | "waiting" | "finishing" | "connected" | "failed" | "cancelled";
   authorization_url: string | null;
@@ -58,6 +60,13 @@ export function startConnectorSignIn(
 
 export function getConnectorSignIn(flowId: string): Promise<SignInFlow> {
   return mcpRequest(`/oauth/flows/${encodeURIComponent(flowId)}`);
+}
+
+export function submitDropboxCode(flowId: string, code: string): Promise<void> {
+  return mcpRequest(`/oauth/flows/${encodeURIComponent(flowId)}/dropbox-code`, {
+    method: "POST",
+    body: { code },
+  });
 }
 
 export function cancelConnectorSignIn(flowId: string): Promise<void> {

@@ -15,6 +15,8 @@ export interface SignInState {
   authorizationUrl: string | null;
   error: string | null;
   popupBlocked: boolean;
+  dropboxCodeRequired?: boolean;
+  microsoftUserCode?: string | null;
   target?: string;
 }
 
@@ -286,7 +288,10 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       attempt.deadline = Date.now() + SIGN_IN_WINDOW_MS;
       flows.current.set(serverId, flow.flow_id);
       let blocked = false;
-      if (isTauri) {
+      if (flow.microsoft_user_code) {
+        // Show the code before opening the Microsoft page that asks for it.
+        closePopup(serverId);
+      } else if (isTauri) {
         openExternalLink(url);
       } else if (popup && !popup.closed) {
         popup.location.href = url;
@@ -295,10 +300,11 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       }
       update(serverId, {
         flowId: flow.flow_id, status: "waiting", authorizationUrl: url, error: null, popupBlocked: blocked, target: attempt.target,
+        dropboxCodeRequired: flow.dropbox_code_required, microsoftUserCode: flow.microsoft_user_code,
       });
       poll(serverId, flow.flow_id);
     },
-    [poll, settle, update],
+    [closePopup, poll, settle, update],
   );
 
   const reopen = useCallback(

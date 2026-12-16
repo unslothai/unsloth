@@ -14,7 +14,7 @@ import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
-import type { ConnectorAuth, ConnectorEntry } from "./api";
+import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
 import { canParseUrl, slackAppSetup, slackPermissionsChanged } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
@@ -66,6 +66,59 @@ export function SecretInput({ id, value, placeholder, token, onChange }: {
   );
 }
 
+function DropboxCode({ flowId, onReopen, onCancel }: {
+  flowId: string;
+  onReopen: () => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit() {
+    if (busy || !code.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await submitDropboxCode(flowId, code.trim());
+      setCode("");
+    } catch (reason) {
+      setBusy(false);
+      setError(reason instanceof Error ? reason.message : t("settings.connectors.failed"));
+    }
+  }
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-4">
+      <FieldRow stacked id="dropbox-code" label={t("settings.connectors.dropboxCode")}>
+        <Input
+          id="dropbox-code" type="password" autoComplete="off" disabled={busy}
+          value={code} onChange={(event) => setCode(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+        />
+      </FieldRow>
+      {error && <ConnectorError>{error}</ConnectorError>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onReopen}>
+          {t("shell.search.footer.open")} Dropbox
+          <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+        </Button>
+        <Button type="button" size="sm" variant="outline" className="ms-auto" onClick={onCancel}>
+          {t("common.cancel")}
+        </Button>
+        <Button type="button" size="sm" disabled={busy || !code.trim()} onClick={() => void submit()}>
+          {busy && <Spinner className="size-3.5" />}
+          {t("settings.connectors.connect")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function SignInWaiting({ name, state, onReopen, onCancel }: {
   name: string;
   state: SignInState;
@@ -73,6 +126,29 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
   onCancel: () => void;
 }) {
   const t = useT();
+  if (state.status === "waiting" && state.dropboxCodeRequired && state.flowId) {
+    return <DropboxCode key={state.flowId} flowId={state.flowId} onCancel={onCancel} onReopen={onReopen} />;
+  }
+  if (state.status === "waiting" && state.microsoftUserCode) {
+    const label = t("settings.connectors.microsoftCode");
+    return (
+      <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-4 text-sm">
+        <p>{label}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-40">
+            <CopyField id={`microsoft-code-${state.flowId}`} value={state.microsoftUserCode} label={label} />
+          </div>
+          <Button type="button" size="sm" onClick={onReopen}>
+            {t("shell.search.footer.open")} Microsoft
+            <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+          </Button>
+          <Button type="button" size="sm" variant="outline" className="ms-auto" onClick={onCancel}>
+            {t("common.cancel")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
   const finishing = state.status === "finishing";
   return (
     <div
@@ -159,7 +235,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     (!needsClient ||
       Boolean(
         values.clientId.trim() &&
-          (values.clientSecret ||
+          (dropbox || values.clientSecret ||
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
   const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
@@ -176,7 +252,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   );
   const clientFields = (
     <>
-      <FieldRow stacked id="connector-client-id" label={entry?.id === "dropbox" ? "App key" : "Client ID"}>
+      <FieldRow stacked id="connector-client-id" label="Client ID">
         <Input
           id="connector-client-id"
           value={values.clientId}
@@ -188,7 +264,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
       <FieldRow
         stacked
         id="connector-client-secret"
-        label={entry?.id === "dropbox" ? "App secret" : t("settings.connectors.secret")}
+        label={t("settings.connectors.secret")}
         description={editing?.has_oauth_client_secret ? t("settings.connectors.saved") : undefined}
       >
         <SecretInput
@@ -228,43 +304,47 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                 ? t(slackAppOpened ? "settings.connectors.slackSetup" : "settings.connectors.slackPublic")
                 : entry?.description ?? t("settings.connectors.customHint")}
             </p>
-            {entry && !newSlack && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
+            {entry && !newSlack && !dropbox && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
           </div>
         </div>
 
-        {hasFields && (
+        {hasFields && !(dropbox && waiting) && (
           <fieldset
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
-            {guided && (
+            {dropbox && needsClient && (
+              <div className="flex flex-col gap-3">
+                <FieldRow stacked id="connector-client-id" label="Dropbox App key">
+                  <Input
+                    id="connector-client-id" value={values.clientId} autoComplete="off" spellCheck={false}
+                    onChange={(event) => set({ clientId: event.target.value })}
+                    className="h-10 font-mono text-sm"
+                  />
+                </FieldRow>
+                <details className="group/help text-sm">
+                  <summary className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+                    <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
+                    {t("settings.connectors.dropboxKey")}
+                  </summary>
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{entry.client_hint}</p>
+                  <Button type="button" variant="outline" size="sm" className="mt-3"
+                    onClick={() => openExternalLink("https://www.dropbox.com/developers/apps/create")}>
+                    Dropbox App Console
+                    <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+                  </Button>
+                </details>
+              </div>
+            )}
+            {entry?.id === "discord" && (
               <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
-                <SetupStep
-                  n={1}
-                  title={dropbox ? "Dropbox App Console" : "Discord Developer Portal"}
-                  link={{ label: t("shell.search.footer.open"), url: dropbox ? "https://www.dropbox.com/developers/apps/create" : entry.token_url! }}
-                >
-                  <p>{entry.client_hint ?? entry.token_hint}</p>
-                  {dropbox && (
-                    <>
-                      <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
-                      {new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
-                        <p>{t("settings.connectors.temporaryRedirect", { provider: entry.name })}</p>
-                      )}
-                    </>
-                  )}
+                <SetupStep n={1} title="Discord Developer Portal"
+                  link={{ label: t("shell.search.footer.open"), url: entry.token_url! }}>
+                  <p>{entry.token_hint}</p>
                 </SetupStep>
-                <SetupStep n={2} title={dropbox ? t("settings.connectors.paste") : tokenLabel}>
-                  {dropbox ? (
-                    <div className="grid min-w-0 grid-cols-1 gap-3 text-foreground @min-[570px]:grid-cols-2">
-                      {clientFields}
-                    </div>
-                  ) : (
-                    <>
-                      <label className="sr-only" htmlFor="connector-token">{tokenLabel}</label>
-                      {tokenField}
-                    </>
-                  )}
+                <SetupStep n={2} title={tokenLabel}>
+                  <label className="sr-only" htmlFor="connector-token">{tokenLabel}</label>
+                  {tokenField}
                 </SetupStep>
               </ol>
             )}

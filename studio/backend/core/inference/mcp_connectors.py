@@ -129,8 +129,8 @@ def _microsoft(service: str, name: str, path: str, description: str, *scopes: st
         "https://learn.microsoft.com/graph/auth-v2-user", "microsoft",
         needs_client = True, client_env = _MICROSOFT_ENV,
         client_hint = (
-            "Register a Web app for any organization and personal Microsoft accounts. "
-            "Add this redirect URL and create a client secret. Use its value below."
+            "Register an app for your account type. In Authentication, enable Allow public client flows. "
+            "Copy the Application (client) ID from Overview."
         ),
         scopes = ("offline_access", "User.Read", *scopes),
     )
@@ -164,8 +164,8 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_env = ("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "UNSLOTH_DROPBOX_MCP_CLIENT_SECRET"),
         client_hint = (
-            "Create a scoped app. Choose App folder or Full Dropbox. Enable account_info.read, "
-            "files.metadata.read and files.content.read. Add this redirect URL in Settings."
+            "Create a scoped app for Full Dropbox or just its app folder. In Permissions, enable "
+            "account_info.read, files.metadata.read and files.content.read. Copy the app key from Settings."
         ),
         scopes = ("account_info.read", "files.metadata.read", "files.content.read"),
     ),
@@ -470,6 +470,11 @@ def saved_workspace_secret(provider: str, client_id: str, rows: list[dict]) -> O
     return next(filter(None, saved), None)
 
 
+def _configured_client(entry: Connector) -> bool:
+    key, secret = env_client(entry)
+    return bool(key and (secret or entry.id == "dropbox" or entry.category == "microsoft"))
+
+
 def connector_oauth_kwargs(row: dict) -> dict:
     connector = connector_for_row(row)
     if connector is None or not row.get("use_oauth"):
@@ -479,11 +484,8 @@ def connector_oauth_kwargs(row: dict) -> dict:
         kwargs["oauth_scopes"] = slack_scopes(row)
     elif connector.scopes:
         kwargs["oauth_scopes"] = list(connector.scopes)
-    if not row.get("oauth_client_id"):
-        client_id, client_secret = env_client(connector)
-        if client_id and client_secret:
-            kwargs["oauth_client_id"] = client_id
-            kwargs["oauth_client_secret"] = client_secret
+    if not row.get("oauth_client_id") and _configured_client(connector):
+        kwargs["oauth_client_id"], kwargs["oauth_client_secret"] = env_client(connector)
     return kwargs
 
 
@@ -492,7 +494,7 @@ def catalog() -> list[dict]:
     return [
         {
             **{key: value for key, value in vars(entry).items() if key not in private},
-            "needs_client": entry.needs_client and not all(env_client(entry)),
+            "needs_client": entry.needs_client and not _configured_client(entry),
             **({"slack_scopes": SLACK_SCOPES} if entry.id == "slack" else {}),
         }
         for entry in CONNECTORS
@@ -538,10 +540,14 @@ class SignInFlow:
     callback: Optional[asyncio.Future] = None
     attempts: int = 0
     fresh: bool = False
+    dropbox_code_required: bool = False
+    microsoft_user_code: Optional[str] = None
 
     def public(self) -> dict:
         return {
             "flow_id": self.id,
+            "dropbox_code_required": self.dropbox_code_required and self.status == "waiting",
+            "microsoft_user_code": self.microsoft_user_code if self.status == "waiting" else None,
             "server_id": self.server_id,
             "status": self.status,
             "authorization_url": self.authorization_url if self.status == "waiting" else None,
@@ -556,7 +562,7 @@ class SignInFlow:
         async with auth.httpx_client_factory() as client:
             picker = (
                 _with_prompt(authorization_url, "select_account")
-                if self.fresh
+                if self.fresh and not self.dropbox_code_required
                 else authorization_url
             )
             response = await client.get(picker, follow_redirects = False)
