@@ -388,3 +388,13 @@ def test_noscript_fallback_keeps_its_byline_when_links_open():
     out = html_to_markdown(html, main_content = True)
     assert "Story sentence 11" in out
     assert "By Jane Doe" in out
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_label_only_shell_stays_empty_for_caller_fallbacks(main_content):
+    html = (
+        "<html><head><title>Video - YouTube</title></head><body>"
+        '<button aria-expanded="false" aria-controls="g">Guide</button>'
+        '<nav id="g" hidden><a href="/">Home</a></nav></body></html>'
+    )
+    assert html_to_markdown(html, main_content = main_content).strip() == ""

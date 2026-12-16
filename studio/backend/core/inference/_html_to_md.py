@@ -3277,9 +3277,13 @@ def html_to_markdown(
         lambda: (0, _render_body(source_html, main_content, site_links, span_limit)), site_links
     )
     rendered = opened[1]
-    # an empty closed page keeps its noscript fallback, as before disclosures were read
-    if closed is not None and (has_noscript and not closed[1].strip()):
-        rendered = closed[1]
+    opened_reads = closed is None
+    if not opened_reads and not closed[1].strip():
+        clean = site_links.clean if site_links is not None else str
+        opened_reads = _visible_chars(clean(rendered)) >= _MIN_MAIN_CONTENT_CHARS
+        # stray labels must not stand in for the empty page the noscript and caller fallbacks expect
+        if has_noscript or not opened_reads:
+            rendered = closed[1]
     if has_noscript and not rendered.strip():
         # read whole: scoped, a link card's <article> inside one post would stand in for the thread
         exposed = _NOSCRIPT_TAG.sub(r"<\1div", source_html)
@@ -3293,6 +3297,6 @@ def html_to_markdown(
         (visible, fallback), _ = _read_disclosures(render_fallback, site_links)
         if visible >= _MIN_MAIN_CONTENT_CHARS:
             rendered = fallback
-        elif opened[1].strip():
+        elif opened_reads and opened[1].strip():
             rendered = opened[1]
     return site_links.finish(rendered) if site_links is not None else rendered
