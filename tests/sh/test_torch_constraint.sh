@@ -94,9 +94,9 @@ _count_bounded_companion() {  # $1 = TORCHVISION / TORCHAUDIO, $2 = torchvision 
     local _bound="$2>=[0-9][0-9.]*,<([0-9][0-9.]*|[\$][{]_${1}_CEILING[}])"
     local _n _var _all _ok
     _n=$(grep -cE "^[[:space:]]*${1}_CONSTRAINT=\"${_bound}\"\$" "$INSTALL_SH" || true)
-    for _var in $(grep -oE "^[[:space:]]*${1}_CONSTRAINT=\"[\$][{]?_[A-Za-z0-9_]+[}]?\"\$" "$INSTALL_SH" \
+    for _var in $(grep -oE "^[[:space:]]*${1}_CONSTRAINT=\"([\$]_[A-Za-z0-9_]+|[\$][{]_[A-Za-z0-9_]+[}])\"\$" "$INSTALL_SH" \
                   | sed -E 's/.*="[$][{]?(_[A-Za-z0-9_]+)[}]?"$/\1/'); do
-        _all=$(grep -cE "^[[:space:]]*${_var}=\"" "$INSTALL_SH" || true)
+        _all=$(grep -cE "^[[:space:]]*${_var}=" "$INSTALL_SH" || true)
         _ok=$(grep -cE "^[[:space:]]*${_var}=\"${_bound}\"\$" "$INSTALL_SH" || true)
         if [ "$_all" -ge 1 ] && [ "$_all" = "$_ok" ]; then _n=$((_n + 1)); fi
     done
