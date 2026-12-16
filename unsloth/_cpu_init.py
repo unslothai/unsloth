@@ -785,24 +785,29 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
-_CPU_EXPERIMENTAL_CONFIGS = {
-    "ORPOConfig": "orpo",
-    "CPOConfig": "cpo",
-    "GKDConfig": "gkd",
-    "OnlineDPOConfig": "online_dpo",
-}
+def _cpu_experimental_rl_config(name):
+    # Newer TRL moved these configs to trl.experimental.*; each import is written
+    # out so no module name is assembled at runtime.
+    if name == "ORPOConfig":
+        from trl.experimental.orpo import ORPOConfig as config
+    elif name == "CPOConfig":
+        from trl.experimental.cpo import CPOConfig as config
+    elif name == "GKDConfig":
+        from trl.experimental.gkd import GKDConfig as config
+    elif name == "OnlineDPOConfig":
+        from trl.experimental.online_dpo import OnlineDPOConfig as config
+    else:
+        return None
+    return config
 
 
 def _cpu_rl_config(name):
     config = getattr(sys.modules.get("trl"), name, None)
-    if config is None and name in _CPU_EXPERIMENTAL_CONFIGS:
-        import importlib
+    if config is None:
         import warnings
-
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            module = importlib.import_module("trl.experimental." + _CPU_EXPERIMENTAL_CONFIGS[name])
-        config = getattr(module, name, None)
+            config = _cpu_experimental_rl_config(name)
     return config
 
 
@@ -830,7 +835,7 @@ del (
     _name,
     _config,
     _cpu_rl_config,
-    _CPU_EXPERIMENTAL_CONFIGS,
+    _cpu_experimental_rl_config,
     _install_cpu_muon,
     _install_cpu_adamw_4bit,
     _install_cpu_max_steps_none,
