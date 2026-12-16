@@ -6688,6 +6688,27 @@ _DSV41_EXPERT_FIRST_DRAFT = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
 _DSV41_EXPERT_FIRST_SHAPE = ("deepseek41", 40, 384, 6)
 _DSV41_EXPERT_FIRST_VRAM_MIB = (31 * 1024, 32 * 1024)
 _DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
+# The same plan when the user types a fixed Context Length (131,072-160,768) with speculation still on Auto. Before
+# this, any explicit length skipped the probe and kept the Q8_0 DSpark at -ub 512 (13.4 GiB expert cache instead of
+# 20.8). RTX 5090 at 160,000: d0 50.8 vs 30.3 tok/s, d16k 47.0 vs 30.7, chat 43.7 vs 34.1, pp8k 765 vs 525.
+# The --fit-ctx floor stays. UNSLOTH_DSV41_FIXED_EXPERT_FIRST=0 keeps the DSpark plan for fixed lengths.
+_DSV41_FIXED_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_FIXED_EXPERT_FIRST"
+
+
+def _dsv41_fixed_expert_first_ok(
+    *,
+    requested_ctx: int,
+    effective_ctx: int,
+    gpu_free_mib: float,
+    host_available_mib: Optional[int],
+) -> bool:
+    """Fixed lengths from 128 Ki tokens up to the largest Auto fit measured on these hosts."""
+    return (
+        131072 <= requested_ctx <= 160768
+        and requested_ctx == effective_ctx
+        and gpu_free_mib >= 31 * 1024
+        and (host_available_mib or 0) >= 230 * 1024
+    )
 
 
 def _dsv41_expert_first_ok(
@@ -36542,7 +36563,25 @@ class LlamaCppBackend:
                             and _mtp_will_engage
                             and not _draft_on_cpu
                             and not _target_fits_somewhere
-                            and not explicit_ctx
+                            # A fixed context still allows Auto speculation. Keep the requested
+                            # fit floor and reuse the sidecar probe at that exact length.
+                            and (
+                                not explicit_ctx
+                                or (
+                                    _moe_switch(_DSV41_FIXED_EXPERT_FIRST_ENV) != "off"
+                                    and ctx_override is None
+                                    and server_caps.get("supports_fit_ctx")
+                                    and server_caps.get("supports_fit_target")
+                                    and _vram_frac == _CTX_FIT_VRAM_FRACTION
+                                    and len(gpus) == 1
+                                    and _dsv41_fixed_expert_first_ok(
+                                        requested_ctx = requested_ctx,
+                                        effective_ctx = effective_ctx,
+                                        gpu_free_mib = gpus[0][1],
+                                        host_available_mib = self._available_system_memory_mib(),
+                                    )
+                                )
+                            )
                             and not _oom_ctx_cap
                             and not intent.gguf_lora_path
                             and not intent.n_cpu_moe
