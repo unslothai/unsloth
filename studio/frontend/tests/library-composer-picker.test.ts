@@ -34,6 +34,7 @@ function pickerHarness({
   let current: Instance;
   let cursor = 0;
   let effects: (() => void)[] = [];
+  const audioStops: string[] = [];
   const slot = () => current.slots[cursor++] ??= {};
   const memo = (make: () => unknown, deps?: unknown[]) => {
     const entry = slot();
@@ -89,6 +90,10 @@ function pickerHarness({
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@hugeicons/core-free-icons": { GridViewIcon: "GridViewIcon", LeftToRightListBulletIcon: "ListIcon" },
     "@/features/library/components/library-cards": { ItemCard: "ItemCard", ItemTile: "ItemTile", Masonry: "Masonry" },
+    "@/features/library/audio-playback": {
+      stopLibraryAudio: () => { audioStops.push("all"); },
+      stopLibraryAudioUnlessShown: (shown: ReadonlySet<string>) => { audioStops.push([...shown].join(",")); },
+    },
     "@/features/library/actions-context": { LibraryActionsProvider: "LibraryActionsProvider" },
     "./library-attachment-picker.css": {},
     "@/components/ui/button": { Button: "Button" },
@@ -99,6 +104,7 @@ function pickerHarness({
     "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
   });
   return {
+    audioStops,
     mount(): Instance {
       const instance: Instance = { slots: [], target: "single:existing", closes: 0,
         onClose: () => { instance.closes += 1; } };
@@ -207,4 +213,15 @@ test("a file attached before a later failure leaves the selection, so a retry do
     loop.slice(0, 400),
     /await attach\.current\?\.\(item\)[\s\S]*setChosen\(\(ids\) => ids\.filter\(\(id\) => id !== item\.id\)\)/,
   );
+});
+
+test("a clip started from the picker stops with its card and when the picker closes", () => {
+  const host = pickerHarness();
+  const instance = host.mount();
+  host.render(instance);
+  // List view (the stubbed storage): no card is shown, so any clip stops.
+  assert.ok(host.audioStops.includes("all"));
+  host.audioStops.length = 0;
+  host.unmount(instance);
+  assert.deepEqual(host.audioStops, ["all"]);
 });

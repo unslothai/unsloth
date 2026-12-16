@@ -46,6 +46,7 @@ import { Button } from "@/components/ui/button";
 import { CardSelectionContext } from "@/features/library/components/card-selection";
 import { LibraryActionsProvider, type LibraryActions } from "@/features/library/actions-context";
 import { ItemCard, ItemTile } from "@/features/library/components/library-cards";
+import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "@/features/library/audio-playback";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import "./library-attachment-picker.css";
 
@@ -171,6 +172,13 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
       .slice(0, 200);
   }, [items, query]);
 
+
+  // Only grid cards carry a pause control, as on the Library page: a clip stops with its card.
+  useEffect(() => stopLibraryAudio, []);
+  useEffect(() => {
+    if (view !== "grid") stopLibraryAudio();
+    else stopLibraryAudioUnlessShown(new Set(results.map((item) => item.id)));
+  }, [view, results]);
 
   const [chosen, setChosen] = useState<string[]>([]);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
