@@ -223,12 +223,19 @@ type QuantListing =
 
 // As the model picker reads a GGUF's quants: disk first when it is on device, then the Hub's, merged.
 // listGgufVariants caches, and a finished download clears that cache for its repo.
-function readQuants(repoId: string, onDevice: boolean): Promise<ImageQuantRow[]> {
+function readQuants(
+  repoId: string,
+  onDevice: boolean,
+  onCached: (rows: ImageQuantRow[]) => void,
+): Promise<ImageQuantRow[]> {
+  const rows = (listing: Awaited<ReturnType<typeof listGgufVariants>> | null | undefined) =>
+    imageQuantRows(listing?.variants ?? [], listing?.default_variant);
   return loadPickerGgufVariants(
     (localOnly) => listGgufVariants(repoId, hfApiToken(getHfToken()), { localOnly }),
     { onDevice, canDiscoverRemote: () => !isHuggingFaceOffline() },
-    () => undefined,
-  ).then((listing) => imageQuantRows(listing?.variants ?? [], listing?.default_variant));
+    // The disk answer shows at once; a slow Hub lookup only adds to it.
+    (listing) => onCached(rows(listing)),
+  ).then(rows);
 }
 
 async function readDownloaded(): Promise<Set<string>> {
@@ -364,7 +371,8 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         const repoId = repos[next++];
         try {
           const onDevice = downloaded.has(repoId.toLowerCase());
-          settle(repoId, { status: "ready", rows: await readQuants(repoId, onDevice) });
+          const ready = (rows: ImageQuantRow[]) => settle(repoId, { status: "ready", rows });
+          ready(await readQuants(repoId, onDevice, ready));
         } catch (error) {
           settle(repoId, {
             status: "error",

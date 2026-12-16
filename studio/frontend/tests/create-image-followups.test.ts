@@ -26,6 +26,26 @@ test("the quant list loads like the model picker's: disk first when on device, t
   assert.match(picker, /return loadPickerGgufVariants\(/);
   assert.match(picker, /\{ onDevice, canDiscoverRemote: \(\) => !isHuggingFaceOffline\(\) \}/);
   assert.match(picker, /const onDevice = downloaded\.has\(repoId\.toLowerCase\(\)\);/);
+  // The cached quants show before the Hub answers, as in the model picker.
+  assert.match(picker, /\(listing\) => onCached\(rows\(listing\)\),/);
+  assert.match(picker, /ready\(await readQuants\(repoId, onDevice, ready\)\);/);
+});
+
+test("a queued turn keeps the Create image switch it was sent with", async () => {
+  const { snapshotQueuedChatRunSettings } = await import(
+    "../src/features/chat/utils/queued-chat-run-settings.ts"
+  );
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const state = { params: {} } as Parameters<typeof snapshotQueuedChatRunSettings>[0];
+  useCreateImageStore.getState().setEnabled(true);
+  const queued = snapshotQueuedChatRunSettings(state);
+  useCreateImageStore.getState().setEnabled(false);
+  assert.equal(queued.createImageEnabled, true);
+  assert.equal(snapshotQueuedChatRunSettings(state).createImageEnabled, false);
+  assert.match(
+    readSrc("features/chat/api/chat-adapter.ts"),
+    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
+  );
 });
 
 test("the download dialog uses the Images page's pick and load toasts, and a superseded load stays out", () => {

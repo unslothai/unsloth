@@ -4,6 +4,7 @@
 import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
+import { useCreateImageStore } from "../stores/create-image-store.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -67,6 +68,8 @@ export type QueuedChatRunSettings = Pick<
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
   // When the turn was decided: a pick made after queueing outranks this turn's model.
   modelIntent?: number;
+  // The Create image switch lives in its own store; a queued turn keeps the choice it was sent with.
+  createImageEnabled?: boolean;
 };
 
 type PendingSettings = {
@@ -92,6 +95,7 @@ export function snapshotQueuedChatRunSettings(
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
   }
+  snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
   }

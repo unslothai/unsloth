@@ -157,7 +157,7 @@ test("a send with Create image on offers the image tool; a hosted image model ke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /let createImageEnabled =\s*useCreateImageStore\.getState\(\)\.enabled && !deepResearchArmed;/,
+    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
   );
   // An Eject that wins the generator read drops the resident media tools too.
   assert.match(

@@ -5664,7 +5664,8 @@ export function createOpenAIStreamAdapter(
       // decides when to call it.
       // Deep Research runs its own tools, so it wins, as it did over the Images pill.
       let createImageEnabled =
-        useCreateImageStore.getState().enabled && !deepResearchArmed;
+        (queuedRunSettings?.createImageEnabled ?? useCreateImageStore.getState().enabled) &&
+        !deepResearchArmed;
       const createImageOn =
         createImageEnabled &&
         supportsStudioToolsForThisTurn &&
