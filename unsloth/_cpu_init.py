@@ -871,7 +871,8 @@ class UnslothTrainer(_SFTTrainer):
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
             )
-        lr = self.args.learning_rate
+        # A custom optimizer_cls_and_kwargs lr wins, as in unsloth/trainer.py.
+        lr = optimizer_kwargs.get("lr", self.args.learning_rate)
         if embedding_lr is None:
             embedding_lr = lr
 

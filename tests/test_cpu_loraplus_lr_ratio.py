@@ -24,7 +24,7 @@ from unsloth import FastLanguageModel, UnslothTrainer, UnslothTrainingArguments
 import torch, transformers as t, tokenizers
 from datasets import Dataset
 
-work, ratio, embedding_lr = sys.argv[1], json.loads(sys.argv[3]), json.loads(sys.argv[4])
+work, ratio, embedding_lr, custom_lr = sys.argv[1], json.loads(sys.argv[3]), json.loads(sys.argv[4]), json.loads(sys.argv[5])
 fixture = os.path.join(work, "fixture")
 torch.manual_seed(0)
 t.Qwen3ForCausalLM(t.Qwen3Config(
@@ -55,7 +55,9 @@ else:
     targets = ["q_proj", "v_proj"] + (["embed_tokens"] if embedding_lr is not None else [])
     model = FastLanguageModel.get_peft_model(model, r = 8, lora_alpha = 16, target_modules = targets,
                                              use_gradient_checkpointing = False, random_state = 3407)
-    trainer = UnslothTrainer(model = model, args = args, train_dataset = rows, processing_class = tok)
+    custom = None if custom_lr is None else (torch.optim.AdamW, {"lr": custom_lr})
+    trainer = UnslothTrainer(model = model, args = args, train_dataset = rows, processing_class = tok,
+                             optimizer_cls_and_kwargs = custom)
     names = {id(p): n for n, p in model.named_parameters()}
     before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
     trainer.train()
@@ -77,6 +79,7 @@ def _run(
     tmp_path_factory,
     ratio,
     embedding_lr = None,
+    custom_lr = None,
 ):
     pytest.importorskip("trl")
     work = tmp_path_factory.mktemp("cpu_loraplus")
@@ -100,6 +103,7 @@ def _run(
             str(_ROOT),
             json.dumps(ratio),
             json.dumps(embedding_lr),
+            json.dumps(custom_lr),
         ],
         env = env,
         capture_output = True,
@@ -136,3 +140,13 @@ def test_cpu_loraplus_scales_lora_b_lr(tmp_path_factory, embedding_lr):
 def test_cpu_loraplus_rejects_non_positive_ratio(tmp_path_factory, ratio):
     out = _run(tmp_path_factory, ratio)
     assert out.get("args_error", "").startswith("ValueError"), out
+
+
+def test_cpu_loraplus_uses_custom_optimizer_lr(tmp_path_factory):
+    # optimizer_cls_and_kwargs' lr is the base rate, as on GPU; args.learning_rate is 1e-3.
+    out = _run(tmp_path_factory, 16.0, custom_lr = 2e-4)
+    lrs = out["lr"]
+    lora_b = [lr for n, lr in lrs.items() if ".lora_B." in n]
+    lora_a = [lr for n, lr in lrs.items() if ".lora_A." in n]
+    assert lora_b and all(lr == pytest.approx(2e-4 * 16) for lr in lora_b), lrs
+    assert lora_a and all(lr == pytest.approx(2e-4) for lr in lora_a), lrs
