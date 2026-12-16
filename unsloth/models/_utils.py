@@ -12571,8 +12571,6 @@ def _record_qat_engagement(
     record(model, name, count)
     why = "no Linear / Embedding layer matched the scheme's filters"
     if not require(name, count, why):
-        # Not strict: say so, or a QAT run that quantizes nothing (every in_features below the scheme's group
-        # size, say) looks exactly like a QAT run.
         warnings.warn(
             f"Unsloth: qat_scheme = {scheme if isinstance(scheme, str) else 'custom'!r} fake-quantizes no layer "
             f"of this model ({why}, e.g. in_features below the scheme's group size), so training runs without "
