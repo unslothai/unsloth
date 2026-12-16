@@ -774,24 +774,46 @@ def _pad_mm_slices(base_result):
     return int(base_result.shape[-1]) % align != 0
 
 
-def _graph_break_is_fatal_now():
-    # fullgraph=True / error_on_graph_break on the tracing root; unknown (no tracer API) counts as fatal.
+# Inductor's pad_mm (shape_padding) may pad a misaligned matmul's output columns and hand back a strided slice of the
+# padded buffer. DoRA's combine saves the base result for the magnitude gradient, and with dynamic shapes the compiled
+# backward asserted that saved slice's stride from the first traced length (Qwen4's 4-wide block_inject_weight on a
+# T4: "expected size 2==2, stride 376==512"). Copying the base result through an opaque op keeps the layer traced: the
+# copy is contiguous and is what gets saved, while the slice stays inside the forward graph.
+_HAS_BASE_COPY_OP = bool(_OPS.get("_dora_base_copy_ready", False))
+if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
     try:
-        from torch._dynamo.symbolic_convert import InstructionTranslator
-        tx = InstructionTranslator.current_tx()
+
+        @torch.library.custom_op("unsloth::dora_contiguous_base", mutates_args = ())
+        def _dora_base_copy_op(base_result: torch.Tensor) -> torch.Tensor:
+            return base_result.clone(memory_format = torch.contiguous_format)
+
+        @_dora_base_copy_op.register_fake
+        def _(base_result):
+            return torch.empty_like(base_result, memory_format = torch.contiguous_format)
+
+        def _dora_base_copy_backward(ctx, grad):
+            return grad
+
+        _dora_base_copy_op.register_autograd(_dora_base_copy_backward)
+        _OPS["_dora_base_copy_ready"] = True
+        _HAS_BASE_COPY_OP = True
     except Exception:
-        return True
-    if tx is None:
-        return True
-    return bool(getattr(tx, "one_graph", True)) or bool(getattr(tx, "error_on_graph_break", False))
+        _HAS_BASE_COPY_OP = False
 
 
-# Evaluated at trace time (Dynamo cannot trace the tracer lookup); fullgraph is fixed per compile call.
-_graph_break_is_fatal = (
-    torch.compiler.assume_constant_result(_graph_break_is_fatal_now)
-    if hasattr(torch.compiler, "assume_constant_result")
-    else _graph_break_is_fatal_now
-)
+_COPY_ON_CPU = False  # tests: take the copy path on CPU
+
+
+def _contiguous_base_result(base_result):
+    """Under compile, copy a base result whose columns pad_mm may pad; None when the copy op is unavailable."""
+    device = base_result.device.type
+    if not (
+        device == "cuda" or device == "xpu" or _COPY_ON_CPU
+    ):  # pad_mm pads CUDA (ROCm too) and XPU matmuls only
+        return base_result
+    if not _HAS_BASE_COPY_OP:
+        return None
+    return torch.ops.unsloth.dora_contiguous_base(base_result)
 
 
 def patch_peft_dora_factored_norm():
@@ -827,23 +849,21 @@ def patch_peft_dora_factored_norm():
             base_result is not None
             and torch.compiler.is_compiling()
             and _pad_mm_slices(base_result)
-            and not _graph_break_is_fatal()
         ):
-            # Inductor's pad_mm pads this layer's output columns and hands back a strided slice, which the
-            # combine saves for backward. With dynamic shapes the compiled backward then asserts that slice's
-            # stride from the first traced length (e.g. Qwen4's 4-wide block_inject_weight on a T4:
-            # "expected size 2==2, stride 376==512"). Run this layer eagerly so the slice leaves the graph;
-            # a fullgraph=True compile keeps it traced, since the break would be Unsupported there.
-            return _eager_dora_forward(
-                self,
-                x,
-                lora_A = lora_A,
-                lora_B = lora_B,
-                scaling = scaling,
-                base_layer = base_layer,
-                base_result = base_result,
-                **kwargs,
-            )
+            copied = _contiguous_base_result(base_result)
+            if copied is None:
+                # torch without torch.library.custom_op: run this layer eagerly so the slice leaves the graph.
+                return _eager_dora_forward(
+                    self,
+                    x,
+                    lora_A = lora_A,
+                    lora_B = lora_B,
+                    scaling = scaling,
+                    base_layer = base_layer,
+                    base_result = base_result,
+                    **kwargs,
+                )
+            base_result = copied
         lora_A_weight = getattr(lora_A, "weight", None)
         lora_B_weight = getattr(lora_B, "weight", None)
         weight = None

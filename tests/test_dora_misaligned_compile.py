@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) run their combine
-eagerly under torch.compile: the padded output's strided slice is saved for backward, and with dynamic shapes the
-compiled backward asserted its stride from the first traced length ("expected size 2==2, stride 376==512")."""
+"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) copy the base result
+through an opaque op under torch.compile: otherwise the padded output's strided slice is saved for backward, and with
+dynamic shapes the compiled backward asserted its stride from the first traced length ("expected size 2==2, stride
+376==512"). The layer stays in the graph (no graph break)."""
 
 import importlib.util
 import os
@@ -77,32 +78,61 @@ def test_pad_mm_misaligned_width(monkeypatch, out_features, dtype, eager):
     assert mod._pad_mm_slices(torch.empty(2, 3, out_features, dtype = dtype)) is eager
 
 
-@pytest.mark.parametrize("out_features, breaks", [(4, True), (48, False)])
-def test_misaligned_layer_leaves_the_graph(monkeypatch, out_features, breaks):
+@pytest.mark.parametrize("out_features", [4, 48])
+@pytest.mark.parametrize("fullgraph", [False, True])
+def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgraph):
     peft, mod = _load(monkeypatch)
+    assert mod._HAS_BASE_COPY_OP
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)  # take the GPU path on CPU
     layer = _dora_layer(peft, out_features, torch.bfloat16, "cpu")
-    x = torch.randn(2, 5, 64, dtype = torch.bfloat16)
+    x = torch.randn(2, 5, 64, dtype = torch.bfloat16, requires_grad = True)
     fn = _fn(layer)
     eager = fn(x)
+    eager.float().sum().backward()
+    eager_grads = [x.grad.clone(), layer.lora_magnitude_vector["default"].weight.grad.clone()]
+    x.grad = None
+    layer.lora_magnitude_vector["default"].weight.grad = None
     from torch._dynamo.utils import counters
+
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
 
     torch._dynamo.reset()
     counters.clear()
-    traced = torch.compile(fn, backend = "eager")(x)
+    traced = torch.compile(fn, backend = backend, fullgraph = fullgraph)(x)
     torch.testing.assert_close(traced, eager)
-    assert (sum(counters["graph_break"].values()) > 0) is breaks
+    traced.float().sum().backward()
+    torch.testing.assert_close(x.grad, eager_grads[0])
+    torch.testing.assert_close(layer.lora_magnitude_vector["default"].weight.grad, eager_grads[1])
+    assert sum(counters["graph_break"].values()) == 0
+    assert len(graphs) == 1
+    copied = any(
+        "dora_contiguous_base" in str(node.target) for gm in graphs for node in gm.graph.nodes
+    )
+    assert copied is (out_features == 4)
 
 
-def test_misaligned_layer_stays_traced_under_fullgraph(monkeypatch):
-    # A graph break is Unsupported under fullgraph=True, so the layer keeps the traced path there.
-    peft, mod = _load(monkeypatch)
-    layer = _dora_layer(peft, 4, torch.bfloat16, "cpu")
-    x = torch.randn(2, 5, 64, dtype = torch.bfloat16)
-    fn = _fn(layer)
-    eager = fn(x)
-    torch._dynamo.reset()
-    traced = torch.compile(fn, backend = "eager", fullgraph = True)(x)
-    torch.testing.assert_close(traced, eager)
+def test_base_copy_op_is_contiguous_identity():
+    from torch.library import opcheck
+
+    spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_copy_op", _PATH)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    assert mod._HAS_BASE_COPY_OP
+    padded = torch.randn(2, 7, 8, requires_grad = True)
+    base = padded[..., :4]  # the strided slice pad_mm hands back
+    out = torch.ops.unsloth.dora_contiguous_base(base)
+    assert out.is_contiguous() and torch.equal(out, base)
+    (out * torch.arange(4.0)).sum().backward()
+    torch.testing.assert_close(padded.grad[..., :4], torch.arange(4.0).expand(2, 7, 4))
+    assert not padded.grad[..., 4:].any()
+    opcheck(
+        torch.ops.unsloth.dora_contiguous_base.default, (torch.randn(3, 8)[:, :5].requires_grad_(),)
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "Inductor pad_mm on CUDA")
