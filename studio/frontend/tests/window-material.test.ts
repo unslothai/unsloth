@@ -328,7 +328,7 @@ test("glass gives the chat header's icon buttons the model picker's glass, not a
 	assert.match(page, /data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto/);
 	const titlebar = readFileSync(new URL("../src/components/tauri/window-titlebar.tsx", import.meta.url), "utf8");
 	assert.match(titlebar, /role="toolbar"\n\s*aria-label=\{t\("desktopShell\.navigation"\)\}\n\s*data-titlebar-nav=""/);
-	assert.match(page, /aria-label="New chat"\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
+	assert.match(page, /aria-label=\{t\("chatPage\.newChat"\)\}\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
 });
 
 test("docked Run settings rounds its top corner only while no pinned sidebar strip meets it", () => {

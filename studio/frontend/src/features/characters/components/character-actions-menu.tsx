@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import {
   DropdownMenu,
@@ -115,15 +116,19 @@ export function CharacterActionsMenu({
               </DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
-            <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />
-            {t("characters.actions.useAsPersona")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setReplacing(true)}>
-            <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
-            {t("characters.actions.replace")}
-          </DropdownMenuItem>
+          {character.assistant ? null : (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
+                <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />
+                {t("characters.actions.useAsPersona")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setReplacing(true)}>
+                <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
+                {t("characters.actions.replace")}
+              </DropdownMenuItem>
+            </>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
             <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />

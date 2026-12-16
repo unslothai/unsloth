@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -23,7 +24,7 @@ test("the MCP menu keeps Blender and adds the three managed editors after it", (
   const editors = COMPOSER.indexOf(".filter((id) => !EDITOR_MCP[id].more)");
   const more = COMPOSER.indexOf("<DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>");
   assert.ok(blender > 0 && editors > blender && more > editors);
-  for (const id of ["godot", "figma", "roblox"]) {
+  for (const id of ["unity", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`${id}: \\{[\\s\\S]*?more: true,`));
   }
   assert.match(COMPOSER, /<BlenderMcpSetup/);
@@ -78,6 +79,7 @@ test("editors that run code outside the sandbox say so before consent", () => {
   assert.match(SETUP, /t\("settings\.sandbox\.editorMcpWarning", \{ name: copy\.name \}\)/);
   // Run automatically must not promise the sandbox covers MCP tools (#19769).
   assert.doesNotMatch(PERMISSION, /keep code in the sandbox/);
-  assert.match(PERMISSION, /Never ask\. MCP runs outside the sandbox/);
+  assert.match(PERMISSION, /descriptionKey: "permissionMenu\.descriptions\.off"/);
+  assert.match(enText("permissionMenu.descriptions.off"), /Never ask\. MCP runs outside the sandbox/);
   assert.match(SETUP, /aria-describedby=\{copy\.sandboxWarning \? `\$\{editorId\}-mcp-sandbox-warning` : undefined\}/);
 });

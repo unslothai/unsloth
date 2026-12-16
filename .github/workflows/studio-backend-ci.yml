@@ -252,7 +252,7 @@ jobs:
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchaudio<2.11'
           # Tracks pyproject.toml's cap.
-          "$UV" pip install --system 'transformers>=4.51,<=5.18.0'
+          "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
           # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
           # Install after CPU torch; version from extras-no-deps.txt.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
@@ -329,6 +329,15 @@ jobs:
             tests/test_diffusion_int8_cutlass_quick_race.py \
             tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
             tests/test_diffusion_int8_cutlass_priced_race.py
+
+      - name: Studio Hub tests
+        # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
+        # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
+        # only for packages that cannot be imported, and must not share a session with tests/.
+        if: matrix.scope == 'full' && matrix.shard == 'rest'
+        working-directory: studio/backend
+        run: |
+          python -m pytest hub/tests -q -rs --tb=short --timeout=330
 
       - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
@@ -559,7 +568,7 @@ jobs:
             'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
           # sentence-transformers rides the transformers pin so it cannot raise the ceiling, and
           # makes tests/test_st_modules_json_trust_gate.py run instead of skip.
-          uv pip install --system 'transformers>=4.51,<=5.18.0' sentence-transformers
+          uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
           uv pip install --system 'bitsandbytes>=0.45'
           # zoo from git main (needed by the conftest preload), with deps so triton is installed.

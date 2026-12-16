@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -186,9 +187,12 @@ function TemporaryChatButton({
   temporary: boolean;
   onToggle: () => void;
 }) {
-  const label = temporary
-    ? "Turn off temporary chat"
-    : "Turn on temporary chat";
+  const t = useT();
+  const label = t(
+    temporary
+      ? "chatExtras.headerMenu.temporaryOff"
+      : "chatExtras.headerMenu.temporaryOn",
+  );
   return (
     <Tooltip>
       <TooltipTrigger asChild={true}>

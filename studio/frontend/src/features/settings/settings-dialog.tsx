@@ -359,7 +359,6 @@ const TABS: TabDef[] = [
     id: "characters",
     labelKey: "settings.tabs.characters",
     icon: MaskTheater02Icon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "keyboard-shortcuts",

@@ -22,6 +22,7 @@ import {
 // Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
 import {
+  EMPTY_SEARCH_IMAGES,
   holdBackPartialSearchImageToken,
   parseSearchImagesSignature,
   placeSubjectImages,
@@ -559,7 +560,7 @@ function SandboxFileLink({
         void target
           .load()
           .then((blob) =>
-            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}` }),
+            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}`, sandbox: { sessionId, file } }),
           )
           .catch(() => toast.error(t("linkMenu.openFailed", { name: target.name })));
         return;
@@ -1638,10 +1639,16 @@ function MarkdownTextRenderer({
       ]),
     [threadId, projectId],
   );
-  const searchImages = useMemo(
+  const searchImagesEnabled = useChatRuntimeStore(
+    (state) => state.searchImages,
+  );
+  const parsedSearchImages = useMemo(
     () => parseSearchImagesSignature(searchImagesKey),
     [searchImagesKey],
   );
+  // Off also hides cards already fetched, not only new lookups (#23118).
+  const searchImages =
+    searchImagesEnabled ? parsedSearchImages : EMPTY_SEARCH_IMAGES;
   const messageTexts = useMemo(
     () => JSON.parse(messageTextKey) as string[],
     [messageTextKey],

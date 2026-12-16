@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 NPM_IOC_STRINGS: tuple[str, ...] = (
-    # Shai-Hulud TanStack wave -- May 11, 2026 (GHSA-g7cv-rxg3-hmpx).
+    # Shai-Hulud TanStack wave, May 11 2026.
     "router_init.js",
     "tanstack_runner.js",
     "router_runtime.js",
@@ -42,7 +42,7 @@ NPM_IOC_STRINGS: tuple[str, ...] = (
 
 # Hard pin-blocks for publicly confirmed malicious versions; keep in sync with scripts/scan_npm_packages.py.
 BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
-    # GHSA-g7cv-rxg3-hmpx -- TanStack May-11 2026 (84 versions).
+    # TanStack May-11 2026 (84 versions).
     "@tanstack/arktype-adapter": {"1.166.12", "1.166.15"},
     "@tanstack/eslint-plugin-router": {"1.161.9", "1.161.12"},
     "@tanstack/eslint-plugin-start": {"0.0.4", "0.0.7"},

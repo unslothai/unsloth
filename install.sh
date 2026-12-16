@@ -3605,7 +3605,7 @@ _mirror_spare_export() {
 
 # ── Install uv ──
 tauri_log "STEP" "Installing uv package manager"
-# 0.13.4 is the first uv whose bundled roots drop the compromised emSign CAs (GHSA-hq85-5cpj-mr62); anything older can be served forged PyPI wheels. It also clears 0.9.3, the first uv whose managed-Python manifest carries CPython 3.13.9 (older tops out at 3.13.8, which cannot import torch, see PYTHON_SKIP).
+# 0.13.4 is the first uv whose bundled roots drop the compromised emSign CAs; anything older can be served forged PyPI wheels. It also clears 0.9.3, the first uv whose managed-Python manifest carries CPython 3.13.9 (older tops out at 3.13.8, which cannot import torch, see PYTHON_SKIP).
 UV_MIN_VERSION="0.13.4"
 # The floor before this raised it. An offline host may keep a uv between the two, since those installs worked without touching the network; below it the installer rejected the uv outright and still has to, or it proceeds on a uv missing flags it is about to be handed (--default-index, --torch-backend).
 UV_OFFLINE_MIN_VERSION="0.8.16"
@@ -4263,19 +4263,93 @@ _uv_python_dir_fallback() {
     return 0
 }
 
-_run_uv_venv() {  # label, uv-venv args...
+# uv counts a managed Python with no interpreter as installed, so uv venv fails on it and a plain uv python install does nothing.
+_uv_repair_managed_python() {
+    _urmp_suffix=""
+    _urmp_range=false
+    case "$1" in
+        cpython-[0-9]*-*)
+            _urmp_version=${1#cpython-}
+            _urmp_version=${_urmp_version%%-*}
+            _urmp_suffix=${1#"cpython-$_urmp_version"}
+            ;;
+        ">="*)
+            [ "$1" = "$(_python_request "$PYTHON_VERSION")" ] || return 1
+            _urmp_version=$PYTHON_VERSION
+            _urmp_range=true
+            ;;
+        [0-9]*) _urmp_version=$1 ;;
+        *) return 1 ;;
+    esac
+    case "$_urmp_version" in
+        [0-9]*.[0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version${_urmp_suffix:--*}" ;;
+        [0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version.*${_urmp_suffix:--*}" ;;
+        *) return 1 ;;
+    esac
+    _urmp_minor=$(printf '%s' "$_urmp_version" | cut -d. -f1-2)
+    _urmp_store=$(uv python dir 2>/dev/null | tail -n 1)
+    [ -n "$_urmp_store" ] || return 1
+    # uv resolves a relative store from its working directory.
+    case "$_urmp_store" in /*) ;; *) _urmp_store="${UV_WORKING_DIR:-${UV_WORKING_DIRECTORY:-$PWD}}/$_urmp_store" ;; esac
+    _urmp_rc=1
+    for _urmp_dir in "$_urmp_store"/$_urmp_glob; do
+        [ -d "$_urmp_dir" ] || continue
+        _urmp_key=${_urmp_dir##*/}
+        # +freethreaded and +debug builds name their interpreter differently.
+        case "$_urmp_key" in *+*) continue ;; esac
+        # uv runs the interpreter from install/ when a build has one.
+        _urmp_base=$_urmp_dir
+        [ -d "$_urmp_dir/install" ] && _urmp_base=$_urmp_dir/install
+        [ -e "$_urmp_base/bin/python$_urmp_minor" ] && continue
+        _urmp_patch=${_urmp_key#cpython-}
+        [ "$_urmp_range" = true ] && _python_is_skipped "${_urmp_patch%%-*}" && continue
+        _urmp_rc=0
+        substep "uv's Python $_urmp_key is incomplete; reinstalling it." "$C_WARN"
+        # One build per call: uv refuses a whole batch over one it cannot resolve. The subshell keeps a mirror
+        # retry's switch to the mirror and spare use from later downloads; its traps clean up what the installer can't see.
+        (
+            _urmp_clean='rm -rf "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" "${_ric_log:-}" 2>/dev/null'
+            trap "$_urmp_clean; exit 129" HUP
+            trap "$_urmp_clean; exit 130" INT
+            trap "$_urmp_clean; exit 143" TERM
+            _run_uv_guarded "reinstall uv-managed Python" python install --reinstall --no-bin "$_urmp_key"
+        ) || true
+    done
+    return "$_urmp_rc"
+}
+
+_run_uv_venv_repairing() {
     _run_uv_venv_once "$@" && return 0
-    _uvv_rc=$?
-    _uv_python_dir_fallback || return "$_uvv_rc"
+    _urv_rc=$?
+    _urv_request=""
+    _urv_prev=""
+    for _urv_arg in "$@"; do
+        [ "$_urv_prev" = --python ] && _urv_request=$_urv_arg
+        _urv_prev=$_urv_arg
+    done
+    _uv_repair_managed_python "$_urv_request" || return "$_urv_rc"
     _run_uv_venv_once "$@"
 }
 
-# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_venv() {
+    _run_uv_venv_repairing "$@" && return 0
+    _uvv_rc=$?
+    _uv_python_dir_fallback || return "$_uvv_rc"
+    _run_uv_venv_repairing "$@"
+}
+
 _run_uv_venv_once() {  # label, uv-venv args...
+    _uvvo_label="$1"
+    shift
+    _run_uv_guarded "$_uvvo_label" venv "$@"
+}
+
+# uv runs install_name_tool on the CPython it installs. With none real, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_guarded() {
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then
-        run_install_cmd "$_uvv_label" uv venv "$@"
+        run_install_cmd "$_uvv_label" uv "$@"
         return $?
     fi
 
@@ -4296,7 +4370,7 @@ _run_uv_venv_once() {  # label, uv-venv args...
     fi
 
     if run_install_cmd "$_uvv_label" env \
-        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv venv "$@"; then
+        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv "$@"; then
         _uvv_status=0
     else
         _uvv_status=$?
@@ -7861,8 +7935,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.8}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.6"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.9}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.7"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

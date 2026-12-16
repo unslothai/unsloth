@@ -227,3 +227,48 @@ def test_an_oversized_image_is_refused_before_its_pixels_are_read(monkeypatch):
     with pytest.raises(ValueError, match = "too large"):
         decode_b64_image(data, max_side = 200)
     assert loads == []
+
+
+@pytest.mark.parametrize("kind", ["webp", "xmp", "profile", "jpeg"])
+def test_h3_upload_orientation_reaches_both_encoders_and_enhancer(monkeypatch, kind):
+    from collections import OrderedDict
+
+    pytest.importorskip("torch")
+    from core.inference import (
+        diffusion_minimax_h3_image as h3,
+        h3_image_prompt_enhancer as enhancer,
+    )
+    from core.inference.diffusion_conditioning import decode_condition_images
+    from core.inference.diffusion_families import detect_family
+
+    if kind == "webp":
+        from PIL import features
+
+        if not features.check("webp"):
+            pytest.skip(reason = "Pillow was built without the WebP codec this case encodes with")
+        buf = io.BytesIO()
+        exif = PIL.Exif()
+        exif[0x0112] = 6
+        _quadrant_image(128, 96).save(buf, format = "WEBP", exif = exif, lossless = True)
+        upload = "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+    elif kind == "profile":
+        upload = _raw_profile_png_data_url(6, 128, 96)
+    elif kind == "xmp":
+        upload = _phone_photo_data_url(128, 96, None, xmp_orientation = 6)
+    else:
+        upload = _phone_photo_data_url(128, 96, 6)
+
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", raising = False)
+    monkeypatch.setattr(h3, "_PREPARED_PICTURES", OrderedDict())
+    monkeypatch.setattr(h3, "H3_IMAGE_REFERENCE_SHORT_EDGE", (96, 96))
+    monkeypatch.setattr(h3, "H3_IMAGE_VISION_SHORT_EDGE", (96, 96))
+    monkeypatch.setattr(enhancer, "REFERENCE_MEGAPIXELS", 128 * 96 / 1024**2)
+    family = detect_family("MiniMaxAI/MiniMax-H3-Image")
+    images = decode_condition_images(family, upload, [upload])
+    expected = (96, 128) if kind == "jpeg" else (128, 96)
+    assert images[0].size == expected
+    vae, vision = h3.MiniMaxH3ImagePipeline.prepare_references(images, source_resize = False)
+    caption = PIL.open(io.BytesIO(enhancer.prepare_references([upload])[0]))
+    for picture in [*vae, *vision, caption]:
+        assert picture.size == expected
+        assert picture.tobytes() == images[0].tobytes()

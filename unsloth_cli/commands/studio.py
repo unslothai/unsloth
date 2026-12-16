@@ -18,6 +18,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import urllib.error
@@ -222,6 +223,7 @@ DESKTOP_SECRET_HASH_KEY = "desktop_secret_hash"
 DESKTOP_SECRET_CREATED_AT_KEY = "desktop_secret_created_at"
 PBKDF2_ITERATIONS = 100_000
 _START_API_KEY_MARKER_ENV = "_UNSLOTH_START_API_KEY_MARKER"
+_START_TOOLS_DEFAULT_ENV = "_UNSLOTH_START_TOOLS_DEFAULT"
 # Marks run()'s re-exec'd child; a marked child still outside the venv must stop, not loop.
 _STUDIO_REEXEC_ENV = "_UNSLOTH_STUDIO_REEXEC"
 _CLOUDFLARE_INTENT_ENV = "_UNSLOTH_CLOUDFLARE_INTENT"
@@ -1696,6 +1698,30 @@ def _parse_gpu_ids(value: Optional[str]) -> Optional[List[int]]:
     return ids or None
 
 
+def _load_option_conflict(
+    engine: str,
+    engine_parallelism: str,
+    gguf_variant: Optional[str],
+    engram: Optional[str],
+    *,
+    llama_args: bool = False,
+    npu: bool = False,
+) -> Optional[str]:
+    if engine not in ("auto", "strata") and (gguf_variant or llama_args):
+        return (
+            f"--engine {engine} serves safetensors checkpoints; GGUF variants and "
+            "llama-server flags apply only to the default backend."
+        )
+    if engram and (npu or engine != "auto" or not gguf_variant):
+        return (
+            "--engram applies to a GGUF quant of a Hugging Face repo; name one with "
+            "--model repo:QUANT or --gguf-variant."
+        )
+    if engine == "auto" and engine_parallelism != "tensor":
+        return "--engine-parallelism applies only to --engine vllm or --engine sglang."
+    return None
+
+
 def _load_model_via_http(
     port: int,
     api_key: str,
@@ -2611,14 +2637,14 @@ def run(
             "decode speed, MoE usually don't."
         ),
     ),
-    engine: Literal["auto", "vllm", "sglang"] = typer.Option(
+    engine: Literal["auto", "vllm", "sglang", "strata"] = typer.Option(
         "auto",
         "--engine",
         rich_help_panel = _RUN_PANEL_MODEL,
         help = (
-            "Serve a safetensors model with vLLM or SGLang instead of Unsloth Studio's default "
-            "backend. Installed on first use after a confirmation (--yes skips it); "
-            "Linux NVIDIA, or Windows through WSL2."
+            "Serve a safetensors model with vLLM or SGLang (Linux NVIDIA, or Windows through "
+            "WSL2), or a GGUF quant with Strata, instead of Unsloth Studio's default backend. "
+            "Installed on first use after a confirmation (--yes skips it)."
         ),
     ),
     engine_precision: Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"] = typer.Option(
@@ -2679,10 +2705,12 @@ def run(
         unsloth studio run --model some-model --chat-template-file /path/to/tpl.jinja
         unsloth studio run --model unsloth/Qwen3-27B-GGUF --gguf-variant Q8_0 --tensor-parallel
         unsloth studio run --model unsloth/Qwen3-8B --engine vllm --engine-parallelism data
+        unsloth studio run --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL --engine strata
     """
     # Passed via env, so an older re-exec target ignores it instead of treating it as a llama-server arg.
     inherited_start_api_key_marker = _consume_start_api_key_marker_env()
     start_api_key_marker = start_api_key_marker or inherited_start_api_key_marker
+    start_tools_default = os.environ.pop(_START_TOOLS_DEFAULT_ENV, None) == "1"
     runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
     # The group callback returns before its own clear once a subcommand is named, so this path must clear the override itself (#7331).
     _clear_hsa_override_before_launch(silent = bool(silent))
@@ -2780,25 +2808,35 @@ def run(
             raise typer.Exit(1)
         model = parsed_repo
         gguf_variant = gguf_variant or embedded_variant
-    if engine != "auto" and (gguf_variant or extra_llama_args):
-        typer.echo(
-            f"Error: --engine {engine} serves safetensors checkpoints; GGUF variants and "
-            "llama-server flags apply only to the default backend.",
-            err = True,
-        )
-        raise typer.Exit(2)
-    if engram and (npu_path or engine != "auto" or not gguf_variant):
-        typer.echo(
-            "Error: --engram applies to a GGUF quant of a Hugging Face repo; name one with "
-            "--model repo:QUANT or --gguf-variant.",
-            err = True,
-        )
-        raise typer.Exit(2)
-    if engine == "auto" and engine_parallelism != "tensor":
-        typer.echo(
-            "Error: --engine-parallelism applies only to --engine vllm or --engine sglang.",
-            err = True,
-        )
+    if engine == "strata":
+        unused = [
+            flag
+            for flag, given in (
+                ("llama-server flags", extra_llama_args),
+                ("--engram", engram),
+                ("--engine-precision", engine_precision != "auto"),
+                ("--engine-parallelism", engine_parallelism != "tensor"),
+                ("--parallel", parallel != _PARALLEL_DEFAULT_RUN),
+                ("--speculative-type", speculative_type is not None),
+                ("--spec-draft-n-max", spec_draft_n_max is not None),
+                ("--tensor-parallel", tensor_parallel),
+                ("--gpu-memory-mode", gpu_memory_mode != "auto"),
+            )
+            if given
+        ]
+        if unused:
+            typer.echo(f"Error: --engine strata does not use {' or '.join(unused)}.", err = True)
+            raise typer.Exit(2)
+    conflict = _load_option_conflict(
+        engine,
+        engine_parallelism,
+        gguf_variant,
+        engram,
+        llama_args = bool(extra_llama_args),
+        npu = bool(npu_path),
+    )
+    if conflict:
+        typer.echo(f"Error: {conflict}", err = True)
         raise typer.Exit(2)
     try:
         gpu_ids = _parse_gpu_ids(gpus)
@@ -2838,6 +2876,7 @@ def run(
         yes = yes,
         silent = silent,
     )
+    tools_off_by_default = start_tools_default and enable_tools is False
 
     studio_venv_dir = STUDIO_HOME / "unsloth_studio"
     in_studio_venv = _running_in_studio_venv(studio_venv_dir)
@@ -2969,6 +3008,8 @@ def run(
 
         if start_api_key_marker:
             os.environ[_START_API_KEY_MARKER_ENV] = "1"
+        if start_tools_default:
+            os.environ[_START_TOOLS_DEFAULT_ENV] = "1"
         os.environ[_STUDIO_REEXEC_ENV] = "1"
         try:
             if sys.platform == "win32":
@@ -2986,6 +3027,7 @@ def run(
                 os.execvp(args[0], args)
         finally:
             os.environ.pop(_START_API_KEY_MARKER_ENV, None)
+            os.environ.pop(_START_TOOLS_DEFAULT_ENV, None)
             os.environ.pop(_STUDIO_REEXEC_ENV, None)
 
     with _studio_deps.studio_backend_imports("unsloth studio"):
@@ -2995,8 +3037,8 @@ def run(
     # Match the route handlers' import path and set it before uvicorn binds; run_server() applies the same pair, idempotently.
     from state.tool_policy import set_tool_policy, set_tool_policy_default
 
-    set_tool_policy_default(True)
-    set_tool_policy(enable_tools)
+    set_tool_policy_default(None if tools_off_by_default else True)
+    set_tool_policy(None if tools_off_by_default else enable_tools)
 
     run_kwargs = dict(
         host = host,
@@ -3039,10 +3081,6 @@ def run(
             except RuntimeError as exc:
                 typer.echo(f"Error: {exc}", err = True)
                 raise typer.Exit(1)
-        if engine_parallelism != "tensor" and not gpu_ids:
-            # The engine otherwise gets one GPU, which makes pipeline / data a no-op.
-            from utils.hardware.hardware import resolve_requested_gpu_ids
-            gpu_ids = resolve_requested_gpu_ids(None)
         if npu_path:
             from unsloth_cli._npu import prepare_npu_model
             def _npu_request(method, path, payload, timeout):
@@ -3111,7 +3149,9 @@ def run(
 
     _tool_notice_fg = (217, 119, 87)
     _is_external = is_external_host(host)
-    if enable_tools is False:
+    if tools_off_by_default:
+        _tool_notice = "Server-side tools are off unless a request asks for them."
+    elif enable_tools is False:
         _tool_notice = "Server-side tools are DISABLED (--disable-tools)."
     elif secure:
         _tool_notice = (
@@ -3599,29 +3639,38 @@ def _probe_profile_proxy_defaults(powershell: "str | list[str]") -> Optional[str
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        # A file, not a pipe: on Windows run() waits for pipe EOF without a timeout once it kills the
+        # child, so a process the profile started that holds the pipe hung the update forever.
         try:
-            probe = subprocess.run(
-                [
-                    host,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    _PS_PROXY_PROBE,
-                ],
-                env = _profile_probe_env(host),
-                capture_output = True,
-                text = True,
-                # text=True decodes with the locale codec and STRICT errors, and that UnicodeDecodeError is neither OSError nor SubprocessError.
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = remaining,
-                **_windows_hidden_subprocess_kwargs(),
-            )
+            with tempfile.TemporaryFile() as sink:
+                probe = subprocess.run(
+                    [
+                        host,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        _PS_PROXY_PROBE,
+                    ],
+                    env = _profile_probe_env(host),
+                    stdout = sink,
+                    stderr = subprocess.DEVNULL,
+                    # Applied below to the file's bytes; a strict locale decode raised before the framing was read.
+                    encoding = "utf-8",
+                    errors = "replace",
+                    timeout = remaining,
+                    **_windows_hidden_subprocess_kwargs(),
+                )
+                stdout = probe.stdout
+                if stdout is None:
+                    sink.seek(0)
+                    stdout = sink.read()
         except (OSError, subprocess.SubprocessError):
             continue
-        payload = _framed_probe_record(probe.stdout or "")
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", errors = "replace")
+        payload = _framed_probe_record(stdout or "")
         if not payload:
             continue
         try:
@@ -4011,6 +4060,52 @@ def _with_studio_uv(env: Optional[dict]) -> Optional[dict]:
     return out
 
 
+_SETUP_OUTPUT_DRAIN_GRACE_SECONDS = 10.0
+
+
+def _relay_output(source, target) -> None:
+    sink = getattr(target, "buffer", target)
+    while True:
+        try:
+            chunk = source.read1(65536)
+        except (OSError, ValueError):
+            return
+        if not chunk:
+            return
+        try:
+            sink.write(chunk)
+            sink.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
+def _start_output_relays(process) -> list:
+    threads = []
+    for source, target in ((process.stdout, sys.stdout), (process.stderr, sys.stderr)):
+        if source is None:
+            continue
+        thread = threading.Thread(target = _relay_output, args = (source, target), daemon = True)
+        thread.start()
+        threads.append(thread)
+    return threads
+
+
+def _join_output_relays(threads: list, grace: float) -> bool:
+    """Join after the child exited, giving up after ``grace``; a stuck relay stays detached."""
+    deadline = time.monotonic() + grace
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return not any(thread.is_alive() for thread in threads)
+
+
+def _finish_output_relays(threads: list) -> None:
+    if not _join_output_relays(threads, _SETUP_OUTPUT_DRAIN_GRACE_SECONDS):
+        typer.echo(
+            "Setup output stayed open after setup exited (a leftover process holds it); continuing",
+            err = True,
+        )
+
+
 def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None) -> None:
     script = _find_setup_script(repo_root)
     if not script:
@@ -4034,6 +4129,9 @@ def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None
     # containment itself, so presence of this name is never proof setup runs from the venv.
     env = {**(env or os.environ), "UNSLOTH_SETUP_HOST_PYTHON": sys.executable}
 
+    # The desktop waits for EOF on our pipes, and setup's children inherit them: relay, so a process
+    # setup leaves behind holds our pipe, not the desktop's (#23086).
+    relay = os.environ.get("UNSLOTH_TAURI_UPDATE") == "1"
     if platform.system() == "Windows":
         # Resolved, not bare: PATH is not trusted here (#9440) and the Popen below has no OSError handler.
         powershell = _studio_runtime_gate.resolve_windows_powershell()
@@ -4063,11 +4161,25 @@ def _run_setup_script(*, verbose: bool = False, repo_root: Optional[Path] = None
             powershell_args,
             env = env,
             stdin = _stream_for_subprocess(sys.stdin),
-            stdout = _stream_for_subprocess(sys.stdout),
-            stderr = _stream_for_subprocess(sys.stderr),
+            stdout = subprocess.PIPE if relay else _stream_for_subprocess(sys.stdout),
+            stderr = subprocess.PIPE if relay else _stream_for_subprocess(sys.stderr),
             **_windows_hidden_subprocess_kwargs(),
         )
+        relays = _start_output_relays(process) if relay else []
         returncode = _wait_for_windows_setup_process(process)
+        _finish_output_relays(relays)
+    elif relay:
+        process = subprocess.Popen(
+            ["bash", str(script)], env = env, stdout = subprocess.PIPE, stderr = subprocess.PIPE
+        )
+        relays = _start_output_relays(process)
+        try:
+            returncode = process.wait()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        _finish_output_relays(relays)
     else:
         result = subprocess.run(["bash", str(script)], env = env)
         returncode = result.returncode

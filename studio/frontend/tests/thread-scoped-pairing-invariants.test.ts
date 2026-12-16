@@ -419,7 +419,7 @@ test("the replay cannot block the session's writes forever", () => {
 test("a fork stops when the chat's settings could not be saved", () => {
   const merge = slice(store, "async function mergeThreadScopedSettingsIntoRow", "\n}");
   assert.match(merge, /throw error;/);
-  assert.match(composer, /Could not fork this chat/);
+  assert.match(composer, /translate\("messageActions\.toast\.forkFailed"\)/);
 });
 
 test("an unsaved chat's edit reaches the installation defaults without a round trip", () => {

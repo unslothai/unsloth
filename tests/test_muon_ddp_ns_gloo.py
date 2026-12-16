@@ -131,7 +131,7 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         M = _load()
         if stack_bytes is not None:
             M._MAX_STACK_BYTES = stack_bytes
-        calls, gathers, live, unreceived = [], [], [], [0]
+        calls, gathers, live, unreceived, layouts = [], [], [], [0], []
         ns, gather, receive = M._orthogonalize_owned, M._all_gather, M.UnslothMuon._ns_receive
 
         def counted(holder, *args, **kwargs):
@@ -156,6 +156,13 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         M._orthogonalize_owned = counted
         M._all_gather = gathered
         M.UnslothMuon._ns_receive = received
+        apply_update = M.UnslothMuon._ns_apply
+
+        def applied(self, c, O, *args):
+            layouts.append((tuple(O.shape), O.stride()[1:]))
+            return apply_update(self, c, O, *args)
+
+        M.UnslothMuon._ns_apply = applied
         subgroups = mode.startswith("subgroups")
         seed = rank if mode == "different" else 0
         sign = -1 if subgroups and rank >= 2 else 1
@@ -216,7 +223,9 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
         try:
             opt = _run(M, params, seed, ns_dtype, **run, **kwargs)
             owned_calls, owned_gathers = list(calls), len(gathers)
+            owned_layouts = sorted(set(layouts))
             calls.clear()
+            layouts.clear()
             owned_all = params + (run["other"][0] if "other" in run else [])
             local = _params(seed, sign, dtype)
             if mode == "two_groups":
@@ -233,6 +242,8 @@ def _worker(rank, world, port, out, ns_dtype, stack_bytes, mode):
                 buffers = _digest([opt.state[p]["momentum_buffer"] for p in params if p.ndim >= 2]),
                 owned_calls = owned_calls,
                 local_calls = list(calls),
+                owned_layouts = owned_layouts,
+                local_layouts = sorted(set(layouts)),
                 gathers = owned_gathers,
                 live = max(live, default = 0),
                 equal = all(torch.equal(a, b) for a, b in zip(owned_all, local_all)),
@@ -296,6 +307,8 @@ def test_owned_newton_schulz_matches_single_process(world, ns_dtype, stack_bytes
     assert all(len(c) > 0 for c in per_rank)
     assert max(sum(c) for c in per_rank) < sum(single)
     assert all(r["live"] == 0 for r in rows), [(r["rank"], r["live"]) for r in rows]
+    # Strided vs contiguous adds round differently on Windows CPU builds, breaking the bitwise match above.
+    assert all(r["owned_layouts"] == r["local_layouts"] for r in rows), rows
 
 
 def test_non_replicated_ranks_fall_back_to_local_steps():
