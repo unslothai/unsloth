@@ -14479,11 +14479,16 @@ class LlamaCppBackend:
             self._requested_gpu_ids = full if moved else (full[:1] if full else None)
         else:
             self._requested_gpu_ids = [int(x) for x in gpu_ids] if gpu_ids else None
-        if self._last_load_intent is not None:
+        previous = self._last_load_intent
+        if previous is not None:
             self._last_load_intent = replace(
-                self._last_load_intent,
+                previous,
                 gpu_ids = tuple(self._requested_gpu_ids) if self._requested_gpu_ids else None,
             )
+            # A matching request updates the pin without replacing the resident or its alias.
+            reused = getattr(self, "_openai_reused_gguf", None)
+            if reused is not None and reused[0] is previous:
+                self._openai_reused_gguf = (self._last_load_intent, *reused[1:])
 
     @property
     def last_load_intent(self) -> Optional[GgufLoadIntent]:

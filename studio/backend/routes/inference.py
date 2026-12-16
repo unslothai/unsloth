@@ -47824,7 +47824,7 @@ async def _responses_stream(
         # openai_chat_completions), so apply recommended sampling here too.
         _fill_recommended_sampling_openai(
             chat_req,
-            getattr(llama_backend, "model_identifier", None),
+            _gguf_sampling_identifier(llama_backend, chat_req.model),
             thinking = _sampling_thinking_mode(llama_backend, chat_req),
             variant = getattr(llama_backend, "hf_variant", None),
         )

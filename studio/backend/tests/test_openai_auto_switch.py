@@ -675,6 +675,48 @@ def test_folder_reuse_reads_sampling_changes_after_recording_the_alias(
     assert inference_route._sampling_defaults_for(name)["temperature"] == 0.9
 
 
+def test_folder_reuse_keeps_sampling_after_matching_gpu_request(
+    override_store, monkeypatch, tmp_path
+):
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    backend._is_diffusion = False
+    backend._last_load_intent = backend.last_load_intent
+    LlamaCppBackend._record_matching_gpu_request(backend, None)
+    backend.last_load_intent = backend._last_load_intent
+    assert inference_route._gguf_sampling_identifier(backend, "abliterated") == str(weights.parent)
+
+
+def test_folder_reuse_streaming_responses_use_the_folder(override_store, monkeypatch, tmp_path):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    backend.is_vision = False
+    backend.context_length = 4096
+    backend.supports_reasoning = False
+
+    class BodyReady(Exception):
+        pass
+
+    async def record_body(chat_req, **kwargs):
+        assert chat_req.temperature == 0.0
+        raise BodyReady
+
+    monkeypatch.setattr(inference_route, "_build_openai_passthrough_body_async", record_body)
+    payload = ResponsesRequest(model = "abliterated", input = "hello", stream = True)
+    with pytest.raises(BodyReady):
+        asyncio.run(
+            inference_route._responses_stream(
+                payload, [ChatMessage(role = "user", content = "hello")], object()
+            )
+        )
+
+
 def _one_companion_root(monkeypatch, tmp_path):
     """Both sides search one empty root, so only the check under test can refuse the reuse."""
     from utils.models import model_config
