@@ -774,6 +774,18 @@ test("macros nested inside random, pick, reverse, roll and comments resolve insi
   assert.ok(Date.now() - started < 1000);
 });
 
+test("nested macros stay within the limit and linear when left open or unknown", () => {
+  const ctx = { char: "Mira", user: "Pat", now: NOW, random: () => 0 };
+  assert.equal(applyMacros(`{{ ${"{{char}}".repeat(5)}`, { ...ctx, limit: 12 }), "{{ MiraMiraM");
+  const group = Array.from({ length: 16 }, (_, i) => `${"n".repeat(199)}${i}`);
+  assert.equal(applyMacros(`{{ ${"{{group}}".repeat(20_000)}`, { ...ctx, group, limit: 1_000 }).length, 1_000);
+  assert.equal(applyMacros("{{random::{{unknown:{{user}}}}::x}} {{roll:{{user}}}}", ctx), "{{unknown:Pat}} Pat");
+  const deep = `${"{{unknown:".repeat(16_000)}x${"}}".repeat(16_000)}`;
+  const started = Date.now();
+  assert.equal(applyMacros(deep, ctx), deep);
+  assert.ok(Date.now() - started < 1000);
+});
+
 test("names that read like macros are inserted as written", () => {
   const ctx = { char: "{{random::A::B}}", user: "{{trim}}", now: NOW, random: () => 0.9 };
   assert.equal(applyMacros("<BOT> waves", ctx), "{{random::A::B}} waves");

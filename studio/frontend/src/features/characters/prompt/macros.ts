@@ -41,8 +41,9 @@ function choices(body: string): string[] {
   return body.split(/(?<!\\),/).map((part) => part.replace(/\\,/g, ","));
 }
 
-// Stands for {{trim}} until the end and brackets a nested macro's index; stripped from input so nothing fakes either.
+// Stands for {{trim}} until the end; REF brackets a nested macro's index. Both are stripped from input so nothing fakes them.
 const TRIM = "\u0000";
+const REF = "\u0001";
 const TOKENS = /\{\{(?!\{)|\}\}|<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>/gi;
 
 export function applyMacros(text: string, context: MacroContext): string {
@@ -50,23 +51,37 @@ export function applyMacros(text: string, context: MacroContext): string {
   const now = context.now ?? new Date();
   const random = context.random ?? Math.random;
   const group = context.group ?? [context.char];
-  // Inner macros resolve first into placeholders, so a name that reads like a macro is inserted as written.
-  const literal = (value: string) => value.replaceAll(TRIM, "");
+  // Inner macros resolve first into references, so a name that reads like a macro is inserted as written.
+  const literal = (value: string) => value.replaceAll(TRIM, "").replaceAll(REF, "");
   const limit = context.limit ?? Infinity;
+  // Expansions inside an open macro stay as references and are flattened once, so deep nesting stays linear.
   const nested: string[] = [];
-  const restore = (value: string) =>
-    value
-      .split(TRIM)
-      .map((piece, index) => (index % 2 ? nested[Number(piece)] : piece))
-      .join("");
+  let pending = 0;
+  const flatten = (value: string, cap = Infinity) => {
+    let out = "";
+    const stack = [value];
+    while (stack.length > 0 && out.length < cap) {
+      const pieces = (stack.pop() as string).split(REF);
+      for (let i = pieces.length - 1; i > 0; i -= 1) stack.push(i % 2 ? nested[Number(pieces[i])] : pieces[i]);
+      out += pieces[0];
+    }
+    return out.slice(0, cap);
+  };
   const source = literal(text);
   const frames = [""];
   let from = 0;
   const close = (value: () => string) => {
-    const room = limit - frames[0].length;
-    const out = room > 0 ? value().slice(0, room) : "";
-    if (frames.length === 1) frames[0] += out;
-    else frames[frames.length - 1] += `${TRIM}${nested.push(out) - 1}${TRIM}`;
+    const top = frames.length === 1;
+    const room = limit - frames[0].length - (top ? 0 : pending);
+    const out = room > 0 ? value() : "";
+    if (top) {
+      frames[0] += flatten(out, room);
+      nested.length = 0;
+      pending = 0;
+    } else {
+      pending += out.length;
+      frames[frames.length - 1] += `${REF}${nested.push(out) - 1}${REF}`;
+    }
   };
   for (const match of source.matchAll(TOKENS)) {
     frames[frames.length - 1] += source.slice(from, match.index);
@@ -83,11 +98,9 @@ export function applyMacros(text: string, context: MacroContext): string {
     }
   }
   frames[frames.length - 1] += source.slice(from);
-  while (frames.length > 1) {
-    const inner = frames.pop() as string;
-    frames[frames.length - 1] += `{{${frames.length > 1 ? inner : restore(inner)}`;
-  }
-  const out = frames[0];
+  let unclosed = "";
+  while (frames.length > 1) unclosed = `{{${frames.pop()}${unclosed}`;
+  const out = frames[0] + flatten(unclosed, Math.max(0, limit - frames[0].length));
   function expand(whole: string, inner: string | undefined): string {
     if (inner?.startsWith("//")) return "";
     // <BOT> and <CHAR> are {{char}}; <USER>, <GROUP> and <CHARIFNOTGROUP> are their braced names.
@@ -127,15 +140,19 @@ export function applyMacros(text: string, context: MacroContext): string {
       const name = raw.slice(0, colon).trim().toLowerCase();
       const rest = raw.slice(colon + 1);
       if (name === "random" || name === "pick") {
-        const options = choices(rest).map((option) => restore(option.trim()));
+        const options = choices(rest).map((option) => option.trim());
         return options.length ? options[Math.floor(random() * options.length)] : "";
       }
-      if (name === "roll") return roll(restore(rest), random);
+      if (name === "roll") {
+        const spec = flatten(rest, 256);
+        const rolled = roll(spec, random);
+        return rolled === spec ? rest : rolled;
+      }
       // CCv3: comment and hidden_key never reach the prompt.
       if (name === "comment" || name === "hidden_key") return "";
-      if (name === "reverse") return [...restore(rest).trim()].reverse().join("");
+      if (name === "reverse") return [...flatten(rest, limit).trim()].reverse().join("");
     }
-    return restore(whole);
+    return whole;
   }
   // Split rather than /\s*{{trim}}\s*/g, which is quadratic on a long whitespace run.
   const pieces = out.split(TRIM);
