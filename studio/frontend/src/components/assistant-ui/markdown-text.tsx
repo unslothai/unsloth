@@ -1068,18 +1068,27 @@ function StreamdownBlockContent(props: BlockProps) {
   /* Fence forms getCodeFence misses (tildes, 4+ backticks, indent) stay on the bounded renderer too. */
   const settledFence = props.isIncomplete ? null : markdownBlockFallback(props.content);
   if (settledFence?.fenced && !(settledFence.language === "mermaid" && mermaidSource)) {
-    return highlightCode ? (
-      <StreamingFenceBlock
-        isIncomplete={false}
-        language={settledFence.language}
-        source={settledFence.text}
-      />
-    ) : (
-      <LiveThinkingFence
-        language={settledFence.language}
-        settled
-        source={settledFence.text}
-      />
+    return (
+      <div className="relative isolate">
+        {highlightCode ? (
+          <StreamingFenceBlock
+            isIncomplete={false}
+            language={settledFence.language}
+            source={settledFence.text}
+          />
+        ) : (
+          <LiveThinkingFence
+            language={settledFence.language}
+            settled
+            source={settledFence.text}
+          />
+        )}
+        <CodeBlockActions
+          disabled={false}
+          language={settledFence.language}
+          source={settledFence.text}
+        />
+      </div>
     );
   }
 
