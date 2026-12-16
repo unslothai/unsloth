@@ -163,8 +163,95 @@ def test_collator_wraps_and_forwards(monkeypatch):
     assert not bc.install_bucket_collator(trainer)  # once
     assert trainer.data_collator.pad_to_multiple_of is None
     assert trainer.data_collator([{}])["input_ids"].shape[1] == 112
+    # The Trainer fetches the next batches after an evaluation, before model.train().
     trainer.model.eval()
-    assert trainer.data_collator([{}])["input_ids"].shape[1] == 100
+    assert trainer.data_collator([{}])["input_ids"].shape[1] == 112
+
+
+def _dataloader_hook():
+    import ast
+
+    path = os.path.join(_DIR, "_utils.py")
+    source = open(path).read()
+    node = next(
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_install_bucket_dataloader_hook"
+    )
+    import functools
+
+    namespace = {"functools": functools, "sys": sys}
+    exec(ast.get_source_segment(source, node), namespace)
+    return namespace["_install_bucket_dataloader_hook"]
+
+
+def test_train_batches_after_evaluation_stay_bucketed(monkeypatch, tmp_path):
+    transformers = pytest.importorskip("transformers")
+    datasets = pytest.importorskip("datasets")
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+
+    def collate(features):
+        length = max(len(f["input_ids"]) for f in features)
+        ids = torch.tensor(
+            [f["input_ids"] + [0] * (length - len(f["input_ids"])) for f in features]
+        )
+        mask = torch.tensor(
+            [[1] * len(f["input_ids"]) + [0] * (length - len(f["input_ids"])) for f in features]
+        )
+        labels = ids.masked_fill(mask == 0, -100)
+        return {"input_ids": ids, "attention_mask": mask, "labels": labels}
+
+    seen, eval_seen = [], []
+
+    class Trainer(transformers.Trainer):
+        def training_step(self, model, inputs, *args, **kwargs):
+            seen.append(inputs["input_ids"].shape[1])
+            return super().training_step(model, inputs, *args, **kwargs)
+
+        def prediction_step(self, model, inputs, *args, **kwargs):
+            eval_seen.append(inputs["input_ids"].shape[1])
+            return super().prediction_step(model, inputs, *args, **kwargs)
+
+    _dataloader_hook()(Trainer)
+    config = transformers.LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        pad_token_id = 0,
+    )
+    torch.manual_seed(0)
+    lengths = [70, 75, 81, 86, 90, 93, 97, 99] * 4
+    rows = [{"input_ids": [1 + (i * 7 + j) % 63 for j in range(n)]} for i, n in enumerate(lengths)]
+    args = transformers.TrainingArguments(
+        output_dir = str(tmp_path),
+        per_device_train_batch_size = 2,
+        per_device_eval_batch_size = 2,
+        gradient_accumulation_steps = 2,
+        max_steps = 6,
+        eval_strategy = "steps",
+        eval_steps = 2,
+        save_strategy = "no",
+        report_to = [],
+        use_cpu = True,
+        disable_tqdm = True,
+    )
+    trainer = Trainer(
+        model = transformers.LlamaForCausalLM(config),
+        args = args,
+        train_dataset = datasets.Dataset.from_list(rows),
+        eval_dataset = datasets.Dataset.from_list(rows[:3]),
+        data_collator = collate,
+    )
+    trainer.train()
+    assert len(seen) == 12 and eval_seen
+    assert all(bc.graph_bucket_length(n) == n for n in seen), seen
+    assert trainer.data_collator is collate
+    # Eval batches keep their own length.
+    assert any(bc.graph_bucket_length(n) != n for n in eval_seen), eval_seen
 
 
 @pytest.mark.parametrize("why", ["padding_free", "workers", "graphs_off"])

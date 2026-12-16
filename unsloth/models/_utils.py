@@ -6678,7 +6678,8 @@ def _forward_takes_use_cache(model) -> bool:
 
 def _install_bucket_dataloader_hook(Trainer):
     """Block CUDA graph length buckets: the train dataloader's collator pads each padded micro batch
-    to a bucket length while graphs may engage (_block_compile.install_bucket_collator)."""
+    to a bucket length while graphs may engage (_block_compile.install_bucket_collator). Only the
+    train dataloader holds the wrapper; trainer.data_collator is restored for eval and type checks."""
     original = Trainer.get_train_dataloader
     if getattr(original, "_unsloth_buckets", False):
         return
@@ -6688,9 +6689,15 @@ def _install_bucket_dataloader_hook(Trainer):
         import sys
 
         block_compile = sys.modules.get("unsloth.models._block_compile")
-        if block_compile is not None and hasattr(block_compile, "install_bucket_collator"):
-            block_compile.install_bucket_collator(self)
-        return original(self, *args, **kwargs)
+        collator = getattr(self, "data_collator", None)
+        if block_compile is None or not hasattr(block_compile, "install_bucket_collator"):
+            return original(self, *args, **kwargs)
+        if not block_compile.install_bucket_collator(self):
+            return original(self, *args, **kwargs)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.data_collator = collator
 
     get_train_dataloader._unsloth_buckets = True
     Trainer.get_train_dataloader = get_train_dataloader

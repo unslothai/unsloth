@@ -704,15 +704,23 @@ _BUCKET_PACKED_KEYS = (
 )
 
 
-def bucket_training_inputs(model, inputs):
+def bucket_training_inputs(
+    model,
+    inputs,
+    training = None,
+):
     """Right-pads a padded training micro batch ([batch, seq] input_ids + attention_mask) to its bucket
     length while graphs may engage. Pad tokens sit after every real token, so under the causal mask no
     real token attends to them, and labels -100 keep them out of the loss and its token count. Returns
-    `inputs` unchanged for anything else (packed rows, embeddings input, a 4-D mask, eval)."""
+    `inputs` unchanged for anything else (packed rows, embeddings input, a 4-D mask, eval).
+    `training=None` reads `model.training`; the train dataloader's collator passes True, since the
+    Trainer fetches the batches after an evaluation before switching the model back to train mode."""
     try:
         if not isinstance(inputs, Mapping) or not graph_buckets_wanted():
             return inputs
-        if not getattr(model, "training", False):
+        if training is None:
+            training = getattr(model, "training", False)
+        if not training:
             return inputs
         ids = inputs.get("input_ids")
         mask = inputs.get("attention_mask")
@@ -773,9 +781,10 @@ def bucket_training_inputs(model, inputs):
 
 
 class _BucketCollator:
-    """Wraps a Trainer's data collator: each training batch it builds goes through
+    """Wraps the train dataloader's data collator: each training batch it builds goes through
     bucket_training_inputs, so the loss, token counts and metrics all see the same padded batch.
-    In DataLoader worker processes it pads nothing (they hold a stale copy of the graph state)."""
+    Eval dataloaders keep the unwrapped collator. In DataLoader worker processes it pads nothing
+    (they hold a stale copy of the graph state)."""
 
     _unsloth_bucket_collator = True
 
@@ -788,7 +797,7 @@ class _BucketCollator:
         trainer = self._trainer()
         if trainer is None or torch.utils.data.get_worker_info() is not None:
             return batch
-        return bucket_training_inputs(getattr(trainer, "model", None), batch)
+        return bucket_training_inputs(getattr(trainer, "model", None), batch, training = True)
 
     def __getattr__(self, name):
         if name in ("inner", "_trainer"):
@@ -797,7 +806,8 @@ class _BucketCollator:
 
 
 def install_bucket_collator(trainer):
-    """Called as a Trainer builds its train dataloader: wraps a padded (not padding-free) collator."""
+    """Called as a Trainer builds its train dataloader: wraps a padded (not padding-free) collator.
+    The caller restores `trainer.data_collator` once the dataloader is built."""
     try:
         collator = getattr(trainer, "data_collator", None)
         args = getattr(trainer, "args", None)
