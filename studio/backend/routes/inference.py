@@ -21724,7 +21724,7 @@ def _primary_stays_beside_npu(request: LoadRequest, model) -> bool:
 
 
 def _move_primary_llama_to_kept_slot() -> _ExtraSlot:
-    """Moves the primary's llama-server to a kept slot; call only with no generation in flight."""
+    """Call only with no generation in flight."""
     global _llama_cpp_backend
     from hub.services.models.account_access import _resident_loader
 
