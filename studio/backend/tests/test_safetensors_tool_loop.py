@@ -3485,6 +3485,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits once you've had a look.",
             "I'll apply the edits. Approve and I'll proceed.",
             "I'll apply the edits. Give me the go-ahead and I'll start.",
+            "I'll apply the edits. Okay, let me know and I'll apply them.",
+            "I'll apply the edits. Just tell me which ones and I'll start.",
             "I'll apply the edits. Want me to apply them? If so, I'll start.",
             "I'll apply the edits. Should I? If yes, I'll proceed.",
             "I'll apply the edits. I won't touch anything until you confirm.",
@@ -3536,6 +3538,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll hold off on deleting anything and inspect the directory first.",
             "I'll stand by the server while it boots, then check the logs.",
             "I'll wait for your build to finish, then check the logs.",
+            "I'll run the tests; the results will tell me what to fix, and I'll apply the patch.",
+            "I'll read the logs. They will let me know what failed, and then I'll fix it.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 

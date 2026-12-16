@@ -213,7 +213,7 @@ _HAND_BACK = re.compile(
     r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+(?:(?:for|on)\s+you\b|(?:until|till)\s+you\b|(?:for|on)\s+"
     + _YOUR_INPUT
     + r")"
-    r"|\b(?:let me know|tell me)\b[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
+    r"|(?:^\W*|[,;:]\s*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:let me know|tell me)\b[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
     r"|\bif\s+(?:you(?:['’]d|\s+would)?\s+(?:like|want|prefer)|you(?:['’]re|\s+are)\s+(?:ok(?:ay)?|happy|fine|good)"
     r"|(?:that|this|these|those)\s+(?:works\s+for\s+you|(?:looks?|sounds?)\s+(?:good|right|ok(?:ay)?|fine)|(?:is|['’]s)\s+(?:ok(?:ay)?|fine)))\b"
     r"(?=[^.!?\n]{0,60}?\b(?:i['’]ll|i\s+will)\b)"
