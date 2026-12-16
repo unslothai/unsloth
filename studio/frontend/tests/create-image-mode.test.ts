@@ -244,7 +244,7 @@ test("Create image with no image model answers in text instead of blocking the s
   );
   assert.match(
     adapter,
-    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*\/\/[^\n]*\n\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else createImageHasNoModel\(\);/,
+    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*(?:\/\/[^\n]*\n\s*)?if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else createImageHasNoModel\(\);/,
   );
   assert.match(
     adapter,

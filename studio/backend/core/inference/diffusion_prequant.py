@@ -2197,6 +2197,8 @@ def usable_prequant_source(
 
 def cached_prequant_stands_in(repo_id: str) -> bool:
     """True when a cached Fast FP8/INT8 checkpoint stands in for repo_id's missing denoiser."""
+    # Called from model-list scans: no probe may ask the Hub to verify a cached pickle.
+    local_only = _LOCAL_FILES_ONLY.set(True)
     try:
         from .diffusion_families import detect_family
 
@@ -2224,6 +2226,8 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
                 return True
     except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
         return False
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
     return False
 
 

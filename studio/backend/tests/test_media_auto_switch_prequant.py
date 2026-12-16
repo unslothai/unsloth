@@ -49,6 +49,8 @@ def probes(monkeypatch):
 
     def usable(fam, scheme, **kwargs):
         state["schemes"].append(scheme)
+        # A scan never asks the Hub to verify a cached pickle twin.
+        assert prequant._LOCAL_FILES_ONLY.get() is True
         assert kwargs == {"base_repo": BASE, "local_files_only": True, "cache_dir": LIVE_ROOT}
         return _Source()
 
@@ -104,6 +106,7 @@ def test_stands_in_needs_the_prequant_file_on_disk(probes):
     assert prequant.cached_prequant_stands_in(BASE) is True
     # The Models folder chosen in Settings, not only huggingface_hub's import-time root.
     assert probes["checked_roots"] == [LIVE_ROOT]
+    assert prequant._LOCAL_FILES_ONLY.get() is False
     probes["cached"] = False
     assert prequant.cached_prequant_stands_in(BASE) is False
 
@@ -126,7 +129,10 @@ def test_every_listing_lets_a_cached_prequant_stand_in_for_the_denoiser(module):
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / module).read_text()
-    assert "prequant_stands_in(" in src
+    import re
+
+    # The listing condition itself, not the helper that wraps it.
+    assert re.search(r"and not _?(?:cached_)?prequant_stands_in\(", src)
 
 
 def test_stands_in_tries_only_the_schemes_the_family_publishes(probes, monkeypatch):
