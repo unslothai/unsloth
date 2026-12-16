@@ -1948,6 +1948,15 @@ def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
     assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
     assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
 
+    studio_db.update_chat_project("proj-1", {"memoryMode": "project_only"})
+    assert _facts_a_run_reads(monkeypatch, id = "t10", projectId = "proj-1") == [project]
+    assert _facts_a_run_reads(monkeypatch, id = "t11", threadId = "chat-2") == [project]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "off"})
+    assert _facts_a_run_reads(monkeypatch, id = "t12", projectId = "proj-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t13", threadId = "chat-2") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t14") == [personal]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "default"})
+
     studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t8") == []
     assert _facts_a_run_reads(monkeypatch, id = "t9", threadId = "chat-2") == []
