@@ -288,7 +288,13 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
             {view === "grid" ? (
               <LibraryActionsProvider value={pickActions}>
                 <CardSelectionContext.Provider value={cardSelection}>
-                <div className="grid grid-cols-2 gap-[calc(15px*var(--ui-space-scale,1))] p-px sm:grid-cols-3">
+                {/* cmdk cancels Enter at its root; cards are plain buttons, so keep Enter theirs. */}
+                <div
+                  className="grid grid-cols-2 gap-[calc(15px*var(--ui-space-scale,1))] p-px sm:grid-cols-3"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.stopPropagation();
+                  }}
+                >
                   {results.map((item) => (
                     <ItemCard key={item.id} item={item} menu={false} square />
                   ))}

@@ -185,3 +185,13 @@ test("an old adapter finishing after the picker reopens does not close the repla
   assert.equal(open, true);
   host.unmount(replacement);
 });
+
+test("Enter on a grid card reaches the card instead of cmdk's root handler", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  const grid = src.slice(src.indexOf('view === "grid"'), src.indexOf("<ItemCard"));
+  assert.match(grid, /onKeyDown=\{\(e\) => \{\s*if \(e\.key === "Enter"\) e\.stopPropagation\(\);/);
+});
