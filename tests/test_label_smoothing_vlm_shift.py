@@ -4,16 +4,24 @@
 hands LabelSmoother unshifted labels, so each logit was scored against its own input token. The compute_loss
 wrapper forces the shift when the model's own labelled loss is the causal (shifted) one."""
 
+import importlib.util
+import pathlib
 import tempfile
 
 import pytest
 import torch
 
-from unsloth.models import fused_label_smoothing as fls
-
 transformers = pytest.importorskip("transformers")
 from transformers import Trainer, TrainingArguments
 from transformers.trainer_pt_utils import LabelSmoother
+
+# Loaded by path: importing the unsloth package needs a GPU on CI runners.
+_spec = importlib.util.spec_from_file_location(
+    "_unsloth_fused_label_smoothing_vlm",
+    pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "fused_label_smoothing.py",
+)
+fls = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fls)
 
 EPS, V = 0.1, 96
 
@@ -92,6 +100,21 @@ def test_vlm_label_smoothing_scores_next_tokens(monkeypatch):
     assert got != pytest.approx(_oracle(model, inputs, False), abs = 1e-4)
     # The proxy is gone after the call.
     assert type(trainer.label_smoother) is LabelSmoother
+
+
+def test_custom_smoother_callable_is_passed_through(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
+    model = _qwen25vl()
+    trainer = _trainer(model)
+    seen = []
+
+    def custom(model_output, labels, **kwargs):
+        seen.append(kwargs)
+        return model_output["logits"].float().mean()
+
+    trainer.label_smoother = custom
+    _loss(trainer, model, _inputs())
+    assert seen == [{}] and trainer.label_smoother is custom
 
 
 def test_kill_switch_keeps_the_stock_targets(monkeypatch):

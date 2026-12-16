@@ -24,6 +24,10 @@ try:
 except Exception:
     _PeftModels = ()
 try:
+    from transformers.trainer_pt_utils import LabelSmoother as _LabelSmoother
+except Exception:
+    _LabelSmoother = ()
+try:
     # unsloth_zoo's check (catches merged-then-disabled heads); older zoo: the walk below.
     from unsloth_zoo.fused_losses.forward_adapter import (
         lm_head_needs_module_forward as _zoo_head_needs_module_forward,
@@ -333,9 +337,10 @@ def fused_label_smoothing_compute_loss(
     trainer, model, inputs, return_outputs, num_items_in_batch, call
 ):
     """Runs `call()` (the parent compute_loss) with label smoothing on the fused CE when it applies; else `call()`."""
-    force_shift = getattr(trainer, "label_smoother", None) is not None and _shift_missed(
-        trainer, model
-    )
+    # A custom smoother callable keeps its own alignment (and may lack epsilon / shift_labels).
+    force_shift = isinstance(
+        getattr(trainer, "label_smoother", None), _LabelSmoother
+    ) and _shift_missed(trainer, model)
     reason = _skip_reason(trainer, model, inputs, return_outputs)
     if reason is not None:
         STATS["skip_" + reason] = STATS.get("skip_" + reason, 0) + 1
