@@ -85,3 +85,17 @@ def test_menus_and_plain_buttons_stay_dropped():
         "Expand features",
     ):
         assert dropped not in out
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        '<button hidden aria-expanded="false" aria-controls="old">Question</button>',
+        '<div hidden><button aria-expanded="false" aria-controls="old">Question</button></div>',
+        '<div style="display:none"><button aria-expanded="false" aria-controls="old">Q</button></div>',
+    ],
+)
+@pytest.mark.parametrize("main_content", [True, False])
+def test_hidden_trigger_does_not_reveal_its_panel(button, main_content):
+    html = f'<main><p>{_INTRO}</p>{button}<div id="old" hidden><p>Old answer</p></div></main>'
+    assert "Old answer" not in html_to_markdown(html, main_content = main_content)
