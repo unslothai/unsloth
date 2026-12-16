@@ -3927,6 +3927,15 @@ def _dequantize_routed_linear_(module):
     return module
 
 
+_NATIVE_FP8_SCALE_NAMES = (
+    "weight_scale_inv",
+    "weight_scale",
+    "input_scale",
+    "input_scale_ub",
+    "activation_scale",
+)
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -3949,6 +3958,22 @@ def _densify_packed_for_modules_to_save(module):
             mxfp4._densify(sub, stash_packed = False)
             count += 1
             continue
+        weight = sub._parameters.get("weight")
+        if isinstance(weight, torch.Tensor) and weight.dtype in _FP8_DTYPES:
+            dense = _native_fp8_dense_weight(sub)
+            if dense is not None:
+                for name in _NATIVE_FP8_SCALE_NAMES:
+                    sub._parameters.pop(name, None)
+                    sub._buffers.pop(name, None)
+                sub.__dict__.pop("forward", None)
+                old = sub.__dict__.get("_old_forward")
+                hooked = old is not None and getattr(old, "__func__", None) is type(sub).forward
+                sub.__class__ = torch.nn.Linear
+                if hooked:
+                    sub._old_forward = types.MethodType(torch.nn.Linear.forward, sub)
+                sub.weight = torch.nn.Parameter(dense, requires_grad = False)
+                count += 1
+                continue
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype

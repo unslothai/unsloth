@@ -871,6 +871,8 @@ def _densify(module, stash_packed = True):
     scale = module._parameters.pop("weight_scale")
     if stash_packed:
         module.__dict__[_PACKED_STATE] = (packed, scale, module.compute_dtype)
+    else:
+        module.__dict__.pop("_unsloth_packed_state", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 

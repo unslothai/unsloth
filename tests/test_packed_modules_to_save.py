@@ -168,3 +168,66 @@ def test_modules_to_save_on_a_dense_module_is_untouched():
         model, peft.LoraConfig(r = 2, target_modules = ["0"], modules_to_save = ["1"])
     )
     assert lora.base_model.model[1].original_module.weight is weight
+
+
+def test_modules_to_save_decodes_an_mxfp8_expert_stack():
+    from unsloth_zoo.packed_experts import Mxfp8ExpertParam
+
+    g = torch.Generator().manual_seed(0)
+    E, N, K = 2, 64, 64
+    codes = torch.randn(E, N, K, generator = g).to(torch.float8_e4m3fn).view(torch.uint8)
+    scales = torch.randint(120, 130, (E, N, K // 32), generator = g, dtype = torch.uint8)
+    param = Mxfp8ExpertParam(codes, packed_scales = scales, packed_dtype = torch.float32)
+    want = param.dequantize().clone()
+    lora = peft.get_peft_model(
+        _MoeModel(param),
+        peft.LoraConfig(r = 4, target_modules = ["q"], modules_to_save = ["experts"]),
+    )
+    wrapper = lora.base_model.model.experts
+    p = wrapper.modules_to_save["default"].down_proj
+    assert type(p) is nn.Parameter and p.dtype == torch.float32 and p.requires_grad
+    assert torch.equal(p.detach(), want)
+    assert torch.equal(wrapper.original_module.down_proj, want)
+
+
+class _NativeFp8Linear(nn.Linear):
+    # As transformers' FineGrainedFP8 linear stores it: float8 weight, block scales, its own forward.
+    def forward(self, x):
+        raise AssertionError("the packed forward must not run after decoding")
+
+
+def test_modules_to_save_decodes_a_native_fp8_linear():
+    from unsloth.kernels.fp8 import _torch_blockwise_dequant
+
+    g = torch.Generator().manual_seed(0)
+    lin = _NativeFp8Linear(64, 64, bias = False)
+    lin.weight = nn.Parameter(
+        (torch.randn(64, 64, generator = g) * 4).to(torch.float8_e4m3fn), requires_grad = False
+    )
+    lin.weight_scale_inv = nn.Parameter(torch.rand(2, 2, generator = g) + 0.5, requires_grad = False)
+    lin.block_size = (32, 32)
+    want = _torch_blockwise_dequant(lin.weight, lin.weight_scale_inv, [32, 32], torch.bfloat16)
+    lora = peft.get_peft_model(
+        _Model(nn.Linear(64, 64), lin),
+        peft.LoraConfig(r = 4, target_modules = ["q"], modules_to_save = ["o"]),
+    )
+    wrapper = lora.base_model.model.o
+    trained = wrapper.modules_to_save["default"]
+    assert type(trained) is nn.Linear and type(wrapper.original_module) is nn.Linear
+    assert dict(trained.named_parameters()).keys() == {"weight"}
+    assert trained.weight.dtype == torch.bfloat16 and trained.weight.requires_grad
+    assert torch.equal(trained.weight.detach(), want)
+    trained(torch.randn(3, 64, dtype = torch.bfloat16)).float().square().mean().backward()
+    assert trained.weight.grad is not None
+
+
+def test_modules_to_save_drops_a_built_mxfp4_kernel_state():
+    q, o = _build("mxfp4")
+    o.mxfp4_quant_state()
+    assert "_unsloth_packed_state" in o.__dict__
+    lora = peft.get_peft_model(
+        _Model(q, o), peft.LoraConfig(r = 4, target_modules = ["q"], modules_to_save = ["o"])
+    )
+    wrapper = lora.base_model.model.o
+    for m in (wrapper.modules_to_save["default"], wrapper.original_module):
+        assert "_unsloth_packed_state" not in m.__dict__
