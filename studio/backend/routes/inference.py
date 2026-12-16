@@ -9333,6 +9333,9 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         for name, value in model_override_load_kwargs(override, is_gguf = is_gguf).items()
         if name not in sent
     }
+    # Only llama.cpp reads a standalone Engram table; a sent one is still refused by the load.
+    if _engine_takes_gguf(sent.get("engine", fill.get("engine"))):
+        fill.pop("engram_precision", None)
     # A sent 4-bit choice is the engine precision (_managed_engine_request maps it only when none is set).
     if "load_in_4bit" in sent:
         fill.pop("engine_precision", None)
@@ -13691,6 +13694,9 @@ async def _maybe_auto_switch_model(
                                     replay.pop(name, None)
                             load_kwargs.update(replay)
                         load_kwargs.update(override_kwargs)
+                        if _engine_takes_gguf(load_kwargs.get("engine")):
+                            # Only llama.cpp reads a standalone Engram table; the load would refuse it.
+                            load_kwargs.pop("engram_precision", None)
                         if caller_hf_token:
                             load_kwargs["hf_token"] = caller_hf_token
                         if remote_code_fingerprint:

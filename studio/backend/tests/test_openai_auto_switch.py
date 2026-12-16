@@ -14876,3 +14876,42 @@ def test_overlapping_scan_folders_keep_the_publisher_qualified_name(tmp_path, mo
     for name in ("publisher/Model", "Model"):
         hit = resolver._resolve_from_index(name, index)
         assert hit is not None and hit[0] == str(model), name
+
+
+@pytest.mark.parametrize(
+    "saved, engine, engram",
+    [
+        ({"engine": "strata", "engram_precision": "Q8_0"}, "strata", None),
+        ({"engram_precision": "Q8_0"}, "auto", "Q8_0"),
+    ],
+)
+def test_an_api_switch_sends_a_saved_engram_table_only_to_llama_cpp(
+    monkeypatch, saved, engine, engram
+):
+    orchestrator = _StrataOrchestrator()
+    orchestrator.active_model_name = None
+    orchestrator.models = {}
+    rec = _wire_strata(monkeypatch, orchestrator)
+    monkeypatch.setattr(settings, "resolve_override_for_load", lambda *_a: (_STRATA_REPO, saved))
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    (load,) = rec.calls
+    assert (load.engine, load.engram_precision) == (engine, engram)
+
+
+@pytest.mark.parametrize(
+    "saved, sent, engram",
+    [
+        ({"engine": "strata", "engram_precision": "Q8_0"}, {}, None),
+        ({"engram_precision": "Q8_0"}, {"engine": "strata"}, None),
+        ({"engram_precision": "Q8_0"}, {}, "Q8_0"),
+        # A table the caller names itself is left for the load to refuse.
+        ({"engine": "strata"}, {"engram_precision": "Q8_0"}, "Q8_0"),
+    ],
+)
+def test_saved_settings_fill_an_engram_table_only_for_llama_cpp(monkeypatch, saved, sent, engram):
+    _saved(monkeypatch, saved)
+    request = LoadRequest(
+        model_path = _STRATA_REPO, gguf_variant = "UD-Q4_K_XL", use_saved_settings = True, **sent
+    )
+    filled = asyncio.run(inference_route._with_saved_settings(request))
+    assert filled.engram_precision == engram

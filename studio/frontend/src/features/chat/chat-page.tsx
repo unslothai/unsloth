@@ -120,6 +120,7 @@ import {
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { useDocumentFlag } from "@/lib/document-flag";
+import { ggufOnManagedEngine } from "@/lib/managed-engine";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
@@ -2983,6 +2984,8 @@ function stagedEngramPrecision(selection: SelectedModelInput): string | null {
   if (!selection.ggufVariant) return null;
   const config =
     selection.config ?? resolveInitialConfig(selection.id, selection.ggufVariant).config;
+  // A managed engine never reads the table, so staging it would download it for nothing.
+  if (ggufOnManagedEngine(true, config.engine)) return null;
   return config.engramPrecision ?? null;
 }
 
