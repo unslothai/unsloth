@@ -13,7 +13,7 @@ import { toast } from "@/lib/toast";
 import { useEffect, useState } from "react";
 import { SettingsRow } from "./settings-row";
 
-/** The load toast lasts 12 s and re-picking a resident model skips /load, so the advice also lives here. */
+/** Re-picking a resident model skips /load and its toast, so the advice stays visible here. */
 export function IgpuCarveoutTipRow() {
   const t = useT();
   const [state, setState] = useState<IgpuCarveoutNoticeState | null>(null);

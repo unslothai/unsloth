@@ -463,9 +463,7 @@ class TestTheResponseRechecksTheDismissal:
         assert _live_carveout_advice(self._backend(None)) is None
 
 
-class TestSettingsReadsTheResidentAdvice:
-    """Re-picking a resident model adopts it without /load, so the toast never fires again; Settings is where it stays."""
-
+class TestResidentCarveoutAdvice:
     @staticmethod
     def _backend(advice, *, loaded = True):
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -685,7 +683,7 @@ class TestTheRoutingIsDeterministic:
             return False
         if carve is None or TestTheRoutingIsDeterministic._NEED <= carve:
             return False
-        # Dismissal never gates recording: Settings shows the advice and the route filters the toast.
+        # Recording ignores dismissal; only the load response filters it.
         return True
 
     def _run(self, monkeypatch, **case):

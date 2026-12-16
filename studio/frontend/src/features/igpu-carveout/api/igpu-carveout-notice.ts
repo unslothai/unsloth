@@ -25,7 +25,7 @@ export async function dismissCarveoutNotice(currentGb: number | null): Promise<b
   }
 }
 
-/** null when unreadable, so Settings shows nothing rather than a guess. */
+/** Never throws: null when unreadable. */
 export async function fetchCarveoutNotice(): Promise<IgpuCarveoutNoticeState | null> {
   try {
     const response = await authFetch("/api/settings/igpu-carveout-notice");
@@ -36,7 +36,7 @@ export async function fetchCarveoutNotice(): Promise<IgpuCarveoutNoticeState | n
   }
 }
 
-/** Undoes "Don't show again". False on any failure, so the caller can say it did not take. */
+/** Never throws: false on any failure. */
 export async function restoreCarveoutNotice(): Promise<boolean> {
   try {
     const response = await authFetch("/api/settings/igpu-carveout-notice/dismiss", {

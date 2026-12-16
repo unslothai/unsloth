@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Settings > Resources keeps the iGPU advice after its 12 s toast, and undoes "Don't show again".
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -117,7 +115,7 @@ test("show again deletes the dismissal", async () => {
   setAuthFetchHandler(null);
 });
 
-test("a failed show again reports false so the row can say so", async () => {
+test("a failed restore resolves to false", async () => {
   setAuthFetchHandler(() => json({ detail: "locked" }, 500));
   assert.equal(await restoreCarveoutNotice(), false);
   setAuthFetchHandler(() => {

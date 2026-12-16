@@ -40,13 +40,11 @@ export function parseCarveoutAdvice(value: unknown): IgpuCarveoutAdvice | null {
 }
 
 export interface IgpuCarveoutNoticeState {
-  /** The loaded model's advice, shown in Settings whether or not the toast was dismissed. */
+  /** Present even when the toast was dismissed. */
   advice: IgpuCarveoutAdvice | null;
-  /** The allocation "Don't show again" was clicked at; null while the toast is armed. */
   dismissedAtGb: number | null;
 }
 
-/** An older backend without the GET answers with neither field: nothing to show. */
 export function parseCarveoutNoticeState(value: unknown): IgpuCarveoutNoticeState {
   const raw =
     value && typeof value === "object" ? (value as Record<string, unknown>) : {};
@@ -59,12 +57,11 @@ export function parseCarveoutNoticeState(value: unknown): IgpuCarveoutNoticeStat
 }
 
 export interface IgpuCarveoutTipRow {
-  /** The advice prose, or null when only a dismissal is left to undo. */
+  /** null when only a dismissal is left to undo. */
   message: string | null;
   canRestore: boolean;
 }
 
-/** Settings shows the row only with advice to repeat or a dismissal to undo. */
 export function carveoutTipRow(
   state: IgpuCarveoutNoticeState | null,
 ): IgpuCarveoutTipRow | null {

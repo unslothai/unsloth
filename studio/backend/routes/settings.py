@@ -1004,7 +1004,7 @@ class IgpuCarveoutNoticeResponse(BaseModel):
 
 
 class IgpuCarveoutNoticeStateResponse(IgpuCarveoutNoticeResponse):
-    # The loaded model's advice, dismissed or not; None when nothing loaded outgrows the allocation.
+    # Reported even when dismissed.
     advice: Optional[dict] = None
 
 
@@ -2341,14 +2341,12 @@ def post_igpu_carveout_notice_dismiss(
 def get_igpu_carveout_notice(
     current_subject: str = Depends(get_current_subject),
 ) -> IgpuCarveoutNoticeStateResponse:
-    """The integrated-GPU memory advice for Settings, which outlives the toast and its dismissal."""
     from utils.igpu_carveout_notice_settings import get_dismissed_at_gb
-
     try:
         from routes.inference import resident_carveout_advice
         advice = resident_carveout_advice()
     except Exception:
-        # Advisory: an unreadable backend still lets the dismissal be cleared.
+        # Advisory; a failed read must not block clearing the dismissal.
         logger.debug("Could not read the resident carve-out advice", exc_info = True)
         advice = None
     return IgpuCarveoutNoticeStateResponse(dismissed_at_gb = get_dismissed_at_gb(), advice = advice)
@@ -2360,9 +2358,7 @@ def get_igpu_carveout_notice(
 def delete_igpu_carveout_notice_dismiss(
     current_subject: str = Depends(get_current_subject),
 ) -> IgpuCarveoutNoticeResponse:
-    """Undo "Don't show again", so the next load that outgrows the allocation notifies again."""
     from utils.igpu_carveout_notice_settings import clear_dismissal
-
     try:
         clear_dismissal()
     except Exception as exc:

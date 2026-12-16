@@ -127,9 +127,7 @@ class TestTheToleranceBoundary:
             assert notice.notice_already_dismissed(round(reading + 0.2, 1)) is False, rung
 
 
-class TestShowAgain:
-    """Settings' "Show again" undoes "Don't show again"; nothing else did, so a click was forever."""
-
+class TestClearDismissal:
     def test_clearing_re_arms_the_notice(self):
         notice.dismiss_notice(32.0)
         notice.clear_dismissal()
@@ -137,7 +135,7 @@ class TestShowAgain:
         assert notice.notice_already_dismissed(32.0) is False
 
     def test_a_later_dismissal_starts_from_nothing(self):
-        # Dismissal only rises, so a stale 64 GB record would otherwise outvote the new click.
+        # dismiss_notice only raises the record, so clearing must remove it.
         notice.dismiss_notice(64.0)
         notice.clear_dismissal()
         notice.dismiss_notice(16.0)
@@ -205,7 +203,7 @@ class TestTheRoutes:
             "advice": self.ADVICE,
         }
 
-    def test_an_unreadable_backend_still_lets_the_dismissal_be_cleared(self, client):
+    def test_an_unreadable_backend_reports_no_advice_not_an_error(self, client):
         c, resident = client
         resident["advice"] = RuntimeError("backend went away")
         notice.dismiss_notice(32.0)
