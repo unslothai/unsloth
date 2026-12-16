@@ -21456,7 +21456,11 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     orchestrator = _peek_inference_backend()
     if getattr(orchestrator, "_managed_engine", None) is not None:
         return None
-    occupied = _llama_cpp_backend.is_active or getattr(orchestrator, "active_model_name", None)
+    occupied = (
+        _llama_cpp_backend.is_active
+        or getattr(orchestrator, "active_model_name", None)
+        or _resident_npu_model() is not None
+    )
     if not occupied or await asyncio.to_thread(_loaded_satisfies, requested):
         return None
     slot = _ExtraSlot(
@@ -21692,6 +21696,57 @@ def _npu_load_response(
     )
 
 
+def _primary_stays_beside_npu(request: LoadRequest, model) -> bool:
+    """Whether an NPU load keeps the GGUF in the primary's seat loaded, moved to a kept slot.
+    Under When they fit, only while free RAM holds the NPU model too."""
+    from core.inference.npu_memory import npu_memory_needed_gb
+    from utils.multi_model_settings import get_multi_model_mode
+
+    if not request.alongside or routed_slot.get() is not None:
+        return False
+    llama = _llama_cpp_backend
+    orchestrator = _peek_inference_backend()
+    if not (
+        llama.is_loaded
+        and _resident_npu_model() is None
+        and not getattr(orchestrator, "active_model_name", None)
+        and getattr(orchestrator, "_managed_engine", None) is None
+        and not _preview_slot_is_owned()
+    ):
+        return False
+    mode = get_multi_model_mode()
+    if mode != "fit":
+        return mode == "always"
+    needed = npu_memory_needed_gb(getattr(model, "size_gb", None))
+    try:
+        import psutil
+        return needed is None or psutil.virtual_memory().available / 1024**3 >= needed
+    except Exception:  # noqa: BLE001 - unreadable: unload as before
+        return False
+
+
+def _move_primary_llama_to_kept_slot() -> _ExtraSlot:
+    """Hands the primary's running llama-server to a kept slot, so the NPU takes the seat without
+    a reload. Call once the primary has no generation in flight: they re-read the primary."""
+    global _llama_cpp_backend
+    from hub.services.models.account_access import _resident_loader
+
+    kept = _llama_cpp_backend
+    slot = _ExtraSlot(
+        kept, InferenceOrchestrator(), _resident_loader("chat") or current_account_id()
+    )
+    slot.last_used = model_slots.primary_last_used
+    # The new primary records its own server; this one stays in the lifetime sweep.
+    kept._owns_pidfile = False
+    fresh = LlamaCppBackend()
+    register_serving_backend(fresh)
+    with model_slots.lock:
+        _llama_cpp_backend = fresh
+        model_slots.slots.append(slot)
+    logger.info(f"Keeping '{kept.model_identifier}' loaded beside the NPU model")
+    return slot
+
+
 async def _unload_npu_before_local_load() -> None:
     """Unload the NPU model before loading another local model into the primary's seat."""
     from core.inference.npu_backend import peek_npu_backend
@@ -21774,9 +21829,10 @@ async def _load_npu_model(
     except NpuError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     flm_args = _npu_flm_args(request, model, requested_ctx)
+    keep_primary = await asyncio.to_thread(_primary_stays_beside_npu, request, model)
     # The NPU model replaces the primary: under Always only the one already serving may reload.
     # After the checks above, so a request that can only fail never asks to unload a model.
-    if routed_slot.get() is None:
+    if routed_slot.get() is None and not keep_primary:
         await _guard_primary_replacement(request, (request.model_path,))
     llama_backend = get_llama_cpp_backend()
     unsloth_backend = _peek_inference_backend()
@@ -21810,6 +21866,12 @@ async def _load_npu_model(
                 timeout_s = _POST_CANCEL_DRAIN_TIMEOUT_S,
             )
     _set_preview_resident(None)
+    # Rechecked after the drain: the primary may have been unloaded or replaced meanwhile.
+    if keep_primary and await asyncio.to_thread(_primary_stays_beside_npu, request, model):
+        await asyncio.to_thread(_move_primary_llama_to_kept_slot)
+        llama_backend = get_llama_cpp_backend()
+    elif keep_primary:
+        await _guard_primary_replacement(request, (request.model_path,))
     await _unload_llama_before_standard_load(llama_backend)
     backend = _peek_inference_backend()
     if backend is not None and backend.active_model_name:
