@@ -26767,7 +26767,7 @@ async def _generate_tts_wav(
         model_name = _llama_public_model_id(llama_backend)
         audio_type = getattr(llama_backend, "_audio_type", None)
         supported_audio_types = _GGUF_TTS_AUDIO_TYPES
-        _audio_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+        _audio_model_id = _gguf_sampling_identifier(llama_backend, requested_model) or model_name
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))

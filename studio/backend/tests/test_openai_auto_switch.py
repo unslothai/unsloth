@@ -681,11 +681,27 @@ def test_folder_reuse_keeps_sampling_after_matching_gpu_request(
     backend, weights = _picked_file_resident(tmp_path, "abliterated")
     _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
     _run_hook("abliterated")
-    backend._is_diffusion = False
-    backend._last_load_intent = backend.last_load_intent
-    LlamaCppBackend._record_matching_gpu_request(backend, None)
-    backend.last_load_intent = backend._last_load_intent
-    assert inference_route._gguf_sampling_identifier(backend, "abliterated") == str(weights.parent)
+    resident = LlamaCppBackend(manages_processes = False)
+    resident._last_load_intent = backend.last_load_intent
+    resident._model_identifier = backend.model_identifier
+    resident._openai_advertised_id = backend._openai_advertised_id
+    resident._openai_reused_gguf = backend._openai_reused_gguf
+    resident._record_matching_gpu_request(None)
+    assert inference_route._gguf_sampling_identifier(resident, "abliterated") == str(weights.parent)
+
+
+def test_folder_reuse_survives_automatic_recovery_only():
+    resident = LlamaCppBackend(manages_processes = False)
+    resident._model_identifier = "model/file.gguf"
+    resident._openai_advertised_id = "model"
+    intent = llama_cpp_mod.GgufLoadIntent(resident.model_identifier)
+    resident._last_load_intent = intent
+    resident._openai_reused_gguf = (intent, "model", "folder")
+    with llama_cpp_mod._automatic_recovery_load():
+        resident._record_load_intent(replace(intent))
+    assert inference_route._gguf_sampling_identifier(resident, "model") == "folder"
+    resident._record_load_intent(replace(intent))
+    assert inference_route._gguf_sampling_identifier(resident, "model") == "model/file.gguf"
 
 
 def test_folder_reuse_streaming_responses_use_the_folder(override_store, monkeypatch, tmp_path):
@@ -715,6 +731,34 @@ def test_folder_reuse_streaming_responses_use_the_folder(override_store, monkeyp
                 payload, [ChatMessage(role = "user", content = "hello")], object()
             )
         )
+
+
+def test_folder_reuse_speech_uses_updated_folder_sampling(override_store, monkeypatch, tmp_path):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    backend._is_audio = True
+    backend._audio_type = "snac"
+    backend.context_length = 4096
+    seen = []
+
+    def generate(**kwargs):
+        seen.append(kwargs["temperature"])
+        return b"RIFFfake", 24000
+
+    backend.generate_audio_response = generate
+    monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", AsyncMock())
+    payload = ChatCompletionRequest(messages = [{"role": "user", "content": "hello"}])
+    asyncio.run(
+        inference_route._generate_tts_wav(
+            "hello", payload, None, "tester", requested_model = "abliterated"
+        )
+    )
+    assert seen == [0.0]
 
 
 def _one_companion_root(monkeypatch, tmp_path):
