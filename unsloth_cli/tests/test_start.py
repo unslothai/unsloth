@@ -8678,12 +8678,12 @@ def test_hermes_session_created_soul_stays_with_its_profile(
 
 
 @pytest.mark.parametrize("switch_profile", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
 def test_hermes_migrates_legacy_session_only_to_its_original_home(
-    fake_studio, tmp_path, monkeypatch, switch_profile
+    fake_studio, tmp_path, monkeypatch, switch_profile, existing
 ):
     pytest.importorskip("yaml")
     source = tmp_path / "source"
-    source.mkdir()
     home = tmp_path / "agents" / "hermes"
     (home / "memories").mkdir(parents = True)
     (home / "skills" / "personal").mkdir(parents = True)
@@ -8694,7 +8694,8 @@ def test_hermes_migrates_legacy_session_only_to_its_original_home(
     for name in files:
         (home / name).write_text("first profile")
     current = tmp_path / "other" if switch_profile else source
-    current.mkdir(exist_ok = True)
+    if existing:
+        current.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(current))
 
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])

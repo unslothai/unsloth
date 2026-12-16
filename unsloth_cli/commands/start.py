@@ -7430,9 +7430,10 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
     state = _read_json_object(manifest) or {}
     state["source"] = str(source)
     try:
+        source.mkdir(parents = True, exist_ok = True, mode = 0o700)
         keep = _hermes_linked_entries(home, source)
     except (OSError, RuntimeError) as exc:
-        typer.echo(f"Warning: couldn't inspect Hermes links in {home}: {exc}", err = True)
+        typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
         _write_private_json(manifest, state)
         return
     for name in _HERMES_USER_FILES:
