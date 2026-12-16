@@ -18864,9 +18864,22 @@ class VideoBackend:
                     if self._gen.get("phase") == "encode":
                         self._gen.update(phase = "denoise")
 
+                def _gfx1151_video_probe() -> None:
+                    # Windows gfx1151 opt-in: the INT8 attention probe deferred from load, host side.
+                    if fam.name != "minimax-h3":
+                        return
+                    try:
+                        from .video_minimax_h3_attn import run_gfx1151_video_probe
+                        for owner in (pipe, state.pipe):
+                            run_gfx1151_video_probe(getattr(owner, "transformer", None), logger)
+                    except Exception as exc:  # noqa: BLE001 -- an optimisation must never fail a render
+                        logger.warning("video.h3_attn: gfx1151 video INT8 probe skipped: %s", exc)
+
                 def _on_denoise_entry() -> None:
+                    _gfx1151_video_probe()
                     _enter_denoise()
                     from .video_stream_residency import begin_denoise
+
                     begin_denoise(state.pipe, logger = logger)
 
                 ticker = _CompletedStepTicker(steps)
@@ -18889,6 +18902,8 @@ class VideoBackend:
 
                 def _tick(enqueued: int) -> None:
                     """Mark submitted steps with a CUDA/MPS event; skip while another thread captures (events unsafe then)."""
+                    # a pipeline without a progress bar: still before the first INT8 (post exact start) step
+                    _gfx1151_video_probe()
                     _enter_denoise()
                     with _hold_off_cuda_graph_capture() as clear:
                         if not clear:

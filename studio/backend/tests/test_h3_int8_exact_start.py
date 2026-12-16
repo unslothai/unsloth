@@ -638,30 +638,19 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     assert install() == 0 and not raced
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
     monkeypatch.setattr(sys, "platform", platform)
+    if platform == "win32":
+        _windows_probe_runs_at_the_first_render(
+            monkeypatch, model, saved, check, install, installed
+        )
+        assert not raced
+        return
     check["long"]["ok"] = False
     assert install() == 0 and not raced
     check["long"]["ok"] = True
-    if platform == "linux":
-        assert install() == 0 and not installed  # lost to the incumbent
-        assert install() == 0 and len(raced) == 1  # the loss is cached per card
-        A._GFX1151_VIDEO_RACES.clear()
-        times["int8"] = 60.0
-    else:
-        # The Windows opt-in never races: INT8 is only ~3% ahead here and still engages
-        # once its output is finite and bit-identical on a second call.
-        outputs = [float("nan"), 1.0, 2.0, 1.0, 1.0]
-        probes = []
-
-        def int8_attention(*_):
-            probes.append(1)
-            return torch.tensor([outputs[len(probes) - 1]])
-
-        monkeypatch.setattr(I8, "int8_attention", int8_attention)
-        assert install() == 0 and not installed and len(probes) == 1  # nonfinite
-        assert install() == 0 and len(probes) == 1  # the failure is cached per card
-        A._GFX1151_VIDEO_RACES.clear()
-        assert install() == 0 and not installed and len(probes) == 3  # nonrepeatable
-        A._GFX1151_VIDEO_RACES.clear()
+    assert install() == 0 and not installed  # lost to the incumbent
+    assert install() == 0 and len(raced) == 1  # the loss is cached per card
+    A._GFX1151_VIDEO_RACES.clear()
+    times["int8"] = 60.0
     assert install() == 0 and all(m.processor is old for m, old in saved.items())
     assert install() == 50 and installed == [(list(saved), (check, 15000))] * 2
     assert A.strided_attention_count(model) == 50
@@ -669,7 +658,64 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     assert all(m.processor._attention_backend == old._attention_backend for m, old in saved.items())
     assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
     assert A.install_int8_exact_start(model, _Pipe(), 2) == 50
-    assert not raced or platform == "linux"
+    assert A.run_gfx1151_video_probe(model) is None  # Linux raced at load: nothing pending
+
+
+def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, install, installed):
+    """The Windows opt-in never races and never probes during load: the long check and the INT8
+    probe (finite, bit-identical on a second call) run once at the first render's denoise entry."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    verdicts, probes, outputs = [], [], []
+    monkeypatch.setattr(I8, "verdict", lambda *a, **kw: verdicts.append(1) or check)
+
+    def int8_attention(*_):
+        probes.append(1)
+        return torch.tensor([outputs.pop(0)])
+
+    monkeypatch.setattr(I8, "int8_attention", int8_attention)
+
+    def load():
+        # a fresh load: the stock processors again
+        for m, old in saved.items():
+            m.set_processor(old)
+        count = install()
+        if count:
+            assert A.install_int8_exact_start(model, _Pipe(), 2) == count
+        return count
+
+    assert load() == 0 and all(m.processor is old for m, old in saved.items())  # all or none
+    attempts = [
+        (False, []),  # the long check fails
+        (True, [float("nan")]),  # nonfinite
+        (True, [1.0, 2.0]),  # nonrepeatable
+    ]
+    for long_ok, values in attempts:
+        check["long"]["ok"] = long_ok
+        outputs[:] = values
+        verdicts.clear(), probes.clear()
+        assert load() == 50 and not verdicts and not probes  # nothing runs during load
+        assert I8.int8_attention_count(model) == 50
+        assert A.run_gfx1151_video_probe(model, log) is False
+        assert len(verdicts) == 1 and len(probes) == len(values)
+        assert I8.int8_attention_count(model) == 0 and A.int8_exact_start_count(model) == 0
+        assert A._EXACT_HOOK_ATTR not in model.__dict__
+        assert A.run_gfx1151_video_probe(model, log) is None  # one shot
+        assert load() == 0 and len(probes) == len(values)  # the failure is cached per card
+        A._GFX1151_VIDEO_RACES.clear()
+    check["long"]["ok"] = True
+    outputs[:] = [1.0, 1.0]
+    verdicts.clear(), probes.clear()
+    assert load() == 50 and not verdicts and not probes
+    assert installed[-1][0] == list(saved) and installed[-1][1][1] == 15000
+    assert A.run_gfx1151_video_probe(model, log) is True and len(probes) == 2
+    assert I8.int8_attention_count(model) == 50 and A.int8_exact_start_count(model) == 50
+    assert all(m.processor._unsloth_gfx1151_video for m in saved)
+    assert all(m.processor._unsloth_int8_min_tokens == 15000 for m in saved)
+    assert A.run_gfx1151_video_probe(model, log) is None
+    # a reload on the same card reuses the passed probe: the in-process verdict, no new probe
+    assert load() == 50 and len(probes) == 2 and A.run_gfx1151_video_probe(model, log) is None
 
 
 def test_video_race_must_beat_both_routes_on_a_flash_load():
@@ -739,3 +785,22 @@ def test_the_h3_load_uses_the_loader_step():
         and isinstance(n.test, ast.BoolOp)
     )
     assert ast.unparse(guard.test) == "int8_auto and h3_int8_gate.exact_steps > 0"
+
+
+def test_generate_runs_the_deferred_gfx1151_probe_before_the_first_int8_step():
+    """The Windows opt-in's probe runs at denoise entry (and, without a progress bar, at the first
+    step tick, still inside the 16-bit exact start), never during load."""
+    tree = ast.parse((BACKEND_DIR / "core" / "inference" / "video.py").read_text(encoding = "utf-8"))
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+    def first_call(name):
+        stmt = next(
+            s for s in funcs[name].body if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+        )
+        return stmt.value.func.id
+
+    assert first_call("_on_denoise_entry") == "_gfx1151_video_probe"
+    assert first_call("_tick") == "_gfx1151_video_probe"
+    probe = ast.unparse(funcs["_gfx1151_video_probe"])
+    assert "run_gfx1151_video_probe" in probe and "except Exception" in probe
+    assert "run_gfx1151_video_probe" not in ast.unparse(_load_fn())
