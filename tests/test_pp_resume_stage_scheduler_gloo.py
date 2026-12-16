@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""PP stages can have different param-group counts, so each stage must restore its own LR scheduler."""
 
 from __future__ import annotations
 
