@@ -2327,3 +2327,109 @@ def test_long_narration_is_budgeted_against_the_kept_speech_model_not_the_chat_p
 def test_reads_and_unloads_route_without_counting_as_use(route):
     source = inspect.getsource(getattr(inf, route))
     assert "_route_to_extra_slot(" in source and "touch = False)" in source
+
+
+def test_a_gguf_loaded_beside_an_npu_model_takes_its_own_slot(backends, monkeypatch):
+    primary, extra = backends
+    primary.unload_model()
+    npu = SimpleNamespace(is_loaded = True, loaded_model = _npu_model(), resident = lambda: None)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
+    beside = _selected(LoadRequest(model_path = "org/C-GGUF", alongside = True))
+    assert beside is not None and beside is not extra
+    assert _selected(LoadRequest(model_path = "org/C-GGUF")) is None
+
+
+class _LoadableNpu:
+    def __init__(self, model):
+        self.model, self.is_loaded, self.loaded_model = model, False, None
+
+    def resident(self):
+        if not self.is_loaded:
+            return None
+        return npu_backend.NpuResident(
+            model = self.model,
+            context_length = 4096,
+            requested_context_length = None,
+            base_url = "http://127.0.0.1:1",
+            api_key = "key",
+        )
+
+    def loadable_model(self, model_id):
+        return self.model
+
+    def load(self, model_id, ctx):
+        self.is_loaded, self.loaded_model = True, self.model
+
+    def cancel_load(self, model_id):
+        return False
+
+
+def _load_npu_beside(monkeypatch, *, alongside):
+    from hub.services.models import account_access
+
+    npu = _LoadableNpu(_npu_model())
+    monkeypatch.setattr(npu_backend, "get_npu_backend", lambda: npu)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "always")
+    monkeypatch.setattr(account_access, "_resident_accounts", {})
+    monkeypatch.setattr(inf, "release_chat_gpu_claim", lambda: True)
+    unloaded = []
+
+    async def _unload_gpu(llama):
+        if llama.is_loaded:
+            unloaded.append(llama.model_identifier)
+            llama.unload_model()
+
+    async def _drained(**kwargs):
+        return None
+
+    monkeypatch.setattr(inf, "_unload_llama_before_standard_load", _unload_gpu)
+    monkeypatch.setattr(inf, "_wait_for_model_switch_idle", _drained)
+    request = LoadRequest(model_path = npu.model.model_path, alongside = alongside)
+    load = inf._load_npu_model(
+        request, current_request_counted = False, on_reload_confirmed = None, load_cancel_event = None
+    )
+    return npu, unloaded, load
+
+
+def test_an_npu_load_keeps_the_gguf_it_displaces_loaded_beside_it(backends, monkeypatch):
+    # #23749: the NPU load was refused under Always, or unloaded the GGUF under fit.
+    primary, extra = backends
+    npu, unloaded, load = _load_npu_beside(monkeypatch, alongside = True)
+    assert asyncio.run(load).status == "loaded"
+    assert unloaded == [] and primary.is_loaded and npu.is_loaded
+    assert inf._llama_cpp_backend is not primary and not inf._llama_cpp_backend.is_active
+    kept = model_slots.slots[-1]
+    assert kept is not extra and kept.llama is primary and primary._owns_pidfile is False
+
+    async def route(model):
+        slot = await inf._route_to_extra_slot(model)
+        return slot, inf._resident_npu_model()
+
+    assert asyncio.run(route("org/A-GGUF")) == (kept, None)
+    assert asyncio.run(route("qwen3-0.6b-FLM")) == (None, npu.model)
+
+
+def test_an_npu_load_not_asked_to_keep_models_still_replaces_the_gguf(backends, monkeypatch):
+    primary, _ = backends
+    npu, unloaded, load = _load_npu_beside(monkeypatch, alongside = False)
+    with pytest.raises(Exception):
+        asyncio.run(load)
+    assert inf._llama_cpp_backend is primary and primary.is_loaded and not npu.is_loaded
+
+
+@pytest.mark.parametrize("available_gb, kept", [(64.0, True), (1.0, False)])
+def test_when_they_fit_keeps_the_gguf_only_while_ram_holds_the_npu_model(
+    backends, monkeypatch, available_gb, kept
+):
+    import psutil
+
+    primary, _ = backends
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available = available_gb * 1024**3)
+    )
+    request = LoadRequest(model_path = "lemonade:qwen3-0.6b-FLM", alongside = True)
+    assert inf._primary_stays_beside_npu(request, _npu_model(size_gb = 4.0)) is kept
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+    assert inf._primary_stays_beside_npu(request, _npu_model()) is False
