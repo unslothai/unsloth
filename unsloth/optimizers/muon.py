@@ -1200,19 +1200,26 @@ def _check_muon_shapes(params):
 
 def _embedding_weight_ids(model):
     ids = set()
+
+    def add_weight(module):
+        # A PEFT token adapter's .weight is a freshly merged tensor, never the
+        # parameter we step. Merging also fails outside FSDP2's unsharded forward.
+        if getattr(module, "token_adapter", None) is not None:
+            return
+        weight = getattr(module, "weight", None)
+        if weight is not None:
+            ids.add(id(weight))
+
     for owner in (model, getattr(model, "module", None)):
         if owner is None:
             continue
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
-                weight = getattr(getattr(owner, getter)(), "weight", None)
+                add_weight(getattr(owner, getter)())
             except Exception:
                 continue
-            if weight is not None:
-                ids.add(id(weight))
-        weight = getattr(getattr(owner, "lm_head", None), "weight", None)
-        if weight is not None:
-            ids.add(id(weight))
+        # Transformers 4.x can return None despite having an lm_head.
+        add_weight(getattr(owner, "lm_head", None))
     return ids
 
 

@@ -34,6 +34,7 @@ from ._optimizer_groups import (
     _group_layout,
     _install_legacy_resume,
     _install_legacy_scheduler_resume,
+    _token_rows,
     _trainable_token_row_ids,
 )
 
@@ -1554,13 +1555,16 @@ def _embedding_weight_ids(model):
     for owner in (model, getattr(model, "module", None)):
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
-                weight = getattr(getattr(owner, getter)(), "weight", None)
+                module = getattr(owner, getter)()
+                # PEFT token rows have their own IDs. Reading .weight would merge sharded rows.
+                weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             except Exception:
                 continue
             if weight is not None:
                 embedding_ids.add(id(weight))
         # Transformers 4.x can return None despite having an lm_head.
-        weight = getattr(getattr(owner, "lm_head", None), "weight", None)
+        head = getattr(owner, "lm_head", None)
+        weight = getattr(head, "weight", None) if _token_rows(head) is None else None
         if weight is not None:
             embedding_ids.add(id(weight))
     return embedding_ids

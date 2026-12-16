@@ -82,7 +82,15 @@ def embedding_numels(model):
             found.append(getattr(model, name)())
         except Exception:
             pass
-    return tuple(m.weight.numel() for m in found if m is not None and hasattr(m, "weight"))
+    counts = []
+    for module in found:
+        # PEFT trainable_token_indices builds a merged .weight via index_copy. Outside
+        # FSDP2 forward its weights are still sharded. Only the base shape is needed.
+        adapter = getattr(module, "token_adapter", None)
+        weight = getattr(getattr(adapter, "base_layer", module), "weight", None)
+        if weight is not None:
+            counts.append(weight.numel())
+    return tuple(counts)
 
 
 def _token_row_ids(model):
