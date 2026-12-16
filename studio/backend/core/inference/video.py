@@ -11858,20 +11858,30 @@ class VideoBackend:
                 fetch_choice["repo"] = base
                 if revision:
                     fetch_choice["revision"] = revision
-            for name, _ in files:
-                # A cached file returns without consulting the event.
-                if cancel.is_set():
-                    raise RuntimeError(VIDEO_CANCELLED_MSG)
-                local = Path(
-                    hf_hub_download_with_xet_fallback(
-                        base,
-                        name,
-                        hf_token,
-                        revision = revision,
-                        cancel_event = cancel,
-                        reuse_other_cache_root = True,
-                    )
+            from .diffusion_download_pool import download_workers, run_downloads
+
+            def _fetch(name: str, event: threading.Event) -> str:
+                return hf_hub_download_with_xet_fallback(
+                    base,
+                    name,
+                    hf_token,
+                    revision = revision,
+                    cancel_event = event,
+                    reuse_other_cache_root = True,
                 )
+
+            # A few files at a time, as the image load does (UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS=1: one by one): a small
+            # file no longer waits behind a multi-GB shard, and per-file Xet start-up and connection caps overlap.
+            # run_downloads checks the cancel before each file (a cached file returns without consulting the event)
+            # and keeps the results in this order.
+            fetched = run_downloads(
+                [functools.partial(_fetch, name) for name, _ in files],
+                cancel = cancel,
+                cancelled = lambda: RuntimeError(VIDEO_CANCELLED_MSG),
+                workers = download_workers(len(files)),
+            )
+            for (name, _), path in zip(files, fetched):
+                local = Path(path)
                 # Root = resolved path minus relative parts; not resolve(), which follows the link into blobs/.
                 try:
                     root = str(local.parents[len(Path(name).parts) - 1])
