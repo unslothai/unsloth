@@ -701,7 +701,7 @@ def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, in
         assert all(m.processor is old for m, old in saved.items())
         assert A._GFX1151_STOCK_ATTR not in model.__dict__
         assert A.run_gfx1151_video_probe(model, log) is None
-        assert load() == 0 and len(probes) == len(values)  # the failure is cached per card
+        assert load() == 0 and len(probes) == len(values)
         A._GFX1151_VIDEO_RACES.clear()
     check["long"]["ok"] = True
     outputs[:] = [1.0, 1.0]

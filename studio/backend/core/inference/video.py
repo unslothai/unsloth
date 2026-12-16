@@ -18907,7 +18907,7 @@ class VideoBackend:
                         from .video_minimax_h3_attn import run_gfx1151_video_probe
                         for owner in (pipe, state.pipe):
                             run_gfx1151_video_probe(getattr(owner, "transformer", None), logger)
-                    except Exception as exc:  # noqa: BLE001 -- an optimisation must never fail a render
+                    except Exception as exc:  # noqa: BLE001
                         logger.warning("video.h3_attn: gfx1151 video INT8 probe skipped: %s", exc)
 
                 def _on_denoise_entry() -> None:
@@ -18937,7 +18937,6 @@ class VideoBackend:
 
                 def _tick(enqueued: int) -> None:
                     """Mark submitted steps with a CUDA/MPS event; skip while another thread captures (events unsafe then)."""
-                    # no progress bar: still before the first INT8 step (after the exact start)
                     _gfx1151_video_probe()
                     _enter_denoise()
                     with _hold_off_cuda_graph_capture() as clear:

@@ -557,7 +557,6 @@ def install_strided_attention(
 # Use a ragged length so timing includes the last partial key tile.
 _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
-# Windows has its own SDPA and Triton builds, so its race stays opt-in.
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 _GFX1151_VIDEO_RACES: dict = {}
@@ -624,7 +623,6 @@ def install_gfx1151_video_auto(
         flash = "flash" in backends
         native = None if None in backends else "native"
         key = (index, flash, native) + _video_race_layout(index)
-        # Windows defers the check to the first render, so INT8 is installed unverified until then.
         deferred = windows and key not in _GFX1151_VIDEO_RACES
         if deferred:
             check = {"ok": True, "impl": "triton", "deferred": "to the first render"}
@@ -670,7 +668,6 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
-        # finish_h3_int8_auto or the deferred probe restores these if INT8 is taken off
         transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
         if deferred:
             transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)
@@ -706,7 +703,7 @@ def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bo
                     first, _i8.int8_attention(q, k, v)
                 )
                 del q, k, v, first
-    except Exception as exc:  # noqa: BLE001 - a probe that cannot run keeps the 16-bit path
+    except Exception as exc:  # noqa: BLE001
         log.info("video.h3_attn: gfx1151 video Windows INT8 probe raised: %s", exc)
         won = False
     _GFX1151_VIDEO_RACES[key] = won
