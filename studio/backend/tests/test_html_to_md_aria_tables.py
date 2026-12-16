@@ -79,7 +79,6 @@ def test_aria_row_outside_a_table_stays_plain_text():
     assert "|" not in out
 
 
-
 @pytest.mark.parametrize(
     "table",
     [
@@ -93,4 +92,6 @@ def test_aria_row_outside_a_table_stays_plain_text():
 )
 def test_screen_reader_hidden_corner_cell_keeps_the_header_aligned(table):
     out = html_to_markdown(f"<main>{_INTRO}{table}{_INTRO}</main>", main_content = True)
-    assert "|  | Free | Starter |\n| --- | --- | --- |\n| Editable boards | 3 | Unlimited |\n" in out
+    assert (
+        "|  | Free | Starter |\n| --- | --- | --- |\n| Editable boards | 3 | Unlimited |\n" in out
+    )
