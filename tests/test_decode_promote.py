@@ -31,6 +31,7 @@ def mod(monkeypatch):
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: cuda.allocated)
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: 0)
+    monkeypatch.setattr(m, "_usable_bytes", lambda model, device: cuda.free, raising = False)
     m.cuda = cuda
     return m
 
@@ -314,3 +315,42 @@ def test_a_generate_left_alone_first_puts_kept_layers_back(mod, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DECODE_PROMOTE", "0")
     gen(model, input_ids = ids, max_new_tokens = 32)
     assert log == [3, 0, 3, 0]
+
+
+def test_kv_bytes_reads_per_layer_head_dim_of_heterogeneous_configs(mod):
+    # Gemma 4 keeps head_dim per layer; reading it globally raises.
+    transformers = pytest.importorskip("transformers")
+    cls = getattr(transformers, "Gemma4TextConfig", None)
+    if cls is None:
+        pytest.skip("no Gemma 4 in this transformers")
+    config = cls()
+    per_layer = getattr(config, "per_layer_config", None)
+    if per_layer is None:
+        pytest.skip("this transformers has no per-layer configs")
+    want = sum(
+        2 * per_layer[i].num_key_value_heads * per_layer[i].head_dim * 2 * 100
+        for i in range(config.num_hidden_layers)
+    )
+    model = types.SimpleNamespace(config = config)
+    assert mod._kv_bytes(model, rows = 2, tokens = 100) == 2 * want
+
+
+def test_promotion_budget_stays_under_the_loads_max_memory(monkeypatch):
+    # The load's max_memory cap, not the card's free memory, bounds what a generate may promote.
+    pytest.importorskip("unsloth.models._utils")
+    import unsloth.models._utils as utils
+
+    spec = importlib.util.spec_from_file_location("decode_promote_cap_under_test", PATH)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (12 * GIB, 16 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 2 * GIB)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 2 * GIB)
+    monkeypatch.setattr(utils, "_memory_fraction", lambda device: 1.0)
+    sw = _Swapper(disk = 8)
+    model = _Model(sw)
+    model._unsloth_offload_max_memory = {0: 4 * GIB}
+    m._promote(model, sw, 0, need = GIB)
+    assert sw.budgets == [4 * GIB - 2 * GIB - GIB]
