@@ -699,6 +699,7 @@ def _batchable(request: TrainingStartRequest) -> bool:
 
     return (
         not should_use_mlx_training_backend()
+        and request.objective == "sft"
         and not embedding_targets(request.target_modules)
         and request.training_type == "LoRA/QLoRA"
         and request.use_lora
