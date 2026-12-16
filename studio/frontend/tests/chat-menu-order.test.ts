@@ -240,8 +240,12 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
   assert.match(parts, /const onPick = restoreDraft;/);
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
-  assert.match(parts, /picked\.current = textRef\.current\.slice\(before\.length\)\.trim\(\);\s*flushSync/);
-  assert.match(parts, /\? \(picked\.current \?\? text\.slice\(base\.current\?\.length \?\? 0\)\.trim\(\)\)/);
+  assert.match(parts, /picked\.current = \(atBase\.current === null \? typed : typed\.replace\(\/\^@\/, ""\)\)\.trim\(\);\s*flushSync/);
+  assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? typed\.replace\(\/\^@\/, ""\) : typed\)\.trim\(\)\)/);
+  // An @ opens the panel only at a word start at the end of the text, and deleting it closes the panel.
+  assert.match(parts, /if \(inputType !== "insertText" \|\| data !== "@" \|\| isComposing\) return;/);
+  assert.match(parts, /if \(before && !\/\\s\$\/\.test\(before\)\) return;/);
+  assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
   // Enhance's own field runs without a menu pick, so it restores the draft before rewriting it.
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /onClose=\{\(\) => \{[\s\S]{0,140}search\.restoreDraft\(\);\s*setPlusMenuOpen\(false\);/);
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);

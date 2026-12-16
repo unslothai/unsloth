@@ -4,6 +4,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+
 import {
   type TitleStandIn,
   placeTitleTooltip,
@@ -166,6 +168,8 @@ export function TitleTooltipLayer() {
   }, []);
 
   const preferTop = shown?.trigger.dataset.tooltipSide === "top";
+  // A trigger's shortcut, drawn as a chip after the text (data-tooltip-kbd="@").
+  const kbd = shown?.trigger.dataset.tooltipKbd;
   useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!shown || !tip) return;
@@ -201,6 +205,7 @@ export function TitleTooltipLayer() {
       }}
     >
       <span>{shown.text}</span>
+      {kbd ? <ShortcutKbd className="ml-1.5">{kbd}</ShortcutKbd> : null}
     </div>,
     document.body,
   );

@@ -25,7 +25,7 @@ import {
   committedServerTuningState,
 } from "./lib/server-tuning-fields";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
-import { useTextareaSkillMentions } from "@/components/assistant-ui/skill-mentions";
+import { PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { useExpandedComposerFill } from "@/components/assistant-ui/use-expanded-composer-fill";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
@@ -916,15 +916,6 @@ export function SharedComposer({
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
   const [skillsSwitchOn] = useSkillsSwitch();
 
-  const mentionOpenRef = useRef(false);
-  const skillMentions = useTextareaSkillMentions({
-    text,
-    setText: setCurrentText,
-    inputRef: textareaRef,
-    composingRef,
-    enabled: supportsTools && skillsSwitchOn,
-  });
-  mentionOpenRef.current = skillMentions.inputProps["aria-expanded"];
   const supportsBuiltinWebSearch = useChatRuntimeStore(
     (s) => s.supportsBuiltinWebSearch,
   );
@@ -1254,15 +1245,16 @@ export function SharedComposer({
     observer.observe(editor);
     return () => observer.disconnect();
   }, [measureEditor]);
-  // Window capture: runs before the mention popover's own Escape closes it.
+  // Window capture, so a handler that consumes Escape cannot keep the editor expanded.
   useEffect(() => {
     const collapseOnEscape = (event: globalThis.KeyboardEvent) => {
       if (
         event.key === "Escape" &&
         !event.isComposing &&
-        !mentionOpenRef.current &&
-        event.target instanceof Node &&
-        editorRef.current?.contains(event.target)
+        event.target instanceof Element &&
+        editorRef.current?.contains(event.target) &&
+        // An open + menu (often from an @) takes this Escape; the composer stays as it is.
+        !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
         setIsWritingExpanded(false);
       }
@@ -2559,8 +2551,13 @@ export function SharedComposer({
   );
   const [plusOpen, setPlusOpen] = useState(false);
   const plusRef = useRef<HTMLButtonElement>(null);
-  const search = usePlusMenuSearch(plusOpen, text, setCurrentText, textareaRef, () =>
-    setPlusMenuOpen(false),
+  const search = usePlusMenuSearch(
+    plusOpen,
+    text,
+    setCurrentText,
+    textareaRef,
+    () => setPlusMenuOpen(false),
+    () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
@@ -2945,7 +2942,8 @@ export function SharedComposer({
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
     .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
     .filter((group) => group.rows.length > 0);
-  const noResults = !!query && groups.length === 0 && !imagePickerOpen;
+  const skillMatches = usePlusSkillMatches(query, supportsTools && skillsSwitchOn);
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !imagePickerOpen;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
 
@@ -3039,7 +3037,6 @@ export function SharedComposer({
             </div>
           ))}
         </div>
-        {skillMentions.popover}
         <ComposerDraftPreview text={text} />
 
         <div
@@ -3089,6 +3086,7 @@ export function SharedComposer({
                   type="button"
                   aria-label={t("chatComposer.toolsAndAttachments")}
                   data-tooltip-side="top"
+                  data-tooltip-kbd="@"
                   title={plusOpen ? undefined : t("chatComposer.addFilesAndMore")}
                   className="unsloth-composer-plus"
                 >
@@ -3132,6 +3130,11 @@ export function SharedComposer({
                     ))}
                   </PlusMenuGroup>
                 ))}
+                {skillMatches.length > 0 ? (
+                  <PlusMenuGroup>
+                    <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+                  </PlusMenuGroup>
+                ) : null}
                 </PlusMenuQueryContext.Provider>
                 )}
                 {imagePickerOpen ? null : <PlusMenuFooter />}
@@ -3265,7 +3268,6 @@ export function SharedComposer({
             }
           >
               <textarea
-                {...skillMentions.inputProps}
                 id={inputId}
                 ref={composerSurfaceRef}
                 data-type-to-activate="composer"
@@ -3276,18 +3278,6 @@ export function SharedComposer({
                   // to the stored value mid-composition, wiping the preedit (#5318).
                   setCompositionState(isNativeComposing(e.nativeEvent));
                   setCurrentText(e.target.value);
-                  skillMentions.update(
-                    e.target.value,
-                    e.target.selectionStart ?? e.target.value.length,
-                  );
-                }}
-
-                onSelect={(event) => {
-                  skillMentions.update(
-                    event.currentTarget.value,
-                    event.currentTarget.selectionStart ??
-                      event.currentTarget.value.length,
-                  );
                 }}
                 onScroll={(event) =>
                   markComposerScrollEdges(event.currentTarget)
@@ -3308,9 +3298,7 @@ export function SharedComposer({
                   setCompositionState(false);
                   setCurrentText(e.currentTarget.value);
                 }}
-                onKeyDown={(event) => {
-                  if (!skillMentions.onKeyDown(event)) onKeyDown(event);
-                }}
+                onKeyDown={onKeyDown}
                 onKeyDownCapture={(event) => {
                   plainPasteAtRef.current = isPlainPasteChord(event) ? performance.now() : 0;
                 }}
@@ -3324,8 +3312,6 @@ export function SharedComposer({
                   // leaving composingRef pinned. The OS always commits or cancels before focus is lost.
                   imeSessionOpenRef.current = false;
                   setCompositionState(false);
-
-                  skillMentions.close();
                 }}
                 placeholder={t("chatComposer.comparePlaceholder")}
                 // dir="auto" detects RTL from the first strong character; no effect on LTR scripts. Kept next to

@@ -319,22 +319,60 @@ export function usePlusMenuSearch(
   setText: (text: string) => void,
   inputRef: RefObject<HTMLTextAreaElement | null>,
   onClose: () => void,
+  onOpenFromAt?: () => void,
 ) {
   const base = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const openFromAtRef = useRef(onOpenFromAt);
+  openFromAtRef.current = onOpenFromAt;
   const contentRef = useRef<HTMLDivElement>(null);
   // Held from a pick until the text moves again, so the picked row's onSelect still sees the search.
   const picked = useRef<string | null>(null);
+  // Opened by an @: the text before it is the base, so a pick takes the @ out along with the query.
+  const atBase = useRef<string | null>(null);
+  const atSeen = useRef(false);
   if (!open) {
     base.current = null;
     picked.current = null;
-  } else if (base.current === null || !text.startsWith(base.current))
+    atSeen.current = false;
+  } else if (atBase.current !== null) base.current = atBase.current;
+  else if (base.current === null || !text.startsWith(base.current))
     base.current = text;
   if (text !== base.current) picked.current = null;
+  const typed = open ? text.slice(base.current?.length ?? 0) : "";
+  const viaAt = open && atBase.current !== null;
+  if (viaAt && typed.startsWith("@")) atSeen.current = true;
+  // The @ was deleted or the text before it edited: plain typing again.
+  const atGone =
+    viaAt &&
+    atSeen.current &&
+    picked.current === null &&
+    (!text.startsWith(atBase.current ?? "") || !typed.startsWith("@"));
   const query = open
-    ? (picked.current ?? text.slice(base.current?.length ?? 0).trim())
+    ? (picked.current ?? (viaAt ? typed.replace(/^@/, "") : typed).trim())
     : "";
+  useLayoutEffect(() => {
+    if (atGone) onCloseRef.current();
+  }, [atGone]);
+
+  // An @ starting a word at the end of the text opens the panel; mid-word it is an address or a handle.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (open || !input) return;
+    const onInput = (event: Event) => {
+      const { inputType, data, isComposing } = event as InputEvent;
+      if (inputType !== "insertText" || data !== "@" || isComposing) return;
+      const { value, selectionStart, selectionEnd } = input;
+      if (!openFromAtRef.current || selectionStart !== value.length || selectionEnd !== value.length) return;
+      const before = value.slice(0, -1);
+      if (before && !/\s$/.test(before)) return;
+      atBase.current = before;
+      openFromAtRef.current();
+    };
+    input.addEventListener("input", onInput);
+    return () => input.removeEventListener("input", onInput);
+  }, [open, inputRef]);
 
   const textRef = useRef(text);
   textRef.current = text;
@@ -375,6 +413,7 @@ export function usePlusMenuSearch(
   const reset = () => {
     base.current = null;
     picked.current = null;
+    atBase.current = null;
   };
 
   // Radix would move focus into the panel; the caret belongs in the composer.
@@ -436,6 +475,9 @@ export function usePlusMenuSearch(
         setActive(list[next]);
       } else if (event.key === "Enter" && !event.shiftKey) {
         (current ?? (query ? list[0] : undefined))?.click();
+      } else if (event.key === "Tab" && !event.shiftKey && (current || query)) {
+        // As Enter; with nothing to pick, Tab keeps moving focus.
+        (current ?? list[0])?.click();
       } else if (
         event.key === "ArrowRight" &&
         current?.getAttribute("data-slot") === "dropdown-menu-sub-trigger"
@@ -457,7 +499,8 @@ export function usePlusMenuSearch(
   const restoreDraft = useCallback(() => {
     const before = base.current;
     if (before === null || textRef.current === before) return;
-    picked.current = textRef.current.slice(before.length).trim();
+    const typed = textRef.current.slice(before.length);
+    picked.current = (atBase.current === null ? typed : typed.replace(/^@/, "")).trim();
     flushSync(() => setTextRef.current(before));
   }, []);
 
