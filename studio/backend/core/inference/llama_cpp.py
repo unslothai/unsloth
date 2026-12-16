@@ -6688,10 +6688,6 @@ _DSV41_EXPERT_FIRST_DRAFT = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
 _DSV41_EXPERT_FIRST_SHAPE = ("deepseek41", 40, 384, 6)
 _DSV41_EXPERT_FIRST_VRAM_MIB = (31 * 1024, 32 * 1024)
 _DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
-# The same plan when the user types a fixed Context Length (131,072-160,768) with speculation still on Auto. Before
-# this, any explicit length skipped the probe and kept the Q8_0 DSpark at -ub 512 (13.4 GiB expert cache instead of
-# 20.8). RTX 5090 at 160,000: d0 50.8 vs 30.3 tok/s, d16k 47.0 vs 30.7, chat 43.7 vs 34.1, pp8k 765 vs 525.
-# The --fit-ctx floor stays. UNSLOTH_DSV41_FIXED_EXPERT_FIRST=0 keeps the DSpark plan for fixed lengths.
 _DSV41_FIXED_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_FIXED_EXPERT_FIRST"
 
 
@@ -36563,8 +36559,6 @@ class LlamaCppBackend:
                             and _mtp_will_engage
                             and not _draft_on_cpu
                             and not _target_fits_somewhere
-                            # A fixed context still allows Auto speculation. Keep the requested
-                            # fit floor and reuse the sidecar probe at that exact length.
                             and (
                                 not explicit_ctx
                                 or (
