@@ -408,6 +408,10 @@ _LOOSE = {"repo_id": "/models", "gguf_filename": "art.safetensors"}
         ({**_LOOSE, "display_repo_id": "org/art"}, "Org/Art:art.safetensors", True),
         ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:Art.safetensors", os.name == "nt"),
         (_LOOSE, "/models:Art.safetensors", os.name == "nt"),
+        # spaces around a filename are part of it
+        ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models: art.safetensors", True),
+        ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models:art.safetensors", False),
+        ({**_LOOSE, "gguf_filename": "art.safetensors "}, "/models:art.safetensors ", True),
         ({"repo_id": "/models", "gguf_filename": None}, "/models:art.safetensors", False),
     ],
 )

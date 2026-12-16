@@ -465,11 +465,12 @@ def _names_resident(selected: str, status: dict) -> bool:
     loaded file ``<repo>:<file>`` from status, and a loose local file is never indexed that way."""
     from core.inference.media_model_index import same_identity
 
-    selected = selected.strip()
+    # only the leading side: trailing whitespace may belong to the filename
+    selected = selected.lstrip()
     repo = str(status.get("repo_id") or "")
     if same_identity(selected, repo):
         return True
-    filename = str(status.get("gguf_filename") or "").strip()
+    filename = str(status.get("gguf_filename") or "")
     for name in (repo, status.get("display_repo_id")):
         name = str(name or "").strip()
         if not name:
