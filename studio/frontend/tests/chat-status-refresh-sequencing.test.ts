@@ -69,6 +69,16 @@ test("the eviction branch is behind the same guard", () => {
   assert.ok(guardAt !== -1 && guardAt < evictionAt);
 });
 
+test("a model the server is reloading after a crash keeps its pick", () => {
+  const eviction = SYNC.slice(SYNC.indexOf("const { residentCheckpoint: wasResident"));
+  const keepAt = eviction.search(
+    /if \(\s*wasResident &&\s*statusRes\.loading\?\.includes\(publicModelId\(wasResident\)\)\s*\)\s*return;/,
+  );
+  assert.ok(keepAt !== -1, "a resident still loading must not be cleared");
+  assert.ok(keepAt < eviction.indexOf("residentCheckpoint: null,"));
+  assert.ok(keepAt < eviction.indexOf("clearCheckpoint()"));
+});
+
 test("residency is deferred only while a settlement wait is outstanding", () => {
   assert.doesNotMatch(
     SYNC,

@@ -10321,6 +10321,15 @@ def get_llama_cpp_backend() -> LlamaCppBackend:
     return slot.llama if slot is not None else _llama_cpp_backend
 
 
+_CRASH_RELOAD_WAIT_S = 600.0
+
+
+async def _await_crash_reload() -> None:
+    llama_backend = get_llama_cpp_backend()
+    if getattr(llama_backend, "crash_reload_model", None) is not None:
+        await asyncio.to_thread(llama_backend.wait_for_crash_reload, _CRASH_RELOAD_WAIT_S)
+
+
 def _worker_exited(slot: Optional[_ExtraSlot]) -> bool:
     proc = getattr(model_slots.in_slot(slot, _peek_inference_backend), "_proc", None)
     return proc is not None and not proc.is_alive()
@@ -12995,6 +13004,7 @@ async def _maybe_auto_switch_model(
         routed = await _route_to_extra_slot(
             None if _auto_switch_opted_out(fastapi_request) else named_model
         )
+    await _await_crash_reload()
     if account_access.managed_account():
         if named_model:
             await _require_named_model_access(named_model, fastapi_request)
@@ -26131,6 +26141,8 @@ async def _slot_status(current_subject: str):
                     (a for a in _pending_load_attempts.values() if visible_attempt(a)), None
                 )
                 _tracked_loading_id = _queued.model_path if _queued is not None else ""
+        if not _tracked_loading_id:
+            _tracked_loading_id = getattr(llama_backend, "crash_reload_model", None) or ""
         # The attempt holds what the client sent, which for an on-device model is a path.
         _tracked_loading_id = _loading_public_id(_tracked_loading_id) or ""
         _loading = [_tracked_loading_id] if _tracked_loading_id else []
@@ -49702,6 +49714,7 @@ async def chat_count_tokens(
             detail = "Token counting is not available for NPU models.",
         )
 
+    await _await_crash_reload()
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded:
         # The refusals above are about the request and so are shared; the ones below are
@@ -51304,6 +51317,7 @@ async def anthropic_messages(
             payload, request, current_subject, *connection
         )
     await _route_to_extra_slot(_switch_model_for_payload(payload))
+    await _await_crash_reload()
     llama_backend = get_llama_cpp_backend()
 
     # Default-off parity: with no automatic load possible and nothing loaded, 503

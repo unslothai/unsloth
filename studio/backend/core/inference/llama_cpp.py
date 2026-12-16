@@ -13324,6 +13324,9 @@ class LlamaCppBackend:
         self._serial_load_lock = threading.RLock()
         # Serialises respawns so many generations on a killed server trigger one reload (_respawn_if_dead).
         self._respawn_lock = threading.Lock()
+        # Cleared while a crashed llama-server is reloaded with its last load, so requests wait for it.
+        self._crash_reload_done = threading.Event()
+        self._crash_reload_done.set()
         # Windows HIP build dirs whose children crashed in HIP graphs; their launches get GGML_CUDA_DISABLE_GRAPHS=1 (#20432).
         self._hip_graphs_off_dirs: set[str] = set()
         # (binary, model) pairs whose Windows Vulkan AMD child died of an access violation with checkpoints on; later launches pass --ctx-checkpoints 0.
@@ -13451,6 +13454,16 @@ class LlamaCppBackend:
     @property
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
+
+    @property
+    def crash_reload_model(self) -> Optional[str]:
+        if self._crash_reload_done.is_set():
+            return None
+        intent = self._last_load_intent
+        return intent.model_identifier if intent is not None else None
+
+    def wait_for_crash_reload(self, timeout: float) -> bool:
+        return self._crash_reload_done.wait(timeout)
 
     @property
     def is_active(self) -> bool:
@@ -50632,6 +50645,7 @@ class LlamaCppBackend:
                             logger.info("MTP-crash reload skipped: the server was retired.")
                             return
                         unload_epoch = self._unload_epoch
+                        self._crash_reload_done.clear()
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
                         # What served, so the reload drops only speculation: a re-plan without the
                         # drafter would give Auto back the slots and context it traded for it.
@@ -50763,6 +50777,7 @@ class LlamaCppBackend:
             except Exception as e:
                 logger.error(f"Reload without MTP failed: {e}")
             finally:
+                self._crash_reload_done.set()
                 with self._mtp_runtime_fallback_lock:
                     self._mtp_runtime_fallback_in_progress = False
                 # Its watchdog may have seen it die while this claim was held, and declined.
@@ -51891,6 +51906,7 @@ class LlamaCppBackend:
                         return False
                     epoch = self._unload_epoch
                     self._healthy = False
+                    self._crash_reload_done.clear()
                 logger.warning(
                     f"llama-server for '{self._model_identifier}' exited "
                     f"(code {proc.returncode}); respawning to recover the session"
@@ -51915,6 +51931,8 @@ class LlamaCppBackend:
                 except Exception as exc:
                     logger.error(f"Failed to respawn llama-server: {exc}")
                     return False
+                finally:
+                    self._crash_reload_done.set()
                 if started and self._unload_epoch != epoch:
                     # load_model cleared _cancel_event, so the epoch is the only unload evidence.
                     logger.info("Respawn undone: the model was unloaded during the reload.")
