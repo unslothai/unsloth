@@ -499,9 +499,7 @@ def _like(value, shape):
 
 
 def _recorded_ademamix_layout(state_dict):
-    """ "flat" / "row": the AdEMAMix 8-bit absmax1 layout the saving optimizer recorded; None when unrecorded."""
     from .fsdp2_bnb_optim import ADEMAMIX_FLAT_KEY
-
     flat = state_dict.get(ADEMAMIX_FLAT_KEY) if isinstance(state_dict, dict) else None
     return None if flat is None else ("flat" if flat else "row")
 
@@ -1058,8 +1056,7 @@ def as_named_state(
         is_local_shard_bnb_optimizer(inner)
         and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
     )
-    # AdEMAMix 8-bit absmax1 layout: as the writer recorded it, else read off the codes, where only an all-zero
-    # tail falls back to where this run steps.
+    # AdEMAMix absmax1 layout: as recorded, else inferred from scales; only an all-zero tail uses this run's device.
     stepped_on = _recorded_ademamix_layout(state_dict) or next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,

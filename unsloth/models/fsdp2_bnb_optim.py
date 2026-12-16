@@ -213,13 +213,10 @@ def _ademamix_second_offset(n, blocks, device):
     return n // _BLOCKSIZE
 
 
-# Top-level optimizer state_dict key: whether its AdEMAMix 8-bit absmax1 was written in the flat layout.
 ADEMAMIX_FLAT_KEY = "unsloth_ademamix_absmax1_flat"
 
 
 def ademamix_layout_hook(optimizer, state_dict):
-    """state_dict post hook: record the absmax1 layout this optimizer's AdEMAMix 8-bit kernel writes, so another
-    device can decode a ragged tensor's second EMA without guessing from its scales."""
     if getattr(optimizer, "optimizer_name", None) != "ademamix":
         return state_dict
     params = [p for g in optimizer.param_groups for p in g["params"]]
@@ -230,9 +227,7 @@ def ademamix_layout_hook(optimizer, state_dict):
 
 
 def _ademamix_saved_offset(absmax, n, device):
-    """Second EMA's first slot in a saved absmax1 (2, blocks), by `device`'s kernel layout, or by the layout the
-    writer recorded (`device` = "flat" / "row"). Unrecorded: a nonzero last slot proves the row layout (flat never
-    writes it); a zero one proves nothing, as the row layout can zero it too."""
+    """Second EMA's first slot in a saved absmax1 (2, blocks); nonzero last slot means row (flat never writes it)."""
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks

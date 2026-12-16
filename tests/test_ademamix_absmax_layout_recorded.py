@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A 1-GPU AdEMAMix 8-bit checkpoint records its absmax1 layout, so a resume on another device decodes a ragged
-tensor's slow EMA with the right block scales. The CUDA kernel writes the second EMA's scales flat from slot
-n // 256 and leaves the last slot 0; the CPU kernel writes one row per EMA."""
 
 import os
 import sys
@@ -31,7 +28,6 @@ def mods():
 
 
 def _flat_checkpoint(n = 4097):
-    """A state as the CUDA kernel lays it out: absmax1 viewed flat, second EMA from slot n // 256, tail slot 0."""
     model = torch.nn.Module()
     model.weight = torch.nn.Parameter(torch.zeros(n))
     p = model.weight
@@ -63,7 +59,7 @@ def test_recorded_flat_layout_decodes_on_cpu(mods):
     bo, pr = mods
     model, opt, expected = _flat_checkpoint()
     saved = opt.state_dict()
-    saved[KEY] = True  # written by a CUDA run, whose kernel lays absmax1 out flat
+    saved[KEY] = True
     out = _resume_slow_ema(bo, pr, model, saved)
     torch.testing.assert_close(out, expected, rtol = 0, atol = 0)
 
@@ -112,12 +108,10 @@ def test_trainer_save_records_the_layout(mods, monkeypatch, tmp_path):
     trainer._save_optimizer_and_scheduler(str(tmp_path))
     saved = torch.load(tmp_path / "optimizer.pt", weights_only = False)
     assert saved[KEY] is True
-    # The hook is only held during the save.
     assert KEY not in opt.state_dict()
 
 
 def test_layout_save_wrapper_keeps_async_checkpoints(mods):
-    # A 1-GPU trainer stays unsharded for UNSLOTH_ASYNC_CHECKPOINT: the save wrapper only adds the record.
     bo, pr = mods
     from _rfx_models import _async_checkpoint as ac
 
