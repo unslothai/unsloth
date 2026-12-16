@@ -8853,6 +8853,30 @@ def test_hermes_concurrent_native_write_wins_during_migration(fake_studio, tmp_p
     assert (home / "memories.unsloth-old" / "USER.md").read_text() == "saved"
 
 
+def test_hermes_keeps_a_concurrent_saved_file_replacement(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    saved = home / "memories" / "USER.md"
+    saved.write_text("before")
+    replacement = tmp_path / "replacement"
+    replacement.write_text("after")
+    native = user / "memories" / "USER.md"
+    link = os.link
+
+    def replace_after_publish(source, destination):
+        link(source, destination)
+        if destination == native:
+            replacement.replace(saved)
+
+    monkeypatch.setattr(os, "link", replace_after_publish)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert native.read_text() == "before"
+    assert (home / "memories.unsloth-old" / "USER.md").read_text() == "after"
+
+
 def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)

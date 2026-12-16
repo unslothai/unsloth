@@ -7,7 +7,6 @@ import atexit
 import base64
 import contextlib
 import errno
-import filecmp
 import functools
 import hashlib
 import http.client
@@ -7256,43 +7255,35 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
     )
 
 
-def _publish_hermes_entry(source: Path, destination: Path) -> bool:
-    # A running session can create the destination after the launcher's initial check.
-    try:
-        if source.is_dir():
-            source.rename(destination)
-            return True
-        os.link(source, destination)
-    except FileExistsError:
-        return False
-    try:
-        source.unlink()
-    except OSError:
-        if destination.samefile(source):
-            destination.unlink()
-        raise
-    return True
-
-
 def _import_hermes_entry(source: Path, destination: Path, undo: contextlib.ExitStack) -> None:
-    try:
-        if not _publish_hermes_entry(source, destination):
+    directory = source.is_dir() and not source.is_symlink()
+    if directory:
+        try:
+            source.rename(destination)
+        except FileExistsError:
             return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
-            raise
-    else:
-        undo.callback(destination.rename, source)
-        return
-    # Across volumes, publish only a complete copy and keep the original in the backup.
+        except OSError as exc:
+            if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+                raise
+        else:
+            undo.callback(destination.rename, source)
+            return
+    # Stage files and cross-volume trees. An editor can replace the source at any
+    # time, so leave it for backup and never unlink it after publishing the copy.
     with tempfile.TemporaryDirectory(dir = destination.parent) as stage:
         pending = Path(stage) / source.name
-        if source.is_dir() and not source.is_symlink():
+        if directory:
             shutil.copytree(source, pending, symlinks = True)
         else:
             shutil.copy2(source, pending, follow_symlinks = False)
-        if _publish_hermes_entry(pending, destination):
-            undo.callback(_remove_overlay_entry, destination)
+        try:
+            if directory:
+                pending.rename(destination)
+            else:
+                os.link(pending, destination)
+        except FileExistsError:
+            return
+        undo.callback(_remove_overlay_entry, destination)
 
 
 def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
@@ -7331,9 +7322,6 @@ def _backup_hermes_entry(
             _move_new_hermes_files(target, entry, backup)
             if not backup.exists():
                 return
-        elif target.is_file() and entry.is_file() and filecmp.cmp(target, entry, shallow = False):
-            target.unlink()
-            return
     if os.path.lexists(target):
         target.rename(backup)
     typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
