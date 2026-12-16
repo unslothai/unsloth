@@ -76,3 +76,14 @@ def test_nested_table_keeps_each_cell_label():
     )
     last = html_to_markdown(html).splitlines()[-1]
     assert "Yes" in last and last.endswith("| No |")
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        f'<svg aria-label="Included">{_CHECK_PATH}</svg><sup>*</sup>',
+        '<b><i role="img" aria-label="Included"></i></b>*',
+    ],
+)
+def test_icon_cell_keeps_footnote_marker(cell):
+    assert html_to_markdown(_table(cell)).splitlines()[-1] == "| Remote device wipe | Included* |"

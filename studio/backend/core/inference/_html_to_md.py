@@ -735,6 +735,7 @@ class _TableFrame:
         "current_row",
         "cell_parts",
         "cell_icons",
+        "cell_marks",
         "in_cell",
         "cell_seq",
         "header_row_done",
@@ -752,6 +753,7 @@ class _TableFrame:
         self.current_row = renderer._current_row
         self.cell_parts = renderer._cell_parts
         self.cell_icons = renderer._cell_icons
+        self.cell_marks = renderer._cell_marks
         self.in_cell = renderer._in_cell
         self.cell_seq = renderer._cell_seq
         self.header_row_done = renderer._header_row_done
@@ -1175,6 +1177,7 @@ class _MarkdownRenderer(HTMLParser):
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
         self._cell_icons: list[list[str]] = []
+        self._cell_marks: int = 0
         self._svg_title: list[str] | None = None
         self._in_cell: bool = False
         self._cell_seq: int = 0
@@ -1386,6 +1389,7 @@ class _MarkdownRenderer(HTMLParser):
         self._current_row = []
         self._cell_parts = []
         self._cell_icons = []
+        self._cell_marks = 0
         self._in_cell = False
         self._header_row_done = False
         self._row_has_th = False
@@ -1410,6 +1414,7 @@ class _MarkdownRenderer(HTMLParser):
         self._current_row = frame.current_row
         self._cell_parts = frame.cell_parts
         self._cell_icons = frame.cell_icons
+        self._cell_marks = frame.cell_marks
         self._in_cell = frame.in_cell
         self._cell_seq = frame.cell_seq
         self._header_row_done = frame.header_row_done
@@ -1427,10 +1432,12 @@ class _MarkdownRenderer(HTMLParser):
             return
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
-        # an empty <i role="img"> leaves only its emphasis markers
+        # an empty <i role="img"> leaves only its emphasis markers; keep any literal * footnote
         if self._cell_icons and not cell_text.strip("*"):
             labels = (_COLLAPSIBLE_RUN.sub(" ", "".join(icon)).strip() for icon in self._cell_icons)
-            cell_text = " ".join(filter(None, labels)) or cell_text
+            label = " ".join(filter(None, labels))
+            if label:
+                cell_text = label + "*" * max(0, len(cell_text) - self._cell_marks)
         if not self._table_stack:
             cell_text = cell_text.replace("|", "\\|")
         self._cell_parts = []
@@ -2106,6 +2113,8 @@ class _MarkdownRenderer(HTMLParser):
 
         elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
+            if self._in_cell:
+                self._cell_marks += len(_INLINE_EMPHASIS[tag])
 
         elif tag == "br":
             self._emit("\n")
@@ -2192,6 +2201,7 @@ class _MarkdownRenderer(HTMLParser):
             self._finish_cell()
             self._cell_parts = []
             self._cell_icons = []
+            self._cell_marks = 0
             self._in_cell = True
             self._next_cell_seq += 1
             self._cell_seq = self._next_cell_seq
@@ -2294,6 +2304,8 @@ class _MarkdownRenderer(HTMLParser):
 
         elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
+            if self._in_cell:
+                self._cell_marks += len(_INLINE_EMPHASIS[tag])
 
         elif tag == "sup":
             self._finish_sup(closing_sup)
