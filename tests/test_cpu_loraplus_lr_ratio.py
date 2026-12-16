@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""CPU UnslothTrainer honours loraplus_lr_ratio like the GPU trainer: lora_B at lr * ratio."""
+
 from __future__ import annotations
 
 import json
