@@ -9,7 +9,7 @@ export function isRequiredAssetJob(job: {
   scopedFiles?: readonly string[];
 }): boolean {
   if (!job.variant?.startsWith("@") || isTrainingDownloadVariant(job.variant)) return false;
-  // The plan's checkpoint flag decides; the .gguf guess only covers jobs persisted before it.
+  // The plan's checkpoint flag decides; the extension guess only covers jobs persisted before it.
   const isModelFile =
     job.checkpoint ??
     job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
