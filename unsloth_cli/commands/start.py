@@ -6334,6 +6334,7 @@ def _remember_start(base: str, entry: dict) -> None:
     }
     if agent == "hermes" and last["kept"]:
         last["hermes_source"] = ctx.meta.get("hermes_source")
+        last["hermes_recipe"] = ctx.meta.get("hermes_recipe")
     try:
         _write_private_json(_last_start_path(), last)
     except OSError:
@@ -6377,6 +6378,7 @@ def _start_group(
         ctx.meta["unsloth_resume_resident"] = last["resident"]
     if agent == "hermes" and isinstance(last.get("hermes_source"), str):
         ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
+        ctx.meta["hermes_recipe"] = last.get("hermes_recipe")
     argv = [*model, *args, *_CONTINUE_ARGS[agent]]
     workspace = last.get("cwd")
     caller = None
@@ -7195,7 +7197,9 @@ def _hermes_mcp_servers(home: Path) -> Optional[dict]:
 def _hermes_source_home(home: Path) -> Optional[tuple]:
     resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
     if resumed and os.path.isabs(resumed):
-        return Path(resumed), resumed, None
+        recipe = _agent_ctx.meta.get("hermes_recipe")
+        built = Path(recipe) if isinstance(recipe, str) and os.path.isabs(recipe) else None
+        return Path(resumed), resumed, built
     home_key = home.resolve(strict = False)
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
@@ -7270,13 +7274,22 @@ def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
                     referent = (entry if relative.parts[0] in moving else backup) / relative
             if link.readlink() != referent:
                 rewrites.append((link, referent, link.is_dir()))
-    for link, referent, is_dir in rewrites:
-        with tempfile.TemporaryDirectory(dir = link.parent) as stage:
-            replacement = Path(stage) / "link"
-            replacement.symlink_to(referent, target_is_directory = is_dir)
-            replacement.replace(link)
-    for name in moving:
-        shutil.move(str(target / name), str(entry / name))
+    # Keep the original links until all moves, including the backup, have succeeded.
+    with tempfile.TemporaryDirectory(dir = target.parent) as stage, contextlib.ExitStack() as undo:
+        for i, (link, referent, is_dir) in enumerate(rewrites):
+            original = Path(stage) / str(i)
+            link.rename(original)
+            undo.callback(original.replace, link)
+            link.symlink_to(referent, target_is_directory = is_dir)
+            undo.callback(link.unlink, missing_ok = True)
+        for name in sorted(moving):
+            shutil.move(str(target / name), str(entry / name))
+            undo.callback(shutil.move, str(entry / name), str(target / name))
+        if any(target.iterdir()):
+            target.rename(backup)
+        else:
+            target.rmdir()
+        undo.pop_all()
 
 
 def _backup_hermes_entry(
@@ -7295,13 +7308,13 @@ def _backup_hermes_entry(
             return
         if target.is_dir() and entry.is_dir():
             _move_new_hermes_files(target, entry, backup)
-            if not any(target.iterdir()):
-                target.rmdir()
+            if not backup.exists():
                 return
         elif target.is_file() and entry.is_file() and filecmp.cmp(target, entry, shallow = False):
             target.unlink()
             return
-    target.rename(backup)
+    if os.path.lexists(target):
+        target.rename(backup)
     typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
 
 
@@ -7355,13 +7368,9 @@ def _hermes_session_home(home: Path) -> Path:
     return home
 
 
-def _link_hermes_user_files(home: Path) -> Optional[Path]:
-    found = _hermes_source_home(home)
-    if found is None:
-        return
+def _link_hermes_user_files(home: Path, source: Path) -> None:
     manifest = home / _HERMES_USER_FILES_MANIFEST
     state = _read_json_object(manifest) or {}
-    source = found[0].resolve(strict = False)
     state["source"] = str(source)
     for name in _HERMES_USER_FILES:
         entry = (source / name).resolve(strict = False)
@@ -7396,7 +7405,6 @@ def _link_hermes_user_files(home: Path) -> Optional[Path]:
         except OSError as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
     _write_private_json(manifest, state)
-    return source
 
 
 def _hermes_env_key(line: str) -> str:
@@ -9951,9 +9959,13 @@ def hermes(
                 server_options.request_body(),
                 keep_mcp_servers = True,
             )
-            source = _link_hermes_user_files(home)
-            if source is not None:
+            found = _hermes_source_home(home)
+            if found is not None:
+                source, _, built = found
+                source = source.resolve(strict = False)
+                _link_hermes_user_files(home, source)
                 ctx.meta["hermes_source"] = str(source)
+                ctx.meta["hermes_recipe"] = str(built) if built is not None else None
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 

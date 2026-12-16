@@ -8796,6 +8796,63 @@ def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeyp
     assert (homes[2] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
 
 
+def test_hermes_failed_migration_keeps_saved_links_readable(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes" / "memories"
+    saved.mkdir(parents = True)
+    (saved / "MEMORY.md").write_text("legacy memory")
+    (saved / "other.md").write_text("second file")
+    try:
+        (saved / "USER.md").symlink_to("MEMORY.md")
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    move = shutil.move
+    moved = []
+
+    def fail_second(source, destination):
+        if Path(destination).parent == user / "memories":
+            moved.append(source)
+            if len(moved) == 2:
+                raise PermissionError("cannot move")
+        return move(source, destination)
+
+    monkeypatch.setattr(shutil, "move", fail_second)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "cannot move" in result.output
+    assert (saved / "USER.md").read_text() == "legacy memory"
+    assert (saved / "other.md").read_text() == "second file"
+    assert not (user / "memories" / "USER.md").exists()
+    assert not (user / "memories" / "other.md").exists()
+
+
+def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    recipe = tmp_path / "agents" / "hermes"
+    runner = CliRunner()
+    result = runner.invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    config = yaml.safe_load((recipe / "config.yaml").read_text())
+    config["mcp_servers"] = {"local": {"command": "local-server"}}
+    (recipe / "config.yaml").write_text(yaml.safe_dump(config))
+    (root / "active_profile").write_text("work")
+    monkeypatch.setenv("HERMES_HOME", str(recipe))
+    seen = []
+
+    def record_servers(command, env, **kwargs):
+        config = Path(env["HERMES_HOME"]) / "config.yaml"
+        seen.append(yaml.safe_load(config.read_text()).get("mcp_servers"))
+        return 0
+
+    monkeypatch.setattr(start, "_launch", record_servers)
+    for argv in (["hermes", "--persist"], ["--continue"]):
+        result = runner.invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+    assert seen == [config["mcp_servers"]] * 2
+
+
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
