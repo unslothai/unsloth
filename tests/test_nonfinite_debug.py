@@ -306,7 +306,6 @@ def nfd_callback_base():
 
 
 def test_fullgraph_compiled_region_reports_at_its_boundary():
-    # A compiled decoder layer calls non-leaf children (mlp, self_attn): grad hooks registered there broke fullgraph.
     torch._dynamo.reset()
     model = _tiny_llama()
     for layer in model.model.layers:
