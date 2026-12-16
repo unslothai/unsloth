@@ -88,6 +88,24 @@ PROFILES = {
         "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
+    # Text-only load on a 16-thread desktop, on a CUDA build with the QSA K/V row lists and a recorded SM list
+    # (the RTX 3080 10 GB / 4070 12 GB Vast boxes): Studio prices the KQ mask the way llama.cpp allocates it.
+    "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
+    # The same on a 12 GB card with #23732's measured free VRAM (RTX 3060 11,931 MiB): its 48K window plan at -ub 1536.
+    "rows_txt16_f11931": {
+        "cpus": 16,
+        "phys": 16,
+        "disable_vision": True,
+        "qsa_rows": True,
+        "free_mib": 11931,
+    },
+    "rows_txt16_ub_off": {
+        "cpus": 16,
+        "phys": 16,
+        "disable_vision": True,
+        "qsa_rows": True,
+        "env": {"UNSLOTH_QWEN4_10GB_UBATCH": "0"},
+    },
     # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
     "igpu": {"igpu": True},
 }
@@ -190,6 +208,11 @@ def cells(full = None):
         add("cuda-linux", model, 10, 3, 64, "c112k_kvr")
         add("cuda-linux", model, 16, 4, 64, "c112k_kvr")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 12, 3, 64, "c112k_kvr")
+    for gen in (3, 4):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, gen, 64, "rows_txt16")
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -397,6 +420,7 @@ def fake_gpu(cell):
         return vendor, None, 0, 0
     total = S * 1024 - S * 5
     free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    free = PROFILES[cell["profile"]].get("free_mib", free)
     width = PROFILES[cell["profile"]].get("width", 16)
     if vendor == "cuda":
         name, cc = CUDA_CARDS[S]
@@ -745,6 +769,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
+    if prof.get("qsa_rows"):
+        # ggml-org/llama.cpp#33007 row lists in libllama and the prebuilt's supported_sms (Turing to Ada).
+        L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
+        B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]

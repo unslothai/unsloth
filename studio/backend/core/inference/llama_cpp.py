@@ -9823,6 +9823,17 @@ _MOE_UB_CACHE_ROOM_ENV = "UNSLOTH_MOE_UB_CACHE_ROOM"
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
+# Spilled Qwen4 UD-Q4_K_XL on one 10 GB card behind PCIe 3: skip the 1536 partial raise and keep 1024. RTX 3080 10 GB
+# (PCIe 3 x16), 32K Auto, same box and build: 8K prefill 1417 tok/s at -ub 1024 vs 930 at 1536 (A/A +2.5%), decode
+# equal. 1536 only started to fit there with #23590's KQ mask repricing. Cards with 11 GiB or more free (the 12 GB
+# 3060 / 3080 Ti / 4070 plans) keep 1536, and so does UD-IQ3_XXS (its 1536 x 3072 prompt groups measured faster on the
+# same 3080). UNSLOTH_QWEN4_10GB_UBATCH=0 keeps 1536 on the 10 GB card too.
+_QWEN4_10GB_UBATCH_ENV = "UNSLOTH_QWEN4_10GB_UBATCH"
+_QWEN4_10GB_UBATCH_QUANT = "ud-q4_k_xl"
+_QWEN4_10GB_UBATCH_SKIP = 1536
+_QWEN4_10GB_UBATCH_MAX_FREE_MIB = 11264
+# PCIe 3 x16; PCIe 4 links (a 10 GB card on Gen4) are unmeasured and keep 1536.
+_QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 
 
 def _moe_spill_batch_ubatch(
@@ -17795,6 +17806,37 @@ class LlamaCppBackend:
         if min(links[i] for i in ids) <= _QWEN4_SPILL_WEAK_LINK_MAX_GBPS + 1e-6:
             return _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK
         return _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+
+    @classmethod
+    def _qwen4_10gb_keeps_ubatch_1024(
+        cls,
+        *,
+        architecture: Optional[str],
+        model_path: Optional[str],
+        detected_gpus,
+        gpu_indices,
+        tensor_parallel: bool,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        """Whether the spilled partial raise skips 1536 for Qwen4 UD-Q4_K_XL on one sub-11 GiB NVIDIA card on PCIe 3;
+        an unreadable link or card keeps 1536."""
+        if (
+            architecture != "qwen4exp"
+            or _QWEN4_10GB_UBATCH_QUANT not in os.path.basename(model_path or "").lower()
+            or tensor_parallel
+            or _moe_switch(_QWEN4_10GB_UBATCH_ENV, env) == "off"
+            or len(detected_gpus or ()) != 1
+            or len(gpu_indices or ()) > 1
+            or cls._GPU_IDS_ARE_PCI_INDICES is not True
+        ):
+            return False
+        idx, free = detected_gpus[0]
+        if gpu_indices and idx not in gpu_indices:
+            return False
+        if not 0 < (free or 0) < _QWEN4_10GB_UBATCH_MAX_FREE_MIB:
+            return False
+        link = cls._nvidia_host_links().get(idx)
+        return link is not None and link <= _QWEN4_10GB_UBATCH_MAX_LINK_GBPS + 1e-6
 
     @staticmethod
     def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
@@ -38913,8 +38955,22 @@ class LlamaCppBackend:
                                 )
                             ):
                                 widths += (896,)
+                            _skip_10gb = self._qwen4_10gb_keeps_ubatch_1024(
+                                architecture = self._architecture,
+                                model_path = model_path,
+                                detected_gpus = _detected_gpus,
+                                gpu_indices = gpu_indices,
+                                tensor_parallel = tensor_parallel,
+                            )
                             for _ub in widths:
                                 if not _default_ub < _ub < _spill_n_ubatch:
+                                    continue
+                                if _skip_10gb and _ub == _QWEN4_10GB_UBATCH_SKIP:
+                                    logger.info(
+                                        "Qwen4 spill on a 10 GB PCIe 3 card: keeping --ubatch-size 1024 "
+                                        "over 1536 (%s=0 keeps 1536).",
+                                        _QWEN4_10GB_UBATCH_ENV,
+                                    )
                                     continue
                                 n_ubatch = _ub
                                 _effective_ubatch = _ubatch_for_slots(n_parallel)
