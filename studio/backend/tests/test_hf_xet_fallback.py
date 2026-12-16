@@ -1418,3 +1418,34 @@ def test_an_already_loaded_zoo_module_wins_over_the_light_package(monkeypatch, f
     monkeypatch.setitem(sys.modules, "unsloth_zoo.hf_xet_health", loaded)
     monkeypatch.setattr(shim, "_optional_modules", {})
     assert shim._load_optional("unsloth_zoo.hf_xet_health") is loaded
+
+
+def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_path):
+    _requires_shared()
+    for var in ("UNSLOTH_DISABLE_XET", "UNSLOTH_STABLE_DOWNLOADS", "HF_HUB_DISABLE_XET"):
+        monkeypatch.delenv(var, raising = False)
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    blobs = tmp_path / "models--ztest--xet-dl" / "blobs"
+    blobs.mkdir(parents = True)
+    earlier = blobs / f"{'a' * 64}.0badc0de.incomplete"
+    earlier.write_bytes(b"x" * 1024)
+    stopped = blobs / f"{'b' * 64}.5bb8dba8.incomplete"
+    cancel_event = threading.Event()
+
+    def stopped_mid_transfer(repo_id, **kwargs):
+        stopped.write_bytes(b"y" * 4096)
+        cancel_event.set()
+        return ("cancelled", None)
+
+    monkeypatch.setattr(shared, "_run_download_attempt", stopped_mid_transfer)
+
+    with pytest.raises(RuntimeError, match = "Cancelled"):
+        xf.hf_hub_download_with_xet_fallback(
+            DL_REPO,
+            FILE,
+            None,
+            cancel_event = cancel_event,
+            cache_dir = str(tmp_path),
+        )
+    assert not stopped.exists()
+    assert earlier.exists()

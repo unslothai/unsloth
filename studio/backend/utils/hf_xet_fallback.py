@@ -888,6 +888,52 @@ def _studio_prepare_for_http(
                 raise
 
 
+def _repo_partial_names(
+    repo_type: str, repo_id: str, cache_dir: Optional[str]
+) -> Optional[set[str]]:
+    try:
+        from hub.utils.hf_cache_state import INCOMPLETE_SUFFIX, iter_active_repo_cache_dirs
+
+        names: set[str] = set()
+        root = Path(cache_dir) if cache_dir else None
+        for entry in iter_active_repo_cache_dirs(repo_type, repo_id, root = root):
+            blobs = entry / "blobs"
+            if blobs.is_dir():
+                names.update(b.name for b in blobs.iterdir() if b.name.endswith(INCOMPLETE_SUFFIX))
+        return names
+    except Exception:  # noqa: BLE001 - an unreadable cache just skips the cleanup
+        return None
+
+
+def _sweep_partials_left_by_failed_download(
+    repo_type: str,
+    repo_id: str,
+    cache_dir: Optional[str],
+    partials_before: Optional[set[str]],
+) -> None:
+    import logging as _logging
+
+    partials_after = _repo_partial_names(repo_type, repo_id, cache_dir)
+    if partials_before is None or partials_after is None:
+        return
+    try:
+        from hub.utils.download_registry import sweep_abandoned_partials
+        from hub.utils.hf_cache_state import incomplete_blob_hash
+
+        left = partials_after - partials_before
+        hashes = frozenset(filter(None, map(incomplete_blob_hash, left)))
+        if hashes:
+            sweep_abandoned_partials(
+                repo_type,
+                repo_id,
+                only_blob_hashes = hashes,
+                owned_blob_hashes = hashes,
+                root = cache_dir,
+            )
+    except Exception as exc:  # noqa: BLE001 - cleanup must not mask the download's own error
+        _logging.getLogger(__name__).debug("partial cleanup failed for %s: %s", repo_id, exc)
+
+
 def hf_hub_download_with_xet_fallback(
     repo_id: str,
     filename: str,
@@ -968,24 +1014,30 @@ def hf_hub_download_with_xet_fallback(
         optional["interval"] = interval
     from hub.utils.hf_tokens import call_with_anonymous_retry
 
-    # The 401 comes on the metadata HEAD, before any byte is written.
-    return call_with_anonymous_retry(
-        lambda token: _shared_hf_hub_download_with_xet_fallback(
-            repo_id,
-            filename,
+    partials_before = _repo_partial_names(repo_type, repo_id, cache_dir)
+    try:
+        # The 401 comes on the metadata HEAD, before any byte is written.
+        return call_with_anonymous_retry(
+            lambda token: _shared_hf_hub_download_with_xet_fallback(
+                repo_id,
+                filename,
+                token,
+                cancel_event = cancel_event,
+                repo_type = repo_type,
+                revision = revision,
+                **optional,
+                grace_period = grace_period,
+                on_status = on_status,
+                force_download = force_download,
+                cache_dir = cache_dir,
+                prepare_for_http_fn = partial(_studio_prepare_for_http, cache_dir = cache_dir),
+            ),
             token,
-            cancel_event = cancel_event,
-            repo_type = repo_type,
-            revision = revision,
-            **optional,
-            grace_period = grace_period,
-            on_status = on_status,
-            force_download = force_download,
-            cache_dir = cache_dir,
-            prepare_for_http_fn = partial(_studio_prepare_for_http, cache_dir = cache_dir),
-        ),
-        token,
-    )
+        )
+    except Exception:
+        # huggingface_hub >= 1.18 never reopens a stopped or failed attempt's partial, so it would only hold disk.
+        _sweep_partials_left_by_failed_download(repo_type, repo_id, cache_dir, partials_before)
+        raise
 
 
 def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:
