@@ -3670,6 +3670,9 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     compiled LoRA forwards from casting activations to it. Built on each access so `.to()` / device moves stay valid.
     """
 
+    # Also set per instance where the layer is made; the class default is what a detached int8 base falls back to.
+    forward = _unsloth_compressed_tensors_nvfp4_forward
+
     @property
     def weight(self):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
