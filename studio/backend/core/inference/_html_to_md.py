@@ -1825,7 +1825,7 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth += 1
         if self._hidden_marks:
             return False
-        if tag == "h1":
+        if tag == "h1" and "a" not in self._open_tags[-4:-1]:
             self.h1_starts.append(self.getpos())
         if self._scope_tags is not None and self._scope_depth == 0:
             return False
@@ -2724,7 +2724,7 @@ def _select_main_scope_render(
 
 _H1_LINE = re.compile(r"^#\s", re.MULTILINE)
 _PLAIN_H1 = re.compile(r"#[ \t]+[^\s\[]")
-_LINK_TEXT = re.compile(r"\[([^\]]*)\]\(")
+_LINK_TEXT = re.compile(r"\[([^\[\]]*)\]\(")
 _LINK_ONLY_ITEM = re.compile(r"[ \t]*[*-] \[[^\]]*\]\([^)]*\)[ \t]*$")
 
 

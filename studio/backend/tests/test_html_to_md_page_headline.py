@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -124,3 +125,21 @@ def test_sibling_article_before_the_chosen_one_is_not_pulled_in():
     out = html_to_markdown(html, main_content = True)
     assert out.startswith("# Storage array support\n\nThread starter Alice")
     assert "question post" not in out
+
+
+def test_site_logo_heading_inside_a_link_stays_out():
+    menu = "".join(f"<li><a href='/section-{i}'>Section {i}</a></li>" for i in range(15))
+    html = (
+        f"<body><header><a href='/'><h1>Example News</h1></a><nav><ul>{menu}</ul></nav></header>"
+        f"<main><article>{_BODY}</article>{_SIDEBAR}</main></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert out.startswith("Body paragraph 0")
+    assert "Example News" not in out
+
+
+def test_unmatched_brackets_before_the_article_stay_linear():
+    html = f"<body><h1>Title</h1><p>{'[' * 40000}</p><article>{_BODY * 40}</article></body>"
+    start = time.perf_counter()
+    html_to_markdown(html, main_content = True)
+    assert time.perf_counter() - start < 1.5
