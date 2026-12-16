@@ -755,6 +755,30 @@ def test_hermes_reparent_and_image_upgrade_land_in_same_sync(home, tmp_path):
     assert rows[msg3["id"]]["parentId"] == msg2["id"]
 
 
+def test_hermes_reparent_and_late_tool_result_emit_single_update(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP)
+    call = {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Middle", 2.0)
+    _message(conn, "u", "assistant", "", 3.0, tool_calls = json.dumps([call]))
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 3
+
+    # Undo Middle while the open tool call on message 3 gets its late tool result.
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'Middle'")
+    _message(conn, "u", "tool", "done", 4.0, tool_call_id = "c1")
+    conn.commit()
+
+    summary = run_import(hermes.SOURCE)
+    assert summary.messages == 1
+    rows = {r["id"]: r for r in _chat(hermes.SOURCE, "u")[1]}
+    msg1 = next(r for r in rows.values() if r["content"] == [{"type": "text", "text": "Hi"}])
+    msg3 = next(r for r in rows.values() if r["content"][0].get("type") == "tool-call")
+    assert msg3["parentId"] == msg1["id"]
+    assert msg3["content"][0]["result"] == "done"
+
+
 def test_hermes_reads_profiles(home):
     conn = _db(home / "profiles" / "coder" / "state.db")
     _session(conn, "p1", 10.0, cwd = "/Users/me/code/lib")

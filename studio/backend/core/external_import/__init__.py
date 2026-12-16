@@ -669,7 +669,12 @@ def _import_session(
         pending = _keep_final_rows(transcript, pending, stored)
         replayed = {message["id"] for message in pending}
         upgraded = [m for m in _superseded_rows(transcript, stored) if m["id"] not in replayed]
-        pending = upgraded + _late_tool_results(transcript, stored) + pending
+        late = [
+            m
+            for m in _late_tool_results(transcript, stored)
+            if not (transcript.cursors and m["id"] in replayed)
+        ]
+        pending = upgraded + late + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,
