@@ -3088,8 +3088,9 @@ export function SharedComposer({
                     ))}
                   </PlusMenuGroup>
                 ))}
-                {skillMatches.length > 0 ? (
+                {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
                   <PlusMenuGroup>
+                    {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
                     <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
                   </PlusMenuGroup>
                 ) : null}

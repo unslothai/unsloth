@@ -36,11 +36,14 @@ export function usePlusSkillMatches(
   useEffect(() => {
     if (searching && !loading) setSettled(true);
   }, [searching, loading]);
+  // An empty query lists the first enabled skills, for the menu's Skills section.
   const matches = useMemo(
     () =>
       enabled && query
         ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS)
-        : [],
+        : enabled
+          ? mentionableSkills(skills).slice(0, MAX_SKILL_ROWS)
+          : [],
     [enabled, query, skills],
   );
   // A pending refresh may still bring the match.
