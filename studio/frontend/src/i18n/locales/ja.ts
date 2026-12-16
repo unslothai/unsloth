@@ -7500,6 +7500,13 @@ export const ja = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "チャット全体を読み直しますか？",
+      thinkingBody: "このモデルは思考の設定をプロンプトの先頭に書き込むため、次の返信の前にチャットを最初から処理し直します（約 {tokens} トークン）。",
+      effortBody: "このモデルは推論レベルをプロンプトの先頭に書き込むため、次の返信の前にチャットを最初から処理し直します（約 {tokens} トークン）。",
+      keep: "現在の設定のままにする",
+      change: "それでも変更する",
+    },
     newChat: "新しいチャット",
     projectLocation: "プロジェクトの場所",
     projectFallback: "プロジェクト",

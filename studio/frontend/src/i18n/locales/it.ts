@@ -7674,6 +7674,13 @@ export const it = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Rileggere tutta la chat?",
+      thinkingBody: "Questo modello scrive l'impostazione di ragionamento all'inizio del prompt, quindi la prossima risposta dovrà rielaborare la chat dall'inizio (circa {tokens} token) prima di partire.",
+      effortBody: "Questo modello scrive lo sforzo di ragionamento all'inizio del prompt, quindi la prossima risposta dovrà rielaborare la chat dall'inizio (circa {tokens} token) prima di partire.",
+      keep: "Mantieni l'impostazione attuale",
+      change: "Cambia comunque",
+    },
     newChat: "Nuova chat",
     projectLocation: "Posizione del progetto",
     projectFallback: "Progetto",

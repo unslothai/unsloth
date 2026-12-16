@@ -7612,6 +7612,13 @@ export const zhTW = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "要重新讀取整個對話嗎？",
+      thinkingBody: "此模型會把思考設定寫在提示詞開頭，因此下一則回覆開始前需要從頭重新處理整個對話（約 {tokens} 個 token）。",
+      effortBody: "此模型會把推理強度寫在提示詞開頭，因此下一則回覆開始前需要從頭重新處理整個對話（約 {tokens} 個 token）。",
+      keep: "保留目前設定",
+      change: "仍要變更",
+    },
     newChat: "新聊天",
     projectLocation: "專案位置",
     projectFallback: "專案",

@@ -8001,6 +8001,13 @@ export const id = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Baca ulang seluruh chat?",
+      thinkingBody: "Model ini menulis pengaturan berpikir di awal prompt-nya, jadi balasan berikutnya harus memproses ulang chat dari awal (sekitar {tokens} token) sebelum mulai.",
+      effortBody: "Model ini menulis tingkat penalaran di awal prompt-nya, jadi balasan berikutnya harus memproses ulang chat dari awal (sekitar {tokens} token) sebelum mulai.",
+      keep: "Pertahankan pengaturan saat ini",
+      change: "Tetap ubah",
+    },
     newChat: "Chat baru",
     projectLocation: "Lokasi proyek",
     projectFallback: "Proyek",

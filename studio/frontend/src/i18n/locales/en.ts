@@ -7669,6 +7669,13 @@ export const en = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Re-read the whole chat?",
+      thinkingBody: "This model writes the thinking setting at the start of its prompt, so the next reply has to process the chat again from the beginning (about {tokens} tokens) before it starts.",
+      effortBody: "This model writes the reasoning effort at the start of its prompt, so the next reply has to process the chat again from the beginning (about {tokens} tokens) before it starts.",
+      keep: "Keep current setting",
+      change: "Change anyway",
+    },
     newChat: "New chat",
     projectLocation: "Project location",
     projectFallback: "Project",

@@ -8015,6 +8015,13 @@ export const cs = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Znovu načíst celý chat?",
+      thinkingBody: "Tento model zapisuje nastavení přemýšlení na začátek promptu, takže další odpověď musí nejdřív znovu zpracovat chat od začátku (asi {tokens} tokenů).",
+      effortBody: "Tento model zapisuje úroveň uvažování na začátek promptu, takže další odpověď musí nejdřív znovu zpracovat chat od začátku (asi {tokens} tokenů).",
+      keep: "Ponechat současné nastavení",
+      change: "Přesto změnit",
+    },
     newChat: "Nový chat",
     projectLocation: "Umístění projektu",
     projectFallback: "Projekt",

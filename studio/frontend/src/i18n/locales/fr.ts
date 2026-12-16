@@ -7697,6 +7697,13 @@ export const fr = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Relire toute la conversation ?",
+      thinkingBody: "Ce modèle écrit le réglage de réflexion au début de son prompt : la prochaine réponse devra d'abord retraiter la conversation depuis le début (environ {tokens} tokens).",
+      effortBody: "Ce modèle écrit l'effort de raisonnement au début de son prompt : la prochaine réponse devra d'abord retraiter la conversation depuis le début (environ {tokens} tokens).",
+      keep: "Garder le réglage actuel",
+      change: "Changer quand même",
+    },
     newChat: "Nouveau chat",
     projectLocation: "Emplacement du projet",
     projectFallback: "Projet",

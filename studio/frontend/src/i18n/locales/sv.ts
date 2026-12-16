@@ -7843,6 +7843,13 @@ export const sv = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Läsa om hela chatten?",
+      thinkingBody: "Den här modellen skriver tänkinställningen i början av sin prompt, så nästa svar måste först bearbeta chatten igen från början (cirka {tokens} token).",
+      effortBody: "Den här modellen skriver resonemangsnivån i början av sin prompt, så nästa svar måste först bearbeta chatten igen från början (cirka {tokens} token).",
+      keep: "Behåll nuvarande inställning",
+      change: "Ändra ändå",
+    },
     newChat: "Ny chatt",
     projectLocation: "Projektplats",
     projectFallback: "Projekt",

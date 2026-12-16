@@ -7436,6 +7436,13 @@ export const zhCN = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "要重新读取整个对话吗？",
+      thinkingBody: "该模型会把思考设置写在提示词开头，因此下一条回复开始前需要从头重新处理整个对话（约 {tokens} 个 token）。",
+      effortBody: "该模型会把推理强度写在提示词开头，因此下一条回复开始前需要从头重新处理整个对话（约 {tokens} 个 token）。",
+      keep: "保留当前设置",
+      change: "仍然更改",
+    },
     newChat: "新聊天",
     projectLocation: "项目位置",
     projectFallback: "项目",

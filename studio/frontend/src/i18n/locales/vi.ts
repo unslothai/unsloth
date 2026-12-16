@@ -7997,6 +7997,13 @@ export const vi = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Đọc lại toàn bộ cuộc trò chuyện?",
+      thinkingBody: "Mô hình này ghi cài đặt suy nghĩ ở đầu prompt, nên câu trả lời tiếp theo phải xử lý lại cuộc trò chuyện từ đầu (khoảng {tokens} token) trước khi bắt đầu.",
+      effortBody: "Mô hình này ghi mức độ suy luận ở đầu prompt, nên câu trả lời tiếp theo phải xử lý lại cuộc trò chuyện từ đầu (khoảng {tokens} token) trước khi bắt đầu.",
+      keep: "Giữ cài đặt hiện tại",
+      change: "Vẫn thay đổi",
+    },
     newChat: "Cuộc trò chuyện mới",
     projectLocation: "Vị trí dự án",
     projectFallback: "Dự án",

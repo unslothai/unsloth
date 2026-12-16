@@ -7538,6 +7538,13 @@ export const ko = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "채팅 전체를 다시 읽을까요?",
+      thinkingBody: "이 모델은 사고 설정을 프롬프트 맨 앞에 쓰므로, 다음 답변 전에 채팅을 처음부터 다시 처리해야 합니다(약 {tokens}개 토큰).",
+      effortBody: "이 모델은 추론 수준을 프롬프트 맨 앞에 쓰므로, 다음 답변 전에 채팅을 처음부터 다시 처리해야 합니다(약 {tokens}개 토큰).",
+      keep: "현재 설정 유지",
+      change: "그래도 변경",
+    },
     newChat: "새 채팅",
     projectLocation: "프로젝트 위치",
     projectFallback: "프로젝트",

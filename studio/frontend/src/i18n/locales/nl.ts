@@ -8066,6 +8066,13 @@ export const nl = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "De hele chat opnieuw lezen?",
+      thinkingBody: "Dit model zet de denkinstelling aan het begin van zijn prompt, dus het volgende antwoord moet de chat eerst opnieuw vanaf het begin verwerken (ongeveer {tokens} tokens).",
+      effortBody: "Dit model zet de redeneerinspanning aan het begin van zijn prompt, dus het volgende antwoord moet de chat eerst opnieuw vanaf het begin verwerken (ongeveer {tokens} tokens).",
+      keep: "Huidige instelling behouden",
+      change: "Toch wijzigen",
+    },
     newChat: "Nieuwe chat",
     projectLocation: "Projectlocatie",
     projectFallback: "Project",

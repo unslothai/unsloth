@@ -8054,6 +8054,13 @@ export const pl = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Przeczytać cały czat od nowa?",
+      thinkingBody: "Ten model zapisuje ustawienie myślenia na początku promptu, więc następna odpowiedź musi najpierw przetworzyć czat od początku (około {tokens} tokenów).",
+      effortBody: "Ten model zapisuje poziom rozumowania na początku promptu, więc następna odpowiedź musi najpierw przetworzyć czat od początku (około {tokens} tokenów).",
+      keep: "Zachowaj obecne ustawienie",
+      change: "Zmień mimo to",
+    },
     newChat: "Nowy czat",
     projectLocation: "Lokalizacja projektu",
     projectFallback: "Projekt",

@@ -7687,6 +7687,13 @@ export const de = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Den ganzen Chat neu lesen?",
+      thinkingBody: "Dieses Modell schreibt die Denk-Einstellung an den Anfang seines Prompts, daher muss die nächste Antwort den Chat erst wieder von vorn verarbeiten (etwa {tokens} Tokens).",
+      effortBody: "Dieses Modell schreibt den Denkaufwand an den Anfang seines Prompts, daher muss die nächste Antwort den Chat erst wieder von vorn verarbeiten (etwa {tokens} Tokens).",
+      keep: "Aktuelle Einstellung behalten",
+      change: "Trotzdem ändern",
+    },
     newChat: "Neuer Chat",
     projectLocation: "Projektspeicherort",
     projectFallback: "Projekt",

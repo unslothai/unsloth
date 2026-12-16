@@ -7994,6 +7994,13 @@ export const tr = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Tüm sohbet yeniden okunsun mu?",
+      thinkingBody: "Bu model düşünme ayarını isteminin başına yazar; bu yüzden sonraki yanıt başlamadan önce sohbeti baştan yeniden işlemesi gerekir (yaklaşık {tokens} token).",
+      effortBody: "Bu model akıl yürütme düzeyini isteminin başına yazar; bu yüzden sonraki yanıt başlamadan önce sohbeti baştan yeniden işlemesi gerekir (yaklaşık {tokens} token).",
+      keep: "Mevcut ayarı koru",
+      change: "Yine de değiştir",
+    },
     newChat: "Yeni sohbet",
     projectLocation: "Proje konumu",
     projectFallback: "Proje",

@@ -11,34 +11,45 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useReasoningPrefixGuardStore } from "../lib/reasoning-prefix-guard";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
+import { useEffect } from "react";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { reasoningScope, useReasoningPrefixGuardStore } from "../lib/reasoning-prefix-guard";
 
 export function ReasoningPrefixConfirmDialog() {
+  const t = useT();
   const pending = useReasoningPrefixGuardStore((s) => s.pending);
+  const tokens = (pending?.tokens ?? 0).toLocaleString();
+  const scope = useChatRuntimeStore(reasoningScope);
   const close = () => useReasoningPrefixGuardStore.setState({ pending: null });
+  const stale = pending !== null && pending.origin !== scope;
+  useEffect(() => {
+    if (stale) useReasoningPrefixGuardStore.setState({ pending: null });
+  }, [stale]);
 
   return (
-    <AlertDialog open={pending !== null} onOpenChange={(open) => !open && close()}>
+    <AlertDialog open={pending !== null && !stale} onOpenChange={(open) => !open && close()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Re-read the whole chat?</AlertDialogTitle>
+          <AlertDialogTitle>{t("chatPage.reasoningPrefix.title")}</AlertDialogTitle>
           <AlertDialogDescription className="text-pretty leading-relaxed">
-            This model writes the{" "}
-            {pending?.subject === "effort" ? "reasoning effort" : "thinking setting"} at the start of
-            its prompt, so the next reply
-            has to process the chat again from the beginning (about{" "}
-            {(pending?.tokens ?? 0).toLocaleString()} tokens) before it starts.
+            {pending?.subject === "effort"
+              ? t("chatPage.reasoningPrefix.effortBody", { tokens })
+              : t("chatPage.reasoningPrefix.thinkingBody", { tokens })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel variant="muted">Keep current setting</AlertDialogCancel>
+          <AlertDialogCancel variant="muted">
+            {t("chatPage.reasoningPrefix.keep")}
+          </AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
               pending?.apply();
               close();
             }}
           >
-            Change anyway
+            {t("chatPage.reasoningPrefix.change")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

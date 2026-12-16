@@ -7628,6 +7628,13 @@ export const ptBR = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      title: "Reler a conversa inteira?",
+      thinkingBody: "Este modelo escreve a configuração de raciocínio no início do prompt, então a próxima resposta precisa processar a conversa de novo desde o começo (cerca de {tokens} tokens) antes de começar.",
+      effortBody: "Este modelo escreve o esforço de raciocínio no início do prompt, então a próxima resposta precisa processar a conversa de novo desde o começo (cerca de {tokens} tokens) antes de começar.",
+      keep: "Manter configuração atual",
+      change: "Alterar mesmo assim",
+    },
     newChat: "Novo chat",
     projectLocation: "Local do projeto",
     projectFallback: "Projeto",
