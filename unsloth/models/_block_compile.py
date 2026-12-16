@@ -526,9 +526,8 @@ def _install_cpp_wrapper_param_fix():
     return True
 
 
+# Gemma-2 softcapped attention grows allocated memory every step under the C++ wrapper until OOM.
 def _softcapped_attention(layer):
-    """Gemma-2 style attention logit softcapping. Under the C++ wrapper its blocks grew allocated memory
-    about 1 GiB per step until out of memory (Gemma-2-2B QLoRA, L4 and H100); Gemma-3 and Qwen3 stayed flat."""
     cached = layer.__dict__.get("_unsloth_softcapped")
     if cached is not None:
         return cached
@@ -3918,7 +3917,6 @@ def _wrap(
         if not cpp_wanted(kwargs):
             return False
         if _softcapped_attention(self):
-            # Per layer: one class can hold capped and uncapped layers, and the region is shared.
             _rank0_note(
                 "cpp_wrapper_softcap",
                 f"Unsloth: {cls.__name__} blocks keep Inductor's Python wrapper (softcapped attention leaks "

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Blocks with softcapped attention (Gemma-2) keep Inductor's Python wrapper: under the C++ wrapper they
-grew allocated memory every step until out of memory. CPU only: torch.compile is faked and the module is
-loaded by file path."""
+"""Softcapped attention (Gemma-2) blocks keep Inductor's Python wrapper. CPU only, torch.compile is faked."""
 
 import importlib.util
 import os
@@ -92,7 +90,6 @@ def test_attention_without_softcap_still_switches(monkeypatch):
 
 
 def test_a_softcapped_layer_never_reuses_the_class_region(monkeypatch):
-    """Same class, uncapped layer builds the shared C++ region first: the capped layer still runs Python."""
     M = _load()
     calls = []
 
