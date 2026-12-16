@@ -11106,20 +11106,32 @@ def _omit_tool_images(messages) -> None:
         )
 
 
-def _latest_user_turn(messages, is_user_turn = lambda m: m.role == "user") -> slice:
-    end = len(messages)
-    while end and not is_user_turn(messages[end - 1]):
-        end -= 1
-    start = end
-    while start and is_user_turn(messages[start - 1]):
-        start -= 1
-    return slice(start, end)
+def _image_history_end(messages, is_user_turn = lambda m: m.role == "user") -> int:
+    # Require an assistant reply followed by a newer prompt. A trailing
+    # assistant or consecutive user messages belong to the current turn.
+    seen_prompt = False
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if is_user_turn(message):
+            seen_prompt = True
+        elif seen_prompt and message.role == "assistant":
+            return index + 1
+    return 0
+
+
+def _omit_image_history_requested(request) -> bool:
+    # Direct callers must explicitly opt in to losing image context.
+    return getattr(request, "headers", {}).get("x-unsloth-omit-earlier-images") == "true"
+
+
+def _requires_image_input(messages, request) -> bool:
+    start = _image_history_end(messages) if _omit_image_history_requested(request) else 0
+    return _messages_have_image(m for m in messages[start:] if m.role != "tool")
 
 
 def _omit_earlier_turn_images(messages) -> bool:
-    turn = _latest_user_turn(messages)
     omitted = False
-    for message in messages[: turn.start] + messages[turn.stop :]:
+    for message in messages[: _image_history_end(messages)]:
         if not _messages_have_image((message,)):
             continue
         message.content = [
@@ -11335,13 +11347,12 @@ def _anthropic_message_has_image(message) -> bool:
 
 
 def _anthropic_latest_turn_has_image(payload) -> bool:
-    turn = payload.messages[_latest_user_turn(payload.messages, _anthropic_asks)]
+    turn = payload.messages[_image_history_end(payload.messages, _anthropic_asks) :]
     return any(_anthropic_message_has_image(message) for message in turn)
 
 
 def _omit_anthropic_earlier_turn_images(messages) -> None:
-    turn = _latest_user_turn(messages, _anthropic_asks)
-    for message in messages[: turn.start] + messages[turn.stop :]:
+    for message in messages[: _image_history_end(messages, _anthropic_asks)]:
         if _anthropic_message_has_image(message):
             message.content = [b for b in message.content if b.type != "image"] or ""
 
@@ -36919,7 +36930,7 @@ async def produce_openai_chat_completions(
         _tool_images_only = (
             _needs_image
             and not payload.image_base64
-            and not _messages_have_image(payload.messages[_latest_user_turn(payload.messages)])
+            and not _requires_image_input(payload.messages, request)
         )
         # Video needs the projector too; its /props gate runs only after load, so refuse before any eviction.
         _needs_video = _request_has_video(payload)
@@ -37842,7 +37853,7 @@ async def produce_openai_chat_completions(
     # and drop earlier turns' images so a chat that switched to it keeps going.
     if using_gguf and not llama_backend.is_vision:
         _omit_tool_images(payload.messages)
-        if _omit_earlier_turn_images(payload.messages):
+        if _omit_image_history_requested(request) and _omit_earlier_turn_images(payload.messages):
             _pre_parsed = None
     # Before the passthrough dispatch and the parse, so every later reader sees the fold.
     if using_gguf and _folds_studio_tool_history(payload, llama_backend):
@@ -47731,7 +47742,8 @@ async def _responses_stream(
         # Direct pass-through bypasses the openai_chat_completions tool-image note and image gate.
         if not llama_backend.is_vision:
             _omit_tool_images(chat_req.messages)
-            _omit_earlier_turn_images(chat_req.messages)
+            if _omit_image_history_requested(request):
+                _omit_earlier_turn_images(chat_req.messages)
             if _messages_have_image(chat_req.messages):
                 raise HTTPException(
                     status_code = 400,
@@ -48219,9 +48231,7 @@ async def openai_responses(
             _stream_parts = _extract_content_parts(_stream_chat_req.messages, keep_tool_images = True)
             _responses_has_image = _messages_have_image(messages)
             # A text-only GGUF reads a tool result's image as a note and drops earlier turns', as in chat.
-            _tool_images_only = _responses_has_image and not _messages_have_image(
-                messages[_latest_user_turn(messages)]
-            )
+            _tool_images_only = _responses_has_image and not _requires_image_input(messages, request)
             from utils.hardware import DeviceType, get_device
 
             _stream_needs_grammar = (
@@ -51516,7 +51526,9 @@ async def anthropic_messages(
         current_subject,
         require_vision = _anthropic_top_level_image,
         tool_images_only = (
-            _anthropic_top_level_image and not _anthropic_latest_turn_has_image(payload)
+            _anthropic_top_level_image
+            and _omit_image_history_requested(request)
+            and not _anthropic_latest_turn_has_image(payload)
         ),
         rejection_prefix = _anthropic_image_prefix,
         # The image normalization below can still 400 after this switch, so defer the claim:
@@ -51558,7 +51570,8 @@ async def anthropic_messages(
     message_id = f"msg_{uuid.uuid4().hex[:24]}"
 
     if _anthropic_top_level_image and not llama_backend.is_vision:
-        _omit_anthropic_earlier_turn_images(payload.messages)
+        if _omit_image_history_requested(request):
+            _omit_anthropic_earlier_turn_images(payload.messages)
         _image_location = _anthropic_top_level_image_location(payload)
         if _image_location:
             raise HTTPException(

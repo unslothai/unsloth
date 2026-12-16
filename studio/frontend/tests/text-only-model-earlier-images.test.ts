@@ -20,7 +20,7 @@ function adapterFunction(name: string): (...args: unknown[]) => unknown {
 const image = (src: string) => ({ type: "image", image: src });
 
 test("a model without vision gets the chat's earlier images dropped, not the new one", () => {
-  const withoutEarlierImages = adapterFunction("withoutEarlierImages");
+  const omitEarlierImages = adapterFunction("omitEarlierImages");
   const messages = [
     { role: "user", content: [{ type: "text", text: "What color?" }, image("red")] },
     { role: "assistant", content: [{ type: "text", text: "Red" }, image("generated")] },
@@ -33,7 +33,8 @@ test("a model without vision gets the chat's earlier images dropped, not the new
     { role: "user", content: [{ type: "text", text: "Now say hi" }, image("new")] },
   ];
 
-  const sent = withoutEarlierImages(messages) as typeof messages;
+  const sent = [...messages];
+  assert.equal(omitEarlierImages(sent), true);
 
   assert.deepEqual(sent[0].content, [{ type: "text", text: "What color?" }]);
   assert.deepEqual(sent[1].content, [{ type: "text", text: "Red" }]);
@@ -42,18 +43,20 @@ test("a model without vision gets the chat's earlier images dropped, not the new
   assert.deepEqual(messages[0].content[1], image("red"));
 });
 
-test("the image gate refuses only an image in the new message, and drops earlier ones", () => {
-  assert.match(
-    ADAPTER,
-    /const imageBase64 = findLatestUserImageBase64\(\s*generationUserMessage \? \[generationUserMessage\] : \[\],\s*\);/,
-  );
-  assert.match(
-    ADAPTER,
-    /dropEarlierImages =\s*imageGateReason !== null && \(isExternalRequest \|\| imageModelLoaded\);/,
-  );
-  assert.match(
-    ADAPTER,
-    /boundMcpImageResults\(\s*dropEarlierImages \? withoutEarlierImages\(rawMessages\) : rawMessages,/,
-  );
-  assert.match(ADAPTER, /if \(imageBase64 && imageGateReason\) \{\s*blockAttachmentRun\(imageGateReason\);/);
+test("the entire current turn is gated, including adjacent prompts and trailing images", () => {
+  const omit = adapterFunction("omitEarlierImages");
+  const hasImage = adapterFunction("hasImagePart");
+  for (const turn of [
+    [{ role: "user", content: [image("input")] }, { role: "user", content: [] }],
+    [{ role: "user", content: [] }, { role: "assistant", content: [image("reply")] }],
+    [{ role: "assistant", content: [image("reply")] }],
+    [{ role: "user", content: [], attachments: [{ content: [image("input")] }] }],
+  ]) {
+    const original = structuredClone(turn);
+    assert.equal(omit(turn), false);
+    assert.deepEqual(turn, original);
+    assert.equal(hasImage(turn), true);
+  }
+  assert.match(ADAPTER, /dropEarlierImages && omitEarlierImages\(survivingMessages\)/);
+  assert.match(ADAPTER, /if \(omittedImages\) \{\s*toast.info/);
 });

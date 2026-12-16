@@ -2047,26 +2047,42 @@ function findLatestUserImageBase64(messages: RunMessages): string | undefined {
   return undefined;
 }
 
-function withoutEarlierImages(messages: RunMessages): RunMessages {
-  let latestUser = messages.length - 1;
-  while (latestUser >= 0 && messages[latestUser]?.role !== "user") latestUser -= 1;
-  const notImage = (part: { type: string }) => part.type !== "image";
-  return messages.map((message, i) =>
-    i === latestUser
-      ? message
-      : {
-          ...message,
-          content: message.content.filter(notImage),
-          ...("attachments" in message && message.attachments
-            ? {
-                attachments: message.attachments.map((attachment) => ({
-                  ...attachment,
-                  content: attachment.content?.filter(notImage),
-                })),
-              }
-            : {}),
-        },
-  ) as unknown as RunMessages;
+// Only pruneOutboundHistory's private array is changed. Keep the saved chat
+// intact for switching back to vision, and keep the entire unfinished turn.
+function omitEarlierImages(messages: RunMessage[]): boolean {
+  let end = messages.length - 1;
+  while (end >= 0 && messages[end]?.role !== "user") end -= 1;
+  while (end > 0 && messages[end - 1]?.role !== "assistant") end -= 1;
+  let omitted = false;
+  const keep = (part: { type: string }) => {
+    if (part.type !== "image") return true;
+    omitted = true;
+    return false;
+  };
+  for (let i = 0; i < end; i += 1) {
+    const message = messages[i]!;
+    messages[i] = {
+      ...message,
+      content: message.content.filter(keep),
+      ...("attachments" in message && message.attachments
+        ? {
+            attachments: message.attachments.map((attachment) => ({
+              ...attachment,
+              content: attachment.content?.filter(keep),
+            })),
+          }
+        : {}),
+    } as RunMessage;
+  }
+  return omitted;
+}
+
+function hasImagePart(messages: RunMessages): boolean {
+  const image = (part: { type: string }) => part.type === "image";
+  return messages.some((message) =>
+    message.content.some(image) ||
+    ("attachments" in message && message.attachments?.some((a) => a.content?.some(image))),
+  );
 }
 
 function extractAudioPartBase64(
@@ -2434,16 +2450,13 @@ export async function buildLocalTokenCountHistory(
     (model) => model.id === runtimeState.params.checkpoint,
   );
   // Backend limits run after parsing and cannot bound the uploaded body, so limit here.
-  const readsImages = localTargetReadsImages(runtimeState);
-  const messages = boundMcpImageResults(
-    readsImages ? rawMessages : withoutEarlierImages(rawMessages),
-    {
-      readsImages,
-      localMarkers: activeModel?.isGguf === false,
-      uncapped: compactingLlamaCppChat(runtimeState),
-    },
-  );
+  const messages = boundMcpImageResults(rawMessages, {
+    readsImages: localTargetReadsImages(runtimeState),
+    localMarkers: activeModel?.isGguf === false,
+    uncapped: compactingLlamaCppChat(runtimeState),
+  });
   const survivingMessages = pruneOutboundHistory(messages, true);
+  if (!localTargetReadsImages(runtimeState)) omitEarlierImages(survivingMessages);
   // Counted as it would be sent, so a character chat's meter includes the cards.
   const characterRun = await prepareCharacterCountRun(rawMessages, threadId, survivingMessages);
   const outboundMessages = characterOutbound(characterRun, survivingMessages)
@@ -5882,14 +5895,11 @@ export function createOpenAIStreamAdapter(
       const dropEarlierImages =
         imageGateReason !== null && (isExternalRequest || imageModelLoaded);
       // Bound before building the envelope so dropped content is never stringified or reparsed.
-      const messages = boundMcpImageResults(
-        dropEarlierImages ? withoutEarlierImages(rawMessages) : rawMessages,
-        {
-          readsImages: targetReadsImages,
-          localMarkers: mcpImagesLocalMarkers,
-          uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
-        },
-      );
+      const messages = boundMcpImageResults(rawMessages, {
+        readsImages: targetReadsImages,
+        localMarkers: mcpImagesLocalMarkers,
+        uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
+      });
       const replayReasoning = !isExternalRequest || (
         providerSupportsPreserveThinking(externalProvider?.providerType) &&
         runtime.preserveThinking
@@ -5898,6 +5908,7 @@ export function createOpenAIStreamAdapter(
         externalSelection?.modelId,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
+      const omittedImages = dropEarlierImages && omitEarlierImages(survivingMessages);
       // A character chat sends its own prompt: the cast's cards, the persona and the scene.
       const characterRun = await prepareCharacterRun({
         threadId: resolvedThreadId,
@@ -6193,9 +6204,7 @@ export function createOpenAIStreamAdapter(
         .reverse()
         .find((message) => message.role === "user");
       // Scan post-prune history so a refused user turn's image/audio does not gate or mis-attribute the next turn.
-      const imageBase64 = findLatestUserImageBase64(
-        generationUserMessage ? [generationUserMessage] : [],
-      );
+      const imageBase64 = findLatestUserImageBase64(survivingMessages);
       // A clip staged since would switch a continuation onto the uncontinuable audio path.
       const audioBase64 = findLatestUserAudioBase64(
         survivingMessages,
@@ -6216,8 +6225,13 @@ export function createOpenAIStreamAdapter(
         clearSelectedImageEditReference();
         throw new Error(reason);
       };
-      if (imageBase64 && imageGateReason) {
-        blockAttachmentRun(imageGateReason);
+      if (imageBase64 || hasImagePart(survivingMessages)) {
+        if (imageGateReason) {
+          blockAttachmentRun(imageGateReason);
+        }
+      }
+      if (omittedImages) {
+        toast.info("This model cannot see earlier images. They remain in your chat.");
       }
       // Media attached before a model loaded skipped the add-time check; recorded audio is not counted.
       const attachedMediaReason = attachedMediaUnavailableReason({

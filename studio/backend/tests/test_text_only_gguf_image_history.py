@@ -68,7 +68,7 @@ def _client(monkeypatch, backend, switches = None):
     app.include_router(inference_route.router, prefix = "/v1")
     app.dependency_overrides[get_current_subject] = lambda: "tester"
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
-    return TestClient(app, raise_server_exceptions = False)
+    return TestClient(app, raise_server_exceptions = False, headers = {"X-Unsloth-Omit-Earlier-Images": "true"})
 
 
 def _has_image(messages) -> bool:
@@ -178,3 +178,21 @@ def test_anthropic_messages_answer_a_followup_after_an_earlier_image(monkeypatch
     [messages] = backend.dispatched
     assert not _has_image(messages)
     assert switches[0]["require_vision"] and switches[0]["tool_images_only"]
+
+
+def test_direct_api_keeps_the_vision_requirement_by_default(monkeypatch):
+    backend = _TextOnlyGguf()
+    client = _client(monkeypatch, backend)
+    del client.headers["X-Unsloth-Omit-Earlier-Images"]
+    response = client.post("/v1/chat/completions", json = _followup_after_image())
+    assert response.status_code == 400
+    assert not backend.dispatched
+
+
+def test_trailing_assistant_image_is_not_history(monkeypatch):
+    backend = _TextOnlyGguf()
+    body = _followup_after_image()
+    body["messages"].append({"role": "assistant", "content": [_openai_image()]})
+    response = _client(monkeypatch, backend).post("/v1/chat/completions", json = body)
+    assert response.status_code == 400
+    assert not backend.dispatched
