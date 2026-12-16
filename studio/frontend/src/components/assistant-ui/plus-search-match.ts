@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Shorter words stay exact: one edit turns "web" into "set".
 const TYPO_MIN_LENGTH = 4;
-// Abbreviations need this many letters, or two letters would match nearly every label.
 const ABBREVIATION_MIN_LENGTH = 3;
 
 const words = (text: string) =>
@@ -44,7 +42,6 @@ function nearWord(word: string, token: string): boolean {
   return withinEdits(word, token, 1);
 }
 
-/** "img" abbreviates "Create image": its letters in order from a word start. */
 function abbreviates(typed: string, label: string): boolean {
   if (typed.length < ABBREVIATION_MIN_LENGTH) return false;
   const tokens = words(label);
@@ -65,7 +62,6 @@ function abbreviates(typed: string, label: string): boolean {
   return false;
 }
 
-/** Abbreviation keeps a half-typed slip ("img" on the way to "imgae") from closing the panel. */
 export function plusSearchMatches(
   text: string,
   query: string,
