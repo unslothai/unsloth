@@ -918,3 +918,123 @@ def test_user_cpu_pool_passes_through_on_every_os(monkeypatch, platform, value):
     env = {"LLAMA_MOE_CPU_POOL": value}
     assert _pin(SHARE_CMD, env, cpu_share = True) is None
     assert env == {"LLAMA_MOE_CPU_POOL": value}
+
+
+# Windows multi-GPU: prebuilts from b13171 run the CUDA keep-alive by default there and halve decode (#23585).
+KA_OFF = {"GGML_CUDA_KEEPALIVE": "0"}
+KA_CMD = ["llama-server", "-m", "model.gguf", "--fit", "on"]
+
+
+def _ka(
+    cmd = KA_CMD,
+    env = None,
+    *,
+    n = 2,
+    backend = "cuda",
+    switch = None,
+):
+    return lc._cuda_keepalive_off_env(
+        cmd,
+        {} if env is None else env,
+        gpu_backend = backend,
+        n_devices = n,
+        switch_env = {} if switch is None else switch,
+    )
+
+
+def test_keepalive_off_on_windows_multi_gpu(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka() == KA_OFF
+    assert _ka(n = 4) == KA_OFF
+    assert _ka(env = {"CUDA_VISIBLE_DEVICES": "0,1"}) == {"CUDA_VISIBLE_DEVICES": "0,1", **KA_OFF}
+
+
+def test_keepalive_untouched_on_windows_single_gpu(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(n = 1) is None
+    assert _ka(n = 0) is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "cygwin"])
+def test_keepalive_untouched_off_windows(monkeypatch, platform):
+    # Studio treats only win32 as Windows for llama-server; there is no cygwin CUDA llama-server.
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    assert _ka() is None
+    assert _ka(n = 8) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_keepalive_needs_cuda(monkeypatch, backend):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(backend = backend) is None
+
+
+@pytest.mark.parametrize("key", ["GGML_CUDA_KEEPALIVE", "ggml_cuda_keepalive"])
+@pytest.mark.parametrize("value", ["0", "1", ""])
+def test_user_keepalive_value_untouched(monkeypatch, key, value):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    env = {key: value}
+    assert _ka(env = env) is None
+    assert env == {key: value}
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_keepalive_kill_switch(monkeypatch, value):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(switch = {"UNSLOTH_CUDA_KEEPALIVE_OFF": value}) is None
+
+
+@pytest.mark.parametrize("value", ["1", "auto", ""])
+def test_keepalive_switch_other_values_keep_mitigation(monkeypatch, value):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(switch = {"UNSLOTH_CUDA_KEEPALIVE_OFF": value}) == KA_OFF
+
+
+def test_keepalive_kill_switch_reads_process_env(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setenv("UNSLOTH_CUDA_KEEPALIVE_OFF", "0")
+    assert lc._cuda_keepalive_off_env(KA_CMD, {}, gpu_backend = "cuda", n_devices = 2) is None
+
+
+@pytest.mark.parametrize(
+    "tail, n, expected",
+    [
+        (["--device", "CUDA0,CUDA1"], 1, KA_OFF),
+        (["--device", "CUDA0"], 2, None),
+        (["-dev", "none"], 2, None),
+        (["--tensor-split", "1,1"], 1, KA_OFF),
+        (["--tensor-split", "1,0"], 2, None),
+        (["-ts", "3/1"], 1, KA_OFF),
+        (["--split-mode", "none"], 2, None),
+        (["--split-mode", "layer"], 2, KA_OFF),
+    ],
+)
+def test_keepalive_counts_planned_devices_in_argv(monkeypatch, tail, n, expected):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(KA_CMD + tail, n = n) == expected
+
+
+@pytest.mark.parametrize(
+    "platform, gpu_ids, expected",
+    [
+        ("win32", None, "0"),
+        ("win32", [0, 1], "0"),
+        ("win32", [0], None),
+        ("linux", None, None),
+        ("linux", [0, 1], None),
+    ],
+)
+def test_keepalive_wired_into_spawn_env(tmp_path, monkeypatch, platform, gpu_ids, expected):
+    """A 30 GB model across two 24 GB CUDA cards: only the Windows multi-GPU spawn gets the variable."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_llama_cpp_placement import _backend, _launch
+
+    monkeypatch.delenv("GGML_CUDA_KEEPALIVE", raising = False)
+    monkeypatch.delenv("UNSLOTH_CUDA_KEEPALIVE_OFF", raising = False)
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000), (1, 24000, 24000)])
+    backend._mtp_draft_gpu_backend = lambda _binary = None: "cuda"
+    backend._get_gguf_size_bytes = lambda _path: 30000 << 20
+    kw = {} if gpu_ids is None else {"gpu_ids": gpu_ids}
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1, **kw)
+    assert launched["env"].get("GGML_CUDA_KEEPALIVE") == expected

@@ -10725,6 +10725,58 @@ def _argv_fully_gpu_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     return True
 
 
+# Prebuilts from b13171 run a CUDA clock keep-alive by default on Windows once 2+ CUDA devices compute, which
+# roughly halves multi-GPU decode there (#23585); later builds make it opt-in and older ones never read the
+# variable, so setting it off is a no-op for both. Kill switch: UNSLOTH_CUDA_KEEPALIVE_OFF=0.
+_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
+_CUDA_KEEPALIVE_OFF_SWITCH = "UNSLOTH_CUDA_KEEPALIVE_OFF"
+
+
+def _planned_cuda_device_count(cmd: Sequence[str], n_devices: int) -> int:
+    """CUDA devices llama-server computes on: --split-mode none keeps one, an explicit --device list or
+    --tensor-split decides, else the ``n_devices`` Studio planned (CUDA_VISIBLE_DEVICES pin or detected set)."""
+    try:
+        split_mode = str(_last_flag_value(cmd, _SPLIT_MODE_FLAGS) or "").strip().lower()
+        device = _last_flag_value(cmd, frozenset({"--device", "-dev"}))
+        split = _last_flag_value(cmd, _TENSOR_SPLIT_FLAGS)
+    except ValueError:
+        return n_devices
+    if split_mode == "none":
+        return min(1, n_devices)
+    if isinstance(device, str) and device.strip():
+        return sum(1 for name in device.split(",") if name.strip().upper().startswith("CUDA"))
+    if isinstance(split, str) and split.strip():
+        weights = []
+        for part in split.replace("/", ",").split(","):
+            try:
+                weights.append(float(part))
+            except ValueError:
+                return n_devices
+        return sum(1 for w in weights if w > 0)
+    return n_devices
+
+
+def _cuda_keepalive_off_env(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    n_devices: int,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CUDA_KEEPALIVE=0 for a Windows CUDA launch on 2+ devices, or None. A user value
+    (any case, any content, including empty) is left alone."""
+    if (
+        sys.platform != "win32"
+        or gpu_backend != "cuda"
+        or _moe_switch(_CUDA_KEEPALIVE_OFF_SWITCH, switch_env) == "off"
+        or any(str(k).upper() == _CUDA_KEEPALIVE_ENV for k in env)
+        or _planned_cuda_device_count(cmd, n_devices) < 2
+    ):
+        return None
+    return {**env, _CUDA_KEEPALIVE_ENV: "0"}
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -45389,6 +45441,24 @@ class LlamaCppBackend:
                                         )
                                     )
                                 ),
+                            )
+                        _ka_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_keepalive_off_env(
+                                run_cmd,
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                n_devices = _fit_devices,
+                            )
+                        )
+                        if _ka_env is not None:
+                            _attempt_env = _ka_env
+                            logger.info(
+                                "CUDA keep-alive off for this Windows multi-GPU launch "
+                                "(%s=0; set %s=0 to keep the library default).",
+                                _CUDA_KEEPALIVE_ENV,
+                                _CUDA_KEEPALIVE_OFF_SWITCH,
                             )
                         _vk_env = (
                             _vk_pin_env(
