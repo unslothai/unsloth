@@ -1146,7 +1146,6 @@ class _MarkdownRenderer(HTMLParser):
         # Track heading text per segment: role="heading", hgroup and linked h1 render as prose ATX misses
         self._seg_heading_texts: list[str] = []
         self.scope_heading_prose: list[int] = []
-        # per segment: its attribute signature and an id of its parent element
         self.scope_signatures: list[tuple] = []
         self._scope_sig: tuple = ()
         self._scope_at: int = -1
@@ -2679,7 +2678,7 @@ def _select_main_scope_render(
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
 ) -> tuple[int, str, int, int, list[tuple[int, int, int, str, tuple]]]:
-    """return the best eligible score, subtree, count, visible length, and every non-empty subtree's score, dropped furniture, prose, render and signature; cap header credit at retained prose."""
+    """return the best eligible score, subtree, count, visible length, and the non-empty segments; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2745,10 +2744,10 @@ def _is_thread_pair(segments: list) -> bool:
         or max(prose0, prose1) < _MIN_MAIN_CONTENT_CHARS
     ):
         return False
-    # sibling posts share a non-empty signature; a related card is built differently
+    # posts share markup; a related card is built differently
     if any(part and part == other for part, other in zip(sig0[0], sig1[0])):
         return True
-    # smaller, first and without dropped header furniture: a thread's opening post, not a card
+    # a shorter first post without header furniture opens the thread
     return not dropped0 and size0 < size1 and prose1 >= _MIN_MAIN_CONTENT_CHARS
 
 
