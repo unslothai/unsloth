@@ -164,8 +164,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
         if others == ["_grow_plain"]:
-            # The 48K resident-KV plan falling back to the stock plan (#23953), not a --fit rung: it runs before
-            # the crash is classified, and the stock plan then meets the gated rungs below.
+            # #23953 plan revert, not a --fit rung: the stock plan it lands on meets the gated rungs below.
             plan_reverts.append(node.lineno)
             continue
         if "not _capability_crash" in terms:
