@@ -50,13 +50,19 @@ def _expert_parameters(model):
         if ".experts." in n
     }
     if not any(n.endswith("gate_up_proj") for n in names):
-        pytest.skip("this transformers keeps per-expert Linears, no fused expert stacks")
+        # transformers 4.x builds per-expert nn.Linear modules: no stacks, so nothing for the helper to drop.
+        pytest.skip(reason = "this transformers keeps per-expert Linears, no fused expert stacks")
     return sorted(names)
 
 
 @pytest.mark.parametrize(
     "target_modules",
-    [["q_proj", "v_proj", "gate_proj", "up_proj", "down_proj"], r".*\.(q_proj|v_proj)$"],
+    [
+        ["q_proj", "v_proj", "gate_proj", "up_proj", "down_proj"],
+        r".*\.(q_proj|v_proj)$",
+        r".*\.(q_proj|v_proj|gate_proj|up_proj|down_proj)$",
+        "all-linear",
+    ],
 )
 def test_dora_drops_expert_stacks_and_trains(target_modules):
     drop = _helper()
