@@ -837,7 +837,6 @@ def _nvfp4_linear(module) -> bool:
 
 
 def _nf4_linear(module) -> bool:
-    """A 4-bit base the int8 kernels take over: bitsandbytes NF4, or NVFP4 (load_in_4bit = 'nvfp4')."""
     if type(module).__name__ == "_UnslothNVFP4Linear":
         return _nvfp4_linear(module)
     weight = getattr(module, "weight", None)

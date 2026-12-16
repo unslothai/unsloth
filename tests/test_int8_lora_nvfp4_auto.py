@@ -107,7 +107,6 @@ def test_nvfp4_base_opt_out_and_data_center_rules(geforce, monkeypatch):
 def test_mxfp4_onthefly_layer_is_not_taken_as_nvfp4():
     base, _ = _nvfp4_linear()
     assert f8t._nf4_linear(base)
-    # MXFP4 on the fly shares the class but carries bf16 power-of-two scales: unmeasured, keeps its kernels.
     base._parameters["weight_scale"] = torch.nn.Parameter(
         base.weight_scale.to(torch.bfloat16), requires_grad = False
     )
@@ -118,7 +117,6 @@ def test_mxfp4_onthefly_layer_is_not_taken_as_nvfp4():
 def test_nvfp4_eligibility_reads_packed_shape(monkeypatch):
     monkeypatch.setattr(int8_lora, "_device_refusal", lambda device: None)
     base, _ = _nvfp4_linear(out = 256, inp = 256)
-    # On the CPU here: refused for the device, not for the format.
     assert int8_lora.nf4_eligible_base(base) == "weight on cpu"
     narrow, _ = _nvfp4_linear(out = 64, inp = 256)
     weight = narrow.weight
@@ -128,7 +126,6 @@ def test_nvfp4_eligibility_reads_packed_shape(monkeypatch):
 def test_growth_counts_codes_minus_the_packed_weight_only():
     base, _ = _nvfp4_linear(out = 512, inp = 256)
     grow, peak = f8t._nf4_int8_growth([base])
-    # The packed codes leave the GPU; the e4m3 group scales stay (as they are on the 4-bit path).
     assert grow == 512 * 256 + 4 * 512 - 512 * 256 // 2
     assert peak >= 512 * 256
 
@@ -174,8 +171,8 @@ def test_codes_match_an_fp64_reference():
 def test_detached_layer_falls_back_to_the_nvfp4_forward():
     base, w = _nvfp4_linear(out = 256, inp = 256)
     assert _UnslothNVFP4Linear.forward is _unsloth_compressed_tensors_nvfp4_forward
-    base.forward = lambda x: None  # what an attach installs per instance
-    base.__dict__.pop("forward")  # what detach_fp8_lora_base does
+    base.forward = lambda x: None
+    base.__dict__.pop("forward")
     assert type(base).forward is _unsloth_compressed_tensors_nvfp4_forward
 
 
@@ -200,7 +197,6 @@ def test_merge_dequantize_detaches_the_int8_base():
         base.weight_packed, base.weight_scale, base.weight_global_scale, torch.bfloat16
     )
     state = int8_lora.Int8NVFP4BaseState(base.weight)
-    # What attach_int8_nf4_base installs (it refuses a CPU weight, so by hand here).
     base.__dict__["_unsloth_fp8_lora"] = state
     base.forward = _types.MethodType(int8_lora._int8_nf4_base_forward, base)
     base._apply = _types.MethodType(int8_lora._nvfp4_base_apply, base)
@@ -210,7 +206,6 @@ def test_merge_dequantize_detaches_the_int8_base():
     from unsloth.models.loader_utils import _dequantize_routed_linear_
 
     _dequantize_routed_linear_(base)
-    # A PEFT merge leaves a dense layer: no int8 state left to re-quantize it as NVFP4 codes.
     for key in ("_unsloth_fp8_lora", "_unsloth_fp8_lora_load_hook", "forward", "_apply"):
         assert key not in base.__dict__
     assert type(base) is torch.nn.Linear and torch.equal(base.weight.data, dense)

@@ -76,7 +76,7 @@ INT8_LORA_STATS = {
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
     "nf4_tile_decode": 0,
-    "nvfp4_decode": 0,  # NVFP4 row tiles (or whole weights) decoded into the int8 codes
+    "nvfp4_decode": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -1791,7 +1791,6 @@ def _nf4_dense(weight, quant_state, device):
     if _is_nvfp4_state(quant_state):
         from .nvfp4 import nvfp4_dequantize
         _count("nvfp4_decode")
-        # The decoder W4A16 NVFP4 runs: the int8 codes are made from the weight the 4-bit GEMM used.
         return nvfp4_dequantize(
             packed,
             quant_state.scale.to(device),
@@ -1828,8 +1827,7 @@ def nf4_row_tiles(
     quant_state,
     rows_per_chunk: int = QUANTIZE_ROWS,
 ) -> bool:
-    """True when the weight spans several chunks with edges on NF4-block, nested-absmax and storage-word boundaries
-    (NVFP4: any row edge, each row holds its own group scales)."""
+    """True when the weight spans several chunks, cut on NF4-block, nested-absmax and storage-word edges (NVFP4: rows)."""
     if _is_nvfp4_state(quant_state):
         return _nvfp4_row_tiles(weight, quant_state, rows_per_chunk)
     if type(quant_state) is list or getattr(quant_state, "quant_type", "nf4") != "nf4":
@@ -2001,15 +1999,12 @@ class Int8NF4BaseState(Int8LoRABaseState):
 
 
 class Int8NVFP4BaseState(Int8NF4BaseState):
-    """An NVFP4 (W4A16) base on the int8 kernels: its packed codes and group scales decode, row tile by row tile,
-    into the same rotated int8 codes an NF4 base gets; the packed weight is the host-RAM master."""
-
     _unsloth_int8_nvfp4 = True
 
     def refresh(self, weight: torch.Tensor):
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
-            # model.half() changes the decode dtype: the dequantized fallbacks follow it.
+            # model.half() changes the decode dtype; the dequantized fallbacks must follow it.
             self.dtype = quant_state.dtype
         return super().refresh(weight)
 
@@ -2019,8 +2014,7 @@ def _nvfp4_base_apply(
     fn,
     recurse = True,
 ):
-    """_fp8_base_apply for an NVFP4 layer: the master is `weight_packed`, and the layer's own _apply keeps the
-    packed codes and scales in their storage dtypes (a plain Module._apply would cast the e4m3 scales)."""
+    """_fp8_base_apply that keeps NVFP4 storage dtypes: a plain Module._apply would cast the e4m3 scales."""
     state = self.__dict__.get("_unsloth_fp8_lora")
     apply = type(self)._apply
     if state is not None and state.offloaded:
@@ -2040,8 +2034,6 @@ def _nvfp4_base_apply(
 
 
 def _nvfp4_base(module) -> bool:
-    """An NVFP4 W4A16 layer (on-the-fly load_in_4bit = 'nvfp4' or a compressed-tensors NVFP4 checkpoint): packed
-    E2M1 codes [N, K / 2], e4m3 group scales [N, K / 16], one fp32 global scale."""
     if type(module).__name__ != "_UnslothNVFP4Linear":
         return False
     params = getattr(module, "_parameters", {})

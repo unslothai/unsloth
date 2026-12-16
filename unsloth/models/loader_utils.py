@@ -3670,7 +3670,6 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     compiled LoRA forwards from casting activations to it. Built on each access so `.to()` / device moves stay valid.
     """
 
-    # Also set per instance where the layer is made; the class default is what a detached int8 base falls back to.
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
     @property
@@ -3712,7 +3711,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     def dequantize_(self):
         """Turn this layer into a plain nn.Linear holding the dense weight (PEFT merges add into `.weight`)."""
         if "_unsloth_fp8_lora" in self.__dict__:
-            # The int8 base decodes the packed codes: a dense layer has none, and its master must be back first.
+            # The int8 base decodes packed codes, so restore its master before going dense.
             from unsloth.kernels.fp8_lora import detach_fp8_lora_base
             detach_fp8_lora_base(self)
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
