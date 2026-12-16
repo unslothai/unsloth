@@ -273,6 +273,9 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
             <button
               type="button"
               onClick={toggleView}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.stopPropagation();
+              }}
               aria-label={view === "grid" ? t("library.toolbar.listView") : t("library.toolbar.gridView")}
               title={view === "grid" ? t("library.toolbar.list") : t("library.toolbar.grid")}
               className="flex size-10 shrink-0 items-center justify-center rounded-full text-foreground/75 transition-colors hover:bg-muted hover:text-foreground"
@@ -301,7 +304,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
             {view === "grid" ? (
               <LibraryActionsProvider value={pickActions}>
                 <CardSelectionContext.Provider value={cardSelection}>
-                {/* cmdk cancels Enter at its root; cards are plain buttons, so keep Enter theirs. */}
+                {/* cmdk cancels Enter at its root; cards are plain buttons, so keep Enter theirs (as the view toggle does). */}
                 <div
                   className="grid grid-cols-2 gap-[calc(15px*var(--ui-space-scale,1))] p-px sm:grid-cols-3"
                   onKeyDown={(e) => {

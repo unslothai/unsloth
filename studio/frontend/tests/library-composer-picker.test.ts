@@ -236,3 +236,15 @@ test("grid cards cannot change the selection while a batch attaches", async () =
   assert.match(src, /toggle: \(key: string\) => toggle\(/);
   assert.match(src, /openItem: \(item\) => toggle\(item\.id\)/);
 });
+
+test("Enter on the view toggle switches views instead of reaching cmdk's root handler", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    src,
+    /onClick=\{toggleView\}\s*onKeyDown=\{\(e\) => \{\s*if \(e\.key === "Enter"\) e\.stopPropagation\(\);/,
+  );
+});
