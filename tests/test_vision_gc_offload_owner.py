@@ -533,4 +533,11 @@ def test_checkpointed_layer_from_every_partial_form(G):
     assert find(functools.partial(functools.partial(_Layer.forward, layer), extra = 1)) is layer
     assert find(functools.partial(layer.__call__, extra = 1)) is layer
     assert find(functools.partial(layer.forward, other)) is layer
+    assert find(functools.partial(layer, other)) is layer
+    assert find(layer) is layer
     assert find(functools.partial(max, 1)) is None
+    # unsloth_zoo's wrapper for a layer called with grad-requiring keyword tensors.
+    keyword_call = getattr(G, "_KeywordArgumentCall", None)
+    if keyword_call is not None:
+        wrapped = keyword_call(functools.partial(_Layer.forward, layer), ("h",), {})
+        assert find(wrapped) is layer

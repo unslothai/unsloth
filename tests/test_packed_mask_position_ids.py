@@ -191,7 +191,7 @@ class _BlindDecoder(torch.nn.Module):
         return create_causal_mask(self.config, inputs_embeds, attention_mask, None)
 
 
-def test_mask_hook_installs_on_a_blind_forward():
+def test_mask_hook_installs_on_a_blind_forward(monkeypatch):
     # Real 5.27 decoders pass position_ids to their mask builders, so this keeps the install path covered.
     import inspect
 
@@ -200,6 +200,8 @@ def test_mask_hook_installs_on_a_blind_forward():
         or "cache_position" in inspect.signature(create_causal_mask).parameters
     ):
         pytest.skip("transformers 4.x mask builder signature")
+    # The hook wraps this module's global mask builder: restore it afterwards.
+    monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
     config = transformers.LlamaConfig(hidden_size = 8, num_attention_heads = 2)
     config._attn_implementation = "eager"
     model = torch.nn.Sequential(_BlindDecoder(config))

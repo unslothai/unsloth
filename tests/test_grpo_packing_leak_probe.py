@@ -293,7 +293,7 @@ class _BlindLM(torch.nn.Module):
         return SimpleNamespace(logits = self.lm_head(hidden))
 
 
-def test_blind_but_hookable_model_keeps_packing_on():
+def test_blind_but_hookable_model_keeps_packing_on(monkeypatch):
     # Real decoders on 5.27 pass position_ids themselves: keep the hook-then-probe path covered.
     import inspect
     import sys
@@ -303,6 +303,8 @@ def test_blind_but_hookable_model_keeps_packing_on():
         or "cache_position" in inspect.signature(create_causal_mask).parameters
     ):
         pytest.skip(reason = "transformers 4.x mask builder signature")
+    # The hook wraps this module's global mask builder: restore it afterwards.
+    monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
     packing = sys.modules["unsloth.utils.packing"]
     torch.manual_seed(0)
     model = _BlindLM().train()
