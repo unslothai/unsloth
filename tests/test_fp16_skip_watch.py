@@ -145,3 +145,28 @@ def test_wired_into_compute_loss_and_rl_trainers():
     }
     assert _NAME in calls
     assert f"    {_NAME}(self)\\n" in _RL.read_text(encoding = "utf-8")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GradScaler")
+def test_cuda_judges_one_update_late_without_a_host_sync():
+    watch, log = _load()
+    scaler = torch.amp.GradScaler("cuda")
+    trainer = types.SimpleNamespace(accelerator = types.SimpleNamespace(scaler = scaler))
+    weight = torch.nn.Parameter(torch.ones(4, device = "cuda"))
+    optimizer = torch.optim.AdamW([weight], lr = 0.1, fused = True)
+    watch(trainer)
+    for i in range(4):
+        optimizer.zero_grad()
+        x = torch.full((4,), float("inf"), device = "cuda")
+        scaler.scale((weight * x).sum()).backward()
+        torch.cuda.synchronize()
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            scaler.step(optimizer)
+            scaler.update()
+        finally:
+            torch.cuda.set_sync_debug_mode("default")
+        # The third skip is read back at the fourth update().
+        assert len(log.messages) == (1 if i == 3 else 0)
+    assert "skipped the last 3 optimizer steps" in log.messages[0]
+    assert torch.equal(weight.detach().cpu(), torch.ones(4))

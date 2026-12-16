@@ -6976,9 +6976,7 @@ def _unsloth_fp16_skip_watch(trainer):
     scaler = getattr(accelerator, "scaler", None)
     if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
         return None
-    if not callable(getattr(scaler, "update", None)) or not callable(
-        getattr(scaler, "get_scale", None)
-    ):
+    if not callable(getattr(scaler, "update", None)):
         return None
     try:
         scaler._unsloth_fp16_skip_watch = True
@@ -6987,26 +6985,21 @@ def _unsloth_fp16_skip_watch(trainer):
     if not getattr(scaler, "_enabled", True):
         return None
     original_update = scaler.update
-    state = {"run": 0, "warned": False, "warned_low": False}
+    state = {"last": None, "pending": None, "run": 0, "warned": False, "warned_low": False}
 
-    def update(new_scale = None):
-        # Before the first scale() _scale is unset and get_scale() returns the init scale: no step to judge.
-        before = scaler.get_scale() if getattr(scaler, "_scale", None) is not None else None
-        out = original_update(new_scale)
-        if new_scale is not None or before is None:
-            return out
-        try:
-            after = scaler.get_scale()
-        except Exception:
-            return out
+    def judge(after, compare):
+        before, state["last"] = state["last"], after
+        if not compare or before is None:
+            return
         # update() lowers the scale only after a step it skipped (found inf / NaN), and otherwise keeps or grows it.
-        if after < before:
-            state["run"] += 1
-        else:
+        if after >= before:
             state["run"] = 0
-            return out
+            return
+        state["run"] += 1
         run = state["run"]
-        if run >= _FP16_SKIP_WARN_AFTER and not state["warned"]:
+        if run < _FP16_SKIP_WARN_AFTER:
+            return
+        if not state["warned"]:
             state["warned"] = True
             logger.warning(
                 f"Unsloth: float16 loss scaling skipped the last {run} optimizer steps (inf / NaN gradients at "
@@ -7014,13 +7007,40 @@ def _unsloth_fp16_skip_watch(trainer):
                 "and training resumes once it fits. To start lower, set UNSLOTH_FP16_INIT_SCALE (e.g. 8192 or "
                 "1024) before importing Unsloth, or train in bfloat16 on a GPU that supports it."
             )
-        if run >= _FP16_SKIP_WARN_AFTER and after <= 1.0 and not state["warned_low"]:
+        if after <= 1.0 and not state["warned_low"]:
             state["warned_low"] = True
             logger.warning(
                 f"Unsloth: float16 gradients are still inf / NaN at loss scale {before:g} after {run} skipped "
                 "steps in a row. This is not a loss scale overflow: the forward or backward produces non-finite "
                 "values, so no weights are being updated."
             )
+
+    def update(new_scale = None):
+        if state["last"] is None:
+            # The scale the first step ran at: torch's or UNSLOTH_FP16_INIT_SCALE's start, or a resumed checkpoint's.
+            try:
+                state["last"] = float(scaler._init_scale)
+            except Exception:
+                pass
+        out = original_update(new_scale)
+        try:
+            pending, state["pending"] = state["pending"], None
+            if pending is not None:
+                snapshot, event, compare = pending
+                event.synchronize()
+                judge(float(snapshot.item()), compare)
+            scale = scaler._scale
+            if scale.is_cuda:
+                # No host sync in the step: copy the new scale asynchronously and judge it at the next update(),
+                # whose stream has long finished this one (fused AdamW never syncs inside GradScaler.step).
+                snapshot = scale.detach().to("cpu", non_blocking = True)
+                event = torch.cuda.Event()
+                event.record()
+                state["pending"] = (snapshot, event, new_scale is None)
+            else:
+                judge(float(scale.item()), new_scale is None)
+        except Exception:
+            pass
         return out
 
     try:
