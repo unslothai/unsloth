@@ -665,6 +665,34 @@ def _vdecode(vae: Any, z: Any) -> Any:
 VIDEO_LINE_TOL = {"ltx2": 0.01}
 
 
+def _spy_ltx2_accumulator(LT: Any, mp: Any) -> list:
+    """Which accumulator each LTX-2 tiled decode used (the cells are exact, so parity cannot tell them apart)."""
+    seen = []
+    tiles, bands, columns = LT._decode_tiles, LT._decode_bands, LT._blend_columns
+
+    class Strips(LT._DeviceStrips):
+        def __init__(self, *a, **k):
+            seen.append("strips")
+            super().__init__(*a, **k)
+
+    def decode_tiles(*a, **k):
+        n = len(seen)
+        out = tiles(*a, **k)
+        if len(seen) == n:
+            fp32 = k.get("fp32_accum", a[6] if len(a) > 6 else True)
+            seen.append("fp32" if fp32 else "tile dtype")
+        return out
+
+    def spy(name, fn):
+        return lambda *a, **k: seen.append(name) or fn(*a, **k)
+
+    mp.setattr(LT, "_decode_tiles", decode_tiles)
+    mp.setattr(LT, "_decode_bands", spy("bands", bands))
+    mp.setattr(LT, "_blend_columns", spy("columns", columns))
+    mp.setattr(LT, "_DeviceStrips", Strips)
+    return seen
+
+
 def run_video_tiles(cell: Cell, mp: Any) -> Result:
     from core.inference import video_ltx2_vae_tiles as LT
     from core.inference import video_vae_untiled as U
@@ -691,12 +719,36 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
         route = "seam-free tiles"
     elif LT.install(vae):
         route = "ltx2 wide tiles"
-        mp.setattr(LT, "_free_bytes", lambda device: 0)  # tight memory: the floor tiles
-        if sub == "bands":
-            mp.setattr(LT, "_host_band_output", lambda vae, z, ratio, itemsize: True)
+        accum = _spy_ltx2_accumulator(LT, mp)
+        plan = LT._plan
+        # The floor tiles, budgeted (fp32 accumulators) unless the cell asks for the tight-memory tile-dtype one.
+        mp.setattr(LT, "_plan", lambda vae, z, free = None: (plan(vae, z, 0)[0], sub != "unbudgeted"))
+        if (
+            sub == "bands" or b.device == "cuda"
+        ):  # CUDA host bands copy on a real torch.cuda.Stream: off there
+            mp.setattr(LT, "_host_band_output", lambda vae, z, ratio, itemsize: sub == "bands")
         if sub == "fp32accum":
             mp.setenv(LT.DEVICE_STRIPS_ENV, "0")
+            mp.setenv(LT.DEFER_COLUMNS_ENV, "0")
     out, dt, hits = _on_branch(b, mp, vae, z, _vdecode)
+    accum_why = None
+    if route == "ltx2 wide tiles":
+        want = {"bands": ("bands",), "fp32accum": ("fp32",), "unbudgeted": ("tile dtype",)}.get(
+            sub, ("bands", "columns", "strips", "fp32")
+        )
+        if not accum or any(a not in want for a in accum):
+            route = f"ltx2 accumulator {sorted(set(accum))}, wanted {want}"
+        else:
+            route += f" ({accum[0]})"
+        if accum and accum[0] in ("bands", "strips"):
+            # Every fp32 accumulator adds the same tiles: bands / strips must match the plain fp32 buffer to rounding.
+            mp.setenv(LT.DEVICE_STRIPS_ENV, "0")
+            mp.setenv(LT.DEFER_COLUMNS_ENV, "0")
+            mp.setattr(LT, "_host_band_output", lambda vae, z, ratio, itemsize: False)
+            plain, _, _ = _on_branch(b, mp, vae, z, _vdecode)
+            drift = float((H.plain(out).float() - H.plain(plain).float()).abs().max())
+            if drift > 2 * torch.finfo(b.dtype).eps * scale:
+                accum_why = f"{accum[0]} differs from the fp32 buffer by {drift:.3g}"
     tile = vae.__dict__.get("_unsloth_last_decode_tile")
     if tile is not None:
         route += f" {tile[0]}x{tile[1]}"
@@ -709,6 +761,9 @@ def run_video_tiles(cell: Cell, mp: Any) -> Result:
         stock, stock_line, VIDEO_LINE_TOL.get(cell.family, TILE_LINE_TOL) * scale + 4 * base
     )
     v = H.check(out, ref, tol = math.inf, line_tol = line_tol, seam_k = math.inf)
+    if accum_why:
+        v.ok = False
+        v.why.append(accum_why)
     return Result(v, route + (f" [{sub}]" if sub else ""), dt, note, hits)
 
 
@@ -901,9 +956,10 @@ def matrix() -> list:
             add(Cell("h3_image", "h3_canvas", br, size, fast = br == "cpu" and size == (6, 9)))
         add(Cell("h3_image", "h3_canvas", br, (6, 9, 3), fast = br == "cuda_sm89_bf16"))
     for br, size in (
-        ("cpu", (2, 22, 38)), ("cpu", (2, 22, 38, "fp32accum")), ("cpu_bf16", (2, 40, 38)),
+        ("cpu", (2, 22, 38)), ("cpu_bf16", (2, 40, 38, "fp32accum")), ("cpu_bf16", (2, 40, 38, "unbudgeted")),
+        ("cpu_bf16", (2, 40, 38)),
         ("cpu_bf16", (2, 40, 38, "bands")), ("cpu_bf16", (3, 18, 60)), ("mps_bf16", (2, 40, 38)),
-        ("cuda_sm89_bf16", (2, 40, 38)), ("cuda_sm89_bf16", (2, 40, 38, "bands")),
+        ("cuda_sm89_bf16", (2, 40, 38)),
     ):  # fmt: skip
         add(Cell("ltx2", "video_tiles", br, size, fast = br == "cpu" and len(size) == 3))
     for fam in ("wan21_a14b", "wan22_5b_cosmos3", "hv15"):
