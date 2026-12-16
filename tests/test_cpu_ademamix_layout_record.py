@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: a fresh (not resuming) run with a user-passed AdEMAMix 8-bit optimizer records its row absmax1 layout in every optimizer.pt,
-so a CUDA resume of a ragged tensor does not read the row scales as flat."""
 
 from __future__ import annotations
 
@@ -82,5 +80,4 @@ def test_cpu_ademamix_checkpoints_record_the_row_layout(tmp_path):
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])
     assert result["ademamix_8bit"] == {"saved": [False, False], "live": False}, result
-    # Other optimizers' checkpoints are byte for byte as before.
     assert result["adamw_torch"] == {"saved": ["absent", "absent"], "live": False}, result

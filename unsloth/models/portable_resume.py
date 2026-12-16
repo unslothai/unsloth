@@ -1056,7 +1056,6 @@ def as_named_state(
         is_local_shard_bnb_optimizer(inner)
         and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
     )
-    # AdEMAMix absmax1 layout: as recorded, else inferred from scales; only an all-zero tail uses this run's device.
     stepped_on = _recorded_ademamix_layout(state_dict) or next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,
@@ -1811,7 +1810,6 @@ def _adapt_bnb_moment_precision(inner, saved):
             cfg = inner.get_config(gi, pi, live)
             want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
             if want8 and stacked and raw["state1"].dtype == torch.uint8:
-                # Stays 8-bit: AdEMAMix's absmax1 layout still has to match this run's kernel.
                 relaid = relayout_ademamix_state1(raw, p.device, _recorded_ademamix_layout(saved))
                 if relaid is not None:
                     state[index] = (

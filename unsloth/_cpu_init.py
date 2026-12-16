@@ -1114,8 +1114,7 @@ del _install_cpu_parallel_resume_guard
 
 
 def _install_cpu_ademamix_layout_record():
-    # CPU twin of install_portable_resume's save wrapper, from the first save: a CPU AdEMAMix 8-bit
-    # checkpoint records its row absmax1 layout, so a CUDA resume does not read it as flat.
+    # Records the row absmax1 layout of CPU AdEMAMix 8-bit checkpoints, so a CUDA resume does not read it as flat.
     try:
         from transformers import Trainer
     except ImportError:

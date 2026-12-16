@@ -207,7 +207,6 @@ def _ademamix_flat_absmax(device_type):
         return True
 
 
-# Device types whose layout probe failed: their "flat" is a guess, never recorded in a checkpoint.
 _ADEMAMIX_PROBE_FAILED = set()
 
 
@@ -232,14 +231,12 @@ def ademamix_layout_hook(optimizer, state_dict):
     flat = {bool(_ademamix_flat_absmax(kind)) for kind in kinds}
     if kinds & _ADEMAMIX_PROBE_FAILED:
         return state_dict
-    # Parameters stepped by both kernels get no record: the loader infers each tensor's layout instead.
     if len(flat) == 1:
         state_dict[ADEMAMIX_FLAT_KEY] = flat.pop()
     return state_dict
 
 
 def _ademamix_saved_offset(absmax, n, device):
-    """Second EMA's first slot in a saved absmax1 (2, blocks); nonzero last slot means row (flat never writes it)."""
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
@@ -256,11 +253,9 @@ def relayout_ademamix_state1(
     device,
     recorded = None,
 ):
-    """AdEMAMix 8-bit state1 / absmax1 relaid for `device`'s kernel from the writer's `recorded` "flat" / "row";
-    None when already so, not ragged, or unrecorded."""
     codes, absmax = raw.get("state1"), raw.get("absmax1")
     if recorded is None or not torch.is_tensor(absmax) or absmax.dim() != 2 or "qmap1" not in raw:
-        return None  # unrecorded checkpoints load as before
+        return None
     n, blocks = codes[0].numel(), absmax.shape[1]
     if n == 0 or n % _BLOCKSIZE == 0:
         return None
@@ -270,7 +265,6 @@ def relayout_ademamix_state1(
         return None
     flat = absmax.reshape(-1)
     if target == blocks:
-        # Flat to row: the same scales, one row per EMA.
         return dict(raw, absmax1 = torch.stack((flat[:blocks], flat[source : source + blocks])))
     # Row to flat: the kernel shares one slot between the EMAs, so requantize.
     dense = _dequantize(raw, "state1", codes.device, stepped_on = "row")
