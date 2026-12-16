@@ -265,7 +265,11 @@ def _await_inflight_install(wait: bool = True) -> bool:
 
 
 def _import_flashinfer() -> tuple[bool, str]:
+    from utils.stale_packaging import drop_stale_packaging
+
     from .diffusion_nvfp4_ops import _flashinfer_available
+    # The install above runs with dependencies into this interpreter and may have replaced packaging.
+    drop_stale_packaging()
     importlib.invalidate_caches()
     return _flashinfer_available()
 

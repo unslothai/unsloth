@@ -585,6 +585,10 @@ def start(port: int = 8888, *, cloudflare: "bool | None" = None):
         return
 
     logger.info("   Loading backend...")
+    # setup.sh may have replaced packaging under this kernel, which imported the image's copy first.
+    from utils.stale_packaging import drop_stale_packaging
+
+    drop_stale_packaging()
     from run import run_server
 
     repo_root = Path(__file__).parent.parent
