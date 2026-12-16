@@ -8509,6 +8509,16 @@ def unsloth_generic_save(
     if save_method in ("merged_4bit_forced", "forced_merged_4bit"):
         save_method = "merged_4bit"
 
+    # A merged save into a folder that still holds an earlier `save_pretrained` adapter: transformers and PEFT
+    # would apply that adapter on top of the merged weights on reload.
+    if (
+        not push_to_hub
+        and not _is_adapter_save_method(save_method)
+        and is_main_process
+        and _is_main_rank()
+    ):
+        _move_aside_lora_adapter(save_directory)
+
     # Full-finetuned models have no adapters to merge, so fall back to save_pretrained, mirroring the torchao and GGUF save paths.
     _is_peft = isinstance(model, PeftModel)
     if not _is_peft:
