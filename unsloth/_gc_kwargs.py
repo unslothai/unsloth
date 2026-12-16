@@ -9,7 +9,7 @@ import inspect
 import logging
 import os
 
-# unsloth_zoo.log's logger (the one models/_utils.py warns through), looked up without importing unsloth_zoo.
+# The logger models/_utils.py warns through, looked up by name without importing unsloth_zoo.
 logger = logging.getLogger("unsloth_zoo.log")
 
 
@@ -36,8 +36,6 @@ def _skip_aware_flag(cls):
 
 
 def _gc_keep_layers_env():
-    """UNSLOTH_GC_KEEP_LAYERS: K, max, auto or 0 (off); None when unset (the default applies).
-    Shared by the GPU (models/_utils.py skip_checkpointing) and CPU (_cpu_init.py) routes."""
     value = os.environ.get("UNSLOTH_GC_KEEP_LAYERS", "").strip().lower()
     if value == "":
         return None

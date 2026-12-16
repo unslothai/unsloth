@@ -327,8 +327,7 @@ def _drop_cpu_offload_kwargs(kwargs, where):
 
 
 def _cpu_skip_checkpointing(model, layers):
-    """K evenly spaced layers ("max" = all) skip checkpointing as on GPU; 0 / "auto" keep the CPU trainer's RAM choice.
-    With no argument, UNSLOTH_GC_KEEP_LAYERS applies, parsed as on GPU."""
+    """K evenly spaced layers ("max" = all) skip checkpointing; 0 / "auto" keep the CPU trainer's RAM choice."""
     if not layers:
         from ._gc_kwargs import _gc_keep_layers_env
         layers = _gc_keep_layers_env()

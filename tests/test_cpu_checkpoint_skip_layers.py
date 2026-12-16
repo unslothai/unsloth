@@ -143,12 +143,12 @@ def test_checkpoint_skip_layers_on_the_cpu_route():
             "2",
             0,
             [1, 0, 1, 0],
-        ),  # no argument: the env var applies, as skip_checkpointing does on GPU
+        ),  # keep = 0 counts as unset, so the env var applies
         ("max", 0, [0, 0, 0, 0]),
         ("0", 0, [1, 1, 1, 1]),
-        ("auto", 0, [1, 1, 1, 1]),  # CPU "auto" keeps the CPU trainer's RAM choice
-        ("x", 0, [1, 1, 1, 1]),  # invalid: warned and ignored
-        ("max", 2, [1, 0, 1, 0]),  # an explicit argument wins over the env var
+        ("auto", 0, [1, 1, 1, 1]),
+        ("x", 0, [1, 1, 1, 1]),
+        ("max", 2, [1, 0, 1, 0]),
     ],
 )
 def test_gc_keep_layers_env_on_the_cpu_route(value, keep, calls):
