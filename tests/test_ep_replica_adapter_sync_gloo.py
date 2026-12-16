@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel with replicas (ep < world): every replica of an expert must start from one adapter.
-
-get_peft_model seeds the LoRA init only when random_state is given, so ranks can draw different adapters.
-DDP's start broadcast skips the expert parameters (rank-local) and ep_sync_expert_grads only sums their
-gradients, so replicas that started apart stayed apart for the whole run."""
-
 import multiprocessing
 import os
 
@@ -70,7 +64,7 @@ def _case_replicas(rank, world, tmp):
     model = _Model()
     with torch.no_grad():
         for i, expert in enumerate(model.block.experts):
-            expert.weight.fill_(10 * rank + i)  # each rank drew its own init
+            expert.weight.fill_(10 * rank + i)
             expert.lora_A.fill_(100 * rank + i)
     mesh = init_device_mesh("cpu", (world // 2, 2), mesh_dim_names = ("ep_rep", "ep"))
     epn.apply_expert_parallel(model, mesh)
@@ -140,7 +134,7 @@ def test_expert_replicas_start_from_the_first_replicas_adapter():
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
-    # ep innermost: ranks 0 and 2 hold expert 0, ranks 1 and 3 expert 1; replica 0 (ranks 0, 1) is the source.
+    # ep innermost: ranks 0,2 hold expert 0, ranks 1,3 expert 1; replica 0 (ranks 0,1) is the source.
     for rank, src in ((2, 0), (3, 1)):
         mine, first = results[rank], results[src]
         assert mine["ep_rank"] == first["ep_rank"], (mine["ep_rank"], first["ep_rank"])
@@ -154,7 +148,6 @@ def test_expert_replicas_start_from_the_first_replicas_adapter():
                 mine["params"][name],
                 value,
             )
-    # The first replica keeps its own draw.
     assert {float(v[0]) for v in results[1]["params"].values()} == {11.0, 101.0}, results[1][
         "params"
     ]

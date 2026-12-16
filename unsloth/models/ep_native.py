@@ -960,10 +960,7 @@ def _ep_params(model):
 
 
 def _sync_replica_adapters(model, rep_mesh):
-    """ep < world: every replica of an expert starts from the first replica's adapter. DDP skips the expert
-    parameters (they are rank-local) and ep_sync_expert_grads only sums their gradients, so replicas that drew
-    different LoRA inits (get_peft_model seeds only when random_state is given) would never meet. Frozen base
-    expert weights come from the same checkpoint and are not sent; frozen LoRA of other adapters is."""
+    """ep < world: sync each expert's trainable or LoRA params from its first replica (DDP skips expert params)."""
     import torch.distributed as dist
 
     group = rep_mesh.get_group()
