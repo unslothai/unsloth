@@ -334,3 +334,30 @@ def test_author_disclosure_does_not_drop_the_headline():
     )
     out = html_to_markdown(html, main_content = True)
     assert "Big headline today" in out and "By Jane Doe" in out and "Story sentence 9" in out
+
+
+def _help_page(extra):
+    return (
+        f"<html><body><main><h1>Help</h1><p>{_INTRO}</p>{extra}"
+        '<button aria-expanded="false" aria-controls="a">Can I get a refund?</button>'
+        '<div id="a" hidden><p>Yes, within 30 days.</p></div></main></body></html>'
+    )
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_same_site_links_do_not_close_the_faq(main_content):
+    from core.inference._html_to_md import SiteLinks
+
+    html = _help_page('<p>View our <a href="/pricing">plans</a> and terms.</p>')
+    links = SiteLinks("https://example.com/help")
+    out = html_to_markdown(html, main_content = main_content, site_links = links)
+    assert "Can I get a refund?" in out and "Yes, within 30 days." in out
+    assert "[plans](/pricing)" in out
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_aria_expanded_in_page_text_is_left_alone(main_content):
+    out = html_to_markdown(
+        _help_page("<p>Set aria-expanded to false.</p>"), main_content = main_content
+    )
+    assert "Set aria-expanded to false." in out and "Yes, within 30 days." in out

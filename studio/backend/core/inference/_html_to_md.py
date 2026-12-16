@@ -135,6 +135,8 @@ def _span_attr(attr_dict: dict, name: str) -> int:
 
 # set per html_to_markdown call; any renderer keeping a disclosure records it here
 _DISCLOSURES_KEPT: ContextVar[list[bool] | None] = ContextVar("_DISCLOSURES_KEPT", default = None)
+# on, every disclosure stays closed: the page renders exactly as before disclosures were read
+_DISCLOSURES_OFF: ContextVar[bool] = ContextVar("_DISCLOSURES_OFF", default = False)
 
 
 def _disclosure_targets(tag: str, attr_dict: dict) -> list[str]:
@@ -142,6 +144,7 @@ def _disclosure_targets(tag: str, attr_dict: dict) -> list[str]:
         (tag != "button" and not _has_role(attr_dict, "button"))
         or "aria-expanded" not in attr_dict
         or (attr_dict.get("aria-haspopup") or "false").strip().lower() != "false"
+        or _DISCLOSURES_OFF.get()
     ):
         return []
     return (attr_dict.get("aria-controls") or "").split()
@@ -954,7 +957,7 @@ class _TitleButtonScan:
 
 
 # (len, hash) of recent pages -> their title buttons, so main-content passes over one page scan it once
-_TITLE_BUTTON_CACHE: dict[tuple[int, int], frozenset[tuple[int, int]]] = {}
+_TITLE_BUTTON_CACHE: dict[tuple[int, int, bool], frozenset[tuple[int, int]]] = {}
 _TITLE_BUTTON_CACHE_SIZE = 4
 _TabLabels = tuple[dict[str, str], dict[str, str], dict[tuple[int, int], str]]
 _TAB_LABEL_CACHE: dict[tuple[int, int], _TabLabels] = {}
@@ -2830,6 +2833,7 @@ def _new_renderer(
 
     key = (len(source_html), hash(source_html))
     tab_labels = _tab_labels(source_html, key)
+    key = (*key, _DISCLOSURES_OFF.get())
     known = _TITLE_BUTTON_CACHE.get(key)
     if known is not None:
         return build(known, None)
@@ -3154,8 +3158,6 @@ _MAIN_START = re.compile(r"<main", re.IGNORECASE)
 # absent text = no generated span cells, so a pass needs no span-free scoring re-render
 _SPAN_ATTR = re.compile(r"(?:col|row)span", re.IGNORECASE)
 _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
-# renaming it closes every disclosure, which renders the page exactly as before disclosures were read
-_ARIA_EXPANDED = re.compile(r"\baria-expanded\b", re.IGNORECASE)
 # html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
@@ -3195,11 +3197,14 @@ def _render_body(
             )
             # an article eligible only through disclosure labels or answers kept here must not outrank <main>
             if length >= _MIN_MAIN_CONTENT_CHARS and articles <= 1 and any(revealed):
-                closed = _ARIA_EXPANDED.sub("data-expanded", source_html)
-                disclosed_only = (
-                    _select_main_scope_render(closed, "article", None, span_limit)[0]
-                    < _MIN_MAIN_CONTENT_CHARS
-                )
+                token = _DISCLOSURES_OFF.set(True)
+                try:
+                    closed_length = _select_main_scope_render(
+                        source_html, "article", None, span_limit
+                    )[0]
+                finally:
+                    _DISCLOSURES_OFF.reset(token)
+                disclosed_only = closed_length < _MIN_MAIN_CONTENT_CHARS
         else:
             length, rendered, articles, article_visible, pair = 0, "", 0, 0, None
         if length < _MIN_MAIN_CONTENT_CHARS or articles > 1 or disclosed_only:
@@ -3258,12 +3263,15 @@ def html_to_markdown(
     opened = rendered
     has_noscript = _NOSCRIPT_TAG.search(source_html) is not None
     if kept:
-        closed = _render_body(
-            _ARIA_EXPANDED.sub("data-expanded", source_html), main_content, None, span_limit
-        )
+        token = _DISCLOSURES_OFF.set(True)
+        try:
+            closed = _render_body(source_html, main_content, site_links, span_limit)
+        finally:
+            _DISCLOSURES_OFF.reset(token)
+        clean = site_links.clean if site_links is not None else str
         # opening disclosures may only add text: whatever the closed page reads must survive
         if (has_noscript and not closed.strip()) or (
-            closed.strip() and not _keeps_in_order(rendered, closed)
+            closed.strip() and not _keeps_in_order(clean(rendered), clean(closed))
         ):
             rendered = closed
     if has_noscript and not rendered.strip():
