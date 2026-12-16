@@ -213,7 +213,7 @@ def _worker(rank, world, port, out, case, tmp, env):
             res["sharded"] = native.is_native_fsdp2(trainer.model)
             res["accelerate_fsdp"] = os.environ.get("ACCELERATE_USE_FSDP")
             res["distributed_type"] = str(trainer.accelerator.distributed_type)
-        elif case == "causal_smoothing":
+        elif case in ("causal_smoothing", "causal_smoothing_lora"):
             from transformers import LlamaConfig, LlamaForCausalLM
             from transformers.trainer_pt_utils import LabelSmoother
 
@@ -228,6 +228,9 @@ def _worker(rank, world, port, out, case, tmp, env):
                     num_key_value_heads = 2,
                 )
             )
+            if case == "causal_smoothing_lora":
+                from peft import LoraConfig, get_peft_model
+                model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"]))
             args = _targs(os.path.join(tmp, "out"), label_smoothing_factor = 0.1)
             trainer = Trainer(model = model, args = args)
             ids = torch.tensor([[1, 5, 7, 9, 2], [1, 8, 3, 2, 0]])
@@ -302,9 +305,12 @@ def _run(
     return results
 
 
-def test_native_causal_label_smoothing_shifts_targets(tmp_path):
+@pytest.mark.parametrize("case", ["causal_smoothing", "causal_smoothing_lora"])
+def test_native_causal_label_smoothing_shifts_targets(tmp_path, case):
     pytest.importorskip("transformers")
-    for rank, r in _run("causal_smoothing", tmp_path).items():
+    if case.endswith("_lora"):
+        pytest.importorskip("peft")
+    for rank, r in _run(case, tmp_path).items():
         assert r["native"] and r["stock"] and r["error"] < 1e-6, (rank, r)
 
 
