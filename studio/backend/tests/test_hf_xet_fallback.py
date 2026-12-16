@@ -1186,14 +1186,18 @@ def test_the_ledger_reads_a_real_workers_rss(clean_ledger):
 
     shim = clean_ledger
     child = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
         stdin = subprocess.PIPE,
+        stdout = subprocess.PIPE,
     )
     try:
+        # Popen returns before the interpreter has populated its resident pages.
+        assert child.stdout.readline().strip() == b"ready"
         rss = shim._worker_rss(child.pid)
         assert rss > 0, "a running interpreter reported no resident memory"
     finally:
         child.stdin.close()
+        child.stdout.close()
         child.wait(timeout = 30)
 
     assert shim._worker_rss(child.pid) == 0 or not shim._pid_alive(child.pid)
@@ -1420,21 +1424,42 @@ def test_an_already_loaded_zoo_module_wins_over_the_light_package(monkeypatch, f
     assert shim._load_optional("unsloth_zoo.hf_xet_health") is loaded
 
 
-def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_path):
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "requires writer fd evidence")
+@pytest.mark.parametrize("protected", [False, True])
+def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_path, protected):
+    import subprocess
+    from utils.process_lifetime import adopt_pid
+    from hub.utils import hf_cache_state
+
+    monkeypatch.setattr(hf_cache_state, "blob_download_lock_held", lambda *_: protected)
     _requires_shared()
     for var in ("UNSLOTH_DISABLE_XET", "UNSLOTH_STABLE_DOWNLOADS", "HF_HUB_DISABLE_XET"):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
     blobs = tmp_path / "models--ztest--xet-dl" / "blobs"
     blobs.mkdir(parents = True)
-    earlier = blobs / f"{'a' * 64}.0badc0de.incomplete"
+    earlier = blobs / f"{'b' * 64}.0badc0de.incomplete"
     earlier.write_bytes(b"x" * 1024)
     stopped = blobs / f"{'b' * 64}.5bb8dba8.incomplete"
+    peer = blobs / f"{'a' * 64}.abcd1234.incomplete"
+    resumable = blobs / f"{'c' * 64}.incomplete"
     cancel_event = threading.Event()
 
     def stopped_mid_transfer(repo_id, **kwargs):
-        stopped.write_bytes(b"y" * 4096)
-        cancel_event.set()
+        peer.write_bytes(b"other transfer")
+        with subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys,time; files=[open(p,'wb') for p in sys.argv[1:]]; "
+             "print('ready',flush=True); time.sleep(30)", str(stopped), str(resumable)],
+            stdout = subprocess.PIPE,
+        ) as child:
+            try:
+                adopt_pid(child.pid)
+                assert child.stdout.readline().strip() == b"ready"
+                cancel_event.set()
+                assert kwargs["cancel_event"].is_set()
+            finally:
+                child.terminate()
         return ("cancelled", None)
 
     monkeypatch.setattr(shared, "_run_download_attempt", stopped_mid_transfer)
@@ -1447,5 +1472,31 @@ def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_p
             cancel_event = cancel_event,
             cache_dir = str(tmp_path),
         )
-    assert not stopped.exists()
-    assert earlier.exists()
+    assert stopped.exists() == protected
+    assert earlier.exists() and peer.exists() and resumable.exists()
+
+
+def test_cancel_during_retry_backoff_preserves_unattributed_files(tmp_path):
+    cancel = threading.Event()
+    watch = shim._DownloadCancellation(cancel)
+    partial = tmp_path / "models--ztest--xet-dl" / "blobs" / f"{'a' * 64}.0badc0de.incomplete"
+    partial.parent.mkdir(parents = True)
+    partial.write_bytes(b"other writer")
+    assert not watch.wait(0)
+    cancel.set()
+    assert watch.wait(0) and watch.is_set()
+    watch.cleanup("model", DL_REPO, str(tmp_path))
+    assert partial.exists()
+
+
+def test_direct_http_preparation_spares_fresh_nonce_without_marker(tmp_path):
+    blobs = tmp_path / "models--ztest--xet-dl" / "blobs"
+    blobs.mkdir(parents = True)
+    nonce = blobs / f"{'a' * 64}.0badc0de.incomplete"
+    legacy = blobs / f"{'a' * 64}.incomplete"
+    nonce.write_bytes(b"busy")
+    legacy.write_bytes(b"unknown transport")
+    shim._studio_prepare_for_http(
+        "model", DL_REPO, cache_dir = str(tmp_path), protect_recent_nonces = True,
+    )
+    assert nonce.exists() and not legacy.exists()

@@ -54,6 +54,7 @@ from hub.utils.hf_cache_state import (
     hf_cache_roots,
     incomplete_blob_hash,
     iter_destructive_repo_cache_dirs,
+    partial_is_process_unique,
     partial_is_resumable,
 )
 
@@ -501,6 +502,7 @@ def _purge_incomplete_blobs(
     protected_hashes: Optional[frozenset[str]] = None,
     *,
     unresumable_only: bool = False,
+    protect_recent_nonces: bool = False,
     owned_hashes: Optional[frozenset[str]] = None,
     owns_all_blobs: bool = False,
 ) -> _PurgeOutcome:
@@ -528,7 +530,9 @@ def _purge_incomplete_blobs(
                 continue
             if only_hashes is not None and blob_hash not in only_hashes:
                 continue
-            if unresumable_only:
+            # A nonce can never be appended to, even after switching transport.
+            # An unrelated worker can still be writing it without a marker.
+            if unresumable_only or (protect_recent_nonces and partial_is_process_unique(blob.name)):
                 if partial_is_resumable(blob.name, entry.parent):
                     continue
                 # Neither signal is sufficient alone: the lock is precise but upstream calls it best-effort and some filesystems grant it to everyone, while mtime cannot tell a dead writer from a stalled one.
@@ -703,6 +707,7 @@ def prepare_cache_for_transport(
     companion_blob_hashes: Optional[frozenset[str]] = None,
     protected_blob_hashes: Optional[frozenset[str]] = None,
     root: Optional[Path] = None,
+    protect_recent_nonces: bool = False,
 ) -> int:
     """Only http-marked partials resume; others are purged. Protected blobs are excluded from every purge."""
     if mode not in VALID_TRANSPORTS:
@@ -744,7 +749,9 @@ def prepare_cache_for_transport(
         else:
             # A matching marker vouches for provenance, which is only worth something while something can still append to the partial it vouches for. When nothing can, what survives is dead weight that holds the disk the refetch needs and, carrying the etag of the blob being refetched, pins the bar to its own stale high-water mark until the new attempt overtakes it. Sweep it, but only once abandoned.
             if _read_marker(entry, variant) != mode:
-                main_purge = _purge_incomplete_blobs(entry, only_blob_hashes, protected)
+                main_purge = _purge_incomplete_blobs(
+                    entry, only_blob_hashes, protected, protect_recent_nonces = protect_recent_nonces,
+                )
             else:
                 main_purge = _purge_incomplete_blobs(
                     entry,

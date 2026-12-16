@@ -867,6 +867,7 @@ def _studio_prepare_for_http(
     repo_id: str,
     *,
     cache_dir: Optional[str] = None,
+    protect_recent_nonces: bool = False,
 ) -> None:
     """Marker-aware purge before HTTP resume keeps .transport; a failure is logged, not fatal."""
     try:
@@ -875,6 +876,7 @@ def _studio_prepare_for_http(
             repo_type,
             repo_id,
             "http",
+            protect_recent_nonces = protect_recent_nonces,
             root = Path(cache_dir) if cache_dir else None,
         )
     except Exception as exc:
@@ -888,50 +890,77 @@ def _studio_prepare_for_http(
                 raise
 
 
-def _repo_partial_names(
-    repo_type: str, repo_id: str, cache_dir: Optional[str]
-) -> Optional[set[str]]:
-    try:
-        from hub.utils.hf_cache_state import INCOMPLETE_SUFFIX, iter_active_repo_cache_dirs
+class _DownloadCancellation:
+    """Observe the file while the shared downloader polls before stopping its worker.
 
-        names: set[str] = set()
-        root = Path(cache_dir) if cache_dir else None
-        for entry in iter_active_repo_cache_dirs(repo_type, repo_id, root = root):
-            blobs = entry / "blobs"
-            if blobs.is_dir():
-                names.update(b.name for b in blobs.iterdir() if b.name.endswith(INCOMPLETE_SUFFIX))
-        return names
-    except Exception:  # noqa: BLE001 - an unreadable cache just skips the cleanup
-        return None
+    A directory diff cannot establish ownership, even for a brand new nonce.
+    If the worker or its writable descriptors are unavailable, leave cleanup
+    to the normal age-based sweep.
+    """
 
+    def __init__(self, event: threading.Event):
+        self.event = event
+        self.worker = None
+        self.files = {}
 
-def _sweep_partials_left_by_failed_download(
-    repo_type: str,
-    repo_id: str,
-    cache_dir: Optional[str],
-    partials_before: Optional[set[str]],
-) -> None:
-    import logging as _logging
+    def adopted(self, pid: int) -> None:
+        import psutil
 
-    partials_after = _repo_partial_names(repo_type, repo_id, cache_dir)
-    if partials_before is None or partials_after is None:
-        return
-    try:
-        from hub.utils.download_registry import sweep_abandoned_partials
-        from hub.utils.hf_cache_state import incomplete_blob_hash
+        self.worker = None
+        worker = psutil.Process(pid)
+        if worker.ppid() == os.getpid():
+            self.worker = worker
 
-        left = partials_after - partials_before
-        hashes = frozenset(filter(None, map(incomplete_blob_hash, left)))
-        if hashes:
-            sweep_abandoned_partials(
-                repo_type,
-                repo_id,
-                only_blob_hashes = hashes,
-                owned_blob_hashes = hashes,
-                root = cache_dir,
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        # Retry backoff is interruptible even between two child processes.
+        return self.event.wait(timeout)
+
+    def is_set(self) -> bool:
+        if not self.event.is_set():
+            return False
+        worker = self.worker
+        if worker is None or not os.path.isdir("/proc/self/fd"):
+            return True
+        try:
+            from hub.utils.hf_cache_state import partial_is_process_unique
+
+            if worker.is_running():
+                for handle in worker.open_files():
+                    path = Path(handle.path)
+                    if not partial_is_process_unique(path.name) or handle.mode == "r":
+                        continue
+                    # Compare the inode held by the writer, not just its pathname.
+                    info = os.stat(f"/proc/{worker.pid}/fd/{handle.fd}")
+                    if worker.is_running() and info.st_ino:
+                        self.files[path] = (worker, info)
+        except Exception:  # A disappearing child must never prevent cancellation.
+            pass
+        return True
+
+    def cleanup(self, repo_type: str, repo_id: str, cache_dir: Optional[str]) -> None:
+        if not self.files:
+            return
+        try:
+            from hub.utils.hf_cache_state import (
+                blob_download_lock_held,
+                incomplete_blob_hash,
+                iter_destructive_repo_cache_dirs,
             )
-    except Exception as exc:  # noqa: BLE001 - cleanup must not mask the download's own error
-        _logging.getLogger(__name__).debug("partial cleanup failed for %s: %s", repo_id, exc)
+
+            root = Path(cache_dir) if cache_dir else None
+            for entry in iter_destructive_repo_cache_dirs(repo_type, repo_id, root = root):
+                if entry.is_symlink() or (entry / "blobs").is_symlink():
+                    continue
+                for path, (worker, info) in self.files.items():
+                    if path.parent != (entry / "blobs").absolute() or worker.is_running():
+                        continue
+                    blob = incomplete_blob_hash(path.name)
+                    if not blob or blob_download_lock_held(entry, blob):
+                        continue
+                    if os.path.samestat(info, path.lstat()):
+                        path.unlink()
+        except Exception:  # Cleanup cannot mask the original exception.
+            pass
 
 
 def hf_hub_download_with_xet_fallback(
@@ -1013,8 +1042,10 @@ def hf_hub_download_with_xet_fallback(
     if interval is not None:
         optional["interval"] = interval
     from hub.utils.hf_tokens import call_with_anonymous_retry
+    from utils.process_lifetime import child_adopted
 
-    partials_before = _repo_partial_names(repo_type, repo_id, cache_dir)
+    watch = _DownloadCancellation(cancel_event) if cancel_event is not None else None
+    scope = child_adopted.set(watch.adopted if watch else None)
     try:
         # The 401 comes on the metadata HEAD, before any byte is written.
         return call_with_anonymous_retry(
@@ -1022,7 +1053,7 @@ def hf_hub_download_with_xet_fallback(
                 repo_id,
                 filename,
                 token,
-                cancel_event = cancel_event,
+                cancel_event = watch,
                 repo_type = repo_type,
                 revision = revision,
                 **optional,
@@ -1030,14 +1061,18 @@ def hf_hub_download_with_xet_fallback(
                 on_status = on_status,
                 force_download = force_download,
                 cache_dir = cache_dir,
-                prepare_for_http_fn = partial(_studio_prepare_for_http, cache_dir = cache_dir),
+                prepare_for_http_fn = partial(
+                    _studio_prepare_for_http, cache_dir = cache_dir, protect_recent_nonces = True,
+                ),
             ),
             token,
         )
     except Exception:
-        # huggingface_hub >= 1.18 never reopens a stopped or failed attempt's partial, so it would only hold disk.
-        _sweep_partials_left_by_failed_download(repo_type, repo_id, cache_dir, partials_before)
+        if watch:
+            watch.cleanup(repo_type, repo_id, cache_dir)
         raise
+    finally:
+        child_adopted.reset(scope)
 
 
 def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:

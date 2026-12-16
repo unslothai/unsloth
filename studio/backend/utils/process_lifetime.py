@@ -1510,6 +1510,13 @@ def _identity_for_record(pid: int, attempts: int = 3) -> Optional[str]:
     return None
 
 
+# A synchronous caller can observe children started in its own context without
+# attributing concurrent downloads or an earlier process snapshot to itself.
+child_adopted: contextvars.ContextVar[Optional[Callable[[int], None]]] = contextvars.ContextVar(
+    "child_adopted", default = None
+)
+
+
 def adopt_pid(
     pid: Optional[int],
     identity: "Optional[str]" = None,
@@ -1535,6 +1542,12 @@ def adopt_pid(
         if pgid is not None:
             _tracked_pgids[pid] = pgid
         _write_breadcrumb()
+    observer = child_adopted.get()
+    if observer is not None and not from_snapshot:
+        try:
+            observer(pid)
+        except Exception:
+            pass
     if _is_windows() and _win_job_handle:
         try:
             import ctypes
