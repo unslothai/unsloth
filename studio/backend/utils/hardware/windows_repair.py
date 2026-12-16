@@ -18,7 +18,8 @@ import re
 import sys
 from typing import Callable, Optional
 
-# Lower bound of install.ps1's managed CUDA torch for new installs ($script:Cu130NewInstallTorchSpec).
+# Oldest managed CUDA torch RTX 50-series GPUs are supported on; install.ps1's new-install spec
+# ($script:Cu130NewInstallTorchSpec, now 2.14) never sits below it, so a 2.13 install is not nagged to Repair.
 WINDOWS_MANAGED_TORCH_FLOOR = (2, 13)
 _SM120 = 12
 # The managed torch comes from the cu130 index, which install.ps1 picks only for a driver supporting CUDA 13.0.
@@ -144,7 +145,7 @@ def _uv_config_files(environ) -> list[str]:
 
 def _installer_admits_managed_torch(environ = os.environ) -> bool:
     """install.ps1's Test-PypiUnslothAdmitsTorch gates before its PyPI read: offline, an exclude-newer cutoff, or a
-    configured package mirror (env or uv config file) keeps the old torch window, so Repair cannot reach 2.13."""
+    configured package mirror (env or uv config file) keeps the old torch window, so Repair cannot reach the managed torch."""
     if str(environ.get("UV_OFFLINE", "")).strip().lower() in _UV_TRUE:
         return False
     if environ.get("UV_EXCLUDE_NEWER") or environ.get("UV_EXCLUDE_NEWER_PACKAGE"):
