@@ -750,11 +750,12 @@ mod tests {
             FrontendSupportSnapshot::default(),
             None,
         );
-        let expected = format!(
-            "appimage_webkit_reason={}",
-            crate::appimage_webkit::reason_label(|name| std::env::var_os(name))
-        );
-        assert!(report.lines().any(|line| line == expected), "{expected}");
+        // process.rs tests set APPIMAGE under their own lock, so either label can show here.
+        let reasons: Vec<&str> = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("appimage_webkit_reason="))
+            .collect();
+        assert!(matches!(reasons[..], ["none" | "unknown"]), "{reasons:?}");
     }
 
     fn server_log_dir(tag: &str) -> PathBuf {
