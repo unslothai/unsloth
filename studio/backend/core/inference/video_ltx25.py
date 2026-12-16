@@ -543,6 +543,40 @@ def ltx25_uses_upsampler(dev: bool) -> bool:
     return not dev and two_stage_enabled()
 
 
+def ltx25_local_pipeline_folders(
+    root: Path, *, dev: bool
+) -> Optional[dict[str, tuple[str, str, str]]]:
+    """Check what LTX2Pipeline, the Gemma worker and the selected stages open from a local pack."""
+    from .diffusion_families import _json_dict
+    from .video_families import LTX25_FAMILY, local_ltx_pipeline_family
+
+    if local_ltx_pipeline_family(str(root)) != LTX25_FAMILY:
+        return None
+
+    index = _json_dict(root / "model_index.json") or {}
+    if index.get("_class_name") != "LTX2Pipeline":
+        return None
+    # These six come from the manifest. Diffusers ignores diffusion_decoder, and Studio
+    # passes the processor, prompt enhancer and duration head as None.
+    required = ("scheduler", "transformer", "vae", "audio_vae", "vocoder", "connectors")
+    for name in required:
+        spec = index.get(name)
+        if not isinstance(spec, list) or len(spec) != 2 or not all(
+            isinstance(part, str) and part.strip() for part in spec
+        ):
+            return {}
+    # The worker opens both folders even though the pipeline gets None. The spatial
+    # upsampler is loaded separately and is absent from the official model_index.json.
+    folders = {name: (name, "diffusers", index[name][1]) for name in required}
+    folders["text_encoder"] = ("text_encoder", "transformers", "Gemma4UnifiedForConditionalGeneration")
+    folders["tokenizer"] = ("tokenizer", "transformers", "GemmaTokenizer")
+    if ltx25_uses_upsampler(dev):
+        folders["latent_upsampler"] = (
+            LATENT_UPSAMPLER_SUBFOLDER, "diffusers", "LTX2LatentUpsamplerModel"
+        )
+    return folders
+
+
 def ltx25_single_file_companions(
     files: list[tuple[str, int]], dev: bool = False
 ) -> list[tuple[str, int]]:
