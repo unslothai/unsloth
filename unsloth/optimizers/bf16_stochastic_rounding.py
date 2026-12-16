@@ -245,7 +245,7 @@ if triton is not None:
         HAS_DECAY: tl.constexpr,  # weight_decay > 0: bitsandbytes skips the decay multiply at 0
         DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
         BLOCK: tl.constexpr,  # 256: one absmax per program
-        V_FLOOR: tl.constexpr = False,
+        V_FLOOR: tl.constexpr = False,  # own 8-bit state: a positive second moment never rounds to the zero code
     ):
         # bitsandbytes' kOptimizerStatic8bit2StateBlockwise on the bfloat16 weight, rounded stochastically.
         b = tl.program_id(0).to(tl.int64)

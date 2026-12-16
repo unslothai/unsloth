@@ -221,7 +221,7 @@ huggingfacenotorch = [
     # 0.2.3 ships no Intel macOS wheels, so it builds from source there and needs cmake.
     "sentencepiece>=0.2.0,<0.2.3 ; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "sentencepiece>=0.2.0 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0",
+    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
     "accelerate>=0.34.1",
     "peft>=0.18.0,!=0.11.0",
     "huggingface_hub>=0.34.0",
@@ -233,7 +233,7 @@ huggingfacenotorch = [
     "diffusers ; python_version < '3.10'",
     # Ceiling = newest release the version matrix ran. Each `!=` was tested and rejected: keep them.
     # Apple Silicon stays at 5.5.0 via unsloth_zoo's marker-split requirement.
-    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.18.0",
+    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "trl>=0.18.2,!=0.19.0,<=1.20.0",
     "sentence-transformers",
 ]
@@ -902,8 +902,8 @@ colab-ampere-torch220 = [
 colab-new = [
     "unsloth_zoo>=2026.12.7",
     "packaging",
-    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.18.0",
-    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0",
+    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
+    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
     "sentencepiece>=0.2.0",
     "tqdm",
     "psutil",

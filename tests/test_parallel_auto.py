@@ -1203,6 +1203,9 @@ def test_fp8_to_nf4_load_is_sized_in_4bit(clean, kwargs, env, want):
     stub.fp8_to_nf4_unavailable_reason = lambda: None
     stub.fp8_block_quantization_config = lambda config: quant
     stub._PACKED_EXPERT_DTYPES = ("fp4", "mxfp4", "nvfp4", "int4")
+    stub._checkpoint_expert_dtype = lambda config, quant: str(
+        quant.get("expert_dtype") or ""
+    ).lower()
     mp.setitem(sys.modules, "unsloth.models.fp8_to_nf4", stub)
     mistral = types.ModuleType("unsloth.models.mistral_format")
     mistral.mistral_format_conversions_active = lambda: False

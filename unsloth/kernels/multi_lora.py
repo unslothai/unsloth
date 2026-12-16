@@ -600,8 +600,14 @@ def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLo
         Y = MultiLoRA_W.apply(X, W, W_quant, A, B, scales, batch.sorted_idx, batch.seg_start)
     else:
         Wd = fast_dequantize(W, W_quant, dtype = X.dtype) if W_quant is not None else W
-        if Wd.is_inference() and torch.is_grad_enabled() and not torch.is_inference_mode_enabled():
-            # fast_dequantize runs under inference mode; F.linear saves Wd for dX.
+        # Inference tensors (the dequant, or a base built under inference mode) can't be saved for dX;
+        # skip under compile (Dynamo can't trace is_inference()).
+        if (
+            not torch.compiler.is_compiling()
+            and Wd.is_inference()
+            and torch.is_grad_enabled()
+            and not torch.is_inference_mode_enabled()
+        ):
             Wd = Wd.clone()
         Y = F.linear(X, Wd.to(X.dtype))
         # Autocast: base matmul is low precision but the delta promotes to X.dtype.

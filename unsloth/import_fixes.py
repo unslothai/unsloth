@@ -11920,7 +11920,7 @@ def _narrow_regex_leaf_targets(model, before, peft_config):
         peft_config.target_modules = narrowed
 
 
-def _patch_peft_moe_keep_linear_targets(twc):
+def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = False):
     original_convert = getattr(twc, "convert_peft_config_for_transformers", None)
     if original_convert is None or getattr(
         original_convert, "_unsloth_keeps_linear_targets", False
@@ -11929,6 +11929,9 @@ def _patch_peft_moe_keep_linear_targets(twc):
 
     @functools.wraps(original_convert)
     def convert_peft_config_for_transformers(peft_config, model, *args, **kwargs):
+        # Resolved target_parameters already name the fused stacks; converting again widens them.
+        if preserve_parameter_targets and getattr(peft_config, "target_parameters", None):
+            return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
         result = original_convert(peft_config, model, *args, **kwargs)

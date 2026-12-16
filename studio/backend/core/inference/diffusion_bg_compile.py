@@ -158,7 +158,7 @@ def warm_engage_imports(logger: Any = None) -> int:
     """Model-free first-use work of the engagement; returns how many steps ran."""
 
     def _zoo_patch_utils() -> None:
-        # Import only: diffusion_patch_backend._helpers() keeps its own retry (import unsloth) for the 3rd image.
+        # Import only: the UNSLOTH_IS_PRESENT retry lives in diffusion_patch_backend._helpers().
         import unsloth_zoo.temporary_patches.utils  # noqa: F401
 
     def _vae_kernels() -> None:

@@ -14,16 +14,14 @@ import {
 registerBundlerResolver();
 installLocalStorageFake();
 const {
-  CREATE_IMAGE_MCP_TOOL,
+  createImageTurnTools,
   deferImageLoadToTurn,
-  createImageToolName,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
   imageModelChoices,
   imageQuantRows,
   stagingBytes,
   splitDownloaded,
-  withCreateImageToolChoice,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
 const { UNSLOTH_STUDIO_TOOLS_MCP_URL } = await import(
@@ -48,14 +46,6 @@ function row(id: string, url: string, is_enabled: boolean): Row {
     updated_at: "",
   };
 }
-
-test("the tool name is the backend's mcp__<row id>__generate_image", () => {
-  assert.equal(CREATE_IMAGE_MCP_TOOL, "generate_image");
-  assert.equal(
-    createImageToolName("0123456789abcdef"),
-    "mcp__0123456789abcdef__generate_image",
-  );
-});
 
 test("the built-in tools row is found under any loopback port, an enabled duplicate first", () => {
   const rows = [
@@ -125,19 +115,10 @@ test("two sends at once share one ensure, so the row is added once", async () =>
   assert.equal(creates, 1);
 });
 
-test("the image tool is forced only on a payload that runs MCP tools", () => {
-  const forced = withCreateImageToolChoice(
-    { enable_tools: true, mcp_enabled: true },
-    "abc",
-  );
-  assert.deepEqual((forced as { tool_choice?: unknown }).tool_choice, {
-    type: "function",
-    function: { name: "mcp__abc__generate_image" },
-  });
-  const noLoop = { enable_tools: false };
-  assert.equal(withCreateImageToolChoice(noLoop, "abc"), noLoop);
-  const noMcp = { enable_tools: true, mcp_enabled: false };
-  assert.equal(withCreateImageToolChoice(noMcp, "abc"), noMcp);
+
+test("Create image never forces the image tool; the chat model decides, like Gemini", () => {
+  assert.doesNotMatch(readSrc("features/chat/create-image-mode.ts"), /tool_choice:/);
+  assert.doesNotMatch(readSrc("features/chat/api/chat-adapter.ts"), /withCreateImageToolChoice/);
 });
 
 test("Create image is a Tools item, shown by default", () => {
@@ -163,7 +144,8 @@ test("the row, pill and Settings entry are wired in both composers", () => {
     assert.match(src, /<CreateImagePill \/>/, file);
   }
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  assert.match(toggle, /data-pill-label="Create image"/);
+  assert.match(toggle, /data-pill-label="Image"/);
+  assert.match(toggle, /<span>Image<\/span>/);
   assert.match(
     readSrc("features/settings/tabs/chat-tab.tsx"),
     /id: "createImage",/,
@@ -171,11 +153,30 @@ test("the row, pill and Settings entry are wired in both composers", () => {
   assert.match(readSrc("i18n/locales/en.ts"), /createImage: "Create image"/);
 });
 
-test("a send with the mode on turns MCP on and forces the image tool", () => {
+
+test("a send with Create image on offers the image tool; a hosted image model keeps its own", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /useCreateImageStore\.getState\(\)\.enabled && supportsStudioToolsForThisTurn/,
+    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
+  );
+  // An Eject during the MCP setup drops the server and its image tool.
+  assert.match(
+    adapter,
+    /createImageServerId = await ensureUnslothToolsServer\([\s\S]{0,700}?if \(!useCreateImageStore\.getState\(\)\.enabled\) \{\s*createImageEnabled = false;\s*createImageServerId = null;\s*\}/,
+  );
+  // An Eject that wins the generator read drops the resident media tools too.
+  assert.match(
+    adapter,
+    /createImageGenerator = await createImageGeneratorForTurn\(\);[^\n]*\n[^\n]*\n\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else if \(!createImageGenerator\) createImageHasNoModel\(\);[\s\S]*?localMediaToolsForTurn\(\{\s*createImageEnabled,/,
+  );
+  assert.match(
+    adapter,
+    /const createImageOn =\s*createImageEnabled &&\s*supportsStudioToolsForThisTurn &&\s*!hostedImageGenerationForThisTurn;/,
+  );
+  assert.match(
+    adapter,
+    /const imageGenerationEnabledForThisTurn =\s*\(createImageEnabled \|\| selectedImageEditReference !== null\) &&\s*hostedImageGenerationForThisTurn &&\s*!deepResearchArmed;/,
   );
   assert.match(
     adapter,
@@ -183,7 +184,71 @@ test("a send with the mode on turns MCP on and forces the image tool", () => {
   );
   assert.match(
     adapter,
-    /withCreateImageToolChoice\(requestPayload, createImageServerId\)/,
+    /const localMediaTools = createImageTurnTools\(residentMediaTools, \{\s*serverId: createImageServerId,\s*modelMissing: createImageModelMissing,\s*generator: createImageGenerator,\s*\}\);/,
+  );
+});
+
+test("a Create image turn's media tools: MCP and no-model drop generate_image, the swap adds it", () => {
+  const none = { serverId: null, modelMissing: false, generator: null };
+  assert.deepEqual(createImageTurnTools(["generate_image", "generate_video"], none), [
+    "generate_image",
+    "generate_video",
+  ]);
+  // No image model: text only, but a resident video model still renders.
+  assert.deepEqual(
+    createImageTurnTools(["generate_image", "generate_video"], { ...none, modelMissing: true }),
+    ["generate_video"],
+  );
+  // The MCP path brings its own generate_image.
+  assert.deepEqual(createImageTurnTools(["generate_image"], { ...none, serverId: "abc" }), []);
+  // The swap path offers generate_image before the image model is resident, once.
+  assert.deepEqual(createImageTurnTools([], { ...none, generator: "org/flux" }), ["generate_image"]);
+  assert.deepEqual(
+    createImageTurnTools(["generate_image"], { ...none, generator: "org/flux" }),
+    ["generate_image"],
+  );
+  assert.deepEqual(createImageTurnTools(["generate_video"], { ...none, generator: "org/flux" }), [
+    "generate_video",
+    "generate_image",
+  ]);
+});
+
+test("Create image and Deep Research are exclusive, as the Images pill and Deep Research were", () => {
+  const store = readSrc("features/chat/stores/chat-runtime-store.ts");
+  assert.match(
+    store,
+    /if \(deepResearchEnabled\) \{[\s\S]{0,400}?useCreateImageStore\.getState\(\)\.setEnabled\(false\);/,
+  );
+  const ready = readSrc("features/chat/create-image-ready.ts");
+  assert.match(
+    ready,
+    /export function turnOnCreateImage\(\): void \{\s*useCreateImageStore\.getState\(\)\.setEnabled\(true\);\s*const runtime = useChatRuntimeStore\.getState\(\);\s*if \(runtime\.deepResearchEnabled\) runtime\.setDeepResearchEnabled\(false\);/,
+  );
+  // Every place that turns Create image on goes through it.
+  for (const file of [
+    "features/chat/create-image-toggle.tsx",
+    "features/chat/create-image-model-picker.tsx",
+    "features/chat/create-image-download-dialog.tsx",
+  ]) {
+    const src = readSrc(file);
+    assert.doesNotMatch(src, /setEnabled\(true\)/, file);
+    assert.match(src, /turnOnCreateImage\(\);/, file);
+  }
+});
+
+test("Create image with no image model answers in text instead of blocking the send", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(
+    adapter,
+    /createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,200}?if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else if \(!createImageGenerator\) createImageHasNoModel\(\);/,
+  );
+  assert.match(
+    adapter,
+    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*createImageHasNoModel\(\);/,
+  );
+  assert.match(
+    adapter,
+    /const createImageHasNoModel = \(\) => \{\s*createImageModelMissing = true;\s*if \(runtime\.localVideoModelReady\) return;\s*toast\.info\("No image model is loaded for Create image"/,
   );
 });
 
@@ -264,7 +329,7 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
     [
       ["p/P", "P-row", "", "checkpoint", 20_100_000_000],
       ["a/A", "A", "BF16", "checkpoint", 6_150_000_000],
-      ["a/A-GGUF", "A-GGUF-row", "", "gguf", 6_150_000_000],
+      ["a/A-GGUF", "A-GGUF-row", "", "gguf", undefined],
     ],
   );
   const { onDevice, recommended } = splitDownloaded(
@@ -312,7 +377,7 @@ test("without an image model, Create image swaps the panel for the model picker"
     );
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
-  assert.match(picker, /Pick a model to create images:/);
+  assert.match(picker, /Pick a model to create images\n/);
   assert.match(
     picker,
     /\{loadedChoice \? <PickerSection>Loaded<\/PickerSection> : null\}/,
@@ -324,7 +389,7 @@ test("without an image model, Create image swaps the panel for the model picker"
     /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes\)/,
   );
   assert.match(picker, /bg-format-gguf/);
-  assert.match(picker, /formatParamCount\(choice\.totalParams\)/);
+  assert.match(picker, /formatCompact\(choice\.totalParams\)/);
   assert.match(picker, /listCachedModels\(token\),\s+listCachedGguf\(token\)/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /\(await createImageModelReady\(\)\) === false/);
@@ -379,7 +444,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
     dialog,
     /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
   );
-  assert.match(dialog, /void loadPick\(done\.pick, done\.plan\)/);
+  assert.match(dialog, /void loadPick\(done\.pick, done\.plan, pickToast\.take\(done\.toastId\)\)/);
   // One host in the root layout, outside the per-thread composers.
   assert.match(readSrc("app/routes/__root.tsx"), /<Suspense fallback=\{null\}>\s*<CreateImageDownloads \/>/);
   for (const file of [
@@ -394,15 +459,24 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
   assert.match(
     toggle,
-    /if \(!enabled && useChatRuntimeStore\.getState\(\)\.localImageModelReady\)/,
+    /if \(!enabled && \(runtime\.localImageModelReady \|\| runtime\.localVideoModelReady\)\) \{\s*turnOnCreateImage\(\);/,
   );
   assert.match(
     toggle,
-    /onClick=\{\(\) => useCreateImagePickerStore\.getState\(\)\.setOpen\(true\)\}/,
+    /if \(hosted\) turnOff\(\);\s*else useCreateImagePickerStore\.getState\(\)\.setOpen\(true\);/,
   );
   assert.match(
     toggle,
-    /\{on \? \(\s*<span className="ml-auto flex shrink-0">\s*<CreateImageEject \/>/,
+    /\{on && !hosted \? \(\s*<span className="ml-auto flex shrink-0">\s*<CreateImageEject \/>/,
+  );
+  // A hosted image model has nothing to pick or eject: the row and pill just switch it.
+  assert.match(
+    toggle,
+    /if \(hosted\) \{\s*if \(enabled\) useCreateImageStore\.getState\(\)\.setEnabled\(false\);\s*else turnOnCreateImage\(\);\s*return;\s*\}/,
+  );
+  assert.match(
+    toggle,
+    /if \(hosted\) useCreateImageStore\.getState\(\)\.setEnabled\(false\);\s*else void ejectCreateImage\(\);/,
   );
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
@@ -425,7 +499,7 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(
     picker,
-    /if \(same\) \{\s+useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\([^;]+\);\s*useCreateImageStore\.getState\(\)\.setEnabled\(true\);/,
+    /if \(same\) \{\s+useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\([^;]+\);\s*turnOnCreateImage\(\);/,
   );
   assert.match(picker, /known\.rows\.length === 1/);
   assert.match(
@@ -452,12 +526,27 @@ test("the pill's glyph ejects like the MCP pill's, and stays visible when pills 
   assert.match(toggle, /className="composer-pill-glyph cursor-pointer"/);
   assert.match(
     toggle,
-    /closest\('\[data-pill-compact="true"\]'\)\) return;\s+event\.stopPropagation\(\);\s+void ejectCreateImage\(\);/,
+    /closest\('\[data-pill-compact="true"\]'\)\) return;\s+event\.stopPropagation\(\);\s+turnOff\(\);/,
   );
   assert.match(
     toggle,
     /<HugeiconsIcon icon=\{Cancel01Icon\} className="composer-pill-x" \/>/,
   );
+});
+
+test("picker rows inset the format dot as far as the chevron sits from the right", () => {
+  // 10.5px + the dot box's 2.5px matches 8px + the chevron glyph's side bearing.
+  assert.match(
+    readSrc("features/chat/create-image.css"),
+    /:is\(\.create-image-row, \.create-image-quant\) \{\s+padding-inline: calc\(10\.5px \* var\(--ui-space-scale, 1\)\) calc\(8px \* var\(--ui-space-scale, 1\)\) !important;/,
+  );
+  // The dot box and the quant rows' spacer stay the same width, so quants line up under names.
+  const picker = readSrc("features/chat/create-image-model-picker.tsx");
+  assert.match(
+    picker,
+    /className="flex size-\[calc\(10px\*var\(--ui-space-scale,1\)\)\] shrink-0 items-center justify-center"/,
+  );
+  assert.match(picker, /className="w-\[calc\(10px\*var\(--ui-space-scale,1\)\)\] shrink-0"/);
 });
 
 test("the picker has a back button to the + menu", () => {
@@ -495,7 +584,7 @@ test("the download host survives a thread-switch remount, and StrictMode does no
 
 test("Eject cancels a download's pending auto-load, and the open picker forgets the ejected model", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /pickToast\.dismiss\(done\.toastId\);[\s\S]{0,140}if \(!useCreateImageStore\.getState\(\)\.enabled\) return;/);
+  assert.match(dialog, /!useCreateImageStore\.getState\(\)\.enabled \|\|[\s\S]{0,120}?\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /subscribeModelEjected\("image", \(\) => live && setLoaded\(null\)\)/);
   assert.match(picker, /live = false;\s*unsubscribe\(\);/);
@@ -511,7 +600,7 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   useCreateImageConfirmStore.getState().setPending(b);
   assert.equal(useCreateImageConfirmStore.getState().latest, b);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /if \(useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\) return;\s*void loadPick\(done\.pick, done\.plan\);/);
+  assert.match(dialog, /useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\s*\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;\s*\}\s*void loadPick\(done\.pick, done\.plan, pickToast\.take\(done\.toastId\)\);/);
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /const loading = !status\?\.loaded && \(Boolean\(status\?\.load_id\) \|\| preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
@@ -526,7 +615,7 @@ test("Eject during a load POST cancels the load once the backend registers it", 
   );
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /await trackCreateImageLoad\(\(\) =>\s*loadDiffusionModel\(/);
-  assert.match(dialog, /\} catch \(error\) \{\s*if \(!useCreateImageStore\.getState\(\)\.enabled\) return;/);
+  assert.match(dialog, /\} catch \(error\) \{\s*if \(superseded\(\)\) return close\(\);/);
 });
 
 test("defer a local pick even under Fit, but load replacements and MCP picks immediately", async () => {
@@ -554,12 +643,11 @@ test("an incomplete plan needs the loader even after staging every listed file",
   assert.match(dialog, /staged\.current = \{ pick: pending, plan: plan\.plan, toastId \}/);
 });
 
-test("a local Create image turn forces the swap-aware native tool with the picked generator", () => {
+test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
   const base = { enable_tools: true, enabled_tools: ["web_search", "generate_image"] };
   assert.deepEqual(withLocalCreateImage(base, "org/flux:flux-Q4_K.gguf"), {
     ...base,
     image_generator: "org/flux:flux-Q4_K.gguf",
-    tool_choice: { type: "function", function: { name: "generate_image" } },
   });
   for (const off of [
     { enable_tools: false, enabled_tools: ["generate_image"] },
@@ -570,10 +658,9 @@ test("a local Create image turn forces the swap-aware native tool with the picke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);/,
+    /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /createImageGenerator && !pillMediaTools\.includes\("generate_image"\)/);
-  assert.match(adapter, /\} else if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
@@ -597,4 +684,27 @@ test("a download plan that could not list every file always asks first", () => {
   assert.match(dialog, /const unverified = plan\.status === "ready" && plan\.plan\.plan_failed === true;/);
   assert.match(dialog, /refusal !== null \|\| entries\.length > 0 \|\| unverified/);
   assert.match(dialog, /!refusal &&\s*!unverified &&\s*entries\.length === 0;/);
+});
+
+test("Create image is one global switch, synced across windows like the image model it runs on", () => {
+  const store = readSrc("features/chat/stores/create-image-store.ts");
+  assert.match(store, /enabled: boolean;/);
+  assert.match(store, /syncAcrossWindows\(useCreateImageStore\);/);
+  // A hosted image edit renders on its own turn; it never turns the global switch on.
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.doesNotMatch(thread, /setEnabled\(true\)/);
+  // It turns Deep Research off, which would withhold image_generation and fail the edit.
+  assert.match(
+    thread,
+    /clearStoredDraft\(\);[^\n]*\n[^\n]*\n\s*const runtime = useChatRuntimeStore\.getState\(\);\s*if \(runtime\.deepResearchEnabled\) runtime\.setDeepResearchEnabled\(false\);\s*setPendingImageEditReference\(/,
+  );
+  // Context usage prices the same tools the send offers.
+  assert.match(
+    readSrc("features/chat/runtime-provider.tsx"),
+    /currentContextUsageSettingsKey\(state, browserTools, globalSystemPromptKey, createImageEnabled\)/,
+  );
+  assert.match(
+    readSrc("features/chat/api/chat-adapter.ts"),
+    /localMediaToolsForTurn\(\{\s*\.\.\.state,\s*createImageEnabled: useCreateImageStore\.getState\(\)\.enabled,\s*\}\)/,
+  );
 });

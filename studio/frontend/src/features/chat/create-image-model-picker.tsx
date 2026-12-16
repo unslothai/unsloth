@@ -13,21 +13,22 @@ import {
   formatBytes,
   listCachedGguf,
   listCachedModels,
+  isHuggingFaceOffline,
   listGgufVariants,
 } from "@/features/hub";
-import { formatParamCount } from "@/features/hub/lib/view-models";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import {
   IMAGE_CATALOG,
   catalogToModelOptions,
   curatedRowLabelFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
+import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
 import { useDenseQuantSchemes, useHostClass } from "@/hooks/use-host-class";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { cn } from "@/lib/utils";
+import { cn, formatCompact } from "@/lib/utils";
 import { Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -40,7 +41,7 @@ import {
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
-import { loadedImageInfo } from "./create-image-ready";
+import { loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
 import { CreateImageEject } from "./create-image-toggle";
 import {
   type CreateImagePick,
@@ -99,9 +100,8 @@ function ImageModelRow({
   onPick: (pick: CreateImagePick) => void;
   quantCount: number | null;
 }) {
-  const params = choice.totalParams
-    ? formatParamCount(choice.totalParams)
-    : null;
+  // Same format as the Images page, so one model reads the same in both.
+  const params = choice.totalParams ? formatCompact(choice.totalParams) : null;
   const gguf = choice.kind === "gguf" && !choice.filename;
   return (
     <DropdownMenuItem
@@ -201,7 +201,10 @@ function QuantRow({
         <span className="plus-item-desc">Recommended</span>
       ) : null}
       <span className="ml-auto flex shrink-0 items-center gap-1">
-        <span className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 text-right font-mono text-ui-10 text-muted-foreground tabular-nums">
+        <span
+          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
+          title={quant.sizeBytes > 0 ? "This file only. The text encoder and VAE it needs can add more." : undefined}
+        >
           {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes) : ""}
         </span>
         <span
@@ -218,20 +221,21 @@ type QuantListing =
   | { status: "ready"; rows: ImageQuantRow[] }
   | { status: "error"; message: string };
 
-const quantCache = new Map<string, Promise<ImageQuantRow[]>>();
-
-function readQuants(repoId: string): Promise<ImageQuantRow[]> {
-  let rows = quantCache.get(repoId);
-  if (!rows) {
-    rows = listGgufVariants(repoId, hfApiToken(getHfToken()), {
-      preferLocalCache: true,
-    }).then((listing) =>
-      imageQuantRows(listing?.variants ?? [], listing?.default_variant),
-    );
-    rows.catch(() => quantCache.delete(repoId));
-    quantCache.set(repoId, rows);
-  }
-  return rows;
+// As the model picker reads a GGUF's quants: disk first when it is on device, then the Hub's, merged.
+// listGgufVariants caches, and a finished download clears that cache for its repo.
+function readQuants(
+  repoId: string,
+  onDevice: boolean,
+  onCached: (rows: ImageQuantRow[]) => void,
+): Promise<ImageQuantRow[]> {
+  const rows = (listing: Awaited<ReturnType<typeof listGgufVariants>> | null | undefined) =>
+    imageQuantRows(listing?.variants ?? [], listing?.default_variant);
+  return loadPickerGgufVariants(
+    (localOnly) => listGgufVariants(repoId, hfApiToken(getHfToken()), { localOnly }),
+    { onDevice, canDiscoverRemote: () => !isHuggingFaceOffline() },
+    // The disk answer shows at once; a slow Hub lookup only adds to it.
+    (listing) => onCached(rows(listing)),
+  ).then(rows);
 }
 
 async function readDownloaded(): Promise<Set<string>> {
@@ -269,6 +273,8 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Quants are read once the picker knows which repos are on device.
+  const [downloadedRead, setDownloadedRead] = useState(false);
   const [loaded, setLoaded] = useState<{
     repoId: string;
     filename: string | null;
@@ -295,7 +301,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let live = true;
-    void readDownloaded().then((ids) => live && setDownloaded(ids));
+    void readDownloaded().then((ids) => {
+      if (!live) return;
+      setDownloaded(ids);
+      setDownloadedRead(true);
+    });
     void loadedImageInfo().then((info) => live && setLoaded(info));
     // Eject keeps the picker open, so picking that row again must load it.
     const unsubscribe = subscribeModelEjected("image", () => live && setLoaded(null));
@@ -325,7 +335,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     if (same) {
       useCreateImageConfirmStore.setState({ latest: pick });
       useCreateImageStore.getState().setGenerator(generatorName(loaded.repoId, pick.filename ?? loaded.filename));
-      useCreateImageStore.getState().setEnabled(true);
+      turnOnCreateImage();
     } else {
       // Opened at once, the closing panel would take the dialog's focus.
       afterPlusPanelCloses(() =>
@@ -344,6 +354,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     .map((c) => c.repoId)
     .join("|");
   useEffect(() => {
+    if (!downloadedRead) return;
     const repos = ggufKey ? ggufKey.split("|") : [];
     let next = 0;
     const settle = (repoId: string, listing: QuantListing) => {
@@ -359,7 +370,9 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       while (next < repos.length && alive.current) {
         const repoId = repos[next++];
         try {
-          settle(repoId, { status: "ready", rows: await readQuants(repoId) });
+          const onDevice = downloaded.has(repoId.toLowerCase());
+          const ready = (rows: ImageQuantRow[]) => settle(repoId, { status: "ready", rows });
+          ready(await readQuants(repoId, onDevice, ready));
         } catch (error) {
           settle(repoId, {
             status: "error",
@@ -369,7 +382,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       }
     };
     for (let i = 0; i < 4; i++) void worker();
-  }, [ggufKey]);
+  }, [ggufKey, downloadedRead, downloaded]);
 
   const toggle = (choice: ImageModelChoice) => {
     const repoId = choice.repoId;
@@ -450,7 +463,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
             className="size-[calc(14px*var(--ui-space-scale,1))]"
           />
         </button>
-        Pick a model to create images:
+        Pick a model to create images
       </div>
       {loadedChoice ? <PickerSection>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}

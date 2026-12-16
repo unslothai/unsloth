@@ -6290,6 +6290,31 @@ def _resident_device_copy(src: Any, device: Any) -> Any:
     return src.to(device)
 
 
+def _resident_cast_copy(
+    src: Any, device: Any, want: Any, staging: list, targets: dict, module: Any
+) -> Any:
+    """Device copy of host ``src`` at dtype ``want`` (same width): through one staging buffer sized for the largest
+    target, so the stored-dtype transients share one allocation the caller frees whole."""
+    import torch
+
+    if type(src) not in (torch.Tensor, torch.nn.Parameter) or not src.is_contiguous():
+        return _resident_device_copy(src, device).to(want)
+    buf = staging[0]
+    if buf is None or buf.dtype != src.dtype or buf.numel() < src.numel():
+        staging[0] = None
+        largest = max(
+            [t.numel() for t in module.parameters() if id(t) in targets and t.dtype == src.dtype]
+            + [src.numel()]
+        )
+        buf = staging[0] = torch.empty(largest, dtype = src.dtype, device = device)
+    view = buf[: src.numel()].view(src.shape)
+    host = src.detach()
+    if host.device.type == "cpu" and _resident_copy_staged() and not host.is_pinned():
+        host = host.clone()
+    view.copy_(host)
+    return view.to(want)
+
+
 def _undo_partial_resident_move(
     module: Any, undo: list, arena: list, is_torchao: Callable[[Any], bool], go: Any, go_compat: Any
 ) -> None:
@@ -6398,6 +6423,15 @@ def _keep_groups_resident(
             pass
         # Tied groups stay together: a streamed partner's offload repoints the shared tensor.
         tied = _tied_group_closures(ordered, _tensors)
+        from .diffusion_manual_cast import resident_cast_targets
+
+        # same-width manual cast (bf16 stored, fp16 compute): the resident copy holds the compute dtype, the host copy
+        # stays as stored, so the forward skips its per-call cast while resident
+        cast_to = resident_cast_targets(module) if onload.type != "cpu" else {}
+        cast_bytes = 0
+        # one stored-dtype staging buffer for every cast copy, freed whole after: per-tensor staging left a ~100 MiB
+        # split block among live weights that the cache could not return (FLUX.3 Klein on a T4)
+        staging: list = [None]
         done: set = set()
         for group in ordered:
             if getattr(group, "offload_to_disk_path", None):
@@ -6463,7 +6497,13 @@ def _keep_groups_resident(
                     for t in members_tensors:
                         if id(t) in placed or _placed_on(t, onload.type, is_torchao):
                             continue
-                        moved = _resident_device_copy(cpu.get(t, t), onload)
+                        src = cpu.get(t, t)
+                        want = cast_to.get(id(t))
+                        if want is not None and src.dtype != want:
+                            moved = _resident_cast_copy(src, onload, want, staging, cast_to, module)
+                            cast_bytes += moved.numel() * moved.element_size()
+                        else:
+                            moved = _resident_device_copy(src, onload)
                         if is_torchao(t):
                             go_compat.swap(
                                 t, moved, go
@@ -6495,12 +6535,17 @@ def _keep_groups_resident(
                 member._unsloth_tied_groups = [g for g in closure if g is not member]
             left -= need
             kept += need
+        staging[0] = None
         state["streamed"] = _streamed_group_count(ordered)
         if kept:
             _bump_placement_epoch()
         if kept and onload.type == "cuda":
             from .diffusion_cuda_graph import synchronize_outside_capture
             synchronize_outside_capture(onload)
+            if cast_bytes:
+                # the stored-dtype staging copies left a cached block as large as the biggest weight: return it
+                from .diffusion_cuda_graph import release_cached_outside_capture
+                release_cached_outside_capture()
         if logger is not None and kept:
             logger.info(
                 "diffusion.memory: %s keeps %d MiB resident (%d of %d offload groups); the rest streams",
@@ -6508,6 +6553,13 @@ def _keep_groups_resident(
                 kept >> 20,
                 sum(1 for g in ordered if getattr(g, "_unsloth_resident", False)),
                 len(ordered),
+            )
+        if logger is not None and cast_bytes:
+            logger.info(
+                "diffusion.manual_cast: %s converts %d MiB of resident weights to the compute dtype once "
+                "(UNSLOTH_STUDIO_MANUAL_CAST_RESIDENT=0 casts per call)",
+                type(module).__name__,
+                cast_bytes >> 20,
             )
         return kept >> 20
     except Exception as exc:  # noqa: BLE001 - streaming every group is the safe state
@@ -7255,14 +7307,20 @@ def release_for_decode(
                 - split,
             )
         short = need + _DECODE_SLACK_MIB - ((free + cached) >> 20)
+        # the size the lend was planned for: a call back there repeats on every render of that size
+        planned = need <= decode_need_mib(lend, width = None, height = None)
     except Exception as exc:  # noqa: BLE001 - unreadable: the decode's OOM retry still frees the card
         if logger is not None:
             logger.debug("diffusion.memory: decode residency check skipped (%s)", exc)
         return None
     if short <= 0:
+        if planned:
+            _set_decode_recalls(pipe, 0)
         return None
     short = max(short, _rocm_decode_lend_floor(pipe, lend, torch, dev))
     restore = release_resident_groups(pipe, short, logger, reason = "the VAE decode", device = dev)
+    if restore is not None and planned:
+        restore = _keep_recalled_lend_streamed(pipe, restore, logger)
     if restore is not None:
         # hand the released segments back so the decode's largest allocation can map them
         empty_cache = getattr(torch.cuda, "empty_cache", None)
@@ -7272,6 +7330,52 @@ def release_for_decode(
             except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
                 pass
     return restore
+
+
+# "0": re-pin the lent encoder groups after every VAE decode, even when each planned-size decode calls them back.
+DECODE_LEND_KEEP_STREAMED_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
+_DECODE_RECALLS_ATTR = "_unsloth_decode_lend_recalls"
+# Planned-size decodes in a row that called the encoder lend back before its groups stay streamed.
+_DECODE_RECALLS_TO_KEEP = 2
+
+
+def _set_decode_recalls(pipe: Any, count: int) -> None:
+    try:
+        setattr(pipe, _DECODE_RECALLS_ATTR, int(count))
+    except Exception:  # noqa: BLE001 - a pipe refusing attributes re-pins after every decode
+        pass
+
+
+def _keep_recalled_lend_streamed(
+    pipe: Any, restore: Callable[[], None], logger: Any
+) -> Callable[[], None]:
+    """Planned-size decodes call lent encoder groups back on every render, and re-pinning them after is a synchronous
+    host-to-device copy per image. After ``_DECODE_RECALLS_TO_KEEP`` in a row they stay streamed (no-op restore). The
+    lend itself stays, so an oversized decode still streams the groups left resident. Denoiser groups always re-pin."""
+    if _env_off(DECODE_LEND_KEEP_STREAMED_ENV) or not getattr(restore, "encoders_only", False):
+        return restore
+    count = int(getattr(pipe, _DECODE_RECALLS_ATTR, 0) or 0) + 1
+    _set_decode_recalls(pipe, 0 if count >= _DECODE_RECALLS_TO_KEEP else count)
+    if count < _DECODE_RECALLS_TO_KEEP:
+        return restore
+    released = int(getattr(restore, "released_mib", 0) or 0)
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: the VAE decode called back %d MiB of lent encoder groups on %d renders of the size "
+            "it was planned for; they stay streamed for this load (%s=0 re-pins them after every decode)",
+            released,
+            count,
+            DECODE_LEND_KEEP_STREAMED_ENV,
+        )
+
+    def kept() -> None:
+        return None
+
+    kept.released_mib = 0
+    kept.parts = []
+    kept.encoders_only = True
+    kept.copied_before = bool(getattr(restore, "copied_before", False))
+    return kept
 
 
 ROCM_DECODE_FULL_LEND_ENV = "UNSLOTH_DIFFUSION_ROCM_DECODE_FULL_LEND"
@@ -8569,6 +8673,9 @@ def apply_memory_plan(
         modules = list(components.values()) if isinstance(components, dict) else []
         with fast_upload(modules, placement, logger = logger):
             pipe.to(placement)
+    from .diffusion_manual_cast import convert_resident_pipe_
+
+    convert_resident_pipe_(pipe, logger = logger)
     return policy, tiling_engaged
 
 

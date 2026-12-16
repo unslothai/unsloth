@@ -137,7 +137,12 @@ from .diffusion_device import (
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
 )
-from .diffusion_cfg_batch import cfg_batch_status, end_cfg_batch_render, install_cfg_batch
+from .diffusion_cfg_batch import (
+    cfg_batch_status,
+    end_cfg_batch_render,
+    install_cfg_batch,
+    uninstall_cfg_batch,
+)
 from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
     end_cfg_render,
@@ -3817,17 +3822,15 @@ def _h3_native_reference_prefix_enabled() -> bool:
     )
 
 
-def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
-    """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
-    clip queues and renders. sd.cpp reads only the first ``count`` frames of each 24 fps reference."""
-    if state.family.name != "minimax-h3" or not references.videos:
-        return references
+def _h3_reference_frame_limit(state: Any, requested: Optional[int]) -> Optional[int]:
+    if state.family.name != "minimax-h3":
+        return None
     count = snap_num_frames(state.family, requested or state.family.default_num_frames)
     if count % 17 != 5:
-        return references
+        return None
     if state.engine == "sd_cpp":
         if not _h3_native_reference_prefix_enabled():
-            return references
+            return None
     elif state.engine == "diffusers":
         from .video_minimax_h3 import H3_FPS
         pipe = state.pipe
@@ -3837,8 +3840,18 @@ def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) 
             or getattr(pipe, "vae_frames_per_chunk", None) != 17
             or getattr(pipe, "vae_latents_per_chunk", None) != 5
         ):
-            return references
+            return None
     else:
+        return None
+    return count
+
+
+def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
+    """sd.cpp reads only the first ``count`` frames of each 24 fps reference; the rest are dropped."""
+    if state.family.name != "minimax-h3" or not references.videos:
+        return references
+    count = _h3_reference_frame_limit(state, requested)
+    if count is None:
         return references
     return dataclasses.replace(
         references,
@@ -16779,6 +16792,14 @@ class VideoBackend:
                 height,
                 **image_kwargs,
             )
+            run_num_frames = num_frames
+            if duration_s is not None:
+                run_fps = int(fps or state.family.default_fps or 24)
+                step = max(1, int(state.family.frame_step))
+                offset = max(1, int(state.family.frame_offset))
+                wanted = max(offset, int(round(float(duration_s) * run_fps)))
+                k = max(1, int(round((wanted - offset) / step)))
+                run_num_frames = k * step + offset
             references = self._resolve_references(
                 state.family,
                 state.h3_task,
@@ -16791,19 +16812,14 @@ class VideoBackend:
                 canvas_h,
                 native_runtime = state.pipe if state.engine == "sd_cpp" else None,
                 decoded_audios = decoded_reference_audios,
+                video_frame_limit = _h3_reference_frame_limit(state, run_num_frames)
+                if reference_videos
+                else None,
                 **image_kwargs,
             )
             shift, audio_shift = self._resolve_flow_shifts(
                 state.family, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
             )
-            run_num_frames = num_frames
-            if duration_s is not None:
-                run_fps = int(fps or state.family.default_fps or 24)
-                step = max(1, int(state.family.frame_step))
-                offset = max(1, int(state.family.frame_offset))
-                wanted = max(offset, int(round(float(duration_s) * run_fps)))
-                k = max(1, int(round((wanted - offset) / step)))
-                run_num_frames = k * step + offset
             if references:
                 references = _h3_reference_prefix(state, references, run_num_frames)
                 conditioning = h3_conditioning_mode(has_references = True)
@@ -18038,6 +18054,9 @@ class VideoBackend:
                         width,
                         height,
                         native_runtime = state.pipe if state.engine == "sd_cpp" else None,
+                        video_frame_limit = _h3_reference_frame_limit(state, num_frames)
+                        if reference_videos
+                        else None,
                     )
                     if references:
                         references = _h3_reference_prefix(state, references, num_frames)
@@ -18689,6 +18708,9 @@ class VideoBackend:
                 # LTX-2 takes frame_rate (shapes audio length); others fix their rate, fps only at export
                 if "frame_rate" in call_params:
                     kwargs["frame_rate"] = float(out_fps)
+                    if fam.name == "ltx-2" and frames == 1:
+                        from .video_ltx2 import ltx2_audio_timing
+                        i2v_swap.enter_context(ltx2_audio_timing(pipe, kwargs, call_params))
                 if fam.name in COSMOS3_FAMILIES and "fps" in call_params:
                     kwargs["fps"] = float(out_fps)
                 for key, value in getattr(fam, "call_kwargs", ()) or ():
@@ -19601,7 +19623,7 @@ class VideoBackend:
             width, height = snap_video_size(fam, width or default_w, height or default_h)
         if first is not None:
             # Fitted to the canvas later, by LTX2ConditionPipeline after its CRF round trip, as the reference does.
-            first = prepare_ltx25_first_frame(first)
+            first = prepare_ltx25_first_frame(first, width, height)
         return first, None, width, height, h3_conditioning_mode(has_first = first is not None)
 
     @staticmethod
@@ -19634,6 +19656,7 @@ class VideoBackend:
         native_runtime: Optional[Any] = None,
         decoded_audios: Optional[Any] = None,
         decoded_images: Optional[list] = None,
+        video_frame_limit: Optional[int] = None,
     ) -> Any:
         """Image sizing is settled here: Diffusers' rescale is skipped, sd.cpp gets "max" (#2177); native refuses "max"."""
         from .video_minimax_h3 import (
@@ -19685,6 +19708,7 @@ class VideoBackend:
                 trim_start_seconds = trim_start,
                 trim_end_seconds = trim_end,
                 decode_audio = not bool(override),
+                frame_limit = video_frame_limit,
             )
             if override:
                 # A replacement soundtrack has its own timeline; only the embedded track shares the video's.
@@ -20468,6 +20492,8 @@ class VideoBackend:
             _finish_native_writes(getattr(state, "pipe", None))
             _finish_resident_quant_write(getattr(state, "pipe", None))
             uninstall_cfg_parallel(getattr(state, "pipe", None))
+            # The weak-key registry holds the denoiser through the router until GC collects the pipe.
+            uninstall_cfg_batch(getattr(state, "pipe", None))
             # Before clear_gpu_cache(), or the graph pool stays reserved.
             diffusion_cuda_graph.uninstall_all(
                 getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or ()

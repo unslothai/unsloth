@@ -3104,6 +3104,65 @@ def _read_gguf_rope_freqs(path):
     return None
 
 
+def _gguf_llama3_rope(
+    model_name,
+    gguf_file,
+    theta,
+    quiet = False,
+    **hub_kwargs,
+):
+    """(factors, unscaled inv_freq, factor) of the Llama 3 scaling a GGUF keeps in `rope_freqs.weight`, else None."""
+    subfolder = hub_kwargs.get("subfolder") or ""
+    try:
+        path = os.path.join(model_name, subfolder, gguf_file)
+        if not os.path.isfile(path):
+            from transformers.utils import cached_file
+            path = cached_file(
+                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
+            )
+        factors = _read_gguf_rope_freqs(path)
+    except Exception as error:
+        if not quiet:
+            print(f"Unsloth: could not read the RoPE scaling of {gguf_file} ({error}).")
+        return None
+    if factors is None or bool((factors == 1).all()):
+        return None
+    dim = 2 * factors.numel()
+    base_inv_freq = 1.0 / (
+        theta ** (torch.arange(0, dim, 2, dtype = torch.int64, device = "cpu").float() / dim)
+    )
+    scaling = float(factors.max())
+    if not torch.allclose(factors, _llama3_rope_factors(base_inv_freq, scaling), rtol = 1e-3):
+        if not quiet:
+            print(
+                f"Unsloth: {gguf_file} carries RoPE frequency factors that are not Llama 3 scaling; they are not "
+                "applied, so this model runs with unscaled RoPE."
+            )
+        return None
+    return factors, base_inv_freq, scaling
+
+
+def gguf_native_rope_type(config, model_name, gguf_file, **hub_kwargs):
+    """ "llama3" when a Llama GGUF keeps Llama 3 scaling in `rope_freqs.weight` (its AutoConfig says default, as
+    transformers drops the tensor), else None. Read before deciding how to extend the window past the native one,
+    so that decision keeps the native scaling (restore_gguf_rope_freqs applies it after the load) instead of
+    picking linear."""
+    if not gguf_file or not isinstance(model_name, (str, os.PathLike)):
+        return None
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    if getattr(config, "model_type", None) != "llama":
+        return None
+    parameters = getattr(config, "rope_parameters", None) or getattr(config, "rope_scaling", None)
+    parameters = parameters if isinstance(parameters, dict) else {}
+    if parameters.get("rope_type", parameters.get("type", "default")) != "default":
+        return None
+    theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
+    hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
+    # Quiet: restore_gguf_rope_freqs reads the same file after the load and reports any problem once.
+    found = _gguf_llama3_rope(os.fspath(model_name), gguf_file, theta, quiet = True, **hub_kwargs)
+    return None if found is None else "llama3"
+
+
 def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     """Restore the Llama 3 RoPE scaling that a GGUF keeps only in `rope_freqs.weight`, which transformers drops. Once
     per model: FastLanguageModel can hand a load to FastModel."""
@@ -3124,32 +3183,11 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
         if base:
             model_name = os.fspath(base)
             hub_kwargs.pop("revision", None)
-    subfolder = hub_kwargs.get("subfolder") or ""
-    try:
-        path = os.path.join(model_name, subfolder, gguf_file)
-        if not os.path.isfile(path):
-            from transformers.utils import cached_file
-            path = cached_file(
-                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
-            )
-        factors = _read_gguf_rope_freqs(path)
-    except Exception as error:
-        print(f"Unsloth: could not read the RoPE scaling of {gguf_file} ({error}).")
-        return False
-    if factors is None or bool((factors == 1).all()):
-        return False
     theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
-    dim = 2 * factors.numel()
-    base_inv_freq = 1.0 / (
-        theta ** (torch.arange(0, dim, 2, dtype = torch.int64, device = "cpu").float() / dim)
-    )
-    scaling = float(factors.max())
-    if not torch.allclose(factors, _llama3_rope_factors(base_inv_freq, scaling), rtol = 1e-3):
-        print(
-            f"Unsloth: {gguf_file} carries RoPE frequency factors that are not Llama 3 scaling; they are not applied, "
-            "so this model runs with unscaled RoPE."
-        )
+    found = _gguf_llama3_rope(model_name, gguf_file, theta, **hub_kwargs)
+    if found is None:
         return False
+    factors, base_inv_freq, scaling = found
     llama3 = dict(
         rope_type = "llama3",
         factor = scaling,
@@ -5883,7 +5921,7 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify_in_place(module):
+def _densify_in_place(module, stash_packed = True):
     module.__dict__.pop("_unsloth_gguf_int8_codes", None)
     _restore_gguf_packed(module)
     weight = module.dequantize_weight()
@@ -5895,9 +5933,40 @@ def _densify_in_place(module):
     module.__dict__.pop("_unsloth_gguf_int8_ok", None)
     module._buffers.pop("_ggml_tag", None)
     module.__dict__.pop("_unsloth_gguf_shared", None)
-    module.__dict__[_GGUF_PACKED_STATE] = (packed, permutation, module.compute_dtype)
+    if stash_packed:
+        module.__dict__[_GGUF_PACKED_STATE] = (packed, permutation, module.compute_dtype)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
+
+
+def _densify_packed_for_training(module):
+    """Densify packed GGUF weights under `module` in place, with no packed-state stash, for PEFT wrappers."""
+    if not isinstance(module, nn.Module):
+        return 0
+    has_packed = any(
+        isinstance(sub, UnslothGGUFLinear)
+        or any(getattr(p, "packed_format", None) == "gguf" for p in sub._parameters.values())
+        for sub in module.modules()
+    )
+    if not has_packed:
+        return 0
+    _refuse_densify_offloaded(module)
+    count = 0
+    for sub in module.modules():
+        if isinstance(sub, UnslothGGUFLinear):
+            if getattr(sub, "_unsloth_packed_lm_head", False):
+                _gguf_packed_head().densify_packed_output_head(sub)
+            else:
+                _densify_in_place(sub, stash_packed = False)
+            count += 1
+            continue
+        for param_name, param in list(sub._parameters.items()):
+            if getattr(param, "packed_format", None) == "gguf":
+                sub._parameters[param_name] = nn.Parameter(
+                    param.dequantize(dtype = param.packed_dtype), requires_grad = False
+                )
+                count += 1
+    return count
 
 
 def _merge_densified_bases(model):
@@ -6015,6 +6084,48 @@ def patch_peft_for_gguf_packed_linears():
         original = getattr(LoraLayer, name, None)
         if original is not None and not getattr(original, "_unsloth_gguf_patched", False):
             setattr(LoraLayer, name, refuse(original))
+    try:
+        from peft.utils.other import ModulesToSaveWrapper
+    except Exception:
+        ModulesToSaveWrapper = None
+    if ModulesToSaveWrapper is not None:
+        original_mts_init = ModulesToSaveWrapper.__init__
+        if not getattr(original_mts_init, "_unsloth_gguf_patched", False):
+
+            def _mts_init(self, module_to_save, *args, **kwargs):
+                _densify_packed_for_training(module_to_save)
+                return original_mts_init(self, module_to_save, *args, **kwargs)
+
+            _mts_init._unsloth_gguf_patched = True
+            ModulesToSaveWrapper.__init__ = _mts_init
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except Exception:
+        TrainableTokensWrapper = None
+    if TrainableTokensWrapper is not None:
+        original_ttw_init = TrainableTokensWrapper.__init__
+        if not getattr(original_ttw_init, "_unsloth_gguf_patched", False):
+
+            def _ttw_init(self, module_to_save, *args, **kwargs):
+                _densify_packed_for_training(module_to_save)
+                return original_ttw_init(self, module_to_save, *args, **kwargs)
+
+            _ttw_init._unsloth_gguf_patched = True
+            TrainableTokensWrapper.__init__ = _ttw_init
+    try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except Exception:
+        TrainableTokensLayer = None
+    if TrainableTokensLayer is not None:
+        original_ttl_init = TrainableTokensLayer.__init__
+        if not getattr(original_ttl_init, "_unsloth_gguf_patched", False):
+
+            def _ttl_init(self, base_layer, *args, **kwargs):
+                _densify_packed_for_training(base_layer)
+                return original_ttl_init(self, base_layer, *args, **kwargs)
+
+            _ttl_init._unsloth_gguf_patched = True
+            TrainableTokensLayer.__init__ = _ttl_init
     return True
 
 

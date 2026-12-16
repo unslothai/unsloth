@@ -1036,24 +1036,35 @@ def int4_matmul(
         return y.view(*shape[:-1], N)
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
-    uncached = _has_strided_inputs(packed, qs)
-    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = _launch_args(packed, qs)
+    compiling = torch.compiler.is_compiling()
+    uncached = False if compiling else _has_strided_inputs(packed, qs)
+    # Traced: data_ptr caches and cached launchers would break the graph (as in int4_dequantize).
+    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = (
+        _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
+    )
     BLOCK_N, BLOCK_KP = 8, max(1, 512 // meta["PF"])
     n_blocks = triton.cdiv(N, BLOCK_N)
     # Split K only when the rows alone cannot fill the GPU (the fp32 atomics cost two extra launches).
     sms = _sm_count(x.device.index or 0)
     split = 1 if n_blocks * M >= sms else min(4, triton.cdiv(sms, n_blocks * M))
+    in_out = False
     if split > 1:
         y = torch.zeros((M, N), dtype = torch.float32, device = x.device)
     elif (
         out is not None and out.is_contiguous() and out.dtype == x.dtype and out.device == x.device
     ):
         y = out.view(M, N)
+        in_out = True
     else:
         y = torch.empty((M, N), dtype = x.dtype, device = x.device)
     grid = (n_blocks, split, M)
     args = (x2, P, S, Z, G, y, M, N, K, KP, x2.stride(0), sp, ss, sz, y.stride(0))
-    if uncached:
+    if compiling:
+        _gemv_kernel[grid](
+            *args, BLOCK_N = BLOCK_N, BLOCK_KP = BLOCK_KP, SPLIT_K = split, num_warps = 4, **meta,
+            enable_fp_fusion = True,
+        )  # fmt: skip
+    elif uncached:
         with _on_device(x.device):
             _gemv_kernel[grid](
                 *args,
@@ -1086,10 +1097,9 @@ def int4_matmul(
             )  # fmt: skip
     if y.dtype != x.dtype:
         y = y.to(x.dtype)
-    if out is not None and y.data_ptr() != out.data_ptr():
-        out.copy_(y.view(out.shape))
-        return out if out.shape == (*shape[:-1], N) else out.view(*shape[:-1], N)
     if out is not None:
+        if not in_out:
+            out.copy_(y.view(out.shape))
         return out if out.shape == (*shape[:-1], N) else out.view(*shape[:-1], N)
     return y.view(*shape[:-1], N)
 

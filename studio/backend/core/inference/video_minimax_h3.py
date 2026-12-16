@@ -649,7 +649,7 @@ def h3_float_rgb_to_uint8(pixels: Any) -> Any:
     return np.clip(255.0 * pixels, 0, 255).astype(np.uint8)
 
 
-def h3_video_frame_rgb(frame: Any) -> Any:
+def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     """YUV: float RGB (gbrpf32le), smear-padded to 32 px, cropped so swscale padding stays out."""
     import numpy as np
     from PIL import Image
@@ -664,24 +664,32 @@ def h3_video_frame_rgb(frame: Any) -> Any:
 
         import av
 
-        pad_w, pad_h = -(-frame.width // 32) * 32, -(-frame.height // 32) * 32
-        graph = av.filter.Graph()
-        src = graph.add_buffer(
-            width = frame.width,
-            height = frame.height,
-            format = name,
-            time_base = frame.time_base or Fraction(1, H3_FPS),
-        )
-        pad = graph.add("pad", f"{pad_w}:{pad_h}:0:0")
-        fill = graph.add(
-            "fillborders",
-            f"left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear",
-        )
-        sink = graph.add("buffersink")
-        src.link_to(pad)
-        pad.link_to(fill)
-        fill.link_to(sink)
-        graph.configure()
+        key = (frame.width, frame.height, name, frame.time_base)
+        cached = alignment.get(key) if alignment is not None else None
+        if cached is None:
+            pad_w, pad_h = -(-frame.width // 32) * 32, -(-frame.height // 32) * 32
+            graph = av.filter.Graph()
+            src = graph.add_buffer(
+                width = frame.width,
+                height = frame.height,
+                format = name,
+                time_base = frame.time_base or Fraction(1, H3_FPS),
+            )
+            pad = graph.add("pad", f"{pad_w}:{pad_h}:0:0")
+            fill = graph.add(
+                "fillborders",
+                f"left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear",
+            )
+            sink = graph.add("buffersink")
+            src.link_to(pad)
+            pad.link_to(fill)
+            fill.link_to(sink)
+            graph.configure()
+            if alignment is not None:
+                alignment.clear()
+                alignment[key] = (graph, src, sink)
+        else:
+            graph, src, sink = cached
         src.push(frame)
         source = sink.pull()
     rgb = source.to_ndarray(format = "gbrpf32le")[: frame.height, : frame.width]
@@ -809,7 +817,16 @@ def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, in
     elif channels.shape[0] < H3_AUDIO_CHANNELS:
         pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
         channels = torch.cat([channels, pad])
-    return np.ascontiguousarray(channels.numpy().T, dtype = np.float32), H3_AUDIO_SAMPLE_RATE
+    stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
+    # "0": hand non-finite reference audio samples to the engine instead of refusing them.
+    if (
+        os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
+        and not np.isfinite(stereo).all()
+    ):
+        raise ValueError(
+            "MiniMax-H3 reference audio contains non-finite samples. Re-export the audio as PCM16."
+        )
+    return stereo, H3_AUDIO_SAMPLE_RATE
 
 
 def h3_output_audio_samples(sample_rate: int, fps: int, frames: int) -> int:
@@ -840,6 +857,7 @@ def decode_h3_reference_video(
     trim_start_seconds: Optional[float] = None,
     trim_end_seconds: Optional[float] = None,
     decode_audio: bool = True,
+    frame_limit: Optional[int] = None,
 ) -> tuple[list, Optional[Any], Optional[int]]:
     """Decode one uploaded video to 24 fps frames plus its soundtrack, if it carries one.
 
@@ -848,14 +866,21 @@ def decode_h3_reference_video(
     as a fallback for clips without usable timestamps. The waveform is float32
     ``(samples, channels)`` at the container's own rate; both engines resample it themselves.
     ``decode_audio=False`` avoids touching an embedded track that a replacement will supersede.
+    ``frame_limit`` caps fitted pictures on the timestamp path; duration and audio cover the whole selection.
     """
     import av
     import numpy as np
 
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
+    # "0": fit every frame of the selection, not only the prefix of frame_limit pictures the model consumes.
+    if os.environ.get("UNSLOTH_H3_REF_FIT_PREFIX", "1") == "0":
+        frame_limit = None
     try:
-        frames, video_timeline_start, duration = _decode_h3_video_by_timestamp(blob, av, trim)
+        frames, video_timeline_start, duration = _decode_h3_video_by_timestamp(
+            blob, av, trim, frame_limit
+        )
     except _H3MediaTimestampsUnavailable:
+        frame_limit = None
         # Ordinal selection must restart because a seek makes frame zero keyframe-relative.
         if trim is None:
             frames, duration, video_timeline_start = _decode_h3_video_without_trim(blob, av)
@@ -871,6 +896,8 @@ def decode_h3_reference_video(
             f"{H3_REF_VIDEO_MAX_SECONDS:g} seconds; this one is {duration:.1f}s."
         )
     expected_frames = int(round(duration * H3_FPS))
+    if frame_limit is not None:
+        expected_frames = min(expected_frames, frame_limit)
     if trim is not None and len(frames) < expected_frames:
         # Hold the last frame across a shortfall within the slack; a larger gap is a real error.
         if len(frames) + math.ceil(H3_REF_TRIM_COVERAGE_SLACK_SECONDS * H3_FPS) < expected_frames:
@@ -927,11 +954,14 @@ def _seek_media(container: Any, stream: Any, absolute_seconds: float, *, label: 
 
 
 def _fit_h3_video_frame(
-    frame: Any, fitted_size: Optional[tuple[int, int]]
+    frame: Any,
+    fitted_size: Optional[tuple[int, int]],
+    *,
+    alignment: Optional[dict] = None,
 ) -> tuple[Any, tuple[int, int]]:
     from PIL import Image
 
-    image = h3_video_frame_rgb(frame)
+    image = h3_video_frame_rgb(frame, alignment = alignment)
     image = rotate_h3_video_frame(image, getattr(frame, "rotation", 0))
     if fitted_size is None:
         fitted_size = h3_reference_frame_size(*image.size)
@@ -942,6 +972,7 @@ def _fit_h3_video_frame(
 
 def _h3_video_track(container: Any) -> int:
     videos = container.streams.video
+    # "0": always decode the first video stream, not the one the container marks as default.
     if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
         for index, stream in enumerate(videos):
             flags = getattr(stream, "disposition", 0) or 0
@@ -987,20 +1018,23 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
 
 
 def _decode_h3_video_by_timestamp(
-    blob: bytes, av: Any, trim: Optional[tuple[float, float]]
+    blob: bytes,
+    av: Any,
+    trim: Optional[tuple[float, float]],
+    frame_limit: Optional[int] = None,
 ) -> tuple[list, Optional[float], float]:
     """Select pictures on the media timeline and return the selected duration."""
     try:
-        return _read_h3_video_timestamps(blob, av, trim, seek_lead = 0.0)
+        return _read_h3_video_timestamps(blob, av, trim, frame_limit, seek_lead = 0.0)
     except _H3LateVideoSeek:
         pass
     lead = H3_LATE_SEEK_FIRST_LEAD_SECONDS
     while trim is not None and lead < trim[0]:
         try:
-            return _read_h3_video_timestamps(blob, av, trim, seek_lead = lead)
+            return _read_h3_video_timestamps(blob, av, trim, frame_limit, seek_lead = lead)
         except _H3LateVideoSeek:
             lead *= 4
-    return _read_h3_video_timestamps(blob, av, trim, seek_lead = None)
+    return _read_h3_video_timestamps(blob, av, trim, frame_limit, seek_lead = None)
 
 
 H3_LATE_SEEK_FIRST_LEAD_SECONDS = 1.0
@@ -1011,7 +1045,12 @@ class _H3LateVideoSeek(Exception):
 
 
 def _read_h3_video_timestamps(
-    blob: bytes, av: Any, trim: Optional[tuple[float, float]], *, seek_lead: Optional[float]
+    blob: bytes,
+    av: Any,
+    trim: Optional[tuple[float, float]],
+    frame_limit: Optional[int] = None,
+    *,
+    seek_lead: Optional[float],
 ) -> tuple[list, Optional[float], float]:
     whole_clip = trim is None
     start, end = trim or (0.0, H3_REF_VIDEO_MAX_SECONDS)
@@ -1047,27 +1086,36 @@ def _read_h3_video_timestamps(
         if seek_lead is not None and timeline_start is not None and start > 0:
             target = timeline_start + max(0.0, start - seek_lead)
             did_seek = _seek_media(container, stream, target, label = "video")
+            # "0": keep a seek landing past the trim start, not retry with a longer lead, then from the top.
             check_seek = did_seek and os.environ.get("UNSLOTH_H3_RETRY_LATE_SEEK", "1") != "0"
 
         frames = []
         fitted_size = None
         candidate = None
+        # "0": build a fresh 32 px pad / RGB filter graph for every frame instead of reusing one per format.
+        alignment = {} if os.environ.get("UNSLOTH_H3_REUSE_PAD_GRAPH", "1") != "0" else None
         last_relative = None
         last_duration = None
 
         correct_rounding = os.environ.get("UNSLOTH_H3_REFERENCE_PTS_ROUNDING", "1") != "0"
 
+        # Coverage counts past frame_limit: capping it would fail the coverage check below.
+        covered = 0
+
         def _fill_until(relative_limit: float) -> None:
-            nonlocal fitted_size
+            nonlocal fitted_size, covered
             if candidate is None:
                 return
             wanted = min(
                 target_count,
                 max(0, math.ceil((relative_limit - start) * H3_FPS - 1e-6)),
             )
+            covered = max(covered, wanted)
+            if frame_limit is not None:
+                wanted = min(wanted, frame_limit)
             if wanted <= len(frames):
                 return
-            image, fitted_size = _fit_h3_video_frame(candidate, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(candidate, fitted_size, alignment = alignment)
             frames.extend([image] * (wanted - len(frames)))
 
         for decoded_count, frame in enumerate(container.decode(video = track), 1):
@@ -1096,7 +1144,7 @@ def _read_h3_video_timestamps(
                     if abs(source_frame - round(source_frame)) <= 1e-6:
                         tolerance = min(float(time_base), 1 / H3_FPS) / 2
                 _fill_until(relative - tolerance)
-                if not whole_clip and len(frames) >= target_count:
+                if not whole_clip and covered >= target_count:
                     return frames, timeline_start, end - start
             candidate = frame
             last_relative = relative
@@ -1125,7 +1173,7 @@ def _read_h3_video_timestamps(
         if source_end + H3_REF_TRIM_COVERAGE_SLACK_SECONDS < end:
             raise ValueError("Reference video trim ends after the source video.")
         _fill_until(end)
-        if len(frames) < target_count:
+        if covered < target_count:
             raise ValueError("That reference video decoded to no frames in the selected range.")
         return frames, timeline_start, end - start
 
@@ -1146,6 +1194,7 @@ def _decode_h3_video_trim_by_ordinal(
         start_source_frame = math.floor(trim[0] * source_fps + 1e-6)
         end_source_frame = math.ceil(trim[1] * source_fps - 1e-6)
         target_count = int(round((trim[1] - trim[0]) * H3_FPS))
+        # "0": step 24 fps slots from the floored start frame, dropping the trim start's fractional source phase.
         keep_phase = os.environ.get("UNSLOTH_H3_ORDINAL_TRIM_PHASE", "1") != "0"
 
         def _source_frame(slot: int) -> int:
