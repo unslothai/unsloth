@@ -8989,10 +8989,8 @@ def _native_causal_label_smoothing(trainer):
     from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
     from transformers.trainer_pt_utils import LabelSmoother
 
-    # Trainer recognizes causal LMs by _get_name(), but fully_shard creates
-    # FSDP<Original> with the original class as a direct base. Restore only the
-    # default display name on this instance. Wrapping the smoother instead would
-    # hide its type and signature from fused CE and token budgeting.
+    # Trainer shifts labels only if _get_name() is a causal LM, and fully_shard renames the class to
+    # FSDP<Original>. Rename the instance; wrapping the smoother would hide its type from fused CE.
     root = _native_root(trainer.model)
     if (
         type(smoother) is not LabelSmoother
