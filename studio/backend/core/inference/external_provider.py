@@ -57,8 +57,8 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp", "unsloth_studio"})
-# SGLang also documents both continuation flags.
-_SERVED_AS_KINDS = frozenset({"vllm", "llama_cpp", "sglang"})
+# /models owned_by -> the connection type whose fields that server takes; SGLang also documents both flags.
+_SERVED_AS_OWNERS = {"llamacpp": "llama_cpp", "vllm": "vllm", "sglang": "sglang"}
 
 # Custom may reject include_usage, so it is left out (request_usage opts in).
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
@@ -122,6 +122,7 @@ _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = 
 # Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
+_served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[
@@ -956,15 +957,11 @@ def _vllm_takes_full_effort(version: Any) -> bool:
         return False
 
 
-def _served_as_kind(props: Any, models: Any) -> Optional[str]:
+def _served_as_kind(props: Any, owner: Any) -> Optional[str]:
     """llama-server answers /props with its slot defaults; vLLM and SGLang stamp owned_by on /models."""
     if isinstance(props, dict) and isinstance(props.get("default_generation_settings"), dict):
         return "llama_cpp"
-    entries = models.get("data") if isinstance(models, dict) else None
-    owners = {
-        entry.get("owned_by") for entry in entries or () if isinstance(entry, dict)
-    } & _SERVED_AS_KINDS
-    return owners.pop() if len(owners) == 1 else None
+    return _SERVED_AS_OWNERS.get(owner) if isinstance(owner, str) else None
 
 
 def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -7970,6 +7967,7 @@ class ExternalProviderClient:
             time.monotonic() + _SERVED_WINDOW_TTL_S,
             entry.get("owned_by") in _PROMPT_PROGRESS_OWNERS,
         )
+        _served_owners[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, entry.get("owned_by"))
         window = _reported_window(entry)
         parent = entry.get("parent")
         if window is None and isinstance(parent, str) and parent in by_id:
@@ -8075,7 +8073,7 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for cache in (_served_windows, _listed_windows, _progress_servers):
+        for cache in (_served_windows, _listed_windows, _progress_servers, _served_owners):
             for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
                 del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
@@ -8123,6 +8121,15 @@ class ExternalProviderClient:
             "supports_chat_template_kwargs": self.reasoning_config is None,
         }
 
+    async def _served_owner(self, model: str) -> Optional[str]:
+        """owned_by of the served model, from the /models read the context window already makes."""
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _served_owners.get(key)
+        if cached is None or cached[0] <= time.monotonic():
+            await self.served_context_window(model)
+            cached = _served_owners.get(key)
+        return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         """(engine, chat template) of a custom server, cached for a minute; sets self._engine and self._served_as."""
         if self.provider_type != "custom" or self.api_type != "chat_completions":
@@ -8139,7 +8146,6 @@ class ExternalProviderClient:
         root = self.base_url.removesuffix("/v1")
         paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
         urls = {path: root + path for path in sorted(paths | {"/props"})}
-        urls["/models"] = _append_provider_path(self.base_url, "/models")
 
         async def probe(path: str, url: str):
             response = await _client().get(
@@ -8150,8 +8156,10 @@ class ExternalProviderClient:
             )
             return response.json() if response.status_code == 200 else None
 
-        results = await asyncio.gather(
-            *(probe(path, url) for path, url in urls.items()), return_exceptions = True
+        *results, owner = await asyncio.gather(
+            *(probe(path, url) for path, url in urls.items()),
+            self._served_owner(model),
+            return_exceptions = True,
         )
         if any(isinstance(result, httpx.ConnectError) for result in results):
             return None, None
@@ -8166,7 +8174,7 @@ class ExternalProviderClient:
         props = bodies.get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         template = template if isinstance(template, str) and template.strip() else None
-        served_as = None if engine is not None else _served_as_kind(props, bodies.get("/models"))
+        served_as = None if engine is not None else _served_as_kind(props, owner)
         for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
             del _served_engines[stale]
         _served_engines[key] = (

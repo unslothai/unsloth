@@ -43,7 +43,8 @@ def _send(
     http = httpx.AsyncClient(transport = httpx.MockTransport(handle))
     monkeypatch.setattr(external_provider, "_client", lambda: http)
     monkeypatch.setattr(external_provider, "_http_client", http)
-    external_provider._served_engines.clear()
+    for cache in ("_served_engines", "_served_windows", "_served_owners", "_progress_servers"):
+        getattr(external_provider, cache).clear()
     client = ExternalProviderClient(
         "custom", "http://10.0.0.5:8000/v1", "", reasoning_config = reasoning_config
     )
@@ -156,7 +157,8 @@ def test_a_flagged_custom_continuation_prefills_no_thought(monkeypatch, props, c
     http = httpx.AsyncClient(transport = httpx.MockTransport(handle))
     monkeypatch.setattr(external_provider, "_client", lambda: http)
     monkeypatch.setattr(external_provider, "_http_client", http)
-    external_provider._served_engines.clear()
+    for cache in ("_served_engines", "_served_windows", "_served_owners", "_progress_servers"):
+        getattr(external_provider, cache).clear()
     client = ExternalProviderClient("custom", "http://10.0.0.5:8000/v1", "")
     transport = OAICompatTransport(
         client,
