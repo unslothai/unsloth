@@ -819,7 +819,8 @@ def test_toy_task_beats_the_base_model(checkpoint, tmp_path, monkeypatch):
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(checkpoint), use_gradient_checkpointing = False
     )
-    model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16)
+    # A fixed LoRA init: an omitted random_state draws 3407 + the number of earlier calls in this process.
+    model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16, random_state = 3407)
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(120)], tokenizer, model)
     train, held = FastDecisionModel.split_holdout(items, 3407, fraction = 0.25)
     base = FastDecisionModel.evaluate(model, tokenizer, held)
@@ -968,7 +969,8 @@ def test_gradient_accumulation_matches_one_large_batch(checkpoint, tmp_path):
                 dtype = torch.float32,
                 use_gradient_checkpointing = False,
             )
-            model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+            # Both accumulation runs must start from one LoRA init.
+            model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, random_state = 3407)
             model.eval()
             items, _ = FastDecisionModel.build_dataset(
                 [_row(i) for i in range(16)], tokenizer, model

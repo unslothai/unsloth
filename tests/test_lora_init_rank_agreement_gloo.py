@@ -147,7 +147,7 @@ def _case(rank, world, tmp, ckpt, moe, seeds):
         model = get_peft_model(model, LoraConfig(**kwargs))
         digest = hashlib.sha256()
         for n, p in sorted(model.named_parameters()):
-            if "lora_" in n:
+            if "lora_" in n and not p.is_meta:  # transformers 4 expert parallel leaves some on meta
                 digest.update(n.encode())
                 digest.update(p.detach().float().numpy().tobytes())
         drawn["init"] = digest.hexdigest()
