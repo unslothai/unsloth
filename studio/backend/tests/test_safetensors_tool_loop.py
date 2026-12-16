@@ -3556,6 +3556,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll check the build result. If that is okay, I'll deploy the app.",
             "Here's my plan: 1. Open the pending request. 2. Approve it.",
             "I'll check the latest exchange rate. Please stand by.",
+            "I'll search the docs. Let me know if you'd like a summary too and I'll provide one.",
+            "I'll send the request to the API and wait to hear back.",
             "I'll run the tests; if you'd like, I'll also add a coverage report.",
             "I'll run the tests. If you'd like, I'll also add a coverage report.",
             'I\'ll update the button label to:\n"Approve"',
