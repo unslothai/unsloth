@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import numpy as np
 import pytest
 from datasets import Dataset
 
 from utils.datasets import format_and_template_dataset
+from utils.datasets.cells import system_cells
 from utils.datasets.format_conversion import convert_chatml_to_alpaca
 
 
@@ -191,3 +193,10 @@ def test_chatml_to_alpaca_keeps_a_system_prompt_column():
     )
 
     assert "Answer in French" in f"{rows[0]['instruction']} {rows[0]['input']}"
+
+
+def test_system_cells_does_not_truth_test_a_numpy_column():
+    column = np.array(["a", "b"])
+
+    assert system_cells({"system_prompt": column}, 2) is column
+    assert system_cells({}, 2) == [None, None]

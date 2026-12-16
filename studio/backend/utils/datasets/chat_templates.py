@@ -805,9 +805,7 @@ def apply_chat_template_to_dataset(
             instructions = examples["instruction"]
             n = len(instructions)
             inputs = examples["input"] if "input" in examples else [""] * n
-            systems = system_cells(examples)
-            if systems is None:
-                systems = [None] * n
+            systems = system_cells(examples, n)
             for instruction, input_, output, system in zip(
                 instructions, inputs, examples["output"], systems
             ):
@@ -897,7 +895,7 @@ def apply_chat_template_to_dataset(
 
         def _format_chatml(examples):
             convos = examples[chat_column]
-            systems = system_cells(examples) or [None] * len(convos)
+            systems = system_cells(examples, len(convos))
             row_tools = examples.get("tools") or [None] * len(convos)
             texts = []
             row_errors = []

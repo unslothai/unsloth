@@ -370,7 +370,7 @@ def convert_chatml_to_alpaca(
         outputs = []
         inputs = []
         sources = []
-        column_systems = system_cells(examples) or [None] * len(chatml_data)
+        column_systems = system_cells(examples, len(chatml_data))
 
         for index, convo, column_system in zip(
             indices or range(len(chatml_data)), chatml_data, column_systems

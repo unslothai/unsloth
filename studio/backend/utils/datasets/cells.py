@@ -53,9 +53,9 @@ def cell_text(value):
 _SYSTEM_COLUMNS = ("system", "system_prompt", "system_instruction")
 
 
-def system_cells(examples):
-    """The batch's system-prompt column, or None when it has none."""
-    return next((examples[name] for name in _SYSTEM_COLUMNS if name in examples), None)
+def system_cells(examples, rows):
+    """The batch's system-prompt column, or a None per row when it has none."""
+    return next((examples[name] for name in _SYSTEM_COLUMNS if name in examples), [None] * rows)
 
 
 _SHAREGPT_ROLES = {"human": "user", "gpt": "assistant"}
