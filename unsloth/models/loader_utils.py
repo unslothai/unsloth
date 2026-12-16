@@ -1106,8 +1106,16 @@ def resolve_unsloth_device_map(
         planner_kwargs.pop("config", None)
 
     # Free, not total: this process's context and anything else resident make total an overcommit. Guarded, because a card can still refuse mid-probe.
+    # Held to set_per_process_memory_fraction (Studio's training VRAM budget), as resolve_auto_block_swap is.
     try:
-        max_memory = {index: torch.cuda.mem_get_info(index)[0] for index in probe}
+        from ._utils import capped_cuda_free_bytes as _free_bytes
+    except Exception:  # this function executed on its own (source-exec test harnesses)
+
+        def _free_bytes(index):
+            return torch.cuda.mem_get_info(index)[0]
+
+    try:
+        max_memory = {index: _free_bytes(index) for index in probe}
     except Exception as error:
         return _fallback(f"free memory could not be read ({error})")
 
