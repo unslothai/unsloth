@@ -684,7 +684,9 @@ class MultiLoraLinear(nn.Module):
         if type(W) is nn.Parameter and W.is_inference():
             # Built under inference_mode: an ordinary copy, so compiled training can save it for dX.
             with torch.inference_mode(False):
-                base.weight = nn.Parameter(W.clone(), requires_grad = False)
+                copy = nn.Parameter(W.clone(), requires_grad = False)
+            copy.__dict__.update(W.__dict__)
+            base.weight = copy
         ranks = [int(r)] * num_adapters if isinstance(r, int) else [int(x) for x in r]
         alphas = (
             [float(lora_alpha)] * num_adapters

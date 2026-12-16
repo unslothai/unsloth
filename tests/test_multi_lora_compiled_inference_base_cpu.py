@@ -67,6 +67,27 @@ def test_inference_mode_base_with_a_weight_property_wraps():
     assert base.weight_packed is packed and "weight" not in base._parameters
 
 
+def test_inference_mode_base_weight_keeps_its_attributes():
+    with torch.inference_mode():
+        base = torch.nn.Linear(8, 8)
+    base.weight.marker = "kept"
+    ml.MultiLoraLinear(base, 2, r = 2)
+    assert not base.weight.is_inference() and base.weight.marker == "kept"
+
+
+def test_cpu_and_xpu_dequant_skip_inference_mode_only_when_compiled_with_grad():
+    import inspect
+    from unsloth.kernels import utils
+
+    source = inspect.getsource(utils)
+    assert source.count("@_inference_mode_unless_traced\n    def fast_dequantize(") == 2
+    f = utils._inference_mode_unless_traced(lambda t: t * 2)
+    x = torch.ones(2)
+    assert f(x).is_inference()
+    out = torch.compile(lambda t: f(t), backend = "aot_eager", fullgraph = True)(x.requires_grad_())
+    assert not out.is_inference() and out.requires_grad
+
+
 def test_compiled_backward_through_an_fp8_base(monkeypatch):
     fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
     from unsloth.kernels import utils
