@@ -572,6 +572,41 @@ def test_folder_reuse_does_not_inherit_a_concurrent_loads_template(monkeypatch, 
     assert [call.model_path for call in rec.calls] == [str(weights.parent)]
 
 
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"chat_template_override": "{{ messages }}"},
+        {"disable_vision": True},
+        {"llama_extra_args": ["--keep", "16"]},
+        {"reasoning_budget": 128},
+        {"reasoning_budget_message": "Answer now"},
+        {"speculative_type": "off"},
+    ],
+)
+def test_folder_reuse_respects_the_picked_files_saved_components(monkeypatch, tmp_path, saved):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    settings.set_model_override(str(weights), **saved)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    [request] = rec.calls
+    for name, value in saved.items():
+        assert getattr(request, name) == value
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_folder_reuse_checks_a_zero_reasoning_budget(monkeypatch, tmp_path, saved):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    backend._requested_reasoning_budget = 0
+    backend.last_load_intent = replace(backend.last_load_intent, reasoning_budget = 0)
+    if saved:
+        settings.set_model_override(str(weights), reasoning_budget = 0)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.reasoning_budget for call in rec.calls] == ([] if saved else [-1])
+
+
 def _one_companion_root(monkeypatch, tmp_path):
     """Both sides search one empty root, so only the check under test can refuse the reuse."""
     from utils.models import model_config

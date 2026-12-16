@@ -12127,12 +12127,14 @@ def _local_gguf_load_identity(
     resident: tuple[str, Optional[str], Optional[str], Optional[str], Any],
 ) -> Optional[tuple]:
     """What a load of this local GGUF would hand llama-server, as the resident records it:
-    (weights and projector, adapter, Engram precision). Require the same companion folder,
-    drafters and saved settings as the resident."""
-    from core.inference.llama_cpp import _lora_file_identity
+    the same weights, adapter and generation settings. Capacity and placement may differ."""
+    from core.inference.llama_cpp import _canonicalize_spec_mode, _lora_file_identity
     from utils.models import ModelConfig
     from utils.models.model_config import _local_gguf_companion_search_root
-    from utils.openai_auto_switch_settings import resolve_override_for_load
+    from utils.openai_auto_switch_settings import (
+        model_override_load_kwargs,
+        resolve_override_for_load,
+    )
 
     resident_id, resident_file, resident_variant, resident_alias, resident_intent = resident
     if not _looks_like_local_path(load_path) or not os.path.exists(os.path.expanduser(load_path)):
@@ -12170,12 +12172,22 @@ def _local_gguf_load_identity(
         key, override = resolve_override_for_load(load_path, alias_id, variant)
         if key != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]:
             return None
+        # A one-off Chat load may have cleared settings that the folder would restore.
+        launch = model_override_load_kwargs(override, is_gguf = True)
+        if any(
+            launch.get(k)
+            for k in ("engine", "llama_extra_args", "disable_vision", "chat_template_override")
+        ):
+            return None
     except Exception:
         return None
     return (
         LlamaCppBackend._gguf_load_source_identity(config.gguf_file, config.gguf_mmproj_file),
         _lora_file_identity(config.gguf_lora_file),
-        (override.get("engram_precision") or "").upper(),
+        (launch.get("engram_precision") or "").upper(),
+        launch.get("reasoning_budget", -1),
+        launch.get("reasoning_budget_message", ""),
+        _canonicalize_spec_mode(launch.get("speculative_type")) or "auto",
     )
 
 
@@ -13466,6 +13478,9 @@ async def _maybe_auto_switch_model(
                     getattr(backend, "_gguf_lora_identity", None),
                     # A one-off Engram swap changes the weights without changing any GGUF shard.
                     (getattr(backend, "_engram_precision", None) or "").upper(),
+                    getattr(backend, "_requested_reasoning_budget", -1),
+                    getattr(backend, "_requested_reasoning_budget_message", ""),
+                    getattr(backend, "_requested_spec_mode", None) or "auto",
                 )
                 if (
                     not target_sources
