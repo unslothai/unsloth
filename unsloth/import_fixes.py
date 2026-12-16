@@ -2987,7 +2987,12 @@ def fix_transformers_flex_mask_graph_breaks():
         if getattr(current, _FLEX_MASK_PATCH_FLAG, False):
             return
         # Before torch 2.6 the padded branch also pads the mask to the 128 block size.
-        if not getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", False):
+        # transformers 5.2x dropped the flag, so fall back to the torch version.
+        torch_2_6 = getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", None)
+        if torch_2_6 is None:
+            import torch
+            torch_2_6 = Version(torch.__version__) >= Version("2.6.0")
+        if not torch_2_6:
             return
         if not _flex_mask_reads_padding_values(masking_utils, current):
             return
