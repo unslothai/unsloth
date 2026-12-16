@@ -44,10 +44,7 @@ _KERNEL_RUNS = _SM80 or (has_real_cuda() and LH._is_rocm_torch(torch))
 
 @pytest.fixture(autouse = True)
 def _keep_packed_router_original():
-    # With unsloth.utils.hf_packed_attention loaded (any earlier packed trainer in this process),
-    # patch_large_head_attention installs beneath its router by rewriting _ORIG_SDPA[0], which the
-    # tests' ALL_ATTENTION_FUNCTIONS restore does not undo. The router left there belongs to this
-    # standalone module, so a later compiled sdpa call fails to re-import it by name in dynamo.
+    # Restore _ORIG_SDPA (ALL_ATTENTION_FUNCTIONS misses it): a stale router breaks dynamo's by-name import.
     packed = sys.modules.get("unsloth.utils.hf_packed_attention")
     orig = getattr(packed, "_ORIG_SDPA", None)
     saved = list(orig) if isinstance(orig, list) else None
