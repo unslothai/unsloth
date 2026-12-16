@@ -3322,7 +3322,6 @@ const Composer: FC<{
     (s) => s.openPanel !== "none",
   );
   const decisionDrawerOpen = loadedIsDecision && decisionPanelOpen;
-  const t = useT();
   const codeToolsEnabled = useChatRuntimeStore((s) => s.codeToolsEnabled);
   const imageToolsEnabled = useChatRuntimeStore((s) => s.imageToolsEnabled);
   const supportsBuiltinImageGeneration = useChatRuntimeStore(
