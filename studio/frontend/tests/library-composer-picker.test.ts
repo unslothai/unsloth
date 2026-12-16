@@ -66,7 +66,6 @@ function pickerHarness({
     useLayoutEffect: effect,
   };
   const aui = { composer: () => ({ getState: () => ({ isEditing: true }), addAttachment: add }) };
-  // The list view: its rows are the cmdk items these tests pick.
   (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => "list", setItem: () => {} };
   const { LibraryAttachmentPicker } = loadWithStubs<{
     LibraryAttachmentPicker: (props: { onClose: () => void }) => StubElement;
@@ -126,7 +125,6 @@ function findNode(tree: unknown, match: (node: StubElement) => boolean): StubEle
   return match(node) ? node : findNode(node.props?.children, match);
 }
 
-/** Selects the row, then presses "Add to chat": rows toggle a selection that the footer button attaches. */
 function pickAndAdd(host: ReturnType<typeof pickerHarness>, instance: Parameters<ReturnType<typeof pickerHarness>["render"]>[0]) {
   (selectedRow(host.render(instance)).props.onSelect as () => void)();
   const add = findNode(host.render(instance), (node) => node.props?.["data-add-chosen"] === "");

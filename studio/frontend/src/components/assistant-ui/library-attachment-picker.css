@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* Out to the dialog's right edge, where ListScrollbar draws the thumb; 6px out on the left too, so the
-   list's overflow clip does not cut the cards' shadows (the padding below puts them back in line). */
+/* Wider than the content so the overflow clip keeps the cards' shadows; padding realigns them. */
 .library-pick-scroll {
 	margin-left: calc(-6px * var(--ui-space-scale, 1));
 	margin-right: calc(-24px * var(--ui-space-scale, 1));
@@ -25,7 +24,6 @@
 	opacity: 0.6;
 }
 
-/* Short of the thumb's lane; shown only while there is more that way. */
 .library-pick-fade {
 	position: absolute;
 	left: 0;
@@ -48,7 +46,6 @@
 	opacity: 1;
 }
 
-/* ChatGPT's thumb width; ListScrollbar shows it while the list is hovered or dragged. */
 .library-pick-thumb {
 	right: calc(4px * var(--ui-space-scale, 1));
 	width: calc(7px * var(--ui-space-scale, 1));
@@ -59,7 +56,6 @@
 }
 
 .library-pick-footer {
-	/* Into the dialog's 20px section gap, so the list keeps the room. */
 	margin-top: calc(-14px * var(--ui-space-scale, 1));
 	padding-block: 0 calc(22px * var(--ui-space-scale, 1));
 }

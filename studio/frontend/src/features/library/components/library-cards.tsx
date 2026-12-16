@@ -210,7 +210,6 @@ function PlayButton({ item }: { item: LibraryItem }) {
   );
 }
 
-/** `menu={false}` drops the actions menu and `square` overrides the image layout setting, for the composer's picker. */
 export function ItemCard({
   item,
   menu = true,

@@ -49,7 +49,7 @@ import { ItemCard, ItemTile } from "@/features/library/components/library-cards"
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import "./library-attachment-picker.css";
 
-// Date and time apart, joined by a comma: the combined format reads "Dec 12 at 3:32 PM" in English.
+// Formatted apart: the combined format reads "Dec 12 at 3:32 PM".
 function fileTime(ts: number, locale: string): string {
   if (!Number.isFinite(ts)) return "";
   const date = new Date(ts);
@@ -172,7 +172,6 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   }, [items, query]);
 
 
-  // Picked in click order; attached together by "Add to chat".
   const [chosen, setChosen] = useState<string[]>([]);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
   const toggle = (id: string) =>
@@ -217,7 +216,6 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
     toggle: (key: string) => toggle(key.replace(/^item:/, "")),
   };
 
-  // The Library's cards open through these actions; here opening a card attaches it.
   const pickActions: LibraryActions = {
     folders: [],
     openItem: (item) => toggle(item.id),
@@ -332,7 +330,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
               ))
             )}
           </CommandList>
-          {/* After the list, so they paint over its positioned cards; keyed on ListScrollbar's data-fade-*. */}
+          {/* After the list, so they paint over its positioned cards. */}
           <div className="library-pick-fade" data-edge="top" aria-hidden="true" />
           <div className="library-pick-fade" data-edge="bottom" aria-hidden="true" />
           {/* Drawn: a macOS overlay bar ignores ::-webkit-scrollbar, as in Settings. */}
