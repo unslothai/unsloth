@@ -372,6 +372,7 @@ def _densify(module, stash_packed = True):
         # Drop, not stash, the kernel launchers: they cannot be deep-copied, and PEFT deep-copies the module.
         module.__dict__.pop("_int4_quant_state", None)
         module.__dict__.pop("_int4_layout", None)
+        module._buffers.pop("weight_shape", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 

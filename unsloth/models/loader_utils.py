@@ -3959,7 +3959,11 @@ def _densify_packed_for_modules_to_save(module):
             count += 1
             continue
         weight = sub._parameters.get("weight")
-        if isinstance(weight, torch.Tensor) and weight.dtype in _FP8_DTYPES:
+        if (
+            isinstance(sub, torch.nn.Linear)
+            and isinstance(weight, torch.Tensor)
+            and weight.dtype in _FP8_DTYPES
+        ):
             dense = _native_fp8_dense_weight(sub)
             if dense is not None:
                 for name in _NATIVE_FP8_SCALE_NAMES:

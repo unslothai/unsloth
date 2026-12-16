@@ -115,7 +115,7 @@ def test_modules_to_save_decodes_a_packed_linear(kind):
         assert not any(
             k.startswith("_unsloth_") and k.endswith("_packed_state") for k in m.__dict__
         )
-        assert not any(n.startswith("weight_") for n in m._parameters)
+        assert not any(n.startswith("weight_") for n in (*m._parameters, *m._buffers))
     assert isinstance(lora.base_model.model.q.base_layer, packed_type)
     x = torch.randn(3, 64, device = want.device, dtype = want.dtype)
     trained(x).float().square().mean().backward()
