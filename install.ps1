@@ -10100,8 +10100,7 @@ main()
         }
     }
 
-    # Port of install.sh's cu130 route (torch 2.13 / 2.14 are what prebuilt-wheels-cu13 serves). Windows x64
-    # takes 2.14 like Linux aarch64: engines run inside WSL here, so nothing shares this torch.
+    # Port of install.sh's cu130 route; Windows x64 takes 2.14 (engines run in WSL, so nothing shares this torch).
     $script:Cu130TorchCeiling = "2.15.0"
     $script:Cu130NewInstallTorchSpec = "torch>=2.14.0,<2.15.0"
     $script:Cu130NewInstallVisionSpec = "torchvision>=0.29.0,<0.30.0"

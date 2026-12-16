@@ -18,8 +18,7 @@ import re
 import sys
 from typing import Callable, Optional
 
-# Oldest managed CUDA torch RTX 50-series GPUs are supported on; install.ps1's new-install spec
-# ($script:Cu130NewInstallTorchSpec, now 2.14) never sits below it, so a 2.13 install is not nagged to Repair.
+# Oldest torch supporting RTX 50-series; install.ps1's new-install spec sits at or above it, so 2.13 is not nagged.
 WINDOWS_MANAGED_TORCH_FLOOR = (2, 13)
 _SM120 = 12
 # The managed torch comes from the cu130 index, which install.ps1 picks only for a driver supporting CUDA 13.0.

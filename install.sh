@@ -4535,8 +4535,7 @@ TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
 _CU130_NEW_INSTALL_VISION="torchvision>=0.28.0,<0.29.0"
-# Linux aarch64 takes 2.14 (faster there; prebuilt-wheels-cu13 has its kernels). x86_64 stays on 2.13,
-# the release Studio's locked vLLM / SGLang share; managed engines are x86_64 only.
+# aarch64 takes 2.14; x86_64 stays on 2.13, the torch Studio's locked vLLM / SGLang (x86_64 only) share.
 case "$OS:$_ARCH" in
     linux:aarch64|linux:arm64|wsl:aarch64|wsl:arm64)
         _CU130_NEW_INSTALL_TORCH="torch>=2.14.0,<2.15.0"

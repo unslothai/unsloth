@@ -460,7 +460,7 @@ _XFORMERS_WHEEL_VERSIONS: dict[str, dict[str, str]] = {
     "2.11.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
     "2.12.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
     "2.13.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
-    # 0.0.36 is pure Python and needs MSLK, which has no torch 2.14 build: 2.14 stays on 0.0.35.
+    # 0.0.36 needs MSLK, which has no torch 2.14 build.
     "2.14.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
 }
 
