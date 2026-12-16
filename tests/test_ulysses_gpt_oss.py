@@ -202,13 +202,18 @@ def _install_zoo_attention_forward():
                 for p in signature.parameters.values()
             ]
         )
-        assert patch_function_past_key_values(gpt_oss.GptOssAttention, "forward", [forward])
-    assert gpt_oss.GptOssAttention.forward is not hf_forward
-    assert (
-        vars(gpt_oss.GptOssAttention)["_original_modeling_gpt_oss_GptOssAttention_forward"]
-        is hf_forward
+        if not patch_function_past_key_values(gpt_oss.GptOssAttention, "forward", [forward]):
+            raise RuntimeError("patch_function_past_key_values refused the stand-in forward")
+    # RuntimeError, not assert: the zoo_unrouted control expects AssertionError and must not pass on a setup failure.
+    stashed = vars(gpt_oss.GptOssAttention).get(
+        "_original_modeling_gpt_oss_GptOssAttention_forward"
     )
-    assert not uh._calls_attention_registry(gpt_oss.GptOssAttention.forward)
+    if (
+        gpt_oss.GptOssAttention.forward is hf_forward
+        or stashed is not hf_forward
+        or uh._calls_attention_registry(gpt_oss.GptOssAttention.forward)
+    ):
+        raise RuntimeError("zoo GptOssAttention forward was not installed as expected")
 
 
 def _model_case(
