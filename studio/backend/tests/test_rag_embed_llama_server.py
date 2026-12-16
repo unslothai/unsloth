@@ -519,14 +519,49 @@ def test_gpu_fallback_is_retried_after_embedding_model_change(monkeypatch):
     b._spawn("org/first")
     b._spawn("org/first")
     b._spawn("org/second")
+    b._spawn("org/first")
 
     assert calls == [
         ("org/first", True),
         ("org/first", False),
         ("org/first", False),
         ("org/second", True),
+        ("org/first", False),
     ]
-    assert b._force_cpu is False
+    assert b._force_cpu is True
+
+
+def test_failed_model_switch_preserves_prior_cpu_fallback(monkeypatch):
+    monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
+    monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        config,
+        "effective_gguf_repo_for_embedding_model",
+        lambda model: f"{model}-GGUF",
+    )
+    b = LlamaServerBackend()
+    calls = []
+
+    def fake_spawn_once(use_gpu, model_name = None):
+        calls.append((model_name, use_gpu))
+        if model_name == "org/second":
+            raise OSError("model download failed before adoption")
+        b._model_repo = config.effective_gguf_repo_for_embedding_model(model_name)
+        if use_gpu:
+            raise RuntimeError("GPU start failed for first model")
+
+    monkeypatch.setattr(b, "_spawn_once", fake_spawn_once)
+    b._spawn("org/first")
+    with pytest.raises(OSError, match = "download failed"):
+        b._spawn("org/second")
+    b._spawn("org/first")
+
+    assert calls == [
+        ("org/first", True),
+        ("org/first", False),
+        ("org/second", True),
+        ("org/first", False),
+    ]
 
 
 def test_spawn_explicit_gpu_does_not_fall_back(monkeypatch):
@@ -786,6 +821,9 @@ class _CrashingGpuServer:
 
         def fake_spawn_once(use_gpu, model_name = None):
             self.spawns.append("gpu" if use_gpu else "cpu")
+            backend._model_repo = config.effective_gguf_repo_for_embedding_model(
+                model_name or config.effective_embedding_model()
+            )
             backend._process = _FakeProc(alive = True, returncode = 0)
             backend._on_gpu = use_gpu
             backend._port = 9000

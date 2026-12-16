@@ -198,7 +198,8 @@ class LlamaServerBackend:
         self._model_repo: str | None = None
         self._binary: str | None = None
         self._binary_path_revision: int | None = None
-        # Sticky after an auto GPU start fails or a GPU server crashes twice on one request.
+        # Sticky per GGUF repo after an auto GPU start fails or a GPU server crashes twice.
+        self._cpu_fallback_repos: set[str] = set()
         self._force_cpu = False
         self._on_gpu = False
         # trust_env=False skips HTTP(S)_PROXY; full URLs per request survive a respawn.
@@ -846,9 +847,9 @@ class LlamaServerBackend:
         desired = config.effective_gguf_repo_for_embedding_model(
             model_name or config.effective_embedding_model()
         )
-        # The fallback belongs to the model that failed, not to every model this backend serves.
-        if self._model_repo is not None and self._model_repo != desired:
-            self._force_cpu = False
+        # A failed switch may leave _model_repo on the previous model; resolve the pin by
+        # requested repo so its CPU fallback survives that failed switch.
+        self._force_cpu = desired in self._cpu_fallback_repos
         use_gpu = self._use_gpu()
         try:
             self._spawn_once(use_gpu, model_name)
@@ -864,6 +865,7 @@ class LlamaServerBackend:
                 return
             if use_gpu and not config.embed_device_requires_gpu():
                 logger.warning("embed server GPU start failed; falling back to CPU")
+                self._cpu_fallback_repos.add(desired)
                 self._force_cpu = True
                 self._spawn_once(False, model_name)
             else:
@@ -1148,6 +1150,8 @@ class LlamaServerBackend:
         if not self._on_gpu or self._force_cpu or config.embed_device_requires_gpu():
             return False
         logger.warning("llama-server embedder crashed twice on the GPU; continuing on CPU")
+        if self._model_repo is not None:
+            self._cpu_fallback_repos.add(self._model_repo)
         self._force_cpu = True
         return True
 
