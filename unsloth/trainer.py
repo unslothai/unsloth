@@ -1769,7 +1769,9 @@ class UnslothTrainer(SFTTrainer):
             if getattr(self.args, "loraplus_lr_ratio", None) is not None:
                 raise ValueError(_LORAPLUS_WITH_Q_GALORE)
             embedding_lr = getattr(self.args, "embedding_learning_rate", None)
-            return self._create_q_galore_optimizer(
+            # Class-qualified: plain TRL trainers reach this through rl.py's LoRA+ routing.
+            return UnslothTrainer._create_q_galore_optimizer(
+                self,
                 q_galore_config,
                 embedding_lr,
                 model = target_model,

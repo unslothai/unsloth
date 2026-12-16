@@ -177,3 +177,38 @@ def test_gpu_route_trl_config_routes_loraplus_and_embedding_lr(tmp_path, kind):
     assert lora_b and all(lr == pytest.approx(1e-3 * 16) for lr in lora_b.values()), lrs
     assert lora_a and all(lr == pytest.approx(1e-3) for lr in lora_a.values()), lrs
     assert len(factors) == 2 and all(lr == pytest.approx(1e-5) for lr in factors.values()), lrs
+
+
+def test_gpu_route_plain_trainer_reaches_q_galore(tmp_path, monkeypatch):
+    # UnslothTrainingArguments(q_galore_config, embedding_learning_rate) on a plain SFTTrainer is routed through
+    # UnslothTrainer.create_optimizer, which must build the Q-GaLore optimizer without an SFTTrainer method.
+    pytest.importorskip("trl")
+    import unsloth  # noqa: F401
+    import trl
+    from unsloth.trainer import QGaloreConfig, UnslothTrainer, UnslothTrainingArguments
+
+    sentinel = object()
+    seen = {}
+
+    def fake_q_galore(
+        self,
+        config,
+        embedding_lr = None,
+        model = None,
+    ):
+        seen.update(config = config, embedding_lr = embedding_lr, model = model)
+        return sentinel
+
+    monkeypatch.setattr(UnslothTrainer, "_create_q_galore_optimizer", fake_q_galore)
+    config = QGaloreConfig()
+    args = UnslothTrainingArguments(
+        output_dir = str(tmp_path),
+        report_to = "none",
+        q_galore_config = config,
+        embedding_learning_rate = 1e-5,
+    )
+    trainer = object.__new__(trl.SFTTrainer)
+    trainer.args, trainer.model, trainer.optimizer = args, object(), None
+    assert not isinstance(trainer, UnslothTrainer)
+    assert trainer.create_optimizer() is sentinel
+    assert seen["config"] is config and seen["embedding_lr"] == 1e-5
