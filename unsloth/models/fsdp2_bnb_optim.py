@@ -243,6 +243,34 @@ def _ademamix_saved_offset(absmax, n, device):
     return _ademamix_second_offset(n, blocks, device)
 
 
+def relayout_ademamix_state1(
+    raw,
+    device,
+    recorded = None,
+):
+    """AdEMAMix 8-bit state1 / absmax1 relaid for `device`'s kernel; None when already so, not ragged, or unknown
+    (`recorded`: the writer's "flat" / "row", else read off the scales)."""
+    codes, absmax = raw.get("state1"), raw.get("absmax1")
+    if not torch.is_tensor(absmax) or absmax.dim() != 2 or "qmap1" not in raw:
+        return None
+    n, blocks = codes[0].numel(), absmax.shape[1]
+    if n == 0 or n % _BLOCKSIZE == 0:
+        return None
+    source = _ademamix_saved_offset(absmax, n, recorded or device)
+    target = _ademamix_second_offset(n, blocks, device)
+    if source == target:
+        return None
+    flat = absmax.reshape(-1)
+    if target == blocks:
+        # Flat to row: the same scales, one row per EMA.
+        return dict(raw, absmax1 = torch.stack((flat[:blocks], flat[source : source + blocks])))
+    # Row to flat: the kernel shares one slot between the EMAs, so requantize.
+    dense = _dequantize(raw, "state1", codes.device, stepped_on = "row")
+    out_codes, out_absmax = torch.empty_like(codes), torch.empty_like(absmax)
+    _quantize_into(dense, raw["qmap1"], out_codes, out_absmax, device = device)
+    return dict(raw, state1 = out_codes, absmax1 = out_absmax)
+
+
 def _dequantize(
     raw,
     key,

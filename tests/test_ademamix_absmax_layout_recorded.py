@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import functools
 import os
 import sys
 import types
@@ -138,6 +139,12 @@ def test_layout_save_wrapper_keeps_async_checkpoints(mods):
     other._save_optimizer_and_scheduler = lambda output_dir: None
     assert pr.install_portable_resume(other)
     assert ac._sharded(other)
+    # A later per-instance wrapper of the layout save is a real replacement.
+    save = trainer._save_optimizer_and_scheduler
+    trainer._save_optimizer_and_scheduler = functools.wraps(save)(
+        lambda output_dir: save(output_dir)
+    )
+    assert ac._sharded(trainer)
 
 
 def test_recorded_flat_layout_switches_to_32bit_on_cpu(mods):
@@ -172,3 +179,35 @@ def test_mixed_device_kinds_record_nothing(mods, monkeypatch):
     finally:
         handle.remove()
         opt.param_groups[0]["params"].pop()
+
+
+def test_recorded_flat_layout_stays_8bit_on_cpu(mods):
+    # Default resume: the receiver stays 8-bit, so the CPU kernel needs absmax1 one row per EMA.
+    bo, pr = mods
+    model, opt, expected = _flat_checkpoint()
+    saved = opt.state_dict()
+    saved[KEY] = True
+    receiver = bnb.optim.AdEMAMix8bit([model.weight], lr = 1e-3)
+    receiver.load_state_dict(pr._prepare_packed_adam(None, receiver, saved))
+    raw = receiver.state[model.weight]
+    assert raw["state1"].dtype == torch.uint8
+    slow = raw["qmap1"][raw["state1"][1].long()] * raw["absmax1"][1].repeat_interleave(256)[:4097]
+    torch.testing.assert_close(slow, expected, rtol = 0, atol = 0)
+
+
+def test_row_checkpoint_is_requantized_for_a_flat_kernel(mods, monkeypatch):
+    bo, pr = mods
+    model, opt, _ = _flat_checkpoint()
+    saved = opt.state_dict()
+    saved[KEY] = False
+    dense = bo._dequantize(opt.state[model.weight], "state1", "cpu", stepped_on = "row")
+    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: True)
+    receiver = bnb.optim.AdEMAMix8bit([model.weight], lr = 1e-3)
+    entry = pr._adapt_bnb_moment_precision(receiver, saved)["state"][0]
+    raw = next((v for v in entry.values() if isinstance(v, dict)), entry)
+    assert raw["absmax1"].reshape(-1)[-1].item() == 0
+    out = bo._dequantize(raw, "state1", "cpu", stepped_on = "flat")
+    # Only the first EMA's tail block shares its scale with the second EMA's first block, so only it requantizes.
+    torch.testing.assert_close(out[1], dense[1], rtol = 0, atol = 0)
+    torch.testing.assert_close(out[0, :4096], dense[0, :4096], rtol = 0, atol = 0)
+    torch.testing.assert_close(out[0, 4096:], dense[0, 4096:], rtol = 0.02, atol = 0)
