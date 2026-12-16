@@ -165,3 +165,54 @@ def test_dense_gguf_load_is_not_a_reusable_gguf_export_checkpoint(tmp_path, reco
     # Control: without the GGUF load record the local folder is still treated as the loaded checkpoint.
     assert unsloth_save._gguf_reuses_loaded_checkpoint(model) is (not record)
     assert unsloth_save._gguf_writes_16bit_checkpoint(model) is record
+
+
+def test_non_peft_gguf_export_of_a_dense_gguf_load_writes_its_weights(tmp_path, monkeypatch):
+    # transformers keeps its GGUF quantizer on a dense load and refuses save_pretrained; the converter must instead
+    # get the loaded weights with a config free of the GGUF quantization_config, and the live model stays as it was.
+    import json
+    import os
+
+    from safetensors.torch import load_file
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
+    from unsloth import save as unsloth_save
+
+    _new_gguf_path()
+    source = tmp_path / "source"
+    source.mkdir()
+    _write_llama_gguf(source / "tiny.gguf")
+    model = AutoModelForCausalLM.from_pretrained(
+        source, gguf_file = "tiny.gguf", dtype = torch.bfloat16
+    )
+    gp._remember_gguf_load(model, "tiny.gguf")
+    quantizer = getattr(model, "hf_quantizer", None)
+    vocab = {f"t{i}": i for i in range(model.config.vocab_size)}
+    backend = Tokenizer(models.WordLevel(vocab, unk_token = "t0"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = backend, bos_token = "t1", eos_token = "t2", unk_token = "t0"
+    )
+
+    class Converted(Exception):
+        pass
+
+    seen = {}
+
+    def fake_save_to_gguf(**kwargs):
+        seen["dir"] = kwargs["model_directory"]
+        seen["config"] = json.load(open(os.path.join(seen["dir"], "config.json")))
+        seen["weights"] = load_file(os.path.join(seen["dir"], "model.safetensors"))
+        raise Converted()
+
+    monkeypatch.setattr(unsloth_save, "save_to_gguf", fake_save_to_gguf)
+    with pytest.raises(RuntimeError, match = "Converted"):
+        unsloth_save.unsloth_save_pretrained_gguf(
+            model, str(tmp_path / "out"), tokenizer = tokenizer, quantization_method = "f16"
+        )
+    assert os.path.realpath(seen["dir"]) == os.path.realpath(tmp_path / "out")
+    assert "quantization_config" not in seen["config"]
+    live = model.state_dict()
+    for name in ("model.layers.0.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.weight"):
+        assert torch.equal(seen["weights"][name], live[name])
+    assert getattr(model, "hf_quantizer", None) is quantizer

@@ -935,6 +935,33 @@ def _detach_hf_quantizers(model):
     return detached
 
 
+@contextmanager
+def _gguf_dense_load_saveable(model):
+    """transformers keeps its GGUF quantizer on a dense GGUF load: `save_pretrained` refuses it as not serializable and
+    would write a `quantization_config` the converter does not know. The weights are plain tensors, so detach both."""
+    from unsloth.models.gguf_packed import is_gguf_dense_load
+
+    if not is_gguf_dense_load(model):
+        yield
+        return
+    detached = _detach_hf_quantizers(model)
+    config = model.config
+    popped = []
+    for cfg in {
+        id(config): config,
+        id(config.get_text_config()): config.get_text_config(),
+    }.values():
+        if "quantization_config" in vars(cfg):
+            popped.append((cfg, vars(cfg).pop("quantization_config")))
+    try:
+        yield
+    finally:
+        for cfg, value in popped:
+            cfg.quantization_config = value
+        for owner, quantizer in detached:
+            owner.hf_quantizer = quantizer
+
+
 def _merge_needs_cache_purge(model, *directories):
     """True unless every directory (the destination and the spill location, which may sit on
     different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
@@ -5737,7 +5764,7 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    with _internal_mtp_save():
+                    with _internal_mtp_save(), _gguf_dense_load_saveable(self):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
