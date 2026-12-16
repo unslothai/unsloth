@@ -14566,6 +14566,7 @@ _MCP_LISTING_FORCED: ContextVar = ContextVar("mcp_listing_forced", default = Non
 _MCP_LISTING_IMAGE: ContextVar = ContextVar("mcp_listing_image", default = False)
 _MCP_LISTING_REMEMBER: ContextVar = ContextVar("mcp_listing_remember", default = True)
 _MCP_SERVER_IDS: ContextVar[frozenset[str] | None] = ContextVar("mcp_server_ids", default = None)
+_MCP_ALLOW_DISABLED: ContextVar[bool] = ContextVar("mcp_allow_disabled", default = False)
 # A dict set per request, so the listing can fill it from a thread running in a copy of the request's context.
 _MCP_LISTING_MATCHES: ContextVar = ContextVar("mcp_listing_matches", default = None)
 # (account, thread) -> MCP tools the thread ran while they were deferred, oldest first.
@@ -15500,8 +15501,11 @@ def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     return selected is not None and server_id not in selected
 
 
-def set_mcp_server_scope(server_ids: frozenset[str] | None) -> None:
+def set_mcp_server_scope(
+    server_ids: frozenset[str] | None, *, allow_disabled: bool = False
+) -> None:
     _MCP_SERVER_IDS.set(server_ids)
+    _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
 
 
 async def set_mcp_project_scope(session_id: str | None) -> None:
@@ -15518,10 +15522,11 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
 
     keyless = keyless_caller(current_account())
     selected = _MCP_SERVER_IDS.get()
+    allow_disabled = _MCP_ALLOW_DISABLED.get() and selected is not None
     enabled = [
         server
         for server in servers
-        if server.get("is_enabled")
+        if (server.get("is_enabled") or (allow_disabled and server["id"] in selected))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -16039,11 +16044,12 @@ def execute_tool(
             return f"Error: MCP server for tool '{tool_name}' not found"
         server_id = server["id"]
         display = server.get("display_name") or server_id
-        if not server.get("is_enabled"):
+        selected = _MCP_SERVER_IDS.get()
+        allow_disabled = _MCP_ALLOW_DISABLED.get() and selected is not None and server_id in selected
+        if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
-        selected = _MCP_SERVER_IDS.get()
         if selected is not None and server_id not in selected:
             return f"Error: MCP server '{display}' is outside this run's selection"
         if not _mcp_server_allowed(server):
@@ -16092,7 +16098,7 @@ def execute_tool(
             )
             if not (
                 fresh_mapping
-                and fresh.get("is_enabled")
+                and (fresh.get("is_enabled") or allow_disabled)
                 and mcp_image.recipient
                 == _mcp_image_recipient(server, mapping)
                 == _mcp_image_recipient(fresh, fresh_mapping)
@@ -16112,7 +16118,7 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
-                and bool(row.get("is_enabled"))
+                and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
                 and bool(row.get("use_oauth")) == use_oauth

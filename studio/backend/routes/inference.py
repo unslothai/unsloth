@@ -6956,7 +6956,7 @@ async def _select_request_tools(
         if scheduled_server_ids is None:
             await set_mcp_project_scope(getattr(payload, "session_id", None))
         else:
-            set_mcp_server_scope(scheduled_server_ids)
+            set_mcp_server_scope(scheduled_server_ids, allow_disabled = True)
         mcp_tools = await get_enabled_mcp_tools()
         if scheduled_server_ids is not None and not mcp_tools:
             raise HTTPException(
