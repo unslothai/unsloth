@@ -229,7 +229,6 @@ def apply_save_strategy(
 
 
 def _optimizer_overrides(training_args) -> dict:
-    """Explicit clipping and AdamW betas; unset keeps each branch's own default."""
     keys = ("max_grad_norm", "adam_beta1", "adam_beta2")
     return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
 

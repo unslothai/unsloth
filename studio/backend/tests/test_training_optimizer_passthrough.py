@@ -53,7 +53,6 @@ from core.training import trainer as tmod  # noqa: E402
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
-# The Qwen2.5 GRPO notebook's optimizer settings.
 NOTEBOOK = {"max_grad_norm": 0.1, "adam_beta1": 0.9, "adam_beta2": 0.99}
 
 
