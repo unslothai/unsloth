@@ -14692,6 +14692,17 @@ def usable_cuda_bytes(device):
     return max(0, int(usable))
 
 
+def capped_cuda_free_bytes(device):
+    """Free bytes on `device`, capped at set_per_process_memory_fraction's budget (`fraction * total - allocated`)."""
+    free, total = torch.cuda.mem_get_info(device)
+    fraction = _memory_fraction(device)
+    if 0.0 < fraction < 1.0:
+        free = max(
+            0, min(int(free), int(total * fraction) - int(torch.cuda.memory_allocated(device)))
+        )
+    return free
+
+
 def remember_offload_max_memory(model, planner_kwargs):
     """Keep the per-GPU `max_memory` the load was given on the model, so the offload_layers re-plans after the load
     (get_peft_model, the trainer) stay inside the same budget instead of filling the card. Nothing is recorded
