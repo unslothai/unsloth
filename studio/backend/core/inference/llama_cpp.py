@@ -5164,15 +5164,18 @@ _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
 # free that leaves out the VRAM the desktop and other apps hold, and WDDM moves the overrun to
 # shared memory. With 1 GiB held by another process on a 16 GB card, 1024 MiB cut Qwen4 decode
 # about 7x and 1536 by 2.7x; 2048 had no spill. Cards under 15 GiB are not measured yet and keep
-# llama.cpp's 1024 (_SMALL). UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB sets the margin in MiB on any card
-# ("0" or "off": llama.cpp's 1024 everywhere, the previous behaviour).
+# llama.cpp's 1024 (_SMALL). A dense model keeps 1024 too: on a 16 GB card with 1 GiB held by
+# another process, Qwen3.8-27B at 1024 put 52 of 66 layers on the GPU (47 at 2048), decoded 25%
+# faster, and its shared memory stayed below the 2048 arm's. UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB sets
+# the margin in MiB on any card and model ("0" or "off": llama.cpp's 1024 everywhere).
 _WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
 _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
 
 
-def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
-    """--fit-target margin for a discrete Windows CUDA card (never below llama.cpp's 1024)."""
+def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True) -> float:
+    """--fit-target margin for a discrete Windows CUDA card (never below llama.cpp's 1024); ``moe`` is
+    whether the model has routed experts, the case the 2048 margin was measured on."""
     raw = os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return _LLAMA_FIT_TARGET_DEFAULT_MIB
@@ -5181,6 +5184,8 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float]) -> float:
             return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, float(raw))
         except ValueError:
             pass
+    if not moe:
+        return _LLAMA_FIT_TARGET_DEFAULT_MIB
     if total_mib and 0 < total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
         return max(_LLAMA_FIT_TARGET_DEFAULT_MIB, _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
@@ -34615,7 +34620,8 @@ class LlamaCppBackend:
                     ):
                         _sysmem_delta_by_idx = {
                             int(_idx): _windows_sysmem_fit_margin_mib(
-                                total_by_idx.get(_idx) or _free
+                                total_by_idx.get(_idx) or _free,
+                                moe = int(self.n_moe_layers or 0) > 0,
                             )
                             - _LLAMA_FIT_TARGET_DEFAULT_MIB
                             for _idx, _free in gpus
