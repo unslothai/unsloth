@@ -263,8 +263,10 @@ def prepare_ltx25_first_frame(
     width: Optional[int] = None,
     height: Optional[int] = None,
 ) -> Any:
-    """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept."""
+    """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF, normally keeping the source aspect.
+    With a target canvas, centre-crop first if the codec would lose an edge or the cover resize would
+    exceed ``LTX25_COVER_MAX_BYTES``.
+    """
     from PIL import Image
 
     size = _ltx25_fit_size(*image.size)
