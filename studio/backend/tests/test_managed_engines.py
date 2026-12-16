@@ -940,7 +940,8 @@ def test_studio_tool_execution_refuses_a_response_format_it_cannot_honor(monkeyp
     class Backend:
         active_model_name = "m"
         models = {"m": {"engine": "vllm", "context_length": 2048, "supports_tools": True}}
-        _managed_engine = None
+        # The route reads _managed_engine before refusing, so a served vllm model needs one.
+        _managed_engine = ManagedEngine("vllm")
 
         def reset_generation_state(self, caller_cancel_event = None):
             pass
@@ -1945,6 +1946,38 @@ def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
     )
     always = {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1"} if engine == "vllm" else {}
     assert ADAPTERS[engine].environment(size) == {**always, **multi_gpu}
+
+
+@pytest.mark.parametrize(
+    ("parallelism", "expected"), [("tensor", [0]), ("pipeline", [0, 1]), ("data", [0, 1])]
+)
+def test_an_omitted_gpu_pick_is_every_gpu_for_pipeline_and_data(monkeypatch, parallelism, expected):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("vllm")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "vllm", engine_parallelism = parallelism)
+    assert managed_engine.validate_load("vllm", request) == expected
+
+
+def test_strata_keeps_one_gpu_when_sent_a_stack_parallelism(monkeypatch):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("strata")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda _name, _platform, ids: ids)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "strata", engine_parallelism = "pipeline")
+    assert managed_engine.validate_load("strata", request) == [0]
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])

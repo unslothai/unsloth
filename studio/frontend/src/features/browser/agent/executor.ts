@@ -322,6 +322,7 @@ async function postResult(action: BrowserAction, result: Result): Promise<void> 
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const FOCUS_SETTLE_MS = 120;
 
 const findTab = (tabId: string) => useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
 
@@ -374,6 +375,9 @@ const AGENT_ERRORS = [
   /^r\d{1,9} is a radio button; select another option in its group instead\.$/,
   /^r\d{1,9} is a (checkbox|radio|switch); value must be "true", "false" or its own label\. Pick the ref of the option to choose\.$/,
   /^that key does nothing in this field; click or type instead\.$/,
+  /^Enter did not send the form: its submit button is disabled; snapshot to see what it still needs\.$/,
+  /^Enter does not send a form with several fields and no submit button; click the control that sends it\.$/,
+  /^the form did not send: a field is empty or invalid; snapshot to see which\.$/,
   /^r\d{1,9} has no such option; snapshot it to see its options\.$/,
   /^r\d{1,9} is not a dropdown or checkbox; click it, then click the option\.$/,
   /^r\d{1,9} is no longer on the page; call browser_snapshot for fresh refs\.$/,
@@ -1074,9 +1078,21 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
-    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "", submit: action.submit === true });
+    // Slate and Draft.js move their caret on focus; typing before that lands at the old caret.
+    const focused = await pageCall(ready, { op: "focus", ref });
+    if (!focused.ok) return { ok: false, error: focused.error };
+    await sleep(FOCUS_SETTLE_MS);
+    if (signal?.aborted) return { ok: false, error: STOPPED };
+    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "" });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
+    // A call of its own, so Enter lands after the page's updates for the typing, as a real one does.
+    if (action.submit === true) {
+      if (signal?.aborted) return { ok: false, error: STOPPED };
+      const pressed = await pageCall(ready, { op: "press", key: "Enter", ref });
+      if (!pressed.ok) return { ok: false, error: pressed.error };
+      note = pressed.note;
+    }
   } else if (action.op === "select") {
     const chosen = await pageCall(ready, { op: "select", ref, value: action.value ?? "" });
     if (!chosen.ok) return { ok: false, error: chosen.error };

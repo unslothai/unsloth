@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse pickled diffusers weights on torch < 2.6 (CVE-2025-32434): transformers refuses them, diffusers does not."""
+"""Refuse pickled diffusers weights on torch < 2.6: transformers refuses them, diffusers does not."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def install_diffusers_pickle_guard(logger: Optional[Any] = None) -> bool:
             import torch
             raise RuntimeError(
                 f"'{checkpoint_file}' is a pickled checkpoint and torch {torch.__version__} can "
-                "execute code hidden in it even with weights_only=True (CVE-2025-32434). "
+                "execute code hidden in it even with weights_only=True. "
                 "Upgrade to torch >= 2.6 or use a safetensors version of this model."
             )
         return original(checkpoint_file, *args, **kwargs)

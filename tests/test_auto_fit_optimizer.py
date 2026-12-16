@@ -300,6 +300,24 @@ def test_measuring_pass_gives_the_exact_global_coefficient(af):
     assert abs(wrapper._prev_total.item() ** 0.5 - norm) < 1e-9
 
 
+@pytest.mark.parametrize("mode", ["estimate", "exact", "lagged"])
+def test_a_non_finite_previous_norm_is_no_reference(af, mode):
+    shapes, steps = _clip_case(scales = (1.0, 1.0))
+    steps[0][0][0] = steps[0][0][0] * 1e20
+    steps = [([g.float() for g in grads], batches) for grads, batches in steps]
+    params = [torch.nn.Parameter(torch.zeros(s)) for s in shapes]
+    wrapper = af.InBackwardOptimizer(
+        torch.optim.SGD(params, lr = 1.0), max_grad_norm = 1.0, clip = mode, batch_bytes = 1 << 30
+    )
+    _clip_step(wrapper, params, *steps[0])
+    assert not torch.isfinite(wrapper._prev_total)
+    got = _clip_step(wrapper, params, *steps[1])
+    assert all(torch.isfinite(p).all() for p in params)
+    want = _oracle([steps[1]], 1.0, "estimate")[0]
+    assert max(abs(a - b) / b for a, b in zip(got, want)) < 1e-5, (got, want)
+    assert torch.isfinite(wrapper._prev_total)
+
+
 @pytest.mark.parametrize("mode", ["estimate", "exact", "lagged", "per_tensor"])
 def test_clipping_below_max_grad_norm_is_bitwise_the_unclipped_step(af, mode):
     shapes, steps = _clip_case(scales = (1e-3, 2e-3, 5e-4))
@@ -2033,3 +2051,32 @@ def test_in_backward_steps_low_bit_adamw(af, sr, monkeypatch, optim, sr_on, tmp_
         a = [h["loss"] for h in reference.state.log_history if "loss" in h]
         b = [h["loss"] for h in trainer.state.log_history if "loss" in h]
         assert len(a) == len(b) == 4 and max(abs(x - y) for x, y in zip(a, b)) < 0.05, (a, b)
+
+
+def test_adamw_bf16_state_is_priced_as_its_float32_moments(af, monkeypatch):
+    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq for bfloat16 weights: 8 bytes per weight, not the 4 bytes
+    # torch AdamW's parameter-dtype moments take; and its one-pass kernel holds no moment-sized step temporary.
+    bf16_adamw = _load("_test_auto_fit_bf16_adamw", "unsloth/optimizers/bf16_adamw.py")
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(
+        *[torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16) for _ in range(4)]
+    )
+    model._unsloth_full_finetuning = True
+    trainer = _Trainer(bf16 = True, optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (bf16_adamw.AdamWBF16, {"lr": 1e-3})
+    optimizer = bf16_adamw.AdamWBF16(model.parameters(), lr = 1e-3)
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    optimizer.step()
+    real = sum(
+        v.numel() * v.element_size()
+        for state in optimizer.state.values()
+        for k, v in state.items()
+        if k in ("exp_avg", "exp_avg_sq")
+    )
+    plans = {}
+    for rounding in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", rounding)
+        plans[rounding] = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plans["1"]["states"] == real == 8 * sum(p.numel() for p in model.parameters())
+    assert plans["0"]["standard"] == plans["1"]["standard"]

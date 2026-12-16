@@ -10,16 +10,20 @@ import {
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { useChatRuntimeStore } from "@/features/chat";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import {
   ActiveColorControl,
   ChatFontRow,
+  ChatWidthSelect,
   CodeDisplaySwitch,
   CodeFontRow,
   CodeFontSizeRow,
   ElementOutlineSliderRow,
+  ComposerOutlineSliderRow,
+  ComposerPositionSliderRow,
   ContrastSliderRow,
   FontSmoothingSwitch,
   HeadingFontRow,
@@ -160,6 +164,12 @@ function GpuRenderingRow() {
 
 export function AppearanceTab() {
   const t = useT();
+  const pickerMonochromeIcons = useChatRuntimeStore(
+    (state) => state.pickerMonochromeIcons,
+  );
+  const setPickerMonochromeIcons = useChatRuntimeStore(
+    (state) => state.setPickerMonochromeIcons,
+  );
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
   const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
@@ -189,13 +199,16 @@ export function AppearanceTab() {
   }, [consumeScrollTarget, scrollTarget]);
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.appearance.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.appearance.description")}
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-xl font-semibold font-heading">
+            {t("settings.appearance.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.appearance.description")}
+          </p>
+        </div>
+        <ResetCustomizationButton />
       </header>
 
       <SettingsSection title={t("settings.appearance.theme.title")}>
@@ -286,6 +299,36 @@ export function AppearanceTab() {
         </SettingsRow>
       </SettingsSection>
 
+      <SettingsSection title={t("settings.appearance.composer.title")}>
+        <SettingsRow
+          label={t("settings.appearance.custom.chatWidth.label")}
+          description={t("settings.appearance.custom.chatWidth.description")}
+        >
+          <ChatWidthSelect />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.composerPosition")}
+          description={t("settings.chat.composerPositionDescription")}
+        >
+          <ComposerPositionSliderRow />
+        </SettingsRow>
+        <SettingsRow label={t("chatBackground.outline")}>
+          <ComposerOutlineSliderRow />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
+          description={t(
+            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
+          )}
+        >
+          <Switch
+            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
+            checked={pickerMonochromeIcons}
+            onCheckedChange={setPickerMonochromeIcons}
+          />
+        </SettingsRow>
+      </SettingsSection>
+
       <SettingsSection title={t("settings.appearance.code.title")}>
         <SettingsRow
           label={t("settings.appearance.custom.codeFont.label")}
@@ -349,10 +392,6 @@ export function AppearanceTab() {
             <SidebarMenuCustomizer />
           </div>
         </SettingsSection>
-      </div>
-
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <ResetCustomizationButton />
       </div>
     </div>
   );

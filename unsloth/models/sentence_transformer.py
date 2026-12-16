@@ -27,6 +27,7 @@ from .loader_utils import (
     unmarked_device_map,
 )
 from ..device_type import DEVICE_TYPE, xpu_keeps_explicit_bf16
+from ..tokenizers_compat import has_rust_backend
 from ._utils import (
     config_return_dict,
     is_bfloat16_supported,
@@ -292,7 +293,7 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
         try:
             config = get_tokenizer_config(name, subfolder = folder, **kwargs)
             side = config.get("padding_side")
-            if side is None and getattr(text_tokenizer, "is_fast", False):
+            if side is None and has_rust_backend(text_tokenizer):
                 side = _tokenizer_json_padding_side(name, folder, **kwargs)
         except Exception as exception:
             logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
@@ -3330,7 +3331,8 @@ class FastSentenceTransformer(FastModel):
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = False,  # Changed default: conflicts with torch.compile
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,
         use_rslora = False,
         use_dora = False,
@@ -3427,12 +3429,10 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed the adapter init like FastModel.get_peft_model: random_state was ignored on this
-                # path, so the LoRA matrices depended on whatever ran before, and every torchrun rank
-                # drew its own.
-                from transformers import set_seed as transformers_set_seed
-
-                transformers_set_seed(random_state)
+                # Seed the adapter init like FastModel.get_peft_model; None keeps the caller's RNG (#14327).
+                if random_state is not None:
+                    from transformers import set_seed as transformers_set_seed
+                    transformers_set_seed(random_state)
                 lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,

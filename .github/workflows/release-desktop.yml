@@ -2175,17 +2175,92 @@ jobs:
   virustotal-scan:
     # Not "post-publish": by default the assets are uploaded to a draft.
     name: VirusTotal release asset scan
-    needs: [publish-release]
+    # Not `needs: publish-release`: that queued it behind CI after publishing. The wait step gates instead.
+    needs: [prepare-version]
     runs-on: ubuntu-latest
     # A missing secret, a VirusTotal outage or quota exhaustion must not fail
     # the release whose assets are already uploaded.
     continue-on-error: true
-    timeout-minutes: 30
+    # The wait for publish-release (120 min job timeout) plus the scan itself.
+    timeout-minutes: 160
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Harden runner (audit)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
+
+      - name: Wait for the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Publish desktop release')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 125 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the release was published" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to scan, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to scan without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "publish-release finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for publish-release" >&2
+              exit 1
+            fi
+            echo "publish-release still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
 
       - name: Check out the scan script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -1160,20 +1160,22 @@ def test_message_checkpoint_inlines_only_the_stock_norm(monkeypatch):
     m = _inkling2()
     model = _tiny(loop = True)
     norm = model.model.language_model.message_input.norm
-    assert m._message_norm(norm) == float(norm.eps)
+    # transformers 5.24 stores it as eps, later releases as variance_epsilon.
+    eps = float(getattr(norm, "eps", getattr(norm, "variance_epsilon", None)))
+    assert m._message_norm(norm) == eps
     handle = norm.register_forward_hook(lambda *_: None)
     assert m._message_norm(norm) is norm
     handle.remove()
     monkeypatch.setattr(norm, "forward", lambda x: x)
     assert m._message_norm(norm) is norm
     monkeypatch.delattr(norm, "forward")
-    assert m._message_norm(norm) == float(norm.eps)
+    assert m._message_norm(norm) == eps
     # The inlined eps and the module call give the same values bit for bit.
     x = torch.randn(2, 3, 4, 8, generator = torch.Generator().manual_seed(0))
     q = torch.randn(1, 3, 1, 8, generator = torch.Generator().manual_seed(1))
     args = (x[..., :3, :], x[..., 3, :], 0)
     assert torch.equal(
-        m._message_input_math(q, float(norm.eps), 8**-0.5, *args),
+        m._message_input_math(q, eps, 8**-0.5, *args),
         m._message_input_math(q, norm, 8**-0.5, *args),
     )
 

@@ -84,6 +84,11 @@ def list_projects(home: Path) -> list[SourceProject]:
     with read_only_db(db) as conn:
         if not _TABLES <= table_names(conn):
             return []
+        # Older installs have no memory_mode column; their projects use the default.
+        has_mode = any(
+            row[1] == "memory_mode" for row in conn.execute("PRAGMA table_info(chat_projects)")
+        )
+        mode_column = "memory_mode" if has_mode else "'default' AS memory_mode"
         projects = {
             row["id"]: SourceProject(
                 row["id"],
@@ -91,8 +96,13 @@ def list_projects(home: Path) -> list[SourceProject]:
                 [],
                 instructions = row["instructions"] or "",
                 archived = bool(row["archived"]),
+                memory_mode = row["memory_mode"]
+                if row["memory_mode"] in ("project_only", "off")
+                else "default",
             )
-            for row in conn.execute("SELECT id, name, instructions, archived FROM chat_projects")
+            for row in conn.execute(
+                f"SELECT id, name, instructions, archived, {mode_column} FROM chat_projects"
+            )
         }
         recents = SourceProject(None, "", [])
         for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):

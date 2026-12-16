@@ -1780,7 +1780,7 @@ def fix_transformers5_image_processing_reexports():
 
 
 _UNTRUSTED_CONFIG_PATCH_FLAG = "_unsloth_patched_untrusted_config_fields"
-# to_dict never writes these, so a config.json carrying them was crafted (CVE-2026-4372).
+# to_dict never writes these, so a config.json carrying them was crafted.
 _INTERNAL_IMPLEMENTATION_KEYS = (
     "_attn_implementation_internal",
     "_experts_implementation_internal",
@@ -1810,8 +1810,8 @@ def _strip_untrusted_config_fields(config_dict, strip_internal, strip_lightglue)
 
 def fix_transformers_untrusted_config_fields():
     """Drop config.json fields that run repo code without trust_remote_code: a Hub kernel named by
-    `_attn_implementation_internal` (CVE-2026-4372, < 5.3.0) and LightGlue's nested `trust_remote_code`
-    (CVE-2026-5241, < 5.5.0). Keyword arguments apply after from_dict, so explicit ones still work."""
+    `_attn_implementation_internal` (< 5.3.0) and LightGlue's nested `trust_remote_code`
+    (< 5.5.0). Keyword arguments apply after from_dict, so explicit ones still work."""
     try:
         import transformers
 
@@ -1890,7 +1890,7 @@ def _check_chat_template_names(obj, kwargs):
 
 
 def fix_transformers_chat_template_path_traversal():
-    """CVE-2026-9856 (< 5.10.0): a repo-supplied chat template name like `../../x` is written outside
+    """transformers < 5.10.0: a repo-supplied chat template name like `../../x` is written outside
     the save directory; raise upstream's ValueError before anything is written."""
     try:
         import transformers
@@ -2987,7 +2987,12 @@ def fix_transformers_flex_mask_graph_breaks():
         if getattr(current, _FLEX_MASK_PATCH_FLAG, False):
             return
         # Before torch 2.6 the padded branch also pads the mask to the 128 block size.
-        if not getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", False):
+        # transformers 5.2x dropped the flag, so fall back to the torch version.
+        torch_2_6 = getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", None)
+        if torch_2_6 is None:
+            import torch
+            torch_2_6 = Version(torch.__version__) >= Version("2.6.0")
+        if not torch_2_6:
             return
         if not _flex_mask_reads_padding_values(masking_utils, current):
             return
@@ -6273,7 +6278,7 @@ def fix_transformers_voxtral_realtime_inplace_audio_add():
 
 
 def _torch_pickle_load_unsafe():
-    """torch < 2.6 can run code from a .bin / .pt even with weights_only=True (CVE-2025-32434)."""
+    """torch < 2.6 can run code from a .bin / .pt even with weights_only=True."""
     try:
         import torch
         return TrueVersion(torch.__version__.split("+")[0]) < TrueVersion("2.6")
@@ -6283,13 +6288,13 @@ def _torch_pickle_load_unsafe():
 
 def refuse_pickle_checkpoint_on_old_torch(path = None):
     """Raise before torch.load reads a pickled checkpoint (adapter_model.bin, pytorch_model.bin)
-    on torch < 2.6, where weights_only=True is bypassable (CVE-2025-32434). No-op on torch >= 2.6."""
+    on torch < 2.6, where weights_only=True is bypassable. No-op on torch >= 2.6."""
     if not _torch_pickle_load_unsafe():
         return
     name = os.path.basename(str(path)) if path is not None else "a pickled checkpoint"
     raise RuntimeError(
         f"Unsloth: refusing to load `{name}` with torch {__import__('torch').__version__}: torch < 2.6 "
-        "can execute code hidden in .bin / .pt files even with weights_only=True (CVE-2025-32434). "
+        "can execute code hidden in .bin / .pt files even with weights_only=True. "
         "Upgrade to torch >= 2.6, or use a checkpoint saved as .safetensors "
         "(for LoRA adapters: adapter_model.safetensors)."
     )
@@ -6297,7 +6302,7 @@ def refuse_pickle_checkpoint_on_old_torch(path = None):
 
 def patch_peft_bin_load_old_torch():
     """PEFT's load_peft_weights reads adapter_model.bin via torch_load(weights_only=True) with no
-    torch version check, so on torch < 2.6 a Hub LoRA repo could run code (CVE-2025-32434).
+    torch version check, so on torch < 2.6 a Hub LoRA repo could run code.
     Refuse there; safetensors adapters never reach torch_load. No-op on torch >= 2.6. Idempotent."""
     if not _torch_pickle_load_unsafe() or importlib.util.find_spec("peft") is None:
         return
@@ -6326,14 +6331,14 @@ def patch_peft_bin_load_old_torch():
                 module.torch_load = _guarded_peft_torch_load
         except Exception:
             pass
-    logger.info("Unsloth: refusing PEFT adapter_model.bin loads on torch < 2.6 (CVE-2025-32434).")
+    logger.info("Unsloth: refusing PEFT adapter_model.bin loads on torch < 2.6.")
 
 
 def patch_unsafe_trainer_rng_load():
-    """Harden Trainer._load_rng_state against CVE-2026-1839 (RCE from a malicious
-    rng_state.pth on resume). Hardens only the rng torch.load, via a thread-local
+    """Harden Trainer._load_rng_state against RCE from a malicious
+    rng_state.pth on resume. Hardens only the rng torch.load, via a thread-local
     flag, so it forces weights_only=True (defeats TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD)
-    and refuses torch < 2.6 (CVE-2025-32434), while rng-less resumes and unrelated
+    and refuses torch < 2.6, while rng-less resumes and unrelated
     torch.load calls are untouched. No-op if transformers is absent or already
     guards the load (>= 5.0.0rc3)."""
     if importlib.util.find_spec("transformers") is None:
@@ -6363,7 +6368,7 @@ def patch_unsafe_trainer_rng_load():
             if TrueVersion(torch.__version__.split("+")[0]) < TrueVersion("2.6"):
                 raise RuntimeError(
                     "Unsloth: refusing to load checkpoint RNG state on torch < 2.6 "
-                    "(CVE-2026-1839 / CVE-2025-32434); upgrade to torch >= 2.6."
+                    "(it can run code from the pickle); upgrade to torch >= 2.6."
                 )
 
     # One process-wide torch.load shim, inert unless the calling thread is inside _load_rng_state; a global swap would race other threads.
@@ -6374,7 +6379,7 @@ def patch_unsafe_trainer_rng_load():
         @functools.wraps(_orig_load)
         def _guarded_torch_load(*args, **kwargs):
             if getattr(_rng_active, "on", False):
-                check_torch_load_is_safe()  # raises on torch < 2.6 (CVE-2025-32434)
+                check_torch_load_is_safe()  # raises on torch < 2.6
                 kwargs.setdefault("weights_only", True)
             return _orig_load(*args, **kwargs)
 
@@ -6393,7 +6398,7 @@ def patch_unsafe_trainer_rng_load():
 
     _unsloth_safe_load_rng_state._unsloth_safe_rng_load = True
     Trainer._load_rng_state = _unsloth_safe_load_rng_state
-    logger.info("Unsloth: Hardened Trainer._load_rng_state rng loading (CVE-2026-1839).")
+    logger.info("Unsloth: Hardened Trainer._load_rng_state rng loading.")
 
 
 def _checkpoint_tensor_index(checkpoint_dir):
@@ -6542,6 +6547,69 @@ def restore_converted_checkpoint_weights(model, checkpoint_dir):
     return restored
 
 
+def patch_trainer_max_steps_none():
+    # Trainer.__init__ compares `args.max_steps > 0`; configs built outside Unsloth's constructors can hold None.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original_init = Trainer.__init__
+    if getattr(original_init, "_unsloth_max_steps_none", False):
+        return
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        training_args = (
+            kwargs.get("args") if "args" in kwargs else (args[1] if len(args) > 1 else None)
+        )
+        if training_args is not None and getattr(training_args, "max_steps", -1) is None:
+            training_args.max_steps = -1
+        return original_init(self, *args, **kwargs)
+
+    __init__._unsloth_max_steps_none = True
+    Trainer.__init__ = __init__
+
+
+def patch_trainer_torchao_block_size():
+    # optim = "adamw_torch_4bit" / "adamw_torch_8bit" with optim_args = "block_size=128": transformers passes the
+    # parsed string through, and torchao's `numel % block_size` then fails on the first update.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.__dict__.get("get_optimizer_cls_and_kwargs")
+    original = getattr(original, "__func__", original)
+    if original is None or getattr(original, "_unsloth_torchao_block_size", False):
+        return
+
+    @functools.wraps(original)
+    def get_optimizer_cls_and_kwargs(*args, **kwargs):
+        optimizer_cls, optimizer_kwargs = original(*args, **kwargs)
+        block_size = (
+            optimizer_kwargs.get("block_size") if isinstance(optimizer_kwargs, dict) else None
+        )
+        if isinstance(block_size, str) and str(getattr(optimizer_cls, "__module__", "")).startswith(
+            "torchao."
+        ):
+            try:
+                value = int(block_size.strip())
+            except ValueError:
+                value = 0
+            if value <= 0:
+                raise ValueError(
+                    f"Unsloth: optim_args block_size={block_size!r} must be a positive integer."
+                )
+            optimizer_kwargs = {**optimizer_kwargs, "block_size": value}
+        return optimizer_cls, optimizer_kwargs
+
+    get_optimizer_cls_and_kwargs._unsloth_torchao_block_size = True
+    Trainer.get_optimizer_cls_and_kwargs = staticmethod(get_optimizer_cls_and_kwargs)
+
+
 def patch_trainer_resume_converted_weights():
     if importlib.util.find_spec("transformers") is None:
         return
@@ -6576,9 +6644,21 @@ def patch_trainer_resume_converted_weights():
     def _run(trainer, original, checkpoint_dir, model, call):
         # Keep BF16 LoRA params on resume: PEFT's default upcast replaces them, stranding a caller's optimizer.
         peft = trainer.model if model is None else model
-        if isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ())) and hasattr(
-            peft, "_unsloth_full_finetuning"
-        ):
+        is_peft = isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ()))
+        # PEFT saves default at the root and TRL's frozen reference under ref/.
+        # Some Trainer versions load only subdirectories when they find one.
+        root_policy = (
+            is_peft
+            and original is load_from_checkpoint
+            and isinstance(checkpoint_dir, (str, os.PathLike))
+            and "ref" in peft.peft_config
+            and peft.active_adapters == ["default"]
+            and any(
+                os.path.isfile(os.path.join(checkpoint_dir, name))
+                for name in ("adapter_model.safetensors", "adapter_model.bin")
+            )
+        )
+        if is_peft and (root_policy or hasattr(peft, "_unsloth_full_finetuning")):
             import torch
             bf16 = {
                 key.split(".lora_", 1)[1].split(".")[1]
@@ -6588,18 +6668,24 @@ def patch_trainer_resume_converted_weights():
                 and ".lora_" in key
                 and "." in key.split(".lora_", 1)[1]
             }
-            if bf16:
+            if bf16 or root_policy:
+                loaded = set()
                 original_load = peft.load_adapter
                 previous = vars(peft).get("load_adapter")
 
                 def load_adapter(model_id, adapter_name, *args, **kwargs):
                     if adapter_name in bf16:
                         kwargs.setdefault("autocast_adapter_dtype", False)
-                    return original_load(model_id, adapter_name, *args, **kwargs)
+                    result = original_load(model_id, adapter_name, *args, **kwargs)
+                    loaded.add(adapter_name)
+                    return result
 
                 peft.load_adapter = load_adapter
                 try:
-                    return call()
+                    result = call()
+                    if root_policy and "ref" in loaded and "default" not in loaded:
+                        load_adapter(checkpoint_dir, "default", is_trainable = True)
+                    return result
                 finally:
                     if previous is None:
                         del peft.load_adapter
@@ -6900,7 +6986,7 @@ def _pt2_unsafe_load_error(what):
     import pickle
     return pickle.UnpicklingError(
         f"Unsloth: refused to {what} inside a torch.export .pt2 archive. Unpickling it can run "
-        f"arbitrary code (CVE-2026-4538). If you trust this file, set {_PT2_UNSAFE_LOAD_ENV}=1 "
+        f"arbitrary code. If you trust this file, set {_PT2_UNSAFE_LOAD_ENV}=1 "
         "and load it again."
     )
 
@@ -6995,7 +7081,7 @@ class _Pt2PackageFinder(importlib.abc.MetaPathFinder):
 
 
 def patch_torch_export_pt2_unsafe_load():
-    """CVE-2026-4538 (pytorch/pytorch#176791 never merged): torch.export.load unpickles .pt2
+    """pytorch/pytorch#176791 never merged: torch.export.load unpickles .pt2
     payloads with weights_only=False. Those loads become weights_only=True and the bare
     pickle.loads for opaque constants is refused; tensors and ordinary exported programs still
     load. UNSLOTH_ALLOW_UNSAFE_PT2_LOAD=1 restores torch's behaviour."""
@@ -7035,7 +7121,7 @@ def patch_torch_export_pt2_unsafe_load():
         sys.meta_path.insert(0, _Pt2PackageFinder())
         patched = True
     if patched:
-        logger.info("Unsloth: Hardened torch.export .pt2 loading (CVE-2026-4538).")
+        logger.info("Unsloth: Hardened torch.export .pt2 loading.")
 
 
 def _is_custom_torch_build(raw_version_str):
@@ -10506,38 +10592,72 @@ def patch_datasets_audio_decoding_without_torchcodec():
     return True
 
 
+def _torchaudio_build_matches_torch():
+    try:
+        torch_version = getattr(sys.modules.get("torch"), "__version__", None) or importlib_version(
+            "torch"
+        )
+        torch_version = str(torch_version)
+        audio_version = importlib_version("torchaudio")
+        if torch_version == audio_version:
+            return True
+        torch_v, audio_v = TrueVersion(torch_version), TrueVersion(audio_version)
+        # torchaudio stopped at 2.11 and from there builds on torch's stable ABI (torch>=2.11).
+        return (
+            torch_v.local is not None
+            and torch_v.local == audio_v.local
+            and audio_v.release[:2] >= (2, 11)
+            and torch_v.release >= audio_v.release
+            and not torch_v.is_prerelease
+        )
+    except Exception:
+        return False
+
+
+def _transformers_imports_torchaudio_at_import():
+    """transformers 5.14 to 5.24 import torchaudio at audio_utils module level, which `import unsloth_zoo` reaches."""
+    try:
+        import ast
+
+        transformers = sys.modules.get("transformers")
+        if transformers is not None:
+            roots = list(transformers.__path__)
+        else:
+            spec = importlib.util.find_spec("transformers")
+            if spec is None:
+                return False
+            roots = list(spec.submodule_search_locations or ())
+        tree = ast.parse(Path(roots[0], "audio_utils.py").read_text(encoding = "utf-8"))
+    except Exception:
+        return True
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Import) and any(
+            alias.name.split(".")[0] == "torchaudio" for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "torchaudio":
+            return True
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 
-    `torchaudio._extension.utils._check_cuda_version` compares the CUDA
-    version torchaudio was BUILT against with torch's, and raises on any
-    difference:
+    Patching out `_check_cuda_version` would leave its unusable CUDA ops importable.
 
-        RuntimeError: Detected that PyTorch and TorchAudio were compiled with
-        different CUDA versions.
-
-    That check runs at extension init, so it takes down the whole import --
-    including for callers that only ever wanted CPU-side audio I/O, and
-    including callers that never asked for torchaudio at all and merely
-    imported something that does. Measured on a Kaggle 2xT4 session running
-    `Kaggle-Muse_Glimmer_(30B)-GRPO`, a text model: it died at cell 4 on this,
-    having never reached anything to do with audio.
-
-    Same shape as `disable_torchcodec_if_broken` and for the same reason: the
-    package is present, `find_spec` says so, and the failure is at native
-    init rather than at resolution, so downstream `except ImportError`
-    handlers never get their chance. Seating the sentinel gives them one.
-
-    What this deliberately does NOT do is patch out `_check_cuda_version`.
-    The check is right -- torchaudio's CUDA ops really are unusable against a
-    different runtime -- and silencing it in place would leave those ops
-    reachable and wrong. Making the package absent is the honest version of
-    the same repair, and it is loud: the warning names both versions and the
-    wheel that would fix it.
+    A matched pair is skipped unless transformers imports torchaudio anyway; Windows Smart App Control blocks loading libtorchaudio with a dialog (unslothai/unsloth#22805).
     """
     try:
         import importlib.util
+
         if importlib.util.find_spec("torchaudio") is None:
+            return
+        if _torchaudio_build_matches_torch() and not _transformers_imports_torchaudio_at_import():
             return
         import torchaudio  # noqa: F401
     except ImportError:
@@ -11548,6 +11668,68 @@ def patch_peft_float8_adapter_upcast():
     tu.cast_adapter_dtype = cast_adapter_dtype
 
 
+def _include_lora_only_bias(selected, state_dict):
+    for key in tuple(selected):
+        if key.endswith(".lora_A.weight"):
+            bias = key.removesuffix("lora_A.weight") + "base_layer.bias"
+            if bias in state_dict:
+                selected.setdefault(bias, state_dict[bias])
+
+
+def peft_lora_only_bias_selector(original):
+    """Also keep bias = "lora_only" biases; PEFT < 0.21 selects proj.bias, not the trained base_layer.bias."""
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+        from peft.utils import save_and_load
+    except ImportError:
+        return original
+    if hasattr(BaseTuner, "_get_learnable_bias_state_dict") or getattr(
+        original, "_unsloth_lora_only_bias", False
+    ):
+        return original
+
+    @functools.wraps(original)
+    def get_peft_model_state_dict(
+        model,
+        state_dict = None,
+        adapter_name = "default",
+        unwrap_compiled = False,
+        *args,
+        **kwargs,
+    ):
+        root = getattr(model, "_orig_mod", model) if unwrap_compiled else model
+        config = getattr(root, "peft_config", {}).get(adapter_name)
+        repair = getattr(config, "bias", None) == "lora_only"
+        # HF TP gathers inside PEFT, but the input may still hold local shards: skip the repair.
+        get_tp_info = getattr(save_and_load, "_get_tp_info", None)
+        if repair and get_tp_info is not None and get_tp_info(root) is not None:
+            repair = False
+        if repair and state_dict is None:
+            state_dict = root.state_dict()
+        selected = original(model, state_dict, adapter_name, unwrap_compiled, *args, **kwargs)
+        if repair:
+            _include_lora_only_bias(selected, state_dict)
+        return selected
+
+    get_peft_model_state_dict._unsloth_lora_only_bias = True
+    return get_peft_model_state_dict
+
+
+def patch_peft_lora_only_bias():
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.get_peft_model_state_dict
+    patched = peft_lora_only_bias_selector(original)
+    if patched is original:
+        return
+    for module in (save_and_load, peft.utils, peft.peft_model, peft):
+        if getattr(module, "get_peft_model_state_dict", None) is original:
+            module.get_peft_model_state_dict = patched
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
@@ -11805,7 +11987,7 @@ def _narrow_regex_leaf_targets(model, before, peft_config):
         peft_config.target_modules = narrowed
 
 
-def _patch_peft_moe_keep_linear_targets(twc):
+def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = False):
     original_convert = getattr(twc, "convert_peft_config_for_transformers", None)
     if original_convert is None or getattr(
         original_convert, "_unsloth_keeps_linear_targets", False
@@ -11814,9 +11996,41 @@ def _patch_peft_moe_keep_linear_targets(twc):
 
     @functools.wraps(original_convert)
     def convert_peft_config_for_transformers(peft_config, model, *args, **kwargs):
+        # Resolved target_parameters already name the fused stacks; converting again widens them.
+        if preserve_parameter_targets and getattr(peft_config, "target_parameters", None):
+            return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
-        result = original_convert(peft_config, model, *args, **kwargs)
+        # PEFT also maps a qualified live Linear's suffix to the routed stack; keep those out of the conversion.
+        pinned = set()
+        if (
+            preserve_parameter_targets
+            and before
+            and not isinstance(before, str)
+            and hasattr(model, "named_modules")
+        ):
+            dotted = {t for t in before if isinstance(t, str) and "." in t}
+            if dotted:
+                for name, module in model.named_modules():
+                    if not _is_lora_linear_target(module):
+                        continue
+                    suffix = name
+                    while "." in suffix:
+                        if suffix in dotted:
+                            pinned.add(suffix)
+                        suffix = suffix.partition(".")[2]
+                if pinned:
+                    if pinned == set(before):
+                        return
+                    peft_config.target_modules = set(before) - pinned
+        try:
+            result = original_convert(peft_config, model, *args, **kwargs)
+        except BaseException:
+            if pinned:
+                peft_config.target_modules = before
+            raise
+        if pinned:
+            peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
         try:
