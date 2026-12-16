@@ -9,7 +9,6 @@ export const useReasoningPrefixGuardStore = create<{
   pending: { tokens: number; apply: () => void } | null;
 }>(() => ({ pending: null }));
 
-/** Runs apply now, or holds it for the confirm dialog when it would re-read a long chat. */
 export function guardReasoningChange(
   next: Partial<ReasoningOption>,
   apply: () => void,

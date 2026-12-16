@@ -3024,7 +3024,6 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
-  // Option ("off" or a level) to its prompt-prefix group; see reasoning-prefix.ts.
   reasoningPrefixGroups: Readonly<Record<string, number>> | null;
   reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;

@@ -237,7 +237,6 @@ export function useComposerReasoning(
     });
   };
 
-  // Compare panes keep their own thinking state, outside the single-chat prefix check.
   const guard: typeof guardReasoningChange = (change, apply) =>
     pane ? apply() : guardReasoningChange(change, apply);
   const setValue = (next: string) => {

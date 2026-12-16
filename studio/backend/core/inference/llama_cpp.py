@@ -6905,9 +6905,6 @@ def _template_preserves_thinking_by_default(template: str, context: Mapping) -> 
 
 @functools.lru_cache(maxsize = 32)
 def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Optional[dict]:
-    """Group each reasoning option ("off", "on" or an effort level) by the prompt it renders before the
-    first user turn. Options in different groups rewrite the chat's prefix, so switching between
-    them makes llama.cpp prefill the whole chat again. None when every option shares one prefix."""
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     from core.inference.template_capabilities import _Generation
