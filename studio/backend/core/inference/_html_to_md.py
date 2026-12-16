@@ -2768,7 +2768,7 @@ def _headline_before(
     measured = clean(lead)
     visible = _visible_chars(measured)
     linked = sum(len(text) for text in _LINK_TEXT.findall(measured))
-    # a site logo h1 is a link, and the menu after it is mostly link text
+    # a logo h1 and the menu after it are mostly link text
     if not _PLAIN_H1.match(measured) or visible > seg_visible or 2 * linked > visible:
         return ""
     return _BLANK_LINE_RUN.sub("\n\n", lead).strip() + "\n\n"
