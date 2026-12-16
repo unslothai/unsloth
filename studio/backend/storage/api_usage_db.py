@@ -360,7 +360,9 @@ def summarize_api_usage(
     totals_total = 0
 
     if subject_key:
-        start_ms = int(datetime.combine(start_day, datetime.min.time(), tzinfo = zone).timestamp() * 1000)
+        start_ms = int(
+            datetime.combine(start_day, datetime.min.time(), tzinfo = zone).timestamp() * 1000
+        )
         conn = get_connection()
         try:
             rows = conn.execute(
@@ -422,7 +424,9 @@ def summarize_api_usage(
     ]
     models = [
         {**bucket, "cacheHitRate": _cache_hit_rate(bucket["cachedTokens"], bucket["promptTokens"])}
-        for bucket in sorted(models_map.values(), key = lambda item: item["totalTokens"], reverse = True)
+        for bucket in sorted(
+            models_map.values(), key = lambda item: item["totalTokens"], reverse = True
+        )
     ]
 
     return {

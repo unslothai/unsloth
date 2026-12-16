@@ -25301,7 +25301,6 @@ async def get_api_monitor_history(
 ):
     """Return multi-day persisted API token usage, cache hit rates, and per-model breakdown."""
     from storage.api_usage_db import summarize_api_usage
-
     return await asyncio.to_thread(
         summarize_api_usage,
         days,
