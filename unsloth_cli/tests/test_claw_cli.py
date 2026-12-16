@@ -139,6 +139,7 @@ def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
     config = json.loads(config_path.read_text())
     assert config["timezone"] == "Europe/Berlin"
     assert config["telegram"] == {
+        "enabled": True,
         "api_base": telegram.base,
         "owner_user_id": OWNER_ID,
         "owner_chat_id": OWNER_ID,

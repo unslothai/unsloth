@@ -12,6 +12,7 @@ completion: no request field (a thread id, say) can make another request get the
 from __future__ import annotations
 
 import contextvars
+import mimetypes
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -24,7 +25,8 @@ logger = get_logger(__name__)
 
 PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_SEND_BYTES = 50 * 1024 * 1024
-OUTBOX_DIR = "outbox"
+# Copies of the files send_file sends, kept for the window (pruned by delivery.prune_sent_files).
+SENT_DIR = "sent"
 
 
 @dataclass
@@ -41,6 +43,8 @@ class ClawContext:
     wake: Optional[Callable[[], None]] = None
     status: Optional[Callable[[], str]] = None
     heartbeat_on: Optional[Callable[[], str]] = None
+    # Studio MCP server ids this turn may use (also how a turn drops them after a failure).
+    mcp: tuple[str, ...] = ()
 
 
 # Set by the claw around its own completion request only. Tasks and tool threads copy the context
@@ -250,7 +254,7 @@ def _stage(context: ClawContext, path: Path) -> Path:
 
     root = None if context.full_access or not context.workspace else Path(context.workspace)
     staged = _stage_for_open(path, root)
-    folder = claw_config.claw_home() / OUTBOX_DIR / uuid.uuid4().hex
+    folder = claw_config.claw_home() / SENT_DIR / uuid.uuid4().hex
     folder.mkdir(parents = True)
     target = folder / staged.name
     shutil.copyfile(staged, target)
@@ -334,7 +338,18 @@ def _send_file(context: ClawContext, args: dict) -> str:
         return f"Already queued: {raw}."
     if len(context.files) >= 10:
         return "Error: at most 10 files per reply."
-    context.files.append({"path": str(path), "caption": caption, "source": str(raw)})
+    context.files.append(
+        {
+            "path": str(path),
+            "caption": caption,
+            "source": str(raw),
+            # What the window shows: the copy in the claw home, by its folder's id.
+            "id": path.parent.name,
+            "name": path.name,
+            "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+            "size": size,
+        }
+    )
     kind = (
         "photo"
         if path.suffix.lower() in PHOTO_EXTS

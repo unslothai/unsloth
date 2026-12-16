@@ -16,13 +16,14 @@ from typing import Any, Callable, Iterator, Optional
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS claw_state (
         key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
-    # Owner messages. status: queued -> running -> done | failed. thread_id is the conversation the
-    # message was sent in.
+    # Owner messages from every channel. status: queued -> running -> done | failed. thread_id is
+    # the conversation the message was sent in. bot_id, chat_id and message_id are Telegram's.
     """CREATE TABLE IF NOT EXISTS claw_inbound (
         id TEXT PRIMARY KEY,
         update_key TEXT NOT NULL UNIQUE,
+        channel TEXT NOT NULL,
         bot_id INTEGER,
-        chat_id INTEGER NOT NULL,
+        chat_id INTEGER,
         message_id INTEGER,
         text TEXT NOT NULL DEFAULT '',
         files_json TEXT NOT NULL DEFAULT '[]',
@@ -64,13 +65,15 @@ _SCHEMA = (
         error_code TEXT,
         error TEXT)""",
     """CREATE INDEX IF NOT EXISTS claw_job_runs_job ON claw_job_runs(job_id, created_at)""",
-    # Messages for the owner not yet sent: written in the transaction that records the answer or
-    # the finished run, deleted once sent. payload_json is {"steps": [...], "sent": n}.
+    # Messages for the owner not yet sent, per push channel: written in the transaction that
+    # records the answer or the finished run, deleted once sent. payload_json is
+    # {"steps": [...], "sent": n}. bot_id and chat_id are the Telegram binding it was written for.
     """CREATE TABLE IF NOT EXISTS claw_outbox (
         id TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
+        channel TEXT NOT NULL,
         bot_id INTEGER,
-        chat_id INTEGER NOT NULL,
+        chat_id INTEGER,
         source TEXT NOT NULL,
         run_id TEXT,
         payload_json TEXT NOT NULL)""",
@@ -133,6 +136,7 @@ def set_state(key: str, value: Any) -> None:
 def _inbound_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
+        "channel": row["channel"],
         "chatId": row["chat_id"],
         "messageId": row["message_id"],
         "text": row["text"],
@@ -145,28 +149,47 @@ def _inbound_from_row(row: sqlite3.Row) -> dict:
     }
 
 
+# A Telegram binding: (bot id, owner chat id). Rows Telegram queued for another binding (an
+# earlier pairing, another bot) are never answered and their replies never sent.
+Binding = Optional[tuple[Optional[int], int]]
+
+
+def _owned(binding: Binding) -> tuple[str, tuple]:
+    """SQL condition (and its arguments) for rows of the Studio channel or this Telegram binding."""
+    if binding is None:
+        return "channel = 'studio'", ()
+    return (
+        "(channel = 'studio' OR (channel = 'telegram' AND bot_id IS ? AND chat_id = ?))",
+        tuple(binding),
+    )
+
+
 def add_inbound(
+    channel: str,
     update_key: str,
-    bot_id: Optional[int],
-    chat_id: int,
-    message_id: Optional[int],
     text: str,
     files: list[dict],
-    reply_to: Optional[dict],
+    *,
     sent_at: int,
     thread_id: Optional[str] = None,
+    reply_to: Optional[dict] = None,
+    bot_id: Optional[int] = None,
+    chat_id: Optional[int] = None,
+    message_id: Optional[int] = None,
 ) -> Optional[dict]:
-    """Queue one owner message; None when this update was already queued (Telegram redelivery)."""
+    """Queue one owner message; None when this key was already queued (a Telegram redelivery, a
+    window retry)."""
     inbound_id = str(uuid.uuid4())
     with connect() as conn:
         try:
             conn.execute(
-                "INSERT INTO claw_inbound (id, update_key, bot_id, chat_id, message_id, text,"
-                " files_json, reply_to_json, sent_at, created_at, thread_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO claw_inbound (id, update_key, channel, bot_id, chat_id, message_id,"
+                " text, files_json, reply_to_json, sent_at, created_at, thread_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     inbound_id,
                     update_key,
+                    channel,
                     bot_id,
                     chat_id,
                     message_id,
@@ -184,24 +207,46 @@ def add_inbound(
     return _inbound_from_row(row)
 
 
-def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
-    """Queued messages received by this bot from this chat; another pairing's are never answered."""
+def inbound_by_key(update_key: str) -> Optional[dict]:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM claw_inbound WHERE update_key = ?", (update_key,)
+        ).fetchone()
+    return _inbound_from_row(row) if row else None
+
+
+def queued_inbound(binding: Binding) -> list[dict]:
+    """Queued messages to answer, in the order they reached the claw."""
+    where, args = _owned(binding)
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM claw_inbound WHERE status = 'queued' AND bot_id IS ? AND chat_id = ?"
-            " ORDER BY sent_at, created_at",
-            (bot_id, chat_id),
+            f"SELECT * FROM claw_inbound WHERE status = 'queued' AND {where}"
+            " ORDER BY created_at, rowid",
+            args,
         ).fetchall()
     return [_inbound_from_row(row) for row in rows]
 
 
-def thread_busy(bot_id: Optional[int], chat_id: int, thread_id: str) -> bool:
+def remove_queued(inbound_id: str) -> bool:
+    """Take back a window message that is still waiting; a turn may already have taken it."""
     with connect() as conn:
         return (
             conn.execute(
-                "SELECT 1 FROM claw_inbound WHERE status IN ('queued', 'running') AND bot_id IS ?"
-                " AND chat_id = ? AND thread_id = ? LIMIT 1",
-                (bot_id, chat_id, thread_id),
+                "DELETE FROM claw_inbound WHERE id = ? AND status = 'queued' AND channel = 'studio'",
+                (inbound_id,),
+            ).rowcount
+            > 0
+        )
+
+
+def thread_busy(thread_id: str, binding: Binding) -> bool:
+    where, args = _owned(binding)
+    with connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM claw_inbound WHERE status IN ('queued', 'running')"
+                f" AND thread_id = ? AND {where} LIMIT 1",
+                (thread_id, *args),
             ).fetchone()
             is not None
         )
@@ -222,22 +267,25 @@ def requeue_running() -> int:
         ).rowcount
 
 
-def requeue_failed(bot_id: Optional[int], chat_id: int, thread_id: str) -> int:
+def requeue_failed(thread_id: str, binding: Binding) -> int:
     """/retry: the failed messages at the end of the conversation go back to the queue. One that
     newer messages followed stays failed: answering it now would answer the newer ones again."""
+    where, args = _owned(binding)
     with connect() as conn:
         return conn.execute(
-            "UPDATE claw_inbound SET status = 'queued' WHERE status = 'failed' AND bot_id IS ?"
-            " AND chat_id = ? AND thread_id IS ? AND created_at > (SELECT COALESCE(MAX(created_at),"
-            " 0) FROM claw_inbound WHERE bot_id IS ? AND chat_id = ? AND status != 'failed')",
-            (bot_id, chat_id, thread_id, bot_id, chat_id),
+            f"UPDATE claw_inbound SET status = 'queued' WHERE status = 'failed' AND {where}"
+            " AND thread_id IS ? AND created_at > (SELECT COALESCE(MAX(created_at), 0) FROM"
+            f" claw_inbound WHERE {where} AND status != 'failed')",
+            (*args, thread_id, *args),
         ).rowcount
 
 
-def record_answer(inbound_ids: list[str], entry: dict) -> None:
-    """The answer to these messages is ready: queue it for sending and mark them done, together."""
+def record_answer(inbound_ids: list[str], entries: list[dict]) -> None:
+    """The answer to these messages is ready: queue it for each push channel that should get it
+    and mark them done, together."""
     with connect() as conn:
-        _insert_outbox(conn, entry)
+        for entry in entries:
+            _insert_outbox(conn, entry)
         conn.executemany(
             "UPDATE claw_inbound SET status = 'done' WHERE id = ?", [(i,) for i in inbound_ids]
         )
@@ -245,13 +293,14 @@ def record_answer(inbound_ids: list[str], entry: dict) -> None:
 
 def _insert_outbox(conn: sqlite3.Connection, entry: dict) -> None:
     conn.execute(
-        "INSERT INTO claw_outbox (id, created_at, bot_id, chat_id, source, run_id, payload_json)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO claw_outbox (id, created_at, channel, bot_id, chat_id, source, run_id,"
+        " payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             str(uuid.uuid4()),
             now_ms(),
-            entry["bot_id"],
-            entry["chat_id"],
+            entry["channel"],
+            entry.get("bot_id"),
+            entry.get("chat_id"),
             entry["source"],
             entry.get("run_id"),
             json.dumps({"steps": entry["steps"], "sent": 0}),
@@ -264,15 +313,22 @@ def queue_outbox(entry: dict) -> None:
         _insert_outbox(conn, entry)
 
 
-def pending_outbox() -> list[dict]:
+def pending_outbox(channel: Optional[str] = None) -> list[dict]:
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM claw_outbox ORDER BY created_at, rowid").fetchall()
+        if channel is None:
+            rows = conn.execute("SELECT * FROM claw_outbox ORDER BY created_at, rowid").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM claw_outbox WHERE channel = ? ORDER BY created_at, rowid",
+                (channel,),
+            ).fetchall()
     out = []
     for row in rows:
         payload = json.loads(row["payload_json"])
         out.append(
             {
                 "id": row["id"],
+                "channel": row["channel"],
                 "botId": row["bot_id"],
                 "chatId": row["chat_id"],
                 "source": row["source"],
@@ -283,9 +339,13 @@ def pending_outbox() -> list[dict]:
     return out
 
 
-def outbox_count() -> int:
+def outbox_count(channel: Optional[str] = None) -> int:
     with connect() as conn:
-        return conn.execute("SELECT COUNT(*) FROM claw_outbox").fetchone()[0]
+        if channel is None:
+            return conn.execute("SELECT COUNT(*) FROM claw_outbox").fetchone()[0]
+        return conn.execute(
+            "SELECT COUNT(*) FROM claw_outbox WHERE channel = ?", (channel,)
+        ).fetchone()[0]
 
 
 def outbox_progress(outbox_id: str, steps: list[dict], sent: int) -> None:
@@ -457,6 +517,9 @@ def _run_from_row(row: sqlite3.Row) -> dict:
         "message": row["message"],
         "delivered": bool(row["delivered"]),
         "errorCode": row["error_code"],
+        "error": row["error"],
+        "threadId": row["thread_id"],
+        "scheduledFor": row["scheduled_for"],
     }
 
 
@@ -511,10 +574,12 @@ def finish_run(
     message: Optional[str] = None,
     error_code: Optional[str] = None,
     error: Optional[str] = None,
-    deliver: Optional[dict] = None,
+    deliver: tuple[dict, ...] = (),
+    delivered: bool = False,
 ) -> None:
-    """Record the run's result and, when it has a message for the owner, queue that message in
-    the same transaction. Old runs past the history limit are dropped, except the latest
+    """Record the run's result and, when it has a message for the owner, queue it for each push
+    channel in `deliver` in the same transaction; `delivered` records that the owner got it (in
+    the conversation, if no push channel took it). Old runs past the history limit are dropped, except the latest
     delivered one, which the repeat check compares against."""
     with connect() as conn:
         conn.execute(
@@ -527,12 +592,12 @@ def finish_run(
                 message,
                 error_code,
                 error,
-                int(deliver is not None),
+                int(delivered or bool(deliver)),
                 run_id,
             ),
         )
-        if deliver is not None:
-            _insert_outbox(conn, {**deliver, "run_id": run_id})
+        for entry in deliver:
+            _insert_outbox(conn, {**entry, "run_id": run_id})
         job = conn.execute("SELECT job_id FROM claw_job_runs WHERE id = ?", (run_id,)).fetchone()
         if job is not None:
             conn.execute(

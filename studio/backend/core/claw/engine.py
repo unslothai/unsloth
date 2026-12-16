@@ -38,6 +38,8 @@ class TurnFailed(Exception):
         super().__init__(message or code or "failed")
         self.code = code or "failed"
         self.message = message or code or "failed"
+        # Message parts the turn produced before it failed (what a stopped reply keeps).
+        self.partial: list[dict] = []
 
     @property
     def transient(self) -> bool:
@@ -61,6 +63,8 @@ def _classify_http_error(detail: Any) -> TurnFailed:
 
     text = _error_text(detail)
     lowered = text.lower()
+    if "selected mcp servers" in lowered:
+        return TurnFailed("mcp_unavailable", text)
     if "not_loaded" in lowered or "no model" in lowered or "not loaded" in lowered:
         return TurnFailed("no_model", text)
     if "loading" in lowered:
@@ -122,9 +126,73 @@ async def run_turn(
     sampling: Optional[dict] = None,
     claw_context: Any = None,
     on_text: Optional[Callable[[str], None]] = None,
+    on_event: Optional[Callable[[dict], None]] = None,
+    confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]] = None,
+    private_attrs: Optional[dict] = None,
 ) -> TurnResult:
-    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed.
-    on_text gets each text the model finished before a tool call, as soon as it moves on."""
+    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed,
+    with the parts produced so far on `partial`. on_text gets each text the model finished before
+    a tool call, as soon as it moves on; on_event every stream event (the frames Studio's chat
+    renders). confirmation_rule decides which tool calls ask for approval (see
+    state.tool_policy.confirmation_override); private_attrs are set on the validated request, as
+    scheduled tasks pass their MCP server scope."""
+    collected: list = []
+    try:
+        return await _run_turn(
+            app,
+            run_id = run_id,
+            owner_subject = owner_subject,
+            messages = messages,
+            tool_fields = tool_fields,
+            model = model,
+            timezone = timezone,
+            cancel_event = cancel_event,
+            timeout_s = timeout_s,
+            extra_fields = extra_fields,
+            sampling = sampling,
+            claw_context = claw_context,
+            on_text = on_text,
+            on_event = on_event,
+            confirmation_rule = confirmation_rule,
+            private_attrs = private_attrs,
+            collected = collected,
+        )
+    except TurnFailed as failure:
+        if collected:
+            failure.partial = _partial_parts(collected[0])
+        raise
+
+
+def _partial_parts(steps: Any) -> list[dict]:
+    """What a cut-off turn showed: its finished parts, then the reasoning and text in progress."""
+    parts = list(steps.parts)
+    if steps.reasoning.strip():
+        parts.append({"type": "reasoning", "text": steps.reasoning})
+    if steps.text.strip():
+        parts.append({"type": "text", "text": steps.text})
+    return parts
+
+
+async def _run_turn(
+    app: Any,
+    *,
+    run_id: str,
+    owner_subject: str,
+    messages: list[dict],
+    tool_fields: dict,
+    model: Optional[str],
+    timezone: str,
+    cancel_event: threading.Event,
+    timeout_s: Optional[float],
+    extra_fields: Optional[dict],
+    sampling: Optional[dict],
+    claw_context: Any,
+    on_text: Optional[Callable[[str], None]],
+    on_event: Optional[Callable[[dict], None]],
+    confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]],
+    private_attrs: Optional[dict],
+    collected: list,
+) -> TurnResult:
     from fastapi import HTTPException
 
     from core.claw import tools as claw_tools
@@ -137,6 +205,7 @@ async def run_turn(
     )
     from core.scheduled_tasks.scheduler import _producer_request, _ToolSteps, produce_collected
     from models.inference import ChatCompletionRequest
+    from state.tool_policy import confirmation_override
 
     started_at = now_ms()
     fields, provider = model_fields(model)
@@ -169,9 +238,12 @@ async def run_turn(
             **(extra_fields or {}),
         }
     )
+    for name, value in (private_attrs or {}).items():
+        setattr(payload, name, value)
 
     serving: dict = {}
-    steps = _ToolSteps(on_text)
+    steps = _ToolSteps(on_text, on_event)
+    collected.append(steps)
     producer: Optional[asyncio.Future] = None
     response = None
     with unattended_activity():
@@ -195,6 +267,7 @@ async def run_turn(
             # The task copies the context it is created in: only this request offers and runs
             # the claw's tools.
             token = claw_tools.activate(claw_context)
+            rule = confirmation_override.set(confirmation_rule)
             try:
                 producer = asyncio.ensure_future(
                     produce_collected(
@@ -209,6 +282,7 @@ async def run_turn(
                     )
                 )
             finally:
+                confirmation_override.reset(rule)
                 claw_tools.deactivate(token)
             while not (await asyncio.wait({producer}, timeout = max(0.05, time_left())))[0]:
                 if not time_left():

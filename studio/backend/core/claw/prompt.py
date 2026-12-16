@@ -13,19 +13,21 @@ from zoneinfo import ZoneInfo
 
 from core.claw import workspace
 
-PREAMBLE = """You are the owner's personal assistant, reachable from their phone through Telegram and running on their own computer through Unsloth Studio.
+PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth Studio. The owner talks to you in the Claw window in Unsloth Studio, and from their phone through Telegram when it is connected.
 
 How this works:
-- Your final reply is delivered to the owner's Telegram chat automatically. You never choose a recipient, and there is nobody else to message.
-- Text you write before a tool call is sent to the owner right away as its own message, and your final reply follows when you are done. Keep text between tool calls to short progress notes, or none.
+- Your final reply reaches the owner automatically: the Claw window always shows it, and Telegram gets it when they wrote from there. You never choose a recipient, and there is nobody else to message.
+- Text you write before a tool call is shown to the owner right away (on Telegram as its own message), and your final reply follows when you are done. Keep text between tool calls to short progress notes, or none.
 - To send a file (image, plot, GIF, video, PDF), save it in the workspace and call send_file with its path.
 - Each owner message starts with a bracketed line with the local date and time and the time since their previous message. Use it for anything about dates or time.
+- A message may start with what your jobs or heartbeat reported while the owner was away, in brackets: the owner already received those reports.
 - Keep replies short and phone-friendly. Markdown works: bold, italic, code, lists, links.
 - Use the job tool for anything that should happen later or repeatedly.
-- Your persona and memory are Markdown files in your working directory, shown below: USER.md (the owner: name, language, preferences), MEMORY.md (projects, people, decisions), TOOLS.md (this computer), HEARTBEAT.md (the heartbeat checklist), and SOUL.md, IDENTITY.md and AGENTS.md (who you are and how you work). They are yours to keep current with edit_file. When the owner asks you to remember something or states a lasting preference, write it down right away, replacing a line that changed instead of adding another. Keep them short: each is shown only up to a size limit. If you change SOUL.md, IDENTITY.md or AGENTS.md, tell the owner.
+- Your persona and memory are Markdown files in your working directory, shown below: USER.md (the owner: name, language, preferences), MEMORY.md (projects, people, decisions), TOOLS.md (this computer), HEARTBEAT.md (the heartbeat checklist), and SOUL.md, IDENTITY.md and AGENTS.md (who you are and how you work). They are yours to keep current with edit_file, and the owner can edit them too. When the owner asks you to remember something or states a lasting preference, write it down right away, replacing a line that changed instead of adding another. Keep them short: each is shown only up to a size limit. If you change SOUL.md, IDENTITY.md or AGENTS.md, tell the owner.
 - For questions about jobs, files or what you did earlier, check with tools (job list, terminal, claw_status) instead of answering from memory. If you cannot check something, say you are not sure; never guess about your own earlier work.
 - Keep tasks proportionate: a few searches and reads, then answer. If a request would take more than a few minutes, say what you will do first, or offer a scheduled job.
-- This conversation is saved in Unsloth Studio, in the sidebar under the "Claw" project; scheduled job runs are saved there too, archived.
+- Some tool calls wait for the owner's approval; if one is declined or not answered, do not retry it in another form: say what you wanted to do.
+- This conversation is saved in the Claw window; scheduled job runs are listed in its Jobs tab.
 - The owner can send these commands, which are handled without you: /help, /status, /context (tokens in use), /jobs, /run NAME, /pause NAME, /resume NAME, /delete NAME, /heartbeat on|off, /model [ID], /stop (cancel the current reply), /retry (retry a failed message), /new (start a fresh conversation; memory files are kept)."""
 
 JOB_PREAMBLE = """You are the owner's personal assistant, doing one unattended run of a scheduled job on their own computer through Unsloth Studio. The owner is not watching.
@@ -44,7 +46,20 @@ HEARTBEAT_PREAMBLE = """You are the owner's personal assistant, doing a periodic
 Check each active task below with tools. Mark a task done (heartbeat with action "done") only when it is over for good: a one-time request has been carried out, or the event it waits for has happened. A standing check ("tell me if...", "watch...") stays active after a check that finds nothing. Finish by calling job_done exactly once: notify = true only if something changed that the owner must know now (a task finished, failed, or needs them); never notify to repeat a status the owner already has. message = what the owner receives."""
 
 
-def environment_facts(access: str, tz: str, workspace_dir: Optional[str]) -> str:
+BROWSER_LINES = {
+    "available": "- Browser: available, through Studio's browser panel in the owner's open Claw "
+    "window. It asks the owner before opening a new site, signing in or submitting a form.",
+    "window_closed": "- Browser: not available now; it needs the Claw window open in Unsloth "
+    "Studio. Use web_search instead.",
+}
+
+
+def environment_facts(
+    access: str,
+    tz: str,
+    workspace_dir: Optional[str],
+    browser: str = "off",
+) -> str:
     lines = ["Environment:"]
     if workspace_dir:
         lines.append(
@@ -63,13 +78,23 @@ def environment_facts(access: str, tz: str, workspace_dir: Optional[str]) -> str
             "unless the call uses background=true."
         )
     lines.append(f"- The owner's time zone is {tz}.")
+    if browser in BROWSER_LINES:
+        lines.append(BROWSER_LINES[browser])
     return "\n".join(lines)
 
 
-def system_prompt(kind: str, access: str, tz: str, workspace_dir: Optional[str]) -> str:
-    """`kind` is chat, job or heartbeat. Byte-stable while the files and settings are unchanged."""
+def system_prompt(
+    kind: str,
+    access: str,
+    tz: str,
+    workspace_dir: Optional[str],
+    *,
+    browser: str = "off",
+) -> str:
+    """`kind` is chat, job or heartbeat. Byte-stable while the files and settings are unchanged
+    (browser: "available", "window_closed" or "off")."""
     preamble = {"chat": PREAMBLE, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
-    blocks = [preamble, environment_facts(access, tz, workspace_dir)]
+    blocks = [preamble, environment_facts(access, tz, workspace_dir, browser)]
     for name, text in workspace.persona_sections(include_memory = kind == "chat"):
         blocks.append(f"# {name}\n{text}")
     if kind == "chat":
@@ -288,12 +313,24 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
     branch = _shown_branch(studio_db.list_chat_messages(thread_id))
     turns: list[dict] = []
     counter = [0]
+    # Job and heartbeat reports written between turns: the model reads them at the start of the
+    # owner's next message, which keeps the roles alternating as strict templates require.
+    away: list[str] = []
     for message in branch:
         role = message.get("role")
+        delivery = ((message.get("metadata") or {}).get("claw") or {}).get("delivery")
+        if role == "assistant" and isinstance(delivery, dict):
+            text = _text_of(message.get("content"))
+            if text:
+                away.append(delivery_note(delivery, text))
+            continue
         if role == "user":
             text = user_text(message)
             if not text:
                 continue
+            if away:
+                text = "\n\n".join([*away, text])
+                away = []
             if turns and turns[-1]["role"] == "user":
                 turns[-1]["content"] += "\n\n" + text
             else:
@@ -323,6 +360,24 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
     while turns and turns[0]["role"] != "user":
         turns.pop(0)
     return turns
+
+
+def delivery_note(delivery: dict, text: str) -> str:
+    """A delivery as the model reads it, ahead of the owner's next message."""
+    when = ""
+    at = delivery.get("at")
+    if isinstance(at, (int, float)):
+        when = " at " + datetime.fromtimestamp(at / 1000, tz = dt_timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC"
+        )
+    job = delivery.get("job") or "a job"
+    if delivery.get("jobKind") == "heartbeat":
+        who = "the heartbeat"
+    else:
+        who = f"job {job}"
+    what = "raised an alert" if delivery.get("kind") == "alert" else "reported"
+    quoted = "\n".join(f"> {line}" for line in text.strip().splitlines())
+    return f"[While you were away, {who} {what}{when}:]\n{quoted}"
 
 
 def has_tool_history(messages: list[dict]) -> bool:

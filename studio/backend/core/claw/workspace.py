@@ -160,6 +160,15 @@ def persona_sections(include_memory: bool) -> list[tuple[str, str]]:
     return sections
 
 
+def identity_name() -> Optional[str]:
+    """The claw's name from IDENTITY.md ("- Name: Jarvis"), if it has one."""
+    for line in _read("IDENTITY.md").splitlines():
+        match = re.match(r"^\s*[-*]?\s*\**name\**\s*:\s*(.+?)\s*$", line, flags = re.IGNORECASE)
+        if match and match.group(1).strip("*_ "):
+            return match.group(1).strip("*_ ")[:60]
+    return None
+
+
 def history_entries() -> list[str]:
     text = _read(HISTORY_FILE)
     return [

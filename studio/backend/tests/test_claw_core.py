@@ -59,27 +59,50 @@ def test_config_api_base_env_override(monkeypatch):
     assert claw_config.load_config()["telegram"]["api_base"] == "http://127.0.0.1:9"
 
 
+def _tg(
+    key,
+    bot,
+    chat,
+    text,
+    sent_at,
+    thread = None,
+):
+    return store.add_inbound(
+        "telegram", key, text, [], sent_at = sent_at, thread_id = thread, bot_id = bot, chat_id = chat
+    )
+
+
 def test_inbound_dedupes_redelivered_updates():
-    first = store.add_inbound("tg:7:10", 7, 1, 10, "hi", [], None, 1000)
+    first = _tg("tg:7:10", 7, 1, "hi", 1000)
     assert first is not None
-    assert store.add_inbound("tg:7:10", 7, 1, 10, "hi", [], None, 1000) is None
-    assert [row["text"] for row in store.queued_inbound(7, 1)] == ["hi"]
+    assert _tg("tg:7:10", 7, 1, "hi", 1000) is None
+    assert [row["text"] for row in store.queued_inbound((7, 1))] == ["hi"]
     store.mark_inbound([first["id"]], "running")
-    assert store.queued_inbound(7, 1) == []
+    assert store.queued_inbound((7, 1)) == []
     assert store.requeue_running() == 1
-    assert len(store.queued_inbound(7, 1)) == 1
+    assert len(store.queued_inbound((7, 1))) == 1
 
 
 def test_inbound_is_scoped_to_the_pairing():
-    mine = store.add_inbound("tg:7:1", 7, 1, 1, "mine", [], None, 1000, "t")
-    other_chat = store.add_inbound("tg:7:2", 7, 2, 2, "other chat", [], None, 1001, "t")
-    other_bot = store.add_inbound("tg:8:1", 8, 1, 1, "other bot", [], None, 1002, "t")
-    assert [row["text"] for row in store.queued_inbound(7, 1)] == ["mine"]
+    mine = _tg("tg:7:1", 7, 1, "mine", 1000, "t")
+    other_chat = _tg("tg:7:2", 7, 2, "other chat", 1001, "t")
+    other_bot = _tg("tg:8:1", 8, 1, "other bot", 1002, "t")
+    assert [row["text"] for row in store.queued_inbound((7, 1))] == ["mine"]
     for row in (mine, other_chat, other_bot):
         store.mark_inbound([row["id"]], "failed")
-    assert store.requeue_failed(7, 2, "t") == 1
-    assert [row["text"] for row in store.queued_inbound(7, 2)] == ["other chat"]
-    assert store.queued_inbound(7, 1) == [] and store.queued_inbound(8, 1) == []
+    assert store.requeue_failed("t", (7, 2)) == 1
+    assert [row["text"] for row in store.queued_inbound((7, 2))] == ["other chat"]
+    assert store.queued_inbound((7, 1)) == [] and store.queued_inbound((8, 1)) == []
+
+
+def test_window_messages_are_answered_whatever_the_pairing():
+    window = store.add_inbound("studio", "studio:a", "from the window", [], sent_at = 5)
+    telegram = _tg("tg:7:1", 7, 1, "from the phone", 6)
+    assert [row["id"] for row in store.queued_inbound(None)] == [window["id"]]
+    assert [row["id"] for row in store.queued_inbound((7, 1))] == [window["id"], telegram["id"]]
+    assert store.remove_queued(telegram["id"]) is False  # only the window's own
+    assert store.remove_queued(window["id"]) is True
+    assert [row["id"] for row in store.queued_inbound((7, 1))] == [telegram["id"]]
 
 
 def test_job_tool_add_update_pause_resume_delete():
@@ -164,7 +187,13 @@ def test_job_tool_errors_are_actionable():
 
 
 def _entry(text = "x"):
-    return {"bot_id": 7, "chat_id": 1, "source": "test", "steps": [{"html": text}]}
+    return {
+        "channel": "telegram",
+        "bot_id": 7,
+        "chat_id": 1,
+        "source": "test",
+        "steps": [{"html": text}],
+    }
 
 
 def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
@@ -197,9 +226,9 @@ def test_an_interrupted_one_off_job_runs_after_a_restart():
 
 
 def test_answer_and_delivery_are_recorded_together():
-    row = store.add_inbound("tg:7:1", 7, 1, 1, "hi", [], None, 1000, "t")
+    row = _tg("tg:7:1", 7, 1, "hi", 1000, "t")
     store.mark_inbound([row["id"]], "running")
-    store.record_answer([row["id"]], _entry("hello"))
+    store.record_answer([row["id"]], [_entry("hello")])
     (pending,) = store.pending_outbox()
     assert pending["steps"] == [{"html": "hello"}] and pending["sent"] == 0
     assert store.requeue_running() == 0  # answered: a restart sends it, never answers again
@@ -213,7 +242,7 @@ def test_repeat_check_compares_with_the_last_message_queued_for_the_owner():
     job = store.create_job("j", "J", {"kind": "interval", "minutes": 30}, "UTC", "always", None)
     finding = "New paper on a faster attention kernel. " * 200  # stored and compared whole
     first = store.request_run(job["id"])
-    store.finish_run(first["id"], "succeeded", message = finding, deliver = _entry())
+    store.finish_run(first["id"], "succeeded", message = finding, deliver = (_entry(),))
     assert store.last_delivered_message(job["id"]) == finding
     second = store.request_run(job["id"])
     store.finish_run(second["id"], "succeeded", outcome = "nothing", message = "quiet")
@@ -369,7 +398,7 @@ def test_system_prompt_is_byte_stable_and_has_persona():
     assert first == second
     assert "# SOUL.md" in first and "# MEMORY.md" in first and "GPU is not visible" in first
     # Text before a tool call reaches the owner at once (ClawService._live_text): the model is told.
-    assert "before a tool call is sent to the owner right away" in first
+    assert "before a tool call is shown to the owner right away" in first
     job_prompt = prompt.system_prompt("job", "full", "UTC", "/w")
     assert (
         "job_done" in job_prompt
@@ -606,8 +635,9 @@ def test_send_file_sends_what_was_checked_even_if_swapped_afterwards(ws, tmp_pat
 
 
 def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):
-    """Studio prunes its staging cache after a day; a file waiting for Telegram outlives it."""
-    from core.claw import service
+    """Studio prunes its staging cache after a day; a sent file stays for the window for 30 days,
+    and one still waiting for Telegram stays until it is sent."""
+    from core.claw import delivery
     from utils.paths.path_utils import _prune_open_staging
     from utils.paths.storage_roots import cache_root
 
@@ -622,17 +652,18 @@ def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):
     waiting, sent = (Path(item["path"]) for item in context.files)
     store.queue_outbox(
         {
+            "channel": "telegram",
             "bot_id": 7,
             "chat_id": 1,
             "source": "reply",
             "steps": [{"file": str(waiting), "caption": ""}],
         }
     )
-    two_days_ago = os.path.getmtime(waiting) - 2 * 24 * 3600
+    long_ago = os.path.getmtime(waiting) - 31 * 24 * 3600
     for folder in [*(cache_root() / "open-staging").iterdir(), waiting.parent, sent.parent]:
-        os.utime(folder, (two_days_ago, two_days_ago))
+        os.utime(folder, (long_ago, long_ago))
     _prune_open_staging(cache_root() / "open-staging")
-    service._prune_outbox_files()
+    delivery.prune_sent_files()
     assert waiting.read_text() == "waiting.txt" and not sent.exists()
 
 
@@ -674,7 +705,7 @@ def _pdf_bytes(text: str) -> bytes:
 
 
 def test_uploads_never_replace_workspace_files(ws, monkeypatch):
-    from core.claw import service as claw_service
+    from core.claw import files as claw_files
 
     monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
     (ws / "inbox" / "d").mkdir(parents = True)
@@ -682,7 +713,7 @@ def test_uploads_never_replace_workspace_files(ws, monkeypatch):
     (ws / "inbox" / "d" / "report.pdf").write_text("an older upload")
     saved = workspace.write_new_file("inbox/d/report.pdf", _pdf_bytes("quarterly numbers"))
     assert saved == "inbox/d/report-1.pdf"
-    info = claw_service._describe_file(saved, (ws / saved).read_bytes(), "application/pdf")
+    info = claw_files.describe_file(saved, (ws / saved).read_bytes(), "application/pdf")
     assert (ws / "inbox" / "d" / "report.pdf.txt").read_text() == "the owner's notes"
     assert (ws / "inbox" / "d" / "report.pdf").read_text() == "an older upload"
     text_path = info["note"].split("Its text is in ")[1].split(".txt")[0] + ".txt"
@@ -691,7 +722,7 @@ def test_uploads_never_replace_workspace_files(ws, monkeypatch):
 
 
 def test_backend_workspace_writes_and_reads_do_not_follow_links(ws, tmp_path, monkeypatch):
-    from core.claw import service as claw_service
+    from core.claw import files as claw_files
 
     monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
     outside = tmp_path / "outside"
@@ -709,7 +740,7 @@ def test_backend_workspace_writes_and_reads_do_not_follow_links(ws, tmp_path, mo
     (ws / "pics" / "photo.png").symlink_to(outside / "secret.png")
     with pytest.raises(OSError):
         workspace.read_file("pics/photo.png", 1 << 20)
-    parts = claw_service._with_images(
+    parts = claw_files.with_images(
         "look", [{"path": "pics/photo.png", "mime": "image/png"}], str(ws)
     )
     assert parts == [{"type": "text", "text": "look"}]
@@ -734,7 +765,7 @@ def test_workspace_read_checks_the_opened_file_without_nofollow(ws, tmp_path, mo
 def test_run_history_keeps_the_last_delivered_run_for_the_repeat_check():
     job = store.create_job("h", "H", {"kind": "interval", "minutes": 60}, "UTC", "on_finding", None)
     first = store.request_run(job["id"])
-    store.finish_run(first["id"], "succeeded", message = "price above 100", deliver = _entry())
+    store.finish_run(first["id"], "succeeded", message = "price above 100", deliver = (_entry(),))
     for _ in range(store.RUN_HISTORY_LIMIT + 5):
         run = store.request_run(job["id"])
         store.finish_run(
@@ -838,7 +869,7 @@ def test_saving_settings_keeps_the_stored_endpoint(monkeypatch):
     assert claw_config.load_config()["telegram"]["api_base"] == "http://127.0.0.1:9"
     claw = service.ClawService(None)
     claw.config = {"heartbeat": {"enabled": True, "every_minutes": 30}}
-    claw._persist_config()
+    claw.persist_config()
     monkeypatch.delenv(claw_config.API_BASE_ENV)
     saved = claw_config.load_config()
     assert (

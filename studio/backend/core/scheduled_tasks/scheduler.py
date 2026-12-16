@@ -1004,9 +1004,15 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self, on_text: Optional[Callable[[str], None]] = None) -> None:
+    def __init__(
+        self,
+        on_text: Optional[Callable[[str], None]] = None,
+        on_event: Optional[Callable[[dict], None]] = None,
+    ) -> None:
         # on_text: called with each text the model finished before moving on to a tool call.
         self._on_text = on_text
+        # on_event: called with each stream event as parsed, before anything here changes it.
+        self._on_event = on_event
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1030,6 +1036,8 @@ class _ToolSteps:
             if not isinstance(event, dict):
                 yield line
                 continue
+            if self._on_event is not None:
+                self._on_event(event)
             nested = event.get("_toolEvent")
             if isinstance(event.get("context_truncated"), dict):
                 self.replay["contextTruncation"] = _merge_truncation(

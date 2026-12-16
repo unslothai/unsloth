@@ -23,13 +23,17 @@ API_BASE_ENV = "UNSLOTH_CLAW_TELEGRAM_API_BASE"
 DEFAULT_API_BASE = "https://api.telegram.org"
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": 1,
+    "version": 2,
+    # The one switch: Studio runs an enabled claw at start. Start in the Claw window sets it,
+    # Stop clears it; `unsloth claw` runs one for as long as its terminal stays open.
+    "enabled": False,
     "timezone": "UTC",
     # "repo[:variant]" of a local model, or a connection reference; None uses what Studio has loaded.
     "model": None,
     # "sandbox" runs tools in Studio's OS sandbox; "full" runs them on the host.
     "access": "sandbox",
     "telegram": {
+        "enabled": True,
         "api_base": DEFAULT_API_BASE,
         "owner_user_id": None,
         "owner_chat_id": None,
@@ -39,6 +43,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chat": {"max_tool_calls": 50},
     "jobs": {"max_parallel": 2, "default_timeout_s": 900},
     "heartbeat": {"enabled": False, "every_minutes": 30},
+    # Job results, heartbeat findings and job alerts also go to Telegram (once paired).
+    "notify": {"telegram": True},
+    # Which tool calls ask the owner first ("risky", "all", "never"), what unattended runs do
+    # when one would ("ask" or "deny"), and how long an answer is waited for.
+    "approvals": {"mode": "risky", "jobs": "ask", "heartbeat": "deny", "timeout_minutes": 30},
+    # Studio MCP server ids the claw may use in chat and in jobs; "trusted" ones never ask.
+    "mcp": {"chat": [], "jobs": [], "trusted": []},
+    # Studio's browser, through the open Claw window.
+    "browser": {"chat": True, "jobs": False},
 }
 
 
@@ -122,6 +135,19 @@ def save_token(token: str, home: Optional[Path] = None) -> Path:
     path = home / SECRETS_FILE
     _write_private(path, json.dumps({"telegram_bot_token": token.strip()}) + "\n")
     return path
+
+
+def remove_token(home: Optional[Path] = None) -> bool:
+    path = (home or claw_home()) / SECRETS_FILE
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def token_from_env() -> bool:
+    return bool((os.environ.get(TOKEN_ENV) or "").strip())
 
 
 def is_paired(config: dict) -> bool:
