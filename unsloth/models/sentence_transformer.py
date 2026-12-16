@@ -27,6 +27,7 @@ from .loader_utils import (
     unmarked_device_map,
 )
 from ..device_type import DEVICE_TYPE, xpu_keeps_explicit_bf16
+from ..tokenizers_compat import has_rust_backend
 from ._utils import (
     config_return_dict,
     is_bfloat16_supported,
@@ -292,7 +293,7 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
         try:
             config = get_tokenizer_config(name, subfolder = folder, **kwargs)
             side = config.get("padding_side")
-            if side is None and getattr(text_tokenizer, "is_fast", False):
+            if side is None and has_rust_backend(text_tokenizer):
                 side = _tokenizer_json_padding_side(name, folder, **kwargs)
         except Exception as exception:
             logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)

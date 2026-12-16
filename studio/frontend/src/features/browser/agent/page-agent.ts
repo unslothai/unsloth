@@ -118,6 +118,11 @@ export function installPageAgent(): PageAgent {
   const NOT_TEXT = new Set([...BUTTON_INPUTS, "checkbox", "radio", "range", "file", "color", "hidden"]);
   const EDITABLE_TAGS = new Set(["input", "textarea"]);
   const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End"]);
+  // Draft.js and other older editors read keyCode, not key.
+  const KEY_CODES: Record<string, number> = {
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46,
+  };
 
   class AgentError extends Error {}
   const refs = new WeakMap<Element, number>();
@@ -1364,10 +1369,25 @@ export function installPageAgent(): PageAgent {
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
+  // Lexical and Slate apply only a beforeinput they cancel; execCommand fires one only in WebKit.
+  const edit = (el: Element, inputType: string, data: string | null, command: () => boolean): boolean => {
+    const selection = window.getSelection();
+    const targetRanges = selection?.rangeCount ? [new StaticRange(selection.getRangeAt(0))] : [];
+    if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data, targetRanges }))) return true;
+    const drop = (event: Event) => event.stopImmediatePropagation();
+    window.addEventListener("beforeinput", drop, true);
+    try {
+      return command();
+    } finally {
+      window.removeEventListener("beforeinput", drop, true);
+    }
+  };
+
   const key = (target: Element, name: string): boolean => {
     const codes: Record<string, string> = { " ": "Space", Space: "Space" };
     const keyName = name === "Space" ? " " : name;
-    const init = { key: keyName, code: codes[name] ?? name, bubbles: true, cancelable: true, composed: true };
+    const keyCode = KEY_CODES[name] ?? 0;
+    const init = { key: keyName, code: codes[name] ?? name, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true };
     const down = target.dispatchEvent(new KeyboardEvent("keydown", init));
     if (down && keyName === "Enter") target.dispatchEvent(new KeyboardEvent("keypress", { ...init, charCode: 13, keyCode: 13 }));
     target.dispatchEvent(new KeyboardEvent("keyup", init));
@@ -1464,7 +1484,7 @@ export function installPageAgent(): PageAgent {
         setValue(area, `${area.value.slice(0, start)}\n${area.value.slice(end)}`);
         area.setSelectionRange?.(start + 1, start + 1);
       } else if ((target as HTMLElement).isContentEditable) {
-        if (!document.execCommand("insertParagraph")) document.execCommand("insertText", false, "\n");
+        edit(target, "insertParagraph", null, () => document.execCommand("insertParagraph") || document.execCommand("insertText", false, "\n"));
       }
     } else if (name === "Space" && (tag === "button" || (tag === "input" && ["checkbox", "radio"].includes((target as HTMLInputElement).type)))) {
       (target as HTMLElement).click();
@@ -1477,7 +1497,8 @@ export function installPageAgent(): PageAgent {
       setValue(field, field.value.slice(0, from) + field.value.slice(to));
       field.setSelectionRange?.(from, from);
     } else if ((name === "Backspace" || name === "Delete") && (target as HTMLElement).isContentEditable) {
-      document.execCommand(name === "Backspace" ? "delete" : "forwardDelete");
+      const backward = name === "Backspace";
+      edit(target, backward ? "deleteContentBackward" : "deleteContentForward", null, () => document.execCommand(backward ? "delete" : "forwardDelete"));
     } else if (CARET_KEYS.has(name) && (tag === "input" || tag === "textarea")) {
       // A synthetic key doesn't move the caret, so move it as the key would on one line.
       const field = target as HTMLInputElement;
@@ -1537,8 +1558,25 @@ export function installPageAgent(): PageAgent {
       range.selectNodeContents(el);
       selection?.removeAllRanges();
       selection?.addRange(range);
-      if (!document.execCommand("insertText", false, text)) el.textContent = text;
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      document.dispatchEvent(new Event("selectionchange"));
+      const insert = () => {
+        // Draft.js takes text from textInput, and WebKit inserts it itself.
+        const textInput = document.createEvent("TextEvent");
+        textInput.initTextEvent("textInput", true, true, window, text);
+        let inserted = false;
+        const mark = () => (inserted = true);
+        window.addEventListener("input", mark, true);
+        try {
+          inserted = !el.dispatchEvent(textInput) || inserted;
+        } finally {
+          window.removeEventListener("input", mark, true);
+        }
+        return inserted || document.execCommand("insertText", false, text);
+      };
+      if (!edit(el, "insertText", text, insert)) {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      }
     } else {
       return { ok: false, error: `${ref} is not a text field.` };
     }
@@ -1665,6 +1703,9 @@ export function installPageAgent(): PageAgent {
           return compileAndEvaluate(String(command.id ?? ""), command.doc, String(command.script ?? ""));
         case "evaluated":
           return evaluated(String(command.id ?? ""));
+        case "focus":
+          (lookup(ref) as HTMLElement).focus?.({ preventScroll: true });
+          return { ok: true };
         case "type":
           return inOwnTab(() => type(ref, String(command.text ?? "")));
         case "select":

@@ -1020,7 +1020,6 @@ export function SharedComposer({
   );
   // Gemini rejects codeExecution alongside image modalities.
   const isExternalGemini = isGeminiApiProviderType(selectedExternalProvider?.providerType);
-  // The Create image pill counts only while it is on, like RAG.
   const createImagePills = useCreateImageStore(createImagePillCount);
   const imageModeDisablesCode =
     isExternalGemini &&

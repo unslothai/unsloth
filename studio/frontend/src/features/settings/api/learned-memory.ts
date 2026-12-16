@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import type { ProjectMemoryMode } from "@/features/chat/types";
 import {
   formatApiErrorBody,
   readFastApiError,
@@ -10,6 +11,8 @@ import {
 export type LearnedMemory = {
   enabled: boolean;
   thread_enabled: boolean;
+  /** The project's mode for a project or project chat; "default" otherwise. Older servers omit it. */
+  project_mode?: ProjectMemoryMode;
   revision: number;
   used_bytes: number;
   max_bytes: number;
@@ -47,9 +50,17 @@ function parseMemory(body: unknown): LearnedMemory {
       throw new Error("Invalid memory fact.");
     entries[key] = { value: entry.value };
   }
+  const projectMode =
+    "project_mode" in body &&
+    (body.project_mode === "default" ||
+      body.project_mode === "project_only" ||
+      body.project_mode === "off")
+      ? body.project_mode
+      : undefined;
   return {
     enabled: body.enabled,
     thread_enabled: body.thread_enabled,
+    ...(projectMode ? { project_mode: projectMode } : {}),
     revision: body.revision,
     used_bytes: body.used_bytes,
     max_bytes: body.max_bytes,
@@ -89,6 +100,7 @@ export type ContextMemorySnapshot = {
   status:
     | "enabled"
     | "settings_disabled"
+    | "project_disabled"
     | "thread_disabled"
     | "missing_thread";
   facts: readonly MemoryFact[];
@@ -188,6 +200,7 @@ export async function loadChatContextMemory(
     !("status" in body) ||
     (body.status !== "enabled" &&
       body.status !== "settings_disabled" &&
+      body.status !== "project_disabled" &&
       body.status !== "thread_disabled" &&
       body.status !== "missing_thread") ||
     !("facts" in body) ||

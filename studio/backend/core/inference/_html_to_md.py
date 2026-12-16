@@ -138,6 +138,28 @@ def _is_aria_heading(attr_dict: dict) -> bool:
     return bool(role) and "heading" in role.lower().split()
 
 
+_ARIA_TABLE_PARTS = {
+    "table": "table",
+    "grid": "table",
+    "treegrid": "table",
+    "rowgroup": "tbody",
+    "row": "tr",
+    "cell": "td",
+    "gridcell": "td",
+    "columnheader": "th",
+    "rowheader": "th",
+}
+
+
+def _aria_table_part(attr_dict: dict) -> str | None:
+    role = attr_dict.get("role")
+    if not role:
+        return None
+    return next(
+        (_ARIA_TABLE_PARTS[r] for r in role.lower().split() if r in _ARIA_TABLE_PARTS), None
+    )
+
+
 # HTML5 optional end tags: a listed start tag implicitly closes an open element of the key type, else an unclosed p hidden swallows later siblings
 _P_CLOSING_TAGS = frozenset(
     {
@@ -1181,6 +1203,8 @@ class _MarkdownRenderer(HTMLParser):
         self._li_marker_pending: bool = False
 
         self._in_table: bool = False
+        self._aria_table_at: list[tuple[int, str]] = []
+        self._row_link: str | None = None
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
         self._cell_icons: list[list[str]] = []
@@ -1911,6 +1935,29 @@ class _MarkdownRenderer(HTMLParser):
         for name in reversed(names):
             self._close_rendered_tag(name)
 
+    def _release_aria_wrappers(self, target: int) -> None:
+        # a native table directly in an ARIA grid is the table itself, not one nested in a cell
+        i = len(self._aria_table_at)
+        while i and self._aria_table_at[i - 1][0] > target:
+            depth, part = self._aria_table_at[i - 1]
+            if part not in ("table", "tbody"):
+                return
+            if part == "table":
+                self._finish_table()
+            self._aria_table_at[i - 1] = (depth, "div")
+            i -= 1
+
+    def _take_table_link(self) -> str | None:
+        # Markdown cannot link a row, so a wrapping anchor links the first cell
+        if not self._in_link:
+            return None
+        cell, table_depth = self._link_open_state[4:6]
+        if cell != -1 or table_depth != self._table_depth():
+            return None
+        href = self._link_href
+        self._finish_link_closed_at(self._link_depth)
+        return href
+
     def _prepare_heading_start(self, tag: str) -> None:
         if tag not in _HEADING_TAGS or not self._open_tags:
             return
@@ -1925,6 +1972,8 @@ class _MarkdownRenderer(HTMLParser):
             return False
         tables = self._open_at.get("table")
         target = tables[-1] if tables else -1
+        if self._aria_table_at and self._aria_table_at[-1][0] > target:
+            return False
         if target < 0:
             return True
         if self._latest_indexed_open_tag(_TABLE_NESTING_TAGS, target):
@@ -2082,6 +2131,17 @@ class _MarkdownRenderer(HTMLParser):
             self._finish_link()
             # the closing anchor still records its own heading as one inside a link, as before
             self._closed_link_for = True
+        part = (
+            None
+            if tag == "table" or tag in _TABLE_ONLY_START_TAGS or tag in _VOID_TAGS
+            else _aria_table_part(attr_dict)
+        )
+        if part and not (part == "table" or self._in_table):
+            part = None
+        # aria-hidden only hides a cell from screen readers; dropping it would shift the row's columns
+        if (part or tag) in _TABLE_CELL_TAGS and "aria-hidden" in attr_dict:
+            attr_dict = {k: v for k, v in attr_dict.items() if k != "aria-hidden"}
+            hidden = None
         entered = self._enter_tag(tag, attr_dict, hidden, aria_heading)
         if self._closed_link_for:
             self._closed_link_for = False
@@ -2115,19 +2175,23 @@ class _MarkdownRenderer(HTMLParser):
         if self._in_cell and (tag == "img" or _has_role(attr_dict, "img")):
             self._cell_icons.append([attr_dict.get("aria-label") or attr_dict.get("alt") or ""])
 
+        anchor_href = None
+        if part:
+            self._aria_table_at.append((len(self._open_tags) - 1, part))
+            if tag == "a":
+                anchor_href = attr_dict.get("href")
+            tag = part
+            attr_dict = {
+                "colspan": attr_dict.get("aria-colspan"),
+                "rowspan": attr_dict.get("aria-rowspan"),
+            }
+
         if tag in _HEADING_TAGS:
             level = int(tag[1])
             self._emit("\n\n" + "#" * level + " ")
 
         elif tag == "a":
-            self._link_href = attr_dict.get("href")
-            self._link_text_parts = []
-            self._link_heading_parts = []
-            self._in_link = True
-            self._link_depth = len(self._open_tags) - 1
-            self._link_seq += 1
-            self._link_header_chars = 0
-            self._link_open_state = self._link_output_state()
+            self._start_link(attr_dict.get("href"))
 
         elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
@@ -2203,12 +2267,21 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag == "table":
+            if not part and self._aria_table_at:
+                self._release_aria_wrappers(
+                    max(
+                        (i for i, t in enumerate(self._open_tags[:-1]) if t == "table"),
+                        default = -1,
+                    )
+                )
             self._start_table()
 
         elif tag == "tr":
+            taken = self._take_table_link()
             self._finish_cell()
             self._finish_row()
             self._in_row = True
+            self._row_link = anchor_href or taken
 
         elif tag in ("thead", "tbody", "tfoot"):
             self._finish_cell()
@@ -2216,6 +2289,7 @@ class _MarkdownRenderer(HTMLParser):
             self._row_spans = {}
 
         elif tag in ("th", "td"):
+            taken = self._take_table_link()
             self._finish_cell()
             self._cell_parts = []
             self._cell_icons = []
@@ -2228,9 +2302,23 @@ class _MarkdownRenderer(HTMLParser):
             self._cell_rowspan = _span_attr(attr_dict, "rowspan") or 65534
             if tag == "th":
                 self._row_has_th = True
+            row_href, self._row_link = self._row_link, None
+            anchor_href = anchor_href or row_href or taken
+            if anchor_href is not None:
+                self._start_link(anchor_href)
 
         elif tag == "img":
             return
+
+    def _start_link(self, href: str | None) -> None:
+        self._link_href = href
+        self._link_text_parts = []
+        self._link_heading_parts = []
+        self._in_link = True
+        self._link_depth = len(self._open_tags) - 1
+        self._link_seq += 1
+        self._link_header_chars = 0
+        self._link_open_state = self._link_output_state()
 
     def handle_endtag(self, tag: str) -> None:
         if self._record is not None:
@@ -2309,6 +2397,13 @@ class _MarkdownRenderer(HTMLParser):
         if not self._exit_tag(tag):
             return
 
+        depth = len(self._open_tags)
+        while self._aria_table_at and self._aria_table_at[-1][0] > depth:
+            if self._aria_table_at.pop()[1] == "table":
+                self._finish_table()
+        if self._aria_table_at and self._aria_table_at[-1][0] == depth:
+            tag = self._aria_table_at.pop()[1]
+
         if tag == "li":
             self._li_marker_pending = False
 
@@ -2356,9 +2451,11 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag in ("th", "td"):
+            self._finish_link_closed_at(len(self._open_tags))
             self._finish_cell()
 
         elif tag == "tr":
+            self._row_link = None
             self._finish_cell()
             self._finish_row()
 

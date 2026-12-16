@@ -11,7 +11,7 @@ import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
+import { generatorRepo, useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import {
   disposableTimeoutSignal,
   pollSignal,
@@ -272,11 +272,10 @@ function clearChatSelectionFor(aliases: string[]): void {
 }
 
 /** As clearChatSelectionFor: Create image forgets the image model this eject released. */
-function clearCreateImageGeneratorFor(name: string): void {
+function clearCreateImageGeneratorFor(names: (string | undefined)[]): void {
   const store = useCreateImageStore.getState();
-  // generatorName() is "repo" or "repo:file", and a repo id has no colon.
-  const repo = store.generator?.split(":")[0];
-  if (repo && modelIdsMatch(repo, name)) store.setGenerator(null);
+  const repo = store.generator ? generatorRepo(store.generator) : null;
+  if (repo && names.some((name) => name && modelIdsMatch(repo, name))) store.setGenerator(null);
 }
 
 /**
@@ -345,7 +344,8 @@ async function ejectMediaRow(
   }
   if (after?.unloaded !== true || after.outcome !== "unloaded") return { status: "unverified" };
   notifyModelEjected(source);
-  if (source === "image") clearCreateImageGeneratorFor(entry.name);
+  // The generator may name the display repo (a mirror or local snapshot loads under another id).
+  if (source === "image") clearCreateImageGeneratorFor([entry.name, entry.label]);
   return after.loaded
     ? { status: "stillResident", model: after.repo_id ?? entry.name }
     : { status: "ejected" };

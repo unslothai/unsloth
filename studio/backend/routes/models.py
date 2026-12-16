@@ -4889,8 +4889,9 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                 is_partial = _cached_repo_partial(repo_id, Path(repo_info.repo_path), selected) or (
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
-                    # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads.
-                    and not cached_prequant_stands_in(repo_id)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a pinned snapshot path is validated as a local pipeline and refused.
+                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
                 )
                 # Prefer the most COMPLETE snapshot, then largest: a partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (

@@ -322,6 +322,7 @@ async function postResult(action: BrowserAction, result: Result): Promise<void> 
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const FOCUS_SETTLE_MS = 120;
 
 const findTab = (tabId: string) => useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
 
@@ -1077,6 +1078,11 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
+    // Slate and Draft.js move their caret on focus; typing before that lands at the old caret.
+    const focused = await pageCall(ready, { op: "focus", ref });
+    if (!focused.ok) return { ok: false, error: focused.error };
+    await sleep(FOCUS_SETTLE_MS);
+    if (signal?.aborted) return { ok: false, error: STOPPED };
     const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "" });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
