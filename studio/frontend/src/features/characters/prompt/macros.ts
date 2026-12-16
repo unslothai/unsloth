@@ -150,11 +150,7 @@ export function applyMacros(text: string, context: MacroContext): string {
         const options = choices(rest).map((option) => option.trim());
         return options.length ? options[Math.floor(random() * options.length)] : "";
       }
-      if (name === "roll") {
-        const spec = flatten(rest, 256);
-        const rolled = roll(spec, random);
-        return rolled === spec ? rest : rolled;
-      }
+      if (name === "roll") return roll(flatten(rest), random);
       // CCv3: comment and hidden_key never reach the prompt.
       if (name === "comment" || name === "hidden_key") return "";
       if (name === "reverse") return [...flatten(rest).trim()].reverse().join("");

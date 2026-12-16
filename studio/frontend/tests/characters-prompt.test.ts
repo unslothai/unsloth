@@ -787,6 +787,7 @@ test("nested macros stay within the limit and linear when left open or unknown",
   applyMacros(`${"{{reverse:".repeat(1_000)}${"a".repeat(80_000)}${"}}".repeat(1_000)}`, ctx);
   assert.ok(Date.now() - started < 2000);
   assert.equal(applyMacros("{{reverse:abcdefgh}}", { ...ctx, limit: 4 }), "hgfe");
+  assert.equal(applyMacros(`{{roll:2d1${" ".repeat(260)}+3}}`, { ...ctx, limit: 200_000 }), "5");
   assert.equal(applyMacros(`${"{{random::".repeat(10)}{{user}}${"}}".repeat(10)}`, ctx), "Pat");
 });
 
