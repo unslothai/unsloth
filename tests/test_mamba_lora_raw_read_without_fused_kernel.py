@@ -19,6 +19,30 @@ modeling = pytest.importorskip("transformers.models.falcon_mamba.modeling_falcon
 _FIX = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_mamba_lora.py"
 
 
+@pytest.fixture(autouse = True)
+def _restore_mixer_classes():
+    # The patch rewrites the mixer classes' forward / __setattr__ in place; later test files expect stock classes.
+    classes = [modeling.FalconMambaMixer]
+    try:
+        from transformers.models.jamba import modeling_jamba as jamba
+    except Exception:
+        jamba = None
+    if jamba is not None:
+        classes.append(jamba.JambaMambaMixer)
+    saved = [
+        (cls, name, cls.__dict__.get(name))
+        for cls in classes
+        for name in ("forward", "__setattr__")
+    ]
+    yield
+    for cls, name, value in saved:
+        if value is None:
+            if name in cls.__dict__:
+                delattr(cls, name)
+        else:
+            setattr(cls, name, value)
+
+
 def _patch_fn():
     spec = importlib.util.spec_from_file_location("_unsloth_mamba_lora_raw_read", _FIX)
     module = importlib.util.module_from_spec(spec)
