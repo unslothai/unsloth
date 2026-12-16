@@ -8750,7 +8750,12 @@ def unsloth_generic_save(
             if in_place and getattr(model.config, "quantization_config", None):
                 from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
                 streamed = merge_4bit_lora_layer_by_layer(model)
-            relative = nullcontext() if in_place else lora_relative_to_original_base(model)
+            # A GGUF merge base is the live (residual-init rewritten) base, not the original checkpoint.
+            relative = (
+                nullcontext()
+                if in_place or _gguf_resolver is not None
+                else lora_relative_to_original_base(model)
+            )
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),

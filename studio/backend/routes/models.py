@@ -24,6 +24,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
+from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind
 from hub.services.models import account_access
@@ -4886,7 +4887,10 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                 # belong to the BASE pick, and a pipeline pick of the repo itself is refused.
                 artifact_checkpoint = _repo_hosts_artifacts(repo_id) and not cross_root_folders
                 is_partial = _cached_repo_partial(repo_id, Path(repo_info.repo_path), selected) or (
-                    not artifact_checkpoint and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    not artifact_checkpoint
+                    and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads.
+                    and not cached_prequant_stands_in(repo_id)
                 )
                 # Prefer the most COMPLETE snapshot, then largest: a partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (

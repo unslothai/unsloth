@@ -3093,11 +3093,22 @@ def _llama3_rope_factors(
 
 
 def _read_gguf_rope_freqs(path):
+    shards = tuple(gguf_split_paths(path))
+    key = tuple(
+        (os.path.realpath(shard), os.stat(shard).st_size, os.stat(shard).st_mtime_ns)
+        for shard in shards
+    )
+    factors = _read_gguf_rope_freqs_of(key)
+    return None if factors is None else factors.clone()
+
+
+@functools.lru_cache(maxsize = 8)
+def _read_gguf_rope_freqs_of(key):
     # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
     import numpy as np
     from gguf import GGUFReader
 
-    for shard in gguf_split_paths(path):
+    for shard, _, _ in key:
         for tensor in GGUFReader(shard).tensors:
             if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
                 return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))
@@ -3179,10 +3190,11 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     peft_configs = getattr(model, "peft_config", None)
     if isinstance(peft_configs, dict) and peft_configs:
         # A saved adapter was named: the GGUF sits with its base, and `revision` is the adapter's.
-        base = getattr(next(iter(peft_configs.values())), "base_model_name_or_path", None)
+        adapter = next(iter(peft_configs.values()))
+        base = getattr(adapter, "base_model_name_or_path", None)
         if base:
             model_name = os.fspath(base)
-            hub_kwargs.pop("revision", None)
+            hub_kwargs["revision"] = getattr(adapter, "revision", None)
     theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
     found = _gguf_llama3_rope(model_name, gguf_file, theta, **hub_kwargs)
     if found is None:
@@ -5921,6 +5933,22 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
+def _carry_fsdp2_chunk(packed, dense):
+    """Carry the FSDP2 row tag to `dense` with its whole shape, or shard_model reads the chunk as a whole weight."""
+    chunk = getattr(packed, _FSDP2_PRELOAD, None)
+    if chunk is None or dense.dim() == 0:
+        return dense
+    start, stop = chunk["rows"]
+    if dense.shape[0] != stop - start:
+        return dense
+    setattr(
+        dense,
+        _FSDP2_PRELOAD,
+        dict(chunk, shape = (chunk["shape"][0],) + tuple(dense.shape[1:]), packed = False),
+    )
+    return dense
+
+
 def _densify_in_place(module, stash_packed = True):
     module.__dict__.pop("_unsloth_gguf_int8_codes", None)
     _restore_gguf_packed(module)
@@ -5936,7 +5964,7 @@ def _densify_in_place(module, stash_packed = True):
     if stash_packed:
         module.__dict__[_GGUF_PACKED_STATE] = (packed, permutation, module.compute_dtype)
     _swap_class(module, nn.Linear)
-    module.weight = nn.Parameter(weight, requires_grad = False)
+    module.weight = _carry_fsdp2_chunk(packed, nn.Parameter(weight, requires_grad = False))
 
 
 def _densify_packed_for_training(module):
@@ -5962,8 +5990,9 @@ def _densify_packed_for_training(module):
             continue
         for param_name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) == "gguf":
-                sub._parameters[param_name] = nn.Parameter(
-                    param.dequantize(dtype = param.packed_dtype), requires_grad = False
+                sub._parameters[param_name] = _carry_fsdp2_chunk(
+                    param,
+                    nn.Parameter(param.dequantize(dtype = param.packed_dtype), requires_grad = False),
                 )
                 count += 1
     return count
@@ -5978,6 +6007,32 @@ def _merge_densified_bases(model):
         base = module._modules.get("base_layer")
         if base is not None and _GGUF_PACKED_STATE in base.__dict__:
             found[id(base)] = base
+    return found
+
+
+def is_gguf_dense_load(model):
+    """Whether `model` was loaded from a GGUF with gguf_packed = False: its 16-bit weights exist only in memory (the
+    GGUF folder or repo has no safetensors), so a merge must write them out as packed models do."""
+    record = getattr(model, "_unsloth_gguf_load_args", None)
+    return isinstance(record, dict) and record.get("gguf_packed") is False
+
+
+def _merged_dense_bases(model):
+    """{id(base): LoRA layer} of plain 16-bit bases a merge_adapter() left merged under their LoRA wrapper: their
+    weight is base + delta, so a written base subtracts the delta again (a copy; the model is not touched)."""
+    found = {}
+    for module in model.modules():
+        base = module._modules.get("base_layer")
+        merged = getattr(module, "merged_adapters", None)
+        if (
+            base is None
+            or not merged
+            or _GGUF_PACKED_STATE in base.__dict__
+            or not isinstance(getattr(base, "weight", None), torch.Tensor)
+            or not callable(getattr(module, "get_delta_weight", None))
+        ):
+            continue
+        found[id(base)] = module
     return found
 
 
@@ -6256,6 +6311,7 @@ def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
+    merged_dense = _merged_dense_bases(base)
     seen = set()
     # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
@@ -6291,6 +6347,13 @@ def _base_state_items_of(base, dtype, resident):
         elif leaf == "weight" and id(owner) in densified:
             # merge_adapter() densified this base in place: the merge adds the adapter itself, so write the base.
             value = _unmerged_packed_weight(owner, dtype)
+        elif leaf == "weight" and id(owner) in merged_dense:
+            # A dense GGUF load after merge_adapter(): the merge adds the adapters itself, so write the base.
+            layer = merged_dense[id(owner)]
+            value = tensor.detach().float()
+            for adapter in layer.merged_adapters:
+                value = value - layer.get_delta_weight(adapter).float().to(value.device)
+            value = value.to(tensor.dtype)
         elif (id(owner), leaf) in densified_experts:
             # Expert stack: the merge adds the expert delta itself, so write the dequantized base.
             value = densified_experts[(id(owner), leaf)].dequantize(dtype = dtype)
@@ -6428,12 +6491,20 @@ def write_gguf_dense_base(
             os.remove(stale)
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     if dtype is None:
-        dtype = next(
-            (m.compute_dtype for m in base.modules() if isinstance(m, UnslothGGUFLinear)),
-            None,
-        ) or next(
-            (m.__dict__[_GGUF_PACKED_STATE][2] for m in _merge_densified_bases(base).values()),
-            torch.bfloat16,
+        dtype = (
+            next(
+                (m.compute_dtype for m in base.modules() if isinstance(m, UnslothGGUFLinear)),
+                None,
+            )
+            or next(
+                (m.__dict__[_GGUF_PACKED_STATE][2] for m in _merge_densified_bases(base).values()),
+                None,
+            )
+            or next(
+                # A dense GGUF load: the dtype its weights are held in.
+                (p.dtype for p in base.parameters() if p.is_floating_point()),
+                torch.bfloat16,
+            )
         )
     tied = bool(getattr(base.config.get_text_config(), "tie_word_embeddings", False))
     from .inkling2 import inkling2_release_dtype, is_inkling2_config
@@ -6505,9 +6576,10 @@ def gguf_dense_base_for_merge(
     dtype = None,
 ):
     """Yields a merge-base resolver pointing at a temporary dequantized copy of the base, or None when the model
-    is not a packed GGUF model. The copy sits beside `save_directory` and is removed afterwards. `dtype`: the
-    copy's dtype (default the compute dtype); a float32 export decodes the blocks in float32."""
-    if not is_gguf_packed_model(model):
+    is neither a packed GGUF model nor a dense GGUF load. The copy sits beside `save_directory` and is removed
+    afterwards. `dtype`: the copy's dtype (default the compute dtype); a float32 export decodes the blocks in float32."""
+    dense = not is_gguf_packed_model(model)
+    if dense and not is_gguf_dense_load(model):
         yield None
         return
     import shutil
@@ -6517,7 +6589,11 @@ def gguf_dense_base_for_merge(
     os.makedirs(parent, exist_ok = True)
     directory = tempfile.mkdtemp(prefix = ".unsloth_gguf_dense_base_", dir = parent)
     try:
-        print("Unsloth: dequantizing the packed GGUF base to 16-bit for the merge...")
+        print(
+            "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
+            if dense
+            else "Unsloth: dequantizing the packed GGUF base to 16-bit for the merge..."
+        )
         write_gguf_dense_base(model, directory, dtype = dtype)
 
         def resolver(

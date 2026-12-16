@@ -195,3 +195,58 @@ def test_every_decode_has_at_least_the_room_the_re_pinning_lend_gave(
 
     old, new = decode_room("0"), decode_room(None)
     assert all(n >= o for n, o in zip(new, old)), (old, new)
+
+
+@pytest.mark.parametrize("keep", [None, "0"])
+def test_only_groups_recalled_twice_stay_streamed(monkeypatch, keep):
+    import core.inference.diffusion_cuda_graph as cg
+
+    if keep is not None:
+        monkeypatch.setenv(_KEEP_ENV, keep)
+
+    class Group:
+        _unsloth_resident = True
+        _unsloth_resident_bytes = 512 * _MIB
+
+        def offload_(self):
+            pass
+
+    def repin(module, room_mib, device, logger, only):
+        for g in module.groups:
+            if id(g) in only:
+                g._unsloth_resident = True
+        return len(only) * 512
+
+    enc = types.SimpleNamespace(
+        _unsloth_resident_room = 4096,
+        _unsloth_resident_device = "cuda:0",
+        groups = [Group() for _ in range(8)],
+    )
+    lend = (512, 3950, 1024 * 1024, False)
+    pipe = types.SimpleNamespace(components = {"text_encoder": enc}, text_encoder = enc)
+    setattr(pipe, dm.DECODE_LEND_ATTR, lend)
+    monkeypatch.setattr(dm, "_offload_groups", lambda m: getattr(m, "groups", None))
+    monkeypatch.setattr(dm, "_keep_groups_resident", repin)
+    monkeypatch.setattr(dm, "user_budget_reserve_bytes", lambda *a: 0)
+    monkeypatch.setattr(dm, "_decode_usable_cache_bytes", lambda dev: 0)
+    monkeypatch.setattr(dm, "is_rocm_torch", lambda t: False)
+    monkeypatch.setattr(cg, "synchronize_outside_capture", lambda dev: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+    def streamed():
+        return [i for i, g in enumerate(enc.groups) if not g._unsloth_resident]
+
+    left = []
+    for short in (512, 2048, -1000):
+        free = dm.decode_need_mib(lend, width = 1024, height = 1024) + dm._DECODE_SLACK_MIB - short
+        monkeypatch.setattr(
+            torch.cuda, "mem_get_info", lambda dev, f = free: (f * _MIB, 24_560 * _MIB)
+        )
+        restore = dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
+        if restore is not None:
+            restore()
+        left.append(streamed())
+    if keep == "0":
+        assert left == [[], [], []]
+    else:
+        assert left == [[], [7], [7]]

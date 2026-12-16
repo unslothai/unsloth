@@ -140,11 +140,33 @@ def test_sibling_article_before_the_chosen_one_is_not_pulled_in():
     )
     html = (
         "<body><div class='p-title'><h1>Storage array support</h1><p>Thread starter Alice</p></div>"
-        f"<article class='message'>{question}</article><article class='message'>{replies}</article></body>"
+        f"<article class='promo'>{question}</article><article class='message'>{replies}</article></body>"
     )
     out = html_to_markdown(html, main_content = True)
     assert out.startswith("# Storage array support\n\nThread starter Alice")
     assert "question post" not in out
+
+
+@pytest.mark.parametrize(
+    "between, reply_head", [("", ""), ("<h1>Answers</h1>", "<h1>Solution</h1>")]
+)
+@pytest.mark.parametrize("site", [False, True])
+def test_two_post_thread_keeps_the_thread_title(site, between, reply_head):
+    question = "<p>The question post asks how to set up the storage array here.</p>"
+    replies = "".join(
+        f"<p>Reply line {i} with a long detailed answer about the setup.</p>" for i in range(20)
+    )
+    posts = (
+        f"<article class='message' data-author='alice'>{question}</article>{between}"
+        f"<article class='message' data-author='bob'>{reply_head}{replies}</article>"
+    )
+    html = (
+        "<body><div class='p-title'><h1>Storage array support</h1><p>Thread starter Alice</p></div>"
+        f"<div>{posts}</div></body>"
+    )
+    out = _convert(html, site)
+    assert out.startswith("# Storage array support\n\nThread starter Alice\n\nThe question post")
+    assert out.count("Storage array support") == 1 and "Reply line 19" in out
 
 
 def test_site_logo_heading_inside_a_link_stays_out():

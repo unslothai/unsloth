@@ -10057,6 +10057,91 @@ def _qwen4_iq3_pass_env(
     return {**env, _FIT_FEWER_PASSES_ENV: "1"}
 
 
+# Layer-major MoE (unslothai/llama.cpp#651) uploads each spilled expert once per group of ubatches. Groups are tuned
+# for Gemma-4 on 12-16 GB CUDA cards only: an 8-ubatch group lost 4-8% prompt speed on Qwen4-35B-A3B (16 GB).
+_MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
+_LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
+_LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
+_LM_LIB_DEFAULT_BATCH = 4096
+_LM_GROUP_TOKENS = 8192
+_LM_GROUP_MAX_UBATCHES = 10
+_LM_GROUP_VRAM_MIB = (11776, 16896)
+_LM_GROUP_HOST_SPARE_MIB = 4096
+# -ub 2048 groups: pp8k +8% on a 16 GB RTX 5060 Ti, but flat at 12 GB and pp16k -3 to -9% on a 15 GB T4.
+_LM_WIDE_UBATCH = 2048
+_LM_WIDE_UBATCH_MIN_MIB = 16000
+
+
+def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
+    """Group batch near _LM_GROUP_TOKENS in whole -b multiples, or None if not above the library default."""
+    if n_batch <= 0 or n_ubatch <= 0 or n_ctx <= 0 or n_batch % n_ubatch:
+        return None
+    want = -(-_LM_GROUP_TOKENS // n_batch) * n_batch
+    while want > n_batch and want // n_ubatch > _LM_GROUP_MAX_UBATCHES:
+        want -= n_batch
+    want = min(want, n_ctx - n_ctx % n_batch)
+    default = min(_LM_LIB_DEFAULT_BATCH, n_ctx)
+    default -= default % n_batch
+    return want if want > max(default, n_batch) else None
+
+
+def _moe_layer_major_batch_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    *,
+    family: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    available_mib: Optional[int],
+    model_mib: Optional[float],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    if (
+        not family
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or not _LM_GROUP_VRAM_MIB[0] <= (total_mib or 0) <= _LM_GROUP_VRAM_MIB[1]
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH", "LLAMA_ARG_CTX_SIZE"))
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        n_ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or 2048)
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+    except ValueError:
+        return None
+    if not moe or moe.strip() == "0":
+        return None
+    n_batch = max(n_batch, n_ubatch)  # llama.cpp raises -b to -ub
+    if n_ubatch >= _LM_WIDE_UBATCH and (total_mib or 0) < _LM_WIDE_UBATCH_MIN_MIB:
+        return None
+    batch = _lm_group_batch(n_batch, n_ubatch, n_ctx)
+    if batch is None:
+        return None
+    # Host cost: an f16 attention mask (n_ctx x n_ubatch) per extra group member.
+    default = max(n_batch, min(_LM_LIB_DEFAULT_BATCH, n_ctx) // n_batch * n_batch)
+    extra_mib = (batch - default) * n_ctx * 2 / (1 << 20)
+    if (
+        available_mib is None
+        or model_mib is None
+        or available_mib < model_mib + extra_mib + _LM_GROUP_HOST_SPARE_MIB
+    ):
+        return None
+    if not (
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_UNION_ENV)
+    ):
+        return None
+    return {**env, _LM_BATCH_ENV: str(batch)}
+
+
 def _moe_short_cpu_env(
     env: Mapping[str, str],
     switch_env: Optional[Mapping[str, str]] = None,
@@ -44376,6 +44461,38 @@ class LlamaCppBackend:
                                 "Qwen4 IQ3 CPU experts: --fit may take one fewer prompt pass after load "
                                 "(set %s=0 to keep the planned ubatch).",
                                 _QWEN4_IQ3_PASSES_ENV,
+                            )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not extra_args
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _lm_env := _moe_layer_major_batch_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    family = _is_gemma_mtp_name(model_identifier, model_path),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    available_mib = self._available_system_memory_mib(),
+                                    model_mib = _gguf_set_bytes(Path(model_path)) / (1 << 20)
+                                    if model_path
+                                    else None,
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _lm_env
+                            logger.info(
+                                "MoE expert cache: layer-major prompt groups of up to %s tokens "
+                                "(set %s=0 to keep the library default).",
+                                _lm_env[_LM_BATCH_ENV],
+                                _MOE_GROUPS_ENV,
                             )
                         _pin_gpu_ids = [
                             int(_idx)
