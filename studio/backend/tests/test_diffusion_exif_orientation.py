@@ -260,7 +260,6 @@ def test_h3_upload_orientation_reaches_both_encoders_and_enhancer(monkeypatch, k
 
     monkeypatch.delenv("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", raising = False)
     monkeypatch.setattr(h3, "_PREPARED_PICTURES", OrderedDict())
-    # Exercise the real upload and resize paths with a tiny, already aligned grid.
     monkeypatch.setattr(h3, "H3_IMAGE_REFERENCE_SHORT_EDGE", (96, 96))
     monkeypatch.setattr(h3, "H3_IMAGE_VISION_SHORT_EDGE", (96, 96))
     monkeypatch.setattr(enhancer, "REFERENCE_MEGAPIXELS", 128 * 96 / 1024**2)

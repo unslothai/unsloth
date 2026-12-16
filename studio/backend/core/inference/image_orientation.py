@@ -34,11 +34,9 @@ def exif_upright(image: Any) -> Any:
 
 
 def drop_orientation_sources(image: Any) -> None:
-    """Discard orientation metadata on a fresh pixel copy before another reader can apply it."""
     for consumed in ("exif", "XML:com.adobe.xmp", "xmp", "Raw profile type exif"):
         image.info.pop(consumed, None)
 
 
 def h3_upload_orientation_enabled() -> bool:
-    # "0": allow H3-Image and its enhancer to read Pillow's fallback tags after upload.
     return os.environ.get("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", "1") != "0"

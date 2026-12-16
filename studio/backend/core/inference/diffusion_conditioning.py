@@ -17,7 +17,6 @@ MAX_CONDITION_SOURCE_PIXELS = 64_000_000
 MIN_OUTPUT_SIDE = 256
 # Largest family max_output_side; per-family bounds live in check_output_size.
 MAX_REQUEST_SIDE = 6272
-# One source and up to nine additional images in a generation request.
 MAX_REQUEST_IMAGES = 10
 
 # Upstream QwenImage21Pipeline's own ``output_resolution`` default.
@@ -244,8 +243,7 @@ def decode_condition_images(
     if getattr(fam, "name", None) == "minimax-h3-image":
         from .image_orientation import drop_orientation_sources, h3_upload_orientation_enabled
 
-        # The upload decoder already chose the canvas orientation. PIL conversion preserves
-        # even ignored WebP, XMP and raw-profile tags that H3 would read a second time.
+        # Orientation is already applied on upload; drop the tags PIL keeps so H3 doesn't re-apply it.
         if h3_upload_orientation_enabled():
             for image in images:
                 drop_orientation_sources(image)
