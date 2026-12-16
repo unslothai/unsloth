@@ -1343,7 +1343,7 @@ export const cs = {
         archive: "Archivovat",
         markUnread: "Označit jako nepřečtené",
         markRead: "Označit jako přečtené",
-        copyName: "Kopírovat jméno",
+        copyName: "Kopírovat název",
         delete: "Smazat",
         copied: "Zkopírováno",
       },

@@ -1347,7 +1347,7 @@ export const uk = {
         archive: "Архівувати",
         markUnread: "Позначити як непрочитане",
         markRead: "Позначити як прочитане",
-        copyName: "Копіювати ім'я",
+        copyName: "Копіювати назву",
         delete: "Видалити",
         copied: "Скопійовано",
       },

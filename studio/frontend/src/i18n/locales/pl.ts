@@ -1349,7 +1349,7 @@ export const pl = {
         archive: "Archiwizuj",
         markUnread: "Oznacz jako nieprzeczytane",
         markRead: "Oznacz jako przeczytane",
-        copyName: "Kopiuj imię",
+        copyName: "Kopiuj nazwę",
         delete: "Usuń",
         copied: "Skopiowano",
       },
