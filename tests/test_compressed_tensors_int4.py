@@ -1093,15 +1093,18 @@ def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
 
 @needs_gpu
 @needs_ct
-@pytest.mark.parametrize("out_f", [256, 4096])  # split-K (atomics) and single-pass GEMV grids
-def test_decode_gemv_traces_inside_torch_compile(out_f):
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.parametrize(
+    "out_f", [64, 4096]
+)  # split-K (atomics) on any GPU over 8 SMs, and single-pass
+def test_decode_gemv_traces_inside_torch_compile(out_f, symmetric):
     import torch._dynamo.utils as dynamo_utils
     from unsloth.kernels.int4_packed import int4_matmul
     from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
 
     dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
     torch.manual_seed(0)
-    packed, _, gs = _packed_layer(out_f, 1024, 4, 128, False, False, dtype)
+    packed, _, gs = _packed_layer(out_f, 1024, 4, 128, symmetric, False, dtype)
     lin = Int4PackedLinear.__new__(Int4PackedLinear)
     torch.nn.Module.__init__(lin)
     lin.in_features, lin.out_features = 1024, out_f
