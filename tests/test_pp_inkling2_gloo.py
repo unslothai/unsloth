@@ -13,6 +13,9 @@ if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    # A spawned rank runs without the conftest's CUDA spoof but inherits its UNSLOTH_DISABLE_CPU_FALLBACK=1;
+    # the Inkling 2 residual kernels import unsloth.kernels, whose device check then refuses the CPU.
+    os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "0"
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
