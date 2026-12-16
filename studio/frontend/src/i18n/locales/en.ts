@@ -1235,6 +1235,26 @@ export const en = {
         close: "Close",
         changeType: "Change type",
         open: "Open",
+        actions: "Actions",
+      },
+      menu: {
+        more: "More actions for {title}",
+        open: "Open",
+        pin: "Pin",
+        unpin: "Unpin",
+        rename: "Rename",
+        archive: "Archive",
+        markUnread: "Mark as unread",
+        markRead: "Mark as read",
+        copyName: "Copy name",
+        delete: "Delete",
+        copied: "Copied",
+      },
+      kinds: {
+        chats: "Chat",
+        projects: "Project",
+        files: "File",
+        models: "Model",
       },
     },
     notFound: {
@@ -1264,6 +1284,7 @@ export const en = {
       dialogTitle: "Sleep until",
       // {date} is like "Tue, Dec 8" and {time} like "9:00 AM".
       dialogTitleAt: "Sleep until {date} at {time}",
+      dialogWhen: "{date} at {time}",
       dialogNoTimeLeft: "No time left today. Pick a later day.",
       dialogTime: "Time",
       confirm: "Sleep",
@@ -7949,6 +7970,7 @@ export const en = {
       share: "share",
       moveEarlier: "Move GPU {index} earlier",
       moveLater: "Move GPU {index} later",
+      orderAria: "Order of GPU {index}",
     },
     diskOffload: {
       experts: "Experts on Disk",

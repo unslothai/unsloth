@@ -8371,6 +8371,7 @@ export const nl = {
       share: "aandeel",
       moveEarlier: "GPU {index} naar voren verplaatsen",
       moveLater: "GPU {index} naar achteren verplaatsen",
+      orderAria: "Volgorde van GPU {index}",
     },
     diskOffload: {
       experts: "Experts op schijf",

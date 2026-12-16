@@ -8300,6 +8300,7 @@ export const vi = {
       share: "phần",
       moveEarlier: "Đưa GPU {index} lên trước",
       moveLater: "Đưa GPU {index} xuống sau",
+      orderAria: "Thứ tự GPU {index}",
     },
     diskOffload: {
       experts: "Expert trên ổ đĩa",

@@ -77,7 +77,7 @@ import {
 } from "./command-palette-helpers";
 
 const ROW_CLASS =
-  "gap-3 rounded-full px-3 py-2.5 text-ui-13 font-medium data-selected:bg-muted data-selected:text-foreground *:[svg]:text-muted-foreground data-selected:*:[svg]:text-muted-foreground";
+  "gap-3 rounded-xl px-3 py-2.5 text-ui-14 data-selected:bg-muted data-selected:text-foreground *:[svg]:text-muted-foreground data-selected:*:[svg]:text-muted-foreground";
 
 function SpotlightItem({
   className,
@@ -413,7 +413,7 @@ export function CommandPaletteSpotlight({
             <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} />
             <span>{t("shell.commandPalette.switchChatModel")}</span>
             {modelPickerLabel && (
-              <CommandShortcut className="text-ui-11 font-normal">
+              <CommandShortcut className="inline-flex h-6 items-center rounded-full bg-muted px-2 text-ui-12 font-normal tracking-normal group-data-selected/command-item:bg-background">
                 {modelPickerLabel}
               </CommandShortcut>
             )}
@@ -438,7 +438,7 @@ export function CommandPaletteSpotlight({
           <HugeiconsIcon icon={McpServerIcon} strokeWidth={1.75} />
           <span>{t("shell.commandPalette.manageMcpServers")}</span>
           {mcpServersLabel && (
-            <CommandShortcut className="text-ui-11 font-normal">
+            <CommandShortcut className="inline-flex h-6 items-center rounded-full bg-muted px-2 text-ui-12 font-normal tracking-normal group-data-selected/command-item:bg-background">
               {mcpServersLabel}
             </CommandShortcut>
           )}

@@ -8145,6 +8145,7 @@ export const sv = {
       share: "andel",
       moveEarlier: "Flytta GPU {index} tidigare",
       moveLater: "Flytta GPU {index} senare",
+      orderAria: "Ordning för GPU {index}",
     },
     diskOffload: {
       experts: "Experter på disk",

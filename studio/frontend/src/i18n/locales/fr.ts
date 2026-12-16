@@ -8001,6 +8001,7 @@ export const fr = {
       share: "part",
       moveEarlier: "Monter le GPU {index}",
       moveLater: "Descendre le GPU {index}",
+      orderAria: "Ordre du GPU {index}",
     },
     diskOffload: {
       experts: "Experts sur disque",

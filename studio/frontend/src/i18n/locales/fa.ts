@@ -8267,6 +8267,7 @@ export const fa = {
       share: "سهم",
       moveEarlier: "انتقال GPU {index} به جلو",
       moveLater: "انتقال GPU {index} به عقب",
+      orderAria: "ترتیب GPU {index}",
     },
     diskOffload: {
       experts: "متخصص‌ها روی دیسک",

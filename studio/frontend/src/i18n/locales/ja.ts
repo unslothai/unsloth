@@ -7798,6 +7798,7 @@ export const ja = {
       share: "割合",
       moveEarlier: "GPU {index} を前へ移動",
       moveLater: "GPU {index} を後ろへ移動",
+      orderAria: "GPU {index} の順序",
     },
     diskOffload: {
       experts: "ディスク上のエキスパート",
