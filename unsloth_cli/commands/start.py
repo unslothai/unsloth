@@ -7023,7 +7023,7 @@ def _opencode_provider(
     quant = model.get("quant")
     if quant and model["id"].endswith(f":{quant}"):
         # Sessions saved before the quant was pinned still name the bare repo id.
-        models.setdefault(model["id"].removesuffix(f":{quant}"), model_entry)
+        models[model["id"].removesuffix(f":{quant}")] = {**model_entry, "id": model["id"]}
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "Unsloth Studio",

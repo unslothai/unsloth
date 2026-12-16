@@ -3912,7 +3912,9 @@ def test_opencode_keeps_one_model_id_however_the_quant_was_named(
 def test_opencode_provider_still_lists_the_bare_id_older_sessions_saved():
     repo = "unsloth/Qwen4-35B-A3B-GGUF"
     pinned = {"id": f"{repo}:UD-IQ4_XS", "quant": "UD-IQ4_XS"}
-    assert set(start._opencode_provider(BASE, "sk-test", pinned)["models"]) == {pinned["id"], repo}
+    models = start._opencode_provider(BASE, "sk-test", pinned)["models"]
+    assert set(models) == {pinned["id"], repo}
+    assert models[repo] == {**models[pinned["id"]], "id": pinned["id"]}
     assert set(start._opencode_provider(BASE, "sk-test", {"id": repo})["models"]) == {repo}
 
 
