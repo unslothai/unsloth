@@ -1,13 +1,5 @@
-# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Train from a pretokenized token file instead of a text dataset.
 
@@ -36,7 +28,6 @@ __all__ = [
 # Bump when the on-disk layout or row semantics change so stale caches are not reused.
 _FORMAT_VERSION = 1
 _SUPPORTED_DTYPES = {"uint16": 2, "uint32": 4}
-# Tokens per Arrow record batch. 16M int32 tokens = 64 MB per read buffer.
 _DEFAULT_CHUNK_TOKENS = 1 << 24
 # Arrow `list<int32>` offsets are int32, so one record batch (and one document) must stay below this.
 _MAX_BATCH_TOKENS = (1 << 31) - 1
@@ -129,7 +120,6 @@ def _iter_batches(offsets, chunk_tokens):
     start = 0
     while start < num_documents:
         limit = offsets[start] + chunk_tokens
-        # Largest stop with offsets[stop] <= limit; always take at least one document.
         stop = int(offsets.searchsorted(limit, side = "right")) - 1
         stop = min(max(stop, start + 1), num_documents)
         yield start, stop
@@ -159,8 +149,7 @@ def _write_arrow(tokens_path, offsets, dtype, out_path, skip_empty_documents, ch
             for first, stop in _iter_batches(offsets, chunk_tokens):
                 doc_offsets = offsets[first : stop + 1]
                 begin, end = int(doc_offsets[0]), int(doc_offsets[-1])
-                # Plain reads into a fresh buffer instead of np.memmap: mapped pages would stay
-                # resident (and count as RSS) for the whole conversion.
+                # Not np.memmap: mapped pages stay resident for the whole conversion.
                 values = np.empty(end - begin, dtype = np_dtype)
                 if end > begin:
                     handle.seek(begin * itemsize)
@@ -252,8 +241,7 @@ def load_pretokenized_dataset(
     out_path = os.path.join(out_dir, "input_ids.arrow")
     if not os.path.isfile(out_path):
         os.makedirs(out_dir, exist_ok = True)
-        # Write to a temporary name and rename, so an interrupted or concurrent conversion never
-        # leaves a truncated file that a later call would trust.
+        # Temp name + rename: an interrupted conversion never leaves a truncated cache.
         fd, tmp_path = tempfile.mkstemp(prefix = "input_ids.", suffix = ".arrow.tmp", dir = out_dir)
         os.close(fd)
         try:
@@ -261,8 +249,7 @@ def load_pretokenized_dataset(
             try:
                 os.replace(tmp_path, out_path)
             except PermissionError:
-                # Windows refuses to replace a file another process has mapped: a concurrent
-                # conversion of the same inputs already finished, so keep its file.
+                # Windows: another process mapped the finished file of a concurrent conversion.
                 if not os.path.isfile(out_path):
                     raise
                 os.remove(tmp_path)
