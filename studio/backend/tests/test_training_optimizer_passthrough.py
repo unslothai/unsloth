@@ -53,7 +53,7 @@ from core.training import trainer as tmod  # noqa: E402
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
-NOTEBOOK = {"max_grad_norm": 0.1, "adam_beta1": 0.9, "adam_beta2": 0.99}
+NOTEBOOK = {"max_grad_norm": 0.1, "adam_beta1": 0.85, "adam_beta2": 0.99}
 
 
 @pytest.fixture
@@ -171,8 +171,10 @@ def test_start_request_leaves_optimizer_settings_unset():
     fields = TrainingStartRequest.model_fields
     assert all(fields[k].default is None for k in NOTEBOOK)
     assert "fixed thresholds" not in fields["max_grad_norm"].description
-    with pytest.raises(ValidationError):
-        TrainingStartRequest(model_name = "m", adam_beta2 = 1.0)
+    for key in ("adam_beta1", "adam_beta2"):
+        with pytest.raises(ValidationError) as exc:
+            TrainingStartRequest(model_name = "m", **{key: 1.0})
+        assert any(err["loc"] == (key,) for err in exc.value.errors())
 
 
 def test_worker_config_keeps_optimizer_settings():
@@ -190,7 +192,7 @@ def test_batched_lora_optimizer_takes_the_betas():
     from core.training.multi_lora_trainer import _adam_betas
 
     assert _adam_betas({}) == (0.9, 0.999)
-    assert _adam_betas(NOTEBOOK) == (0.9, 0.99)
+    assert _adam_betas(NOTEBOOK) == (0.85, 0.99)
     assert _adam_betas({"adam_beta1": 0.0}) == (0.0, 0.999)
 
 

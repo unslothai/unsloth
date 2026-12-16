@@ -1508,6 +1508,7 @@ def _build_sft_trainer(
         adapter_token_counts,
         clip_grad_norm_per_adapter_,
         drop_absent_adapter_grads_,
+        per_adapter_grad_norm,
         per_adapter_loss,
         set_multi_lora_batch,
     )
@@ -1743,8 +1744,10 @@ def _build_sft_trainer(
                 self.lr_scheduler.skip = self.skipped
             # args keep 1.0 for a requested 0 so Trainer still calls this hook; 0 means no clipping.
             if config.get("max_grad_norm") == 0:
-                max_norm = float("inf")
-            self.member_norms = clip_grad_norm_per_adapter_(self.model, max_norm).float().cpu()
+                norms = per_adapter_grad_norm(self.model)
+            else:
+                norms = clip_grad_norm_per_adapter_(self.model, max_norm)
+            self.member_norms = norms.float().cpu()
             return self.member_norms.norm()
 
         def _save_checkpoint(self, model, trial):
