@@ -25,11 +25,16 @@ def httpx_modules() -> tuple:
     """The httpx flavours huggingface_hub may raise from: httpx on 1.x, httpx2 on 2.x. Their exception classes
     are unrelated, so a check against httpx alone misses every 2.x transport error."""
     found = []
-    for name in ("httpx", "httpx2"):
-        try:
-            found.append(__import__(name))
-        except ImportError:
-            pass
+    try:
+        import httpx
+        found.append(httpx)
+    except ImportError:
+        pass
+    try:
+        import httpx2
+        found.append(httpx2)
+    except ImportError:
+        pass
     return tuple(found)
 
 
