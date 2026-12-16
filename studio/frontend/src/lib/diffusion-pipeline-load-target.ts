@@ -18,8 +18,7 @@ export function needsOnlyAssets(entries: readonly { checkpoint?: boolean }[]): b
   return entries.length > 0 && entries.every((entry) => entry.checkpoint === false);
 }
 
-/** Name the selected model for companion-only downloads, even when its
- * encoder and decoder come from different repositories. */
+/** Companion-only downloads are named after the selected model, whichever repos they come from. */
 export function stagedDownloadLabel(
   entries: readonly { repoId: string; bytes: number; checkpoint?: boolean }[],
   selected: string,
