@@ -6477,7 +6477,12 @@ def _peft_state_dict(model, **kwargs):
     from peft import get_peft_model_state_dict
 
     # Wrappers (zoo's expert factor swap) return new tensors the id match cannot find; save_pretrained converts.
-    get_peft_model_state_dict = inspect.unwrap(get_peft_model_state_dict)
+    # The unwrap just peeled off the lora_only bias fix; re-apply it so those biases are gathered too.
+    from ..import_fixes import peft_lora_only_bias_selector
+
+    get_peft_model_state_dict = peft_lora_only_bias_selector(
+        inspect.unwrap(get_peft_model_state_dict)
+    )
     raw = model.state_dict(keep_vars = True)
     adapters = kwargs.get("selected_adapters") or list(model.peft_config)
     # PEFT >= 0.22 gathers DTensors into new tensors, so identity matching drops every shard.
