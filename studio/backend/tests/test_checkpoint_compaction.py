@@ -3358,6 +3358,7 @@ def test_recent_change_survives_a_followup_on_the_same_topic(distance):
         ("Include citations.", "Include the appendix."),
         ("Use 2026.", "Use blue labels."),
         ("Use German.", "Use metric."),
+        ("Document the PATH variable.", "Document the path variable."),
         ("Use 2026 for the report.", "Use dollars for the report."),
     ],
 )
@@ -3378,6 +3379,21 @@ def test_independent_requests_keep_their_order_under_tight_caps(first, second):
     ]
 
 
+@pytest.mark.parametrize(("old", "new"), [("2024", "2026"), ("German", "French")])
+def test_independent_constraints_in_the_same_sentence_pattern_survive(old, new):
+    opening = [f"Use {old} for the report.", "Use a table."]
+    recent = [
+        "Check spelling.",
+        "Fix pagination.",
+        "Sort rows.",
+        f"Use {new} for the report.",
+        "Use dollars for the report.",
+        "Use blue for the report.",
+        "Generate the report.",
+    ]
+    assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[-6:]
+
+
 def test_repeated_followups_do_not_displace_multiple_changes():
     changes = ["Report year 2026.", "Write all text in French."]
     messages = ["Use 2024.", "Use dollars.", *changes]
@@ -3396,8 +3412,16 @@ def test_exact_copies_cannot_restore_deferred_followups():
     assert items == [*changes, charts[-1]]
 
 
+def test_repeating_the_newest_request_does_not_spend_its_budget_twice():
+    opening = ["Draft the report.", "Use EUR."]
+    newest = "Export a single PDF with a full list of supporting documents and a table of contents."
+    expected = [*opening, newest]
+    budget = sum(estimate_message_tokens({"role": "user", "content": text}) for text in expected)
+    assert carried_forward_items(_user_turns(*expected, newest), max_tokens = budget) == expected
+
+
 def test_refitting_a_checkpoint_without_fresh_requests_keeps_its_newest_request():
-    prior = ["Original task.", "Add tables.", "Use 2026.", "Export the report."]
+    prior = ["Original task.", "Add tables.", "Actually use 2026 instead.", "Export the report."]
     assert checkpoint._recap(
         prior, max_tokens = 40, max_items = 8, carried = len(prior), estimate_message = lambda _: 32
     ) == [prior[-1]]

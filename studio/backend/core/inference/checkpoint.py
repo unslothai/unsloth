@@ -28,6 +28,7 @@ searchable history that is gone), and needs `search_conversation` to be offerabl
 
 from __future__ import annotations
 
+import calendar
 import os
 import re
 from collections.abc import Callable
@@ -59,6 +60,13 @@ MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
 # bounded so an epoch that dropped 200 turns cannot yield 40 long-superseded instructions
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
+
+_CALENDAR_SERIES = {
+    name.casefold(): kind
+    for kind, names in (("month", calendar.month_name), ("weekday", calendar.day_name))
+    for name in names
+    if name
+}
 
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
@@ -193,7 +201,7 @@ def _pick(
         return _walk(plain)
 
     def _recent_first(indices: list[int], newest: list[int]) -> list[int]:
-        """Defer older variants only after three requests vary in the same position."""
+        """Defer older variants only after three requests vary the same number or calendar label."""
         order = [i for i in indices if _takeable(i)]
         if len(newest) + len(order) < 3:
             return order
@@ -217,6 +225,12 @@ def _pick(
                 if len(changes) != 1 or (len(words) == 2 and changes[0] == 0):
                     continue
                 pos = changes[0]
+                # Matching wording alone can group independent rules about language, color and units.
+                a, b = sample[pos], words[pos]
+                if not (a.isdecimal() and b.isdecimal()):
+                    kind = _CALENDAR_SERIES.get(a.rstrip(".,!?"))
+                    if not kind or kind != _CALENDAR_SERIES.get(b.rstrip(".,!?")):
+                        continue
                 value, earlier = alternatives.setdefault(pos, (words[pos], text))
                 if words[pos] != value:
                     deferred.update((earlier, text))
@@ -228,7 +242,9 @@ def _pick(
         # Stable partition preserves recency and lets _walk backfill spare slots.
         return sorted(order, key = lambda i: entries[i][0] in deferred)
 
-    recent = _recent_first([i for i in plain if i > unit[-1]], [])
+    # A repeated request costs one slot and one token charge, just as in _walk.
+    latest = set(newest_position.values())
+    recent = _recent_first([i for i in plain if i > unit[-1] and i in latest], [])
     if reserve_leading:
         # The newest fresh request can complete a series in the prior block.
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
