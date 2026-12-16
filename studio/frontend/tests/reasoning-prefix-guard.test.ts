@@ -114,3 +114,29 @@ test("a locked-on model with thinking stored off still asks before changing effo
   assert.ok(useReasoningPrefixGuardStore.getState().pending);
   useReasoningPrefixGuardStore.setState({ pending: null });
 });
+
+test("the dialog names effort changes as reasoning effort", async () => {
+  useChatRuntimeStore.setState({
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    supportsReasoningOff: false,
+    reasoningEnabled: true,
+    reasoningEffort: "medium",
+    reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffortDefault: "medium",
+    reasoningPrefixGroups: { low: 0, medium: 1, high: 2 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  guardReasoningChange({ enabled: true, effort: "high" }, () => {});
+  await tick();
+  assert.equal(useReasoningPrefixGuardStore.getState().pending?.subject, "effort");
+  useReasoningPrefixGuardStore.setState({ pending: null });
+  useChatRuntimeStore.setState({
+    supportsReasoningOff: true,
+    reasoningPrefixGroups: { off: 0, on: 1 },
+  });
+  guardReasoningChange({ enabled: false }, () => {});
+  await tick();
+  assert.equal(useReasoningPrefixGuardStore.getState().pending?.subject, "thinking");
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});

@@ -23,7 +23,9 @@ export function ReasoningPrefixConfirmDialog() {
         <AlertDialogHeader>
           <AlertDialogTitle>Re-read the whole chat?</AlertDialogTitle>
           <AlertDialogDescription className="text-pretty leading-relaxed">
-            This model writes the thinking setting at the start of its prompt, so the next reply
+            This model writes the{" "}
+            {pending?.subject === "effort" ? "reasoning effort" : "thinking setting"} at the start of
+            its prompt, so the next reply
             has to process the chat again from the beginning (about{" "}
             {(pending?.tokens ?? 0).toLocaleString()} tokens) before it starts.
           </AlertDialogDescription>

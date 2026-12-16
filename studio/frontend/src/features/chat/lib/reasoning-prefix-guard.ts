@@ -7,7 +7,7 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type ReasoningOption, shouldConfirmReasoningChange } from "./reasoning-prefix";
 
 export const useReasoningPrefixGuardStore = create<{
-  pending: { tokens: number; apply: () => void } | null;
+  pending: { tokens: number; subject: "thinking" | "effort"; apply: () => void } | null;
 }>(() => ({ pending: null }));
 
 export function guardReasoningChange(
@@ -28,7 +28,8 @@ export function guardReasoningChange(
   const usage = s.contextUsage;
   const tokens =
     usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? 0;
-  if (!shouldConfirmReasoningChange(s.reasoningPrefixGroups, from, { ...from, ...next }, tokens)) {
+  const to = { ...from, ...next };
+  if (!shouldConfirmReasoningChange(s.reasoningPrefixGroups, from, to, tokens)) {
     apply();
     return;
   }
@@ -38,8 +39,10 @@ export function guardReasoningChange(
     if (scope(useChatRuntimeStore.getState()) === origin) apply();
   };
   // Deferred so a closing menu does not take the dialog's focus trap with it.
+  const subject = to.enabled === from.enabled ? "effort" : "thinking";
   setTimeout(
-    () => useReasoningPrefixGuardStore.setState({ pending: { tokens, apply: applyInScope } }),
+    () =>
+      useReasoningPrefixGuardStore.setState({ pending: { tokens, subject, apply: applyInScope } }),
     0,
   );
 }
