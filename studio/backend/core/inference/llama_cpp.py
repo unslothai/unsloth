@@ -10885,6 +10885,50 @@ def _qwen4_window_ctx_ok(
     )
 
 
+# 8-10 GB Qwen4 Q4 plans where Auto gives up embedded MTP: grow the F16 slot 32K -> 48K.
+_QWEN4_PLAIN_WINDOW_ENV = "UNSLOTH_QWEN4_PLAIN_WINDOW"
+_QWEN4_PLAIN_WINDOW_CELLS = 28672
+# Full pinned backing plus room for the extra 16K cells of a saved F16 state.
+_QWEN4_PLAIN_WINDOW_HOST = _QWEN4_WINDOW_HOST_BYTES + 400 * 1024**2
+
+
+def _qwen4_plain_window_enabled(env: Mapping[str, str]) -> bool:
+    return (env.get(_QWEN4_PLAIN_WINDOW_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _qwen4_plain_window_ok(
+    model_path, cmd, env, *, free_mib, total_mib, available_mib, peak_bytes
+) -> bool:
+    return bool(
+        sys.platform.startswith("linux")
+        and _qwen4_plain_window_enabled(env)
+        and _qwen4_window_ctx_enabled(env)
+        and _moe_switch(_KV_RESIDENT_ENV, env) != "off"
+        and 7680 <= (free_mib or 0) <= (total_mib or 0) <= 10240
+        and total_mib - free_mib <= 512
+        and (available_mib or 0) >= 48 * 1024
+        and peak_bytes
+        and 2 * (peak_bytes + _QWEN4_PLAIN_WINDOW_HOST) <= available_mib * 1024**2
+        # Only the benchmarked quant; IQ3 was never measured.
+        and os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl")
+        and _argv_moe_cache_auto(cmd)
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "on"
+        and _last_flag_value(cmd, frozenset({"--fit-target"})) == "512"
+        and _last_flag_value(cmd, frozenset({"--ubatch-size"})) in ("1024", "1536")
+        and not _extra_args_set_any_flag(
+            cmd, ("--moe-cache-cpu-share", "--model-draft", "--cache-type-k", "--cache-type-v")
+        )
+        and _kv_offload_from_args(None, env)
+        and not any(k.startswith(("LLAMA_ARG_", "LLAMA_KV_RESIDENT")) for k in env)
+        and not any(k in env for k in (_MOE_CACHE_CPU_SHARE_ENV, "GGML_CUDA_KV_RESIDENT"))
+    )
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10895,6 +10939,7 @@ def _kv_resident_flags(
     single_gpu: bool,
     resident_share: Optional[float],
     pinned: bool,
+    plain_window: bool = False,
     cache_window: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
@@ -10905,6 +10950,12 @@ def _kv_resident_flags(
         flash_attn = _last_flag_value(cmd, frozenset({"-fa", "--flash-attn"}))
     except ValueError:
         return []
+    grow = (
+        plain_window
+        and ctx == _KV_RESIDENT_MIN_CTX
+        and "-c" in cmd
+        and _last_flag_value(cmd, frozenset({"--spec-type"})) == "none"
+    )
     if (
         not supported
         or not qwen4
@@ -10914,7 +10965,7 @@ def _kv_resident_flags(
         or _moe_switch(_KV_RESIDENT_ENV, switch_env) == "off"
         or any(name in env for name in _KV_RESIDENT_USER_ENVS)
         or _extra_args_set_any_flag(cmd, ("--kv-resident",))
-        or ctx <= _KV_RESIDENT_MIN_CTX
+        or (ctx <= _KV_RESIDENT_MIN_CTX and not grow)
         or str(flash_attn or "").lower() != "on"
         or _extra_args_n_parallel(cmd, env) != 1
         or not _argv_moe_cache_auto(cmd)
@@ -10926,6 +10977,8 @@ def _kv_resident_flags(
         )
     ):
         return []
+    if grow:
+        return ["--kv-resident", str(_QWEN4_PLAIN_WINDOW_CELLS)]
     if cache_window and ctx == _QWEN4_WINDOW_CTX:
         return ["--kv-resident", str(_QWEN4_WINDOW_CELLS)]
     return ["--kv-resident", str(_KV_RESIDENT_CELLS)]
@@ -43375,6 +43428,51 @@ class LlamaCppBackend:
                             "of the routed experts if ROCm cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
+                # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
+                _plain_window = bool(
+                    _qwen4_plain_window_enabled(os.environ)
+                    and _spill_cache_cap.get("uncapped", 0) >= _QWEN4_WINDOW_CTX
+                    and effective_ctx == _KV_RESIDENT_MIN_CTX
+                    and not explicit_ctx
+                    and not extra_args
+                    and not _user_named_batch
+                    and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
+                    and not intent.cache_type_kv
+                    and not intent.spec_draft_n_max
+                    and not launch_mmproj_path
+                    and not gguf_lora_path
+                    and _spec_canon_requested == "auto"
+                    and _spill_mtp_stands_down
+                    and spec_flags == ["--spec-type", "none"]
+                    and _cache_capped_live
+                    and _moe_cache_switch == "auto"
+                    and n_parallel == 1
+                    and _scratch_cache_type_kv == "f16"
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and self._is_qwen4_model(model_path)
+                    and self._n_layers == 41
+                    and self._n_kv_heads == 2
+                    and self._kv_key_length == self._kv_value_length == 256
+                    and _qwen4_plain_window_ok(
+                        model_path,
+                        cmd,
+                        os.environ,
+                        free_mib = _detected_gpus[0][1],
+                        total_mib = total_by_idx.get(_detected_gpus[0][0], 0),
+                        available_mib = self._host_ram_budget_mib(),
+                        peak_bytes = self._host_peak_estimate_bytes,
+                    )
+                    and self._qsa_rows_replace_mask(
+                        flash_attn = planned_flash_attn, n_parallel = 1, gpu_ids = [_detected_gpus[0][0]]
+                    )
+                    and server_caps.get("supports_kv_resident")
+                    and _lib_reads_env(
+                        _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
+                    )
+                )
+                if _plain_window:
+                    self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
                     logger.info(
                         "Host RAM: llama-server peaks at about %.1f GB resident "
@@ -44357,7 +44455,7 @@ class LlamaCppBackend:
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
-                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
+                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX + int(_plain_window)):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we
@@ -44720,10 +44818,22 @@ class LlamaCppBackend:
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
                                 resident_share = _spill_mtp_share,
+                                plain_window = _plain_window,
                                 cache_window = bool(_spill_cache_cap.get("window")),
                                 pinned = _argv_loads_pinned(run_cmd, env),
                             )
                         )
+                        _grow_plain = _plain_window and _kv_resident_now == [
+                            "--kv-resident",
+                            str(_QWEN4_PLAIN_WINDOW_CELLS),
+                        ]
+                        if _grow_plain:
+                            _plain_base = run_cmd
+                            run_cmd = list(run_cmd)
+                            run_cmd[run_cmd.index("-c") + 1] = str(_QWEN4_WINDOW_CTX)
+                            logger.info(
+                                "Auto MTP stood down. Growing the Qwen4 F16 slot from 32K to 48K."
+                            )
                         if _kv_resident_now:
                             _kv_resident_pair = _kv_resident_now
                             run_cmd = [*run_cmd, *_kv_resident_now]
@@ -45074,6 +45184,12 @@ class LlamaCppBackend:
                                 # Proved on this host: every later child skips the
                                 # prepend instead of crashing into it first.
                                 self._remember_bundle_only_rocm(binary)
+                            if _grow_plain:
+                                effective_ctx = _QWEN4_WINDOW_CTX
+                                self._effective_context_length = effective_ctx
+                                self._max_context_length = max(
+                                    self._max_context_length, effective_ctx
+                                )
                             if _ctx_halvings:
                                 # A halved context came up: the limits are what it allocated.
                                 effective_ctx = int(run_cmd[run_cmd.index("-c") + 1])
@@ -45082,6 +45198,10 @@ class LlamaCppBackend:
                             return True
                         if getattr(self, "_health_wait_cancelled", False):
                             return False
+                        if _grow_plain:
+                            run_cmd = _plain_base
+                            _last_spawn_cmd = list(run_cmd)
+                            self._host_peak_estimate_bytes -= _QWEN4_PLAIN_WINDOW_HOST
                         # Window open again: rungs below respawn from the SAME settings while a
                         # crashed child leaves is_active false; set here so no rung forgets.
                         self._memory_pending_launch = _mem_settings
@@ -45123,6 +45243,11 @@ class LlamaCppBackend:
                             and _crashed_proc.poll() is not None
                             and _crashed_proc.returncode != 0
                         )
+                        if _grow_plain and _startup_crashed:
+                            logger.warning(
+                                "48K resident KV launch failed. Retrying the stock 32K plan."
+                            )
+                            continue
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
                         # fit problems.
                         _startup_output = "\n".join(self._stdout_lines[-50:])
