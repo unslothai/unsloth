@@ -16,6 +16,7 @@ const {
   hasRefetcher,
   isLatestRefreshToken,
   nextRefreshToken,
+  siblingFileOpenKey,
   useBrowserStore,
 } = await import("../src/features/browser/store.ts");
 const { refreshSandboxFileTabs } = await import("../src/components/assistant-ui/sandbox-file-refresh.ts");
@@ -352,6 +353,28 @@ test("a file tab's openKey maps to the same token scope as a tool-result refresh
   assert.equal(`sandbox:${"s1"}:${"log.md"}`, fileTokenScope("file:sandbox:s1:log.md"));
 });
 
+test("a chat file's openKey names the other view's key as its sibling", async () => {
+  // The fan-out derives the HTML preview's key from the source tab's and back. The keys this app
+  // opens under are pinned against the real vocabulary: only a chat file has a second view, so a
+  // React preview, a backend file, or a web tab must have no sibling to fan out to.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  assert.equal(siblingFileOpenKey("file:sandbox:s1:log.md"), "file:html:sandbox:s1:log.md");
+  assert.equal(siblingFileOpenKey("file:html:sandbox:s1:log.md"), "file:sandbox:s1:log.md");
+  assert.equal(siblingFileOpenKey("file:html:react:app"), undefined);
+  assert.equal(siblingFileOpenKey("file:backend:/api/files/x"), undefined);
+  assert.equal(siblingFileOpenKey("url:https://example.com"), undefined);
+  // A path carrying the prefixes itself still maps: the swap is on the key's head, not a scan.
+  assert.equal(
+    siblingFileOpenKey("file:sandbox:s1:html:weird.html"),
+    "file:html:sandbox:s1:html:weird.html",
+  );
+  // And a key built by the template the html card and the chips use round-trips through it.
+  assert.equal(
+    siblingFileOpenKey(`file:html:${sandboxHtmlOpenKey("s1", "html:weird.html")}`),
+    `file:${sandboxHtmlOpenKey("s1", "html:weird.html")}`,
+  );
+});
+
 test("an out-of-order refresh fetch does not apply stale bytes last", async () => {
   const tabId = openChatFile("sandbox:s13:log.md", "v1");
   // Hold both fetches open, then resolve the newer one first and the older one last.
@@ -466,6 +489,287 @@ test("opening one variant of a file does not starve the other variant's refresh"
   assert.equal(await shownText(sourceId), "source-v1");
 });
 
+test("a Reload of one view updates the file's other view too", async () => {
+  // Imagineer99 finding: one file shows under two keys, the HTML preview beside the source view.
+  // A Reload claims the file's shared token, superseding the edit's refresh that would have
+  // reached both, and then applied its bytes only to the key it was pressed on — so the preview
+  // stayed stale even though both reads had returned v2.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
+  const origin = { sessionId: "s24", file: "page.html" };
+  const previewBlob = new Blob(["<p>preview-v1</p>"], { type: "text/html" });
+  sandboxHtmlOrigins.set(previewBlob, origin);
+  useBrowserStore.getState().openFile({
+    blob: previewBlob,
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:sandbox:s24:page.html`,
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s24", "page.html")}`);
+  assert.ok(preview);
+
+  // The edit's refresh is claimed first, then the manual Reload claims the same file's token.
+  const heldRefresh: ((text: string) => void)[] = [];
+  globals.__authFetch = () =>
+    new Promise<Response>((resolve) => heldRefresh.push((text) => resolve(new Response(text))));
+  refreshSandboxFileTabs("s24", "page.html");
+
+  const heldReload: ((text: string) => void)[] = [];
+  const source = openChatFile(
+    "sandbox:s24:page.html",
+    "source-v1",
+    () =>
+      new Promise<Blob>((resolve) => {
+        heldReload.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  );
+
+  useBrowserStore.getState().reload(source);
+  heldReload[0]("v2"); // the manual read lands, and the edit's refresh is already superseded
+  await flush();
+  heldRefresh[0]("stale-disk-read");
+  await flush();
+
+  assert.equal(await shownText(source), "v2");
+  // Without the fan-out the preview still holds the bytes it opened with.
+  assert.equal(await shownText(preview.id), "v2");
+  // The refreshed preview blob keeps the sandbox origin, so relative image paths still resolve.
+  assert.deepEqual(sandboxHtmlOrigins.get(browserFile(fileEntry(preview.id).fileId)!), origin);
+});
+
+test("a Reload pressed on the preview updates the file's source view too", async () => {
+  // The fan-out is symmetric: whichever view the Reload was pressed on, the other gets its bytes.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  const held: ((text: string) => void)[] = [];
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:${sandboxHtmlOpenKey("s27", "page.html")}`,
+    refetch: () =>
+      new Promise<Blob>((resolve) => {
+        held.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s27", "page.html")}`);
+  assert.ok(preview);
+  const source = openChatFile("sandbox:s27:page.html", "source-v1");
+
+  useBrowserStore.getState().reload(preview.id);
+  held[0]("v2");
+  await flush();
+
+  assert.equal(await shownText(preview.id), "v2");
+  assert.equal(await shownText(source), "v2");
+});
+
+test("a Reload fan-out does not clobber an in-memory edit in the file's other view", async () => {
+  // The fan-out reaches the file's other view, so an edit made in that view must survive the
+  // bytes. editFile's pushEntry nulls the tab's openKey, so the fan-out's per-key match skips the
+  // edited tab — the same guard the pressed tab's own bail expresses.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:${sandboxHtmlOpenKey("s26", "page.html")}`,
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s26", "page.html")}`);
+  assert.ok(preview);
+  useBrowserStore.getState().editFile(preview.id, new Blob(["<p>edited-in-memory</p>"], { type: "text/html" }));
+
+  const held: ((text: string) => void)[] = [];
+  const source = openChatFile(
+    "sandbox:s26:page.html",
+    "source-v1",
+    () =>
+      new Promise<Blob>((resolve) => {
+        held.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  );
+  useBrowserStore.getState().reload(source);
+  held[0]("disk-v2");
+  await flush();
+
+  assert.equal(await shownText(source), "disk-v2");
+  assert.equal(await shownText(preview.id), "<p>edited-in-memory</p>");
+});
+
+test("a Reload does not overwrite the other view reopened while its fetch was open", async () => {
+  // Per-key granularity: the reopen moves its own key's epoch, so the Reload drops its bytes for
+  // that key and the reopen keeps the read it did. The view that was not reopened still gets them.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  const previewKey = `html:${sandboxHtmlOpenKey("s28", "page.html")}`;
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: previewKey,
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s28", "page.html")}`);
+  assert.ok(preview);
+
+  const held: ((text: string) => void)[] = [];
+  const source = openChatFile(
+    "sandbox:s28:page.html",
+    "source-v1",
+    () =>
+      new Promise<Blob>((resolve) => {
+        held.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  );
+  useBrowserStore.getState().reload(source); // claims a token, fetch parked
+  const previewNonce = preview.reloadKey;
+  // The preview is reopened from chat while that fetch is open: a fresh read, its key's epoch moves.
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>fresh-from-reopen</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: previewKey,
+  });
+  held[0]("stale-disk-read");
+  await flush();
+
+  assert.equal(await shownText(preview.id), "<p>fresh-from-reopen</p>");
+  assert.equal(await shownText(source), "stale-disk-read");
+  // A skipped key is skipped whole: no spurious remount of a tab that already read the file.
+  assert.equal(tabFor(`file:html:${sandboxHtmlOpenKey("s28", "page.html")}`)?.reloadKey, previewNonce);
+});
+
+test("a Reload whose pressed view was reopened still updates the other view", async () => {
+  // The pressed key's epoch moved, so its own bytes are dropped — but the sibling's epoch did not,
+  // and the sibling's last read is older than this one, so it is owed these bytes. A wholesale bail
+  // on the pressed key would leave the sibling stale until the next tool result.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:${sandboxHtmlOpenKey("s29", "page.html")}`,
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s29", "page.html")}`);
+  assert.ok(preview);
+
+  const held: ((text: string) => void)[] = [];
+  const source = openChatFile(
+    "sandbox:s29:page.html",
+    "source-v1",
+    () =>
+      new Promise<Blob>((resolve) => {
+        held.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  );
+  useBrowserStore.getState().reload(source); // claims a token, fetch parked
+  // The pressed view is re-clicked from chat while that fetch is open: same tab, fresh bytes.
+  openChatFile("sandbox:s29:page.html", "fresh-from-reopen");
+  held[0]("stale-disk-read");
+  await flush();
+
+  // The reopened pressed view keeps the read it did; the untouched preview still gets this one.
+  assert.equal(await shownText(source), "fresh-from-reopen");
+  assert.equal(await shownText(preview.id), "stale-disk-read");
+});
+
+test("a Reload whose pressed tab navigated away mid-fetch still updates the file's other view", async () => {
+  // The pressed tab moving on voids its own update — its tab.openKey is gone, so neither the nonce
+  // nor refreshFile reaches it — but the read is still owed to the view that stayed open.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:${sandboxHtmlOpenKey("s31", "page.html")}`,
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s31", "page.html")}`);
+  assert.ok(preview);
+
+  const held: ((text: string) => void)[] = [];
+  const source = openChatFile(
+    "sandbox:s31:page.html",
+    "source-v1",
+    () =>
+      new Promise<Blob>((resolve) => {
+        held.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  );
+  useBrowserStore.getState().reload(source); // claims a token, fetch parked
+  // The pressed tab navigates to a web page while that fetch is open.
+  useBrowserStore.getState().navigate(source, { url: "https://example.com" });
+  held[0]("disk-v2");
+  await flush();
+
+  const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.id === source);
+  const entry = tab && currentEntry(tab);
+  assert.equal(entry?.kind, "web", "the pressed tab keeps where it navigated to");
+  assert.equal(await shownText(preview.id), "disk-v2");
+});
+
+test("a Reload whose pressed tab was closed mid-fetch still updates the file's other view", async () => {
+  // Closing the pressed tab does not void the read for the views that are still open.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>preview-v1</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:${sandboxHtmlOpenKey("s30", "page.html")}`,
+  });
+  const preview = tabFor(`file:html:${sandboxHtmlOpenKey("s30", "page.html")}`);
+  assert.ok(preview);
+
+  const held: ((text: string) => void)[] = [];
+  const source = openChatFile(
+    "sandbox:s30:page.html",
+    "source-v1",
+    () =>
+      new Promise<Blob>((resolve) => {
+        held.push((text) => resolve(new Blob([text], { type: "text/html" })));
+      }),
+  );
+  useBrowserStore.getState().reload(source);
+  useBrowserStore.getState().closeTab(source);
+  held[0]("disk-v2");
+  await flush();
+
+  assert.equal(await shownText(preview.id), "disk-v2");
+});
+
+test("a Reload re-renders both views even when the bytes are unchanged", async () => {
+  // Both views hold the bytes this read returns, so sameBytes swaps no entry in either and the
+  // nonce is the only thing that restarts a render — on the view that was pressed and on the one
+  // that was not. The unchanged fileIds are what prove the nonce, not a swap, did the restarting.
+  const { sandboxHtmlOpenKey } = await import("../src/components/assistant-ui/sandbox-html-preview.ts");
+  const same = "<p>same</p>";
+  const previewKey = `file:html:${sandboxHtmlOpenKey("s25", "page.html")}`;
+  const sourceKey = "file:sandbox:s25:page.html";
+  useBrowserStore.getState().openFile({
+    blob: new Blob([same], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: `html:${sandboxHtmlOpenKey("s25", "page.html")}`,
+  });
+  const source = openChatFile("sandbox:s25:page.html", same, async () => new Blob([same]));
+
+  const previewBefore = tabFor(previewKey);
+  const sourceBefore = tabFor(sourceKey);
+  assert.ok(previewBefore && sourceBefore);
+  const previewId = previewBefore.id;
+  const previewFileBefore = fileEntry(previewId).fileId;
+  const sourceFileBefore = fileEntry(source).fileId;
+
+  useBrowserStore.getState().reload(source);
+  await flush();
+
+  const previewAfter = tabFor(previewKey);
+  const sourceAfter = tabFor(sourceKey);
+  assert.ok(previewAfter && sourceAfter);
+  assert.equal(previewAfter.reloadKey, previewBefore.reloadKey + 1);
+  assert.equal(sourceAfter.reloadKey, sourceBefore.reloadKey + 1);
+  assert.equal(fileEntry(previewId).fileId, previewFileBefore, "unchanged bytes swap no entry");
+  assert.equal(fileEntry(source).fileId, sourceFileBefore, "unchanged bytes swap no entry");
+  assert.equal(await shownText(previewId), same);
+  assert.equal(await shownText(source), same);
+});
+
 test("a delayed Reload does not overwrite a just-reopened file", async () => {
   // The reopen's read is newer than the Reload's fetch. Same tab: clicking the file's chat link
   // again while the reload fetch is open reuses the tab (focusExisting), so the tab-id guard
@@ -538,5 +842,18 @@ test("sandbox file links and chips pass a refetch so Reload re-reads the file", 
   assert.match(
     contextMenu,
     /refetch: sandbox \? \(\) => loadSandboxFile\(sandbox\.sessionId, sandbox\.file\) : undefined,/,
+  );
+  // The HTML card's opener goes through the ports, so its refetch is what gives a preview tab the
+  // fan-out's other direction: without it a Reload pressed on the preview re-shows its snapshot and
+  // never reaches the source view. The store forwards the port's refetch into the tab's refetcher.
+  const htmlOpener = readSrc("components/assistant-ui/sandbox-html-open.ts");
+  assert.match(htmlOpener, /refetch: \(\) => ports\.load\(target\.sessionId, target\.file\),/);
+  const browserIndex = readSrc("features/browser/index.ts");
+  assert.match(browserIndex, /\/\*\* Re-reads the file from the chat folder; the tab's Reload uses it\. \*\/\n\s+refetch\?: \(\) => Promise<Blob>;/);
+  assert.match(browserIndex, /store\.openFile\(\{[\s\S]*?key: `html:\$\{key\}`,\n\s+refetch,\n\s+\}\);/);
+  // And the card really is wired to that opener with the sandbox loader.
+  assert.match(
+    readSrc("features/chat/artifacts/sandbox-html-card.tsx"),
+    /createSandboxHtmlOpener\(\{ load: loadSandboxFile, openPage: openHtmlInBrowser \}\)/,
   );
 });
