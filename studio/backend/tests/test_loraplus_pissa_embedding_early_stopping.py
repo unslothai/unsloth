@@ -447,7 +447,47 @@ def test_export_loads_a_pissa_adapter_on_a_16bit_base(tmp_path):
 def test_export_worker_forces_16bit_for_residual_inits():
     load = _function(_tree(_BACKEND / "core" / "export" / "worker.py"), "_handle_load")
     text = ast.unparse(load)
-    assert "adapter_rewrites_base(checkpoint_path)" in text
+    assert "adapter_rewrites_base(checkpoint_path, fetch=True, hf_token=hf_token)" in text
+
+
+def test_export_fetches_an_uncached_hub_adapter_config(tmp_path, monkeypatch):
+    import huggingface_hub
+    from core.export import export
+    import utils.utils
+
+    config = tmp_path / "adapter_config.json"
+    config.write_text(json.dumps({"init_lora_weights": "pissa"}), encoding = "utf-8")
+    calls = []
+
+    def download(
+        repo,
+        filename,
+        revision = None,
+        token = None,
+    ):
+        calls.append((repo, filename, token))
+        return str(config)
+
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(utils.utils, "hf_env_offline", lambda: False)
+
+    assert not export.adapter_rewrites_base("someone/pissa-adapter")
+    assert calls == []
+    assert export.adapter_rewrites_base("someone/pissa-adapter", fetch = True, hf_token = False)
+    assert calls == [("someone/pissa-adapter", "adapter_config.json", False)]
+    # A missing local folder is never sent to the Hub.
+    assert not export.adapter_rewrites_base(str(tmp_path / "missing"), fetch = True)
+    assert len(calls) == 1
+
+    def missing(*args, **kwargs):
+        raise OSError("404")
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", missing)
+    assert not export.adapter_rewrites_base("someone/full-model", fetch = True)
+    monkeypatch.setattr(utils.utils, "hf_env_offline", lambda: True)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    assert not export.adapter_rewrites_base("someone/pissa-adapter", fetch = True)
 
 
 # ---------------------------------------------------------------- embedding early stopping

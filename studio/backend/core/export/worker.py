@@ -464,7 +464,7 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
             )
     if load_in_4bit:
         from core.export.export import adapter_rewrites_base
-        if adapter_rewrites_base(checkpoint_path):
+        if adapter_rewrites_base(checkpoint_path, fetch = True, hf_token = hf_token):
             load_in_4bit = False
             logger.info(
                 "%s was trained with a residual LoRA init (PiSSA, ...) that is rebuilt from the base "
