@@ -229,13 +229,6 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://mcp.paypal.com/mcp",
         "https://developer.paypal.com/tools/mcp-server/",
     ),
-    _work(
-        "square",
-        "Square",
-        "Check orders, payments and catalog items.",
-        "https://mcp.squareup.com/mcp",
-        "https://developer.squareup.com/docs/mcp",
-    ),
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}

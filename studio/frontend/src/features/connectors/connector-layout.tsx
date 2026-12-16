@@ -183,7 +183,7 @@ export function CopyField({ id, value }: { id: string; value: string }) {
 
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "paypal", "square",
+  "webflow", "stripe", "paypal",
 ]);
 
 const PNG_LOGO_IDS = new Set([
@@ -191,7 +191,7 @@ const PNG_LOGO_IDS = new Set([
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
 ]);
 
-const DARK_INVERT = new Set(["notion", "github", "square"]);
+const DARK_INVERT = new Set(["notion", "github"]);
 
 const DARK_LIGHTEN = new Set(["paypal"]);
 
