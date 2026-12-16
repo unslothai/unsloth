@@ -3,6 +3,7 @@
 
 import type { useT } from "@/i18n";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
+import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
@@ -39,7 +40,7 @@ export function connectorForServer(
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
-    (entry.category !== "google" || server.connector_id === entry.id) &&
+    ((entry.category !== "google" && entry.id !== "slack") || server.connector_id === entry.id) &&
     (entry.auth === "oauth") === server.use_oauth &&
     (entry.auth !== "token" || Object.keys(server.headers).some(
       (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),
@@ -249,6 +250,7 @@ export function connectorEdits(
     clientId: string | null;
     clientSecret?: string;
     catalog: boolean;
+    slackPermissions?: SlackPermission[];
   },
 ) {
   const previous = Object.keys(server.headers);
@@ -260,8 +262,12 @@ export function connectorEdits(
     oauthFlow?: "web";
     oauthClientId?: string | null;
     oauthClientSecret?: string;
+    slackPermissions?: SlackPermission[];
     headers?: Record<string, string> | null;
   } = {};
+  if (input.slackPermissions && slackPermissionsChanged(server, input.slackPermissions)) {
+    patch.slackPermissions = input.slackPermissions;
+  }
   if (!input.catalog) {
     if (server.display_name !== input.name) patch.displayName = input.name;
     if (server.url !== input.url) patch.url = input.url;
@@ -287,6 +293,28 @@ export function connectorEdits(
     patch.headers = null;
   }
   return patch;
+}
+
+export function slackPermissionsChanged(server: McpServerConfig, selected: SlackPermission[]) {
+  const saved = server.slack_permissions ?? [];
+  return saved.length !== selected.length || selected.some((item) => !saved.includes(item));
+}
+
+export function slackAppSetup(
+  callback: string,
+  groups: NonNullable<ConnectorEntry["slack_scopes"]>,
+  selected: SlackPermission[],
+) {
+  const user = [...groups.public, ...selected.flatMap((group) => groups[group])];
+  const manifest = {
+    display_information: { name: "Unsloth Studio" },
+    oauth_config: { redirect_urls: [callback], scopes: { user } },
+    settings: { is_mcp_enabled: true },
+  };
+  const url = new URL("https://api.slack.com/apps");
+  url.searchParams.set("new_app", "1");
+  url.searchParams.set("manifest_json", JSON.stringify(manifest));
+  return { url: url.href, scopes: user };
 }
 
 export function googlePersonalSetup(desktop: boolean): string {

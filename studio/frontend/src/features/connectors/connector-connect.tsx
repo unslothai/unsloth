@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import type { SlackPermission } from "../chat/api/mcp-servers-api";
+import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
@@ -14,7 +16,7 @@ import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 import type { ConnectorAuth, ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
-import { canParseUrl } from "./connector-model";
+import { canParseUrl, slackPermissionsChanged } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
 export interface ConnectValues {
@@ -25,6 +27,7 @@ export interface ConnectValues {
   token: string;
   clientId: string;
   clientSecret: string;
+  slackPermissions?: SlackPermission[];
 }
 
 export function SecretInput({ id, value, placeholder, token, onChange }: {
@@ -126,6 +129,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     token: "",
     clientId: editing?.oauth_client_id ?? "",
     clientSecret: "",
+    slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
   }));
   const [urlTouched, setUrlTouched] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
@@ -134,7 +138,9 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const advancedHeaders = custom && Object.keys(editing?.headers ?? {}).length > 1;
   const name = custom ? values.name.trim() || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
-  const needsClient = entry?.needs_client ?? false;
+  const slack = entry?.slack_scopes;
+  const needsClient = Boolean(entry?.needs_client || (slack && editing?.oauth_client_id));
+  const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
   const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
   const invalidUrl = urlTouched && Boolean(values.url.trim()) && !urlOk;
   const keepsSavedToken = Boolean(
@@ -153,7 +159,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
           (values.clientSecret ||
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
-  const hasFields = custom || needsClient || values.auth === "token";
+  const hasFields = custom || needsClient || Boolean(slack) || values.auth === "token";
   const title = editing
     ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}`
     : custom ? t("settings.connectors.custom") : entry.name;
@@ -190,6 +196,17 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
+            {slack && values.slackPermissions && (
+              <SlackSetup
+                groups={slack}
+                selected={values.slackPermissions}
+                onChange={(slackPermissions) => set({ slackPermissions })}
+                personal={needsClient}
+                editing={Boolean(editing)}
+                changed={accessChanged}
+                callback={connectorCallbackUrl()}
+              />
+            )}
             {custom && (
               <>
                 <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
@@ -316,9 +333,11 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     {entry?.client_hint && (
                       <p className="py-2 text-xs leading-snug text-muted-foreground">{entry.client_hint}</p>
                     )}
-                    <FieldRow stacked id="connector-redirect" label={t("settings.connectors.redirect")}>
-                      <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
-                    </FieldRow>
+                    {!slack && (
+                      <FieldRow stacked id="connector-redirect" label={t("settings.connectors.redirect")}>
+                        <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
+                      </FieldRow>
+                    )}
                     <FieldRow stacked id="connector-client-id" label="Client ID">
                       <Input
                         id="connector-client-id"
@@ -359,7 +378,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
               </Button>
               <Button type="submit" variant="primary" size="sm" disabled={!canSubmit} data-connector-submit="">
                 {busy ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
-                {editing
+                {editing && !accessChanged
                   ? t("common.save")
                   : values.auth === "oauth"
                     ? t("settings.connectors.signIn")

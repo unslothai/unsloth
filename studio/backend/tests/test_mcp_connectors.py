@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -39,9 +40,18 @@ def _free_port() -> int:
 
 @pytest.fixture(scope = "module")
 def oauth_server():
+    yield from _consent_server()
+
+
+@pytest.fixture(scope = "module")
+def slack_server():
+    yield from _consent_server("--slack")
+
+
+def _consent_server(*options):
     port = _free_port()
     proc = subprocess.Popen(
-        [sys.executable, str(FIXTURE), f"--port={port}"],
+        [sys.executable, str(FIXTURE), f"--port={port}", *options],
         stdout = subprocess.DEVNULL,
         stderr = subprocess.DEVNULL,
     )
@@ -442,7 +452,7 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
     monkeypatch.setattr(flow, "authorize", authorize)
 
     async def exercise():
-        await mcp_connectors._google_sign_in(row.url, flow, kwargs)
+        await mcp_connectors._scoped_sign_in(row.url, flow, kwargs)
         assert len(requests) == 1
         assert parse_qs(requests[0].content.decode())["code"] == ["test-code"]
         auth = real_oauth(row.url, **kwargs)
@@ -770,3 +780,218 @@ def test_known_revocation_removes_tools_from_chat_until_signed_in_again(
     assert _states() == {server_id: "signed_out"}
     assert advertised() == []
     assert asyncio.run(_sign_in(server_id, oauth_server)).status == "connected"
+
+
+def _slack_app(monkeypatch, base, permissions):
+    url = f"{base}/mcp"
+    entry = replace(mcp_connectors.get_connector("slack"), url = url)
+    monkeypatch.setitem(mcp_connectors._BY_ID, "slack", entry)
+    monkeypatch.setattr(mcp_connectors, "_SLACK_OAUTH", {
+        "issuer": base,
+        "authorization_endpoint": f"{base}/authorize",
+        "token_endpoint": f"{base}/token",
+        "token_endpoint_auth_methods_supported": ["client_secret_post"],
+    })
+    client = httpx.post(
+        f"{base}/register",
+        json = {
+            "client_name": "Studio",
+            "redirect_uris": [CALLBACK],
+            "scope": " ".join(permissions),
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "client_secret_post",
+        },
+    ).raise_for_status().json()
+    return url, client["client_id"], client["client_secret"]
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_slack_consent_and_tools(studio, slack_server, monkeypatch, managed):
+    public = {"search:read.public", "channels:read", "channels:history"}
+    expanded = public | {
+        "files:write", "groups:read", "groups:history", "search:read.private",
+        "im:read", "im:history", "search:read.im", "mpim:read", "mpim:history", "search:read.mpim",
+    }
+    url, client_id, secret = _slack_app(monkeypatch, slack_server, expanded | {"chat:write"})
+    personal = {}
+    if managed:
+        monkeypatch.setenv("UNSLOTH_SLACK_MCP_CLIENT_ID", client_id)
+        monkeypatch.setenv("UNSLOTH_SLACK_MCP_CLIENT_SECRET", secret)
+    else:
+        personal = {"oauth_client_id": client_id, "oauth_client_secret": secret}
+    row = _add(display_name = "Slack", url = url, use_oauth = True, oauth_flow = "web",
+               connector_id = "slack", **personal)
+    assert row.slack_permissions == []
+    assert row.has_oauth_client_secret is not managed
+    assert secret not in row.model_dump_json()
+
+    async def consent(expected):
+        flow = await _start(row.id)
+        assert flow["status"] == "waiting", flow["error"]
+        query = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert query["client_id"] == [client_id]
+        assert query["redirect_uri"] == [CALLBACK]
+        assert query["code_challenge_method"] == ["S256"]
+        assert set(query["scope"][0].split()) == expected
+        assert secret not in flow["authorization_url"]
+        done = await _finish(flow, slack_server)
+        assert done.status == "connected", done.error
+
+    def available():
+        return {tool["name"] for tool in mcp_client.get_cached_tools(row.id)}
+
+    def call(name):
+        return mcp_client.call_tool_sync(url, None, name, {}, use_oauth = True,
+                                        timeout = 10, **_kwargs(row.id))
+
+    asyncio.run(consent(public))
+    assert available() == {"slack_read_channel"}
+    assert "public channel" in call("slack_read_channel")
+    assert "outside the permissions" in call("slack_send_message")
+    assert _update(row.id, slack_permissions = ["send"]).slack_permissions == ["send"]
+    assert mcp_client.get_cached_tools(row.id) is None
+    assert _states()[row.id] == "signed_out"
+    asyncio.run(consent(public | {"chat:write"}))
+    assert available() == {"slack_read_channel", "slack_send_message"}
+    assert "sent" in call("slack_send_message")
+    uploads = {"slack_get_file_upload_url", "slack_complete_file_upload"}
+    for tool in uploads:
+        assert "outside the permissions" in call(tool)
+    _update(row.id, slack_permissions = ["send"], disabled_tools = ["slack_send_message"])
+    assert _states()[row.id] == "signed_in"
+    assert not mcp_client.tool_enabled(mcp_servers_db.get_server(row.id), "slack_send_message")
+    _update(row.id, slack_permissions = ["private", "messages", "upload"], disabled_tools = [])
+    asyncio.run(consent(expanded))
+    assert available() == uploads | {"slack_search_public_and_private", "slack_read_channel"}
+    assert "upload URL" in call("slack_get_file_upload_url")
+    assert "uploaded" in call("slack_complete_file_upload")
+    assert "search results" in call("slack_search_public_and_private")
+    assert "outside the permissions" in call("slack_send_message")
+    _update(row.id, slack_permissions = [])
+    assert _states()[row.id] == "signed_out"
+    assert not mcp_client.tool_enabled(mcp_servers_db.get_server(row.id), "slack_send_message")
+
+
+def test_slack_client_and_permissions_are_catalog_only(studio, monkeypatch):
+    def catalog():
+        return next(item for item in mcp_connectors.catalog() if item["id"] == "slack")
+
+    monkeypatch.setenv("UNSLOTH_SLACK_MCP_CLIENT_ID", "operator")
+    monkeypatch.delenv("UNSLOTH_SLACK_MCP_CLIENT_SECRET", raising = False)
+    assert catalog()["needs_client"]
+    monkeypatch.setenv("UNSLOTH_SLACK_MCP_CLIENT_SECRET", "operator-secret")
+    assert not catalog()["needs_client"]
+    assert "operator" not in json.dumps(catalog())
+    url = catalog()["url"]
+    server_id = _create(url, connector_id = "slack", slack_permissions = ["messages", "upload"])
+    kwargs = _kwargs(server_id)
+    assert kwargs["oauth_client_id"] == "operator"
+    assert set(kwargs["oauth_scopes"]) == {
+        "channels:read", "channels:history", "search:read.public", "files:write",
+        "im:read", "im:history", "search:read.im", "mpim:read", "mpim:history", "search:read.mpim",
+    }
+    assert mcp_connectors.slack_grant_matches(",".join(kwargs["oauth_scopes"]), kwargs["oauth_scopes"])
+    assert not mcp_connectors.slack_grant_matches("chat:write", kwargs["oauth_scopes"])
+    row = _update(server_id, slack_permissions = ["private"])
+    assert row.slack_permissions == ["private"]
+    assert set(_kwargs(server_id)["oauth_scopes"]) == {
+        "channels:read", "channels:history", "search:read.public",
+        "groups:read", "groups:history", "search:read.private",
+    }
+    _update(server_id, oauth_client_id = "personal", oauth_client_secret = "own-secret")
+    assert _kwargs(server_id)["oauth_client_secret"] == "own-secret"
+    _update(server_id, url = "https://example.com/mcp")
+    assert "oauth_client_secret" not in _kwargs(server_id)
+    assert "oauth_scopes" not in _kwargs(server_id)
+    with pytest.raises(HTTPException):
+        _update(server_id, slack_permissions = ["send"])
+    with pytest.raises(HTTPException):
+        _create(url, slack_permissions = ["send"])
+    with pytest.raises(ValueError):
+        McpServerUpdate(slack_permissions = ["chat:write"])
+    assert "oauth_client_id" not in _kwargs(_create(url))
+
+
+def test_slack_rejects_a_broader_previous_grant(studio, monkeypatch):
+    entry = mcp_connectors.get_connector("slack")
+    server = _create(entry.url, connector_id = "slack", oauth_client_id = "app", oauth_client_secret = "test")
+    kwargs = _kwargs(server)
+    _fake_client(monkeypatch, ["slack_read_channel", "slack_send_message"])
+
+    async def run():
+        auth = mcp_client._oauth(entry.url, **kwargs)
+        await auth.token_storage_adapter.set_tokens(OAuthToken(
+            access_token = "test", token_type = "Bearer",
+            scope = " ".join([*kwargs["oauth_scopes"], "im:history"]),
+        ))
+        assert await mcp_client.oauth_sign_in_state(entry.url, **kwargs) == "expired"
+        with pytest.raises(mcp_client.McpSignInRequired):
+            await mcp_client.list_tools_async(entry.url, use_oauth = True, **kwargs)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [None, "invalid_client"])
+def test_slack_user_oauth_endpoints_and_refresh(studio, monkeypatch, error):
+    url = mcp_connectors.get_connector("slack").url
+    server = _create(url, connector_id = "slack", oauth_client_id = "app", oauth_client_secret = "test")
+    flow = mcp_connectors.SignInFlow(server, CALLBACK, "Slack")
+    kwargs = _kwargs(server)
+    real_oauth = mcp_client._oauth
+
+    async def authorize(auth, authorization_url):
+        assert authorization_url.startswith("https://slack.com/oauth/v2_user/authorize?")
+        query = parse_qs(urlsplit(authorization_url).query)
+        assert query["scope"] == ["channels:read channels:history search:read.public"]
+        assert query["redirect_uri"] == [CALLBACK]
+        assert "client_secret" not in query
+        flow.callback = asyncio.get_running_loop().create_future()
+        mcp_connectors.complete_callback(flow, {"code": "test-code", "state": query["state"][0]})
+
+    class Exchange:
+        async def send(self, request, **options):
+            assert str(request.url) == "https://slack.com/api/oauth.v2.user.access"
+            assert options["follow_redirects"] is False
+            form = parse_qs(request.content.decode())
+            assert form["client_id"] == ["app"] and form["client_secret"] == ["test"]
+            assert form["code"] == ["test-code"] and form["code_verifier"]
+            if error:
+                return HTTP.Response(200, request = request, json = {"ok": False, "error": error})
+            return HTTP.Response(
+                200,
+                request = request,
+                json = {
+                    "ok": True,
+                    "access_token": "fixture",
+                    "refresh_token": "refresh",
+                    "token_type": "Bearer",
+                    "scope": ",".join(kwargs["oauth_scopes"]),
+                },
+            )
+
+    @asynccontextmanager
+    async def factory():
+        yield Exchange()
+
+    def oauth(*args, **kw):
+        auth = real_oauth(*args, **kw)
+        auth.httpx_client_factory = factory
+        return auth
+
+    monkeypatch.setattr(mcp_client, "_oauth", oauth)
+    monkeypatch.setattr(flow, "authorize", authorize)
+
+    async def exercise():
+        if error:
+            with pytest.raises(mcp_connectors.SignInError, match = "Slack could not"):
+                await mcp_connectors._scoped_sign_in(url, flow, kwargs)
+            assert await mcp_client.oauth_sign_in_state(url, **kwargs) == "signed_out"
+            return
+        await mcp_connectors._scoped_sign_in(url, flow, kwargs)
+        auth = real_oauth(url, **kwargs)
+        await auth._initialize()
+        refresh = await auth._refresh_token()
+        assert str(refresh.url) == "https://slack.com/api/oauth.v2.user.access"
+        assert parse_qs(refresh.content.decode())["refresh_token"] == ["refresh"]
+
+    asyncio.run(exercise())

@@ -36,6 +36,11 @@ DisabledTools = Annotated[
 ]
 
 
+SlackPermissions = Annotated[
+    list[Literal["private", "messages", "send", "upload"]], Field(max_length = 4)
+]
+
+
 class McpServerCreate(BaseModel):
     display_name: str
     url: str
@@ -48,6 +53,7 @@ class McpServerCreate(BaseModel):
     image_input_mappings: McpImageInputMappings = Field(default_factory = list, max_length = 64)
     connector_id: Optional[StrictStr] = Field(None, max_length = 64)
     oauth_flow: OAuthFlow = None
+    slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: DisabledTools = Field(default_factory = list)
 
 
@@ -63,6 +69,7 @@ class McpServerUpdate(BaseModel):
     oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: Optional[McpImageInputMappings] = Field(None, max_length = 64)
     oauth_flow: OAuthFlow = None
+    slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: Optional[DisabledTools] = None
 
 
@@ -82,6 +89,7 @@ class McpServerResponse(BaseModel):
     image_mappings_active: bool = False
     connector_id: Optional[str] = None
     oauth_flow: OAuthFlow = None
+    slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
     probe_error: Optional[str] = None
     created_at: str
@@ -243,6 +251,7 @@ class McpConnectorResponse(BaseModel):
     token_url: Optional[str] = None
     needs_client: bool = False
     client_hint: Optional[str] = None
+    slack_scopes: Optional[dict[str, list[str]]] = None
 
 
 class McpGoogleApproval(BaseModel):

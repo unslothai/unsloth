@@ -897,8 +897,10 @@ def tool_enabled(row: Optional[dict], name: str) -> bool:
     if not row or name in disabled_tool_names(row):
         return False
     if row.get("connector_id"):
-        from core.inference.mcp_connectors import connector_for_row
+        from core.inference.mcp_connectors import connector_for_row, slack_scopes, slack_tools
         entry = connector_for_row(row)
+        if entry and entry.id == "slack":
+            return name in slack_tools(slack_scopes(row))
         return bool(entry and (entry.allowed_tools is None or name in entry.allowed_tools))
     return True
 
@@ -1096,23 +1098,25 @@ def _oauth(
 
 
 async def _granted_tools(url, oauth):
-    from core.inference.mcp_connectors import scoped_tools
+    from core.inference import mcp_connectors
 
     tokens = await _oauth(url, **oauth).token_storage_adapter.get_tokens()
     if tokens is None or not tokens.access_token:
         if not oauth.get("oauth_isolated"):
             _invalidate_oauth_catalog(oauth.get("oauth_server_id"), oauth.get("oauth_session"))
-        raise McpSignInRequired("Sign in to Google before using this connector.")
-    return scoped_tools(url, tokens.scope)
+        raise McpSignInRequired("Sign in before using this connector.")
+    if url == mcp_connectors.get_connector("slack").url:
+        if not mcp_connectors.slack_grant_matches(tokens.scope, oauth["oauth_scopes"]):
+            raise McpSignInRequired("Slack permissions changed. Sign in again.")
+        return mcp_connectors.slack_tools(oauth["oauth_scopes"])
+    return mcp_connectors.scoped_tools(url, tokens.scope)
 
 
 async def _check_tool_grant(url, name, oauth):
     if oauth.get("oauth_scopes"):
         allowed = await _granted_tools(url, oauth)
         if allowed is not None and name not in allowed:
-            raise PermissionError(
-                "This tool is outside the permissions granted to this Google app."
-            )
+            raise PermissionError("This tool is outside the permissions granted to this app.")
 
 
 async def oauth_sign_in_state(url: str, **oauth) -> str:
@@ -1121,6 +1125,12 @@ async def oauth_sign_in_state(url: str, **oauth) -> str:
         tokens = await adapter.get_tokens()
         if tokens is None or not tokens.access_token:
             return "signed_out"
+        if oauth.get("oauth_scopes"):
+            from core.inference.mcp_connectors import get_connector, slack_grant_matches
+            if url == get_connector("slack").url and not slack_grant_matches(
+                tokens.scope, oauth["oauth_scopes"]
+            ):
+                return "expired"
         if tokens.refresh_token:
             return "signed_in"
         expires_at = await adapter.get_token_expiry()
@@ -2399,6 +2409,7 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_callback_host",
         "oauth_flow",
         "oauth_session",
+        "slack_permissions",
         "connector_id",
         "is_enabled",
     }

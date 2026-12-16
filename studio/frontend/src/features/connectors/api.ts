@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { mcpRequest, trackMcpServerMutation, type McpServerConfig } from "@/features/chat";
+import type { SlackPermission } from "../chat/api/mcp-servers-api";
 
 export type ConnectorAuth = "oauth" | "token" | "none";
 export type ConnectorCategory = "popular" | "google" | "work";
@@ -20,6 +21,7 @@ export interface ConnectorEntry {
   token_url: string | null;
   needs_client: boolean;
   client_hint: string | null;
+  slack_scopes?: Record<SlackPermission | "public", string[]> | null;
 }
 
 export type ConnectorAuthState = "signed_in" | "signed_out" | "expired" | "not_applicable";

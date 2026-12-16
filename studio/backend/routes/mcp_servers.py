@@ -273,6 +273,9 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         image_mappings_active = _image_mappings_active(row),
         connector_id = row.get("connector_id"),
         oauth_flow = row.get("oauth_flow") if row.get("use_oauth") else None,
+        slack_permissions = (
+            (row.get("slack_permissions") or "").split() if row.get("connector_id") == "slack" else None
+        ),
         disabled_tools = sorted(disabled_tool_names(row)),
         probe_error = probe_refusal(row["id"]),
         created_at = row["created_at"],
@@ -637,6 +640,8 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Connector URL or authentication mismatch")
     if connector_id and use_oauth and payload.oauth_flow != OAUTH_FLOW_WEB:
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
+    if payload.slack_permissions is not None and connector_id != "slack":
+        raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
     if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
         client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
 
@@ -653,6 +658,7 @@ async def create_mcp_server(
         oauth_client_secret = client_secret,
         oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
         connector_id = connector_id,
+        slack_permissions = _slack_permissions(payload.slack_permissions),
         oauth_flow = payload.oauth_flow if use_oauth else None,
     )
     if payload.disabled_tools:
@@ -660,6 +666,11 @@ async def create_mcp_server(
             server_id, {"disabled_tools_json": _disabled_tools_json(payload.disabled_tools)}
         )
     return _row_to_response(mcp_servers_db.get_server(server_id))
+
+
+def _slack_permissions(names) -> str | None:
+    # Empty and pre-permission rows both mean public channel reads only.
+    return " ".join(sorted(set(names))) if names else None
 
 
 def _disabled_tools_json(names) -> str | None:
@@ -756,6 +767,12 @@ async def update_mcp_server(
         changes["connector_id"] = None
         changes.setdefault("oauth_client_id", None)
         changes.setdefault("oauth_client_secret", None)
+        if old.get("connector_id") == "slack":
+            changes["slack_permissions"] = None
+    if "slack_permissions" in payload.model_fields_set:
+        if changes.get("connector_id", old.get("connector_id")) != "slack":
+            raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
+        changes["slack_permissions"] = _slack_permissions(payload.slack_permissions)
     if old.get("oauth_flow") == OAUTH_FLOW_WEB and changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_flow" in changes and not changes["oauth_flow"]:
             raise HTTPException(
@@ -807,6 +824,7 @@ async def update_mcp_server(
     if bool(old.get("use_oauth")) and (
         ("url" in changes and changes["url"] != old["url"])
         or changes.get("use_oauth") is False
+        or "slack_permissions" in changed
         or any(
             changes.get(k, old.get(k)) != old.get(k)
             for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host", "oauth_flow")

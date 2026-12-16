@@ -45,6 +45,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_flow",
         "oauth_session",
         "disabled_tools_json",
+        "slack_permissions",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
@@ -98,6 +99,7 @@ def create_server(
     oauth_callback_host: Optional[str] = None,
     connector_id: Optional[str] = None,
     oauth_flow: Optional[str] = None,
+    slack_permissions: Optional[str] = None,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -113,8 +115,8 @@ def create_server(
                 (id, display_name, url, headers_json,
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
-                 oauth_callback_host, connector_id, oauth_flow)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 oauth_callback_host, connector_id, oauth_flow, slack_permissions)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -133,6 +135,7 @@ def create_server(
                 oauth_callback_host,
                 connector_id,
                 oauth_flow,
+                slack_permissions,
             ),
         )
         conn.commit()

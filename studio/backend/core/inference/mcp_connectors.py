@@ -23,15 +23,52 @@ _GOOGLE_CLIENT_HINT = (
     'Use a Google OAuth client with "Use this client for an AI-powered agent" enabled.'
 )
 _GOOGLE_ENV = ("UNSLOTH_GOOGLE_MCP_CLIENT_ID", "UNSLOTH_GOOGLE_MCP_CLIENT_SECRET")
-_SLACK_CLIENT_HINT = (
-    "Create a Slack app in your workspace and turn on its MCP server under Agents. Add Studio's "
-    "redirect URL and the user scopes from Slack's MCP docs (Studio asks for all of them), "
-    "then paste its client ID and secret."
-)
 _HUBSPOT_CLIENT_HINT = (
     "In HubSpot, create an MCP connector under Development, add Studio's redirect URL, "
     "then paste its client ID and secret."
 )
+_SLACK_ENV = ("UNSLOTH_SLACK_MCP_CLIENT_ID", "UNSLOTH_SLACK_MCP_CLIENT_SECRET")
+_SLACK_OAUTH = {
+    "issuer": "https://mcp.slack.com",
+    "authorization_endpoint": "https://slack.com/oauth/v2_user/authorize",
+    "token_endpoint": "https://slack.com/api/oauth.v2.user.access",
+    "token_endpoint_auth_methods_supported": ["client_secret_post"],
+}
+# Also sent to the setup form so the app manifest and the OAuth request cannot drift.
+SLACK_SCOPES = {
+    "public": ["channels:read", "channels:history", "search:read.public"],
+    "private": ["groups:read", "groups:history", "search:read.private"],
+    "messages": [
+        "im:read", "im:history", "search:read.im",
+        "mpim:read", "mpim:history", "search:read.mpim",
+    ],
+    "send": ["chat:write"],
+    "upload": ["files:write"],
+}
+
+
+def slack_scopes(row: dict) -> list[str]:
+    selected = set((row.get("slack_permissions") or "").split())
+    selected.add("public")
+    return [scope for group, scopes in SLACK_SCOPES.items() if group in selected for scope in scopes]
+
+
+def slack_tools(scopes) -> frozenset[str]:
+    # Slack enforces channel visibility for the shared read/search tools.
+    names = {"slack_search_public", "slack_search_channels", "slack_read_channel", "slack_read_thread"}
+    if "search:read.private" in scopes or "search:read.im" in scopes:
+        names.add("slack_search_public_and_private")
+    if "chat:write" in scopes:
+        names.update({"slack_send_message", "slack_schedule_message"})
+    if "files:write" in scopes:
+        names.update({"slack_get_file_upload_url", "slack_complete_file_upload"})
+    return frozenset(names)
+
+
+def slack_grant_matches(scope: Optional[str], requested: list[str]) -> bool:
+    # OAuth uses spaces, Slack may return comma-separated scopes. A broader grant
+    # would let the same read_channel tool reach conversations the user excluded.
+    return set((scope or "").replace(",", " ").split()) == set(requested)
 
 
 @dataclass(frozen = True)
@@ -86,11 +123,11 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "slack",
         "Slack",
-        "Search channels and send messages.",
+        "Search and read public channels. Choose additional access when you connect.",
         "https://mcp.slack.com/mcp",
         "https://docs.slack.dev/ai/slack-mcp-server",
         needs_client = True,
-        client_hint = _SLACK_CLIENT_HINT,
+        client_env = _SLACK_ENV,
     ),
     _popular(
         "notion",
@@ -381,7 +418,9 @@ def connector_oauth_kwargs(row: dict) -> dict:
     if connector is None or not row.get("use_oauth"):
         return {}
     kwargs: dict[str, Any] = {}
-    if connector.scopes:
+    if connector.id == "slack":
+        kwargs["oauth_scopes"] = slack_scopes(row)
+    elif connector.scopes:
         kwargs["oauth_scopes"] = list(connector.scopes)
     if not row.get("oauth_client_id"):
         client_id, client_secret = env_client(connector)
@@ -397,6 +436,7 @@ def catalog() -> list[dict]:
         {
             **{key: value for key, value in vars(entry).items() if key not in private},
             "needs_client": entry.needs_client and not all(env_client(entry)),
+            **({"slack_scopes": SLACK_SCOPES} if entry.id == "slack" else {}),
         }
         for entry in CONNECTORS
     ]
@@ -589,6 +629,13 @@ def complete_callback(flow: SignInFlow, params: dict[str, str]) -> None:
         description = params.get("error_description") or ""
         if error == "access_denied":
             message = f"You declined access to {flow.server_name}."
+        elif error == "invalid_scope" and (flow.authorization_url or "").startswith(
+            "https://slack.com/"
+        ):
+            message = (
+                "Add the selected user token scopes in the Slack app’s OAuth & Permissions "
+                "settings or choose fewer permissions in Studio."
+            )
         elif error == "client_user_mismatch" and (flow.authorization_url or "").startswith(
             "https://accounts.google.com/"
         ):
@@ -683,7 +730,10 @@ async def start_sign_in(
     return flow
 
 
-async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
+async def _scoped_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
+    """Authorize explicitly. SDK discovery on a 401 replaces our selected scopes
+    with the provider's full advertised list, even for a pre-registered app."""
+
     from mcp.shared.auth import OAuthMetadata
     from core.inference.mcp_client import (
         _managed_mcp_restricted,
@@ -692,29 +742,50 @@ async def _google_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
     )
 
     if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
-        raise SignInError("Set up your Google OAuth client before signing in.")
+        raise SignInError(f"Set up your {flow.server_name} OAuth client before signing in.")
     auth = _oauth(url, oauth_web = flow, **oauth)
     if _managed_mcp_restricted():
         auth.httpx_client_factory = _public_http_client_factory
     await auth._initialize()
-    auth.context.oauth_metadata = OAuthMetadata(
-        issuer = "https://accounts.google.com",
-        authorization_endpoint = "https://accounts.google.com/o/oauth2/v2/auth",
-        token_endpoint = "https://oauth2.googleapis.com/token",
-    )
-
-    async def authorize(authorization_url: str):
-        await flow.authorize(
-            auth, authorization_url + "&access_type=offline&prompt=select_account%20consent"
+    slack = url == _BY_ID["slack"].url
+    if slack:
+        auth.context.oauth_metadata = OAuthMetadata(**_SLACK_OAUTH)
+    else:
+        auth.context.oauth_metadata = OAuthMetadata(
+            issuer = "https://accounts.google.com",
+            authorization_endpoint = "https://accounts.google.com/o/oauth2/v2/auth",
+            token_endpoint = "https://oauth2.googleapis.com/token",
         )
 
-    auth.context.redirect_handler = authorize
+        async def authorize(authorization_url: str):
+            await flow.authorize(
+                auth, authorization_url + "&access_type=offline&prompt=select_account%20consent"
+            )
+
+        auth.context.redirect_handler = authorize
     request = await auth._perform_authorization()
     async with auth.httpx_client_factory() as client:
         response = await client.send(request, follow_redirects = False)
+        if slack:
+            # Slack can report OAuth errors in an HTTP 200 response.
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("ok") is False:
+                raise SignInError(
+                    "Slack could not complete sign-in. Check the client ID, secret, "
+                    "user scopes and redirect URL in the Slack app."
+                )
         await auth._handle_token_response(response)
     tokens = await auth.token_storage_adapter.get_tokens()
-    if tokens is None or scoped_tools(url, tokens.scope) == frozenset():
+    if slack:
+        if tokens is None or not slack_grant_matches(tokens.scope, oauth["oauth_scopes"]):
+            raise SignInError(
+                "Slack granted different permissions. Check the app’s user scopes, revoke any "
+                "previous grant in Slack and sign in again."
+            )
+    elif tokens is None or scoped_tools(url, tokens.scope) == frozenset():
         raise SignInError("Google did not grant access to this app. Sign in again to allow access.")
 
 
@@ -726,11 +797,11 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     )
 
     url = server["url"]
-    google = is_google(server.get("connector_id"))
-    if google:
+    scoped = is_google(server.get("connector_id")) or server.get("connector_id") == "slack"
+    if scoped:
         if not connector_for_row(server):
-            raise SignInError("The Google connector address has changed.")
-        await _google_sign_in(url, flow, oauth)
+            raise SignInError("The connector address has changed.")
+        await _scoped_sign_in(url, flow, oauth)
     elif (entry := connector_for_row(server)) and entry.needs_client:
         if not oauth.get("oauth_client_id") or not oauth.get("oauth_client_secret"):
             raise SignInError(f"Add your {entry.name} OAuth client before signing in.")
@@ -739,7 +810,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         headers = parse_server_headers(server),
         timeout = SIGN_IN_WINDOW_SECONDS + _DISCOVERY_SECONDS,
         use_oauth = True,
-        **({"oauth_flow": "web"} if google else {"oauth_web": flow}),
+        **({"oauth_flow": "web"} if scoped else {"oauth_web": flow}),
         **oauth,
     )
     if await oauth_sign_in_state(url, **oauth) != "signed_in":

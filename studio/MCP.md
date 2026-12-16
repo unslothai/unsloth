@@ -57,17 +57,51 @@ to each again. Operators can set both `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and
 `UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` on the backend to provide a client for all users. These
 credentials apply only to the catalog's Google endpoints.
 
-### Slack and HubSpot
+### Slack
 
-Neither supports dynamic client registration, so connect with your own OAuth client.
+Open **Settings → Connectors → Slack**. Studio uses Slack's hosted MCP server. Each
+Studio account signs in to Slack separately. The OAuth exchange runs on your Studio
+backend, with no Unsloth-hosted OAuth service.
 
-- **Slack**: create an app in your workspace (Slack's MCP server accepts only internal and
-  Marketplace apps), turn on its MCP server under **Agents**, add Studio's redirect URL
-  and the user scopes from Slack's MCP docs. Studio requests every scope the server lists.
-- **HubSpot**: under **Development → MCP Connectors**, create an MCP connector and add
-  Studio's redirect URL. HubSpot picks the scopes.
+**Personal setup**
 
-Paste the client ID and secret on the connector's sign-in form.
+1. Choose permissions. The default allows search and reading in public channels.
+   Private channels, direct messages (including group messages), sending and scheduling
+   messages, and file uploads are separate opt-ins.
+2. Select **Create Slack app**, choose the workspace and review the prefilled settings.
+   This link contains the selected user scopes and your Studio redirect URL. It enables
+   MCP and requests no bot scopes. Your workspace may require administrator approval.
+3. In Slack's **Basic Information** page, copy the client ID and secret into Studio.
+   Choose **Sign in** and approve the request in Slack.
+
+To reuse an internal app, expand **Using an existing app?**. Enable MCP under **Agents**,
+then add the listed user token scopes and redirect URL under **OAuth & Permissions**.
+[Slack's setup guide](https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/)
+explains which apps can use MCP. Use a stable HTTPS address for remote Studio. Update
+Slack's redirect URL when a temporary tunnel changes.
+
+**Team setup**
+
+An operator can configure one internal Slack app for a workspace. Include the user
+scopes the team may need and register each Studio callback address. Set both
+`UNSLOTH_SLACK_MCP_CLIENT_ID` and `UNSLOTH_SLACK_MCP_CLIENT_SECRET` in the
+Studio backend environment and restart Studio. Users choose their permissions and
+sign in without entering the app credentials. Existing personal clients take precedence.
+These environment settings apply only to the Slack catalog connector.
+
+**Changing permissions**
+
+Open the saved connector and choose **Slack permissions**. Add any new scopes to
+the Slack app first. Saving a different selection clears the old Studio login and
+tool list and starts sign-in again. If Slack returns a different set of permissions,
+including an older, broader grant, revoke the prior authorization in Slack and reconnect.
+Per-tool switches can further limit access in Studio. They don't change the Slack grant.
+
+### HubSpot
+
+Under **Development → MCP Connectors**, create an MCP connector and add Studio's
+redirect URL. HubSpot picks the scopes. Paste the client ID and secret on the
+connector's sign-in form.
 
 ## Connect Blender MCP
 

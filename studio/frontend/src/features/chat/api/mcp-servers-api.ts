@@ -20,6 +20,8 @@ export type McpImageInputMapping = {
 export type McpOauthCallbackHost = "127.0.0.1" | "localhost";
 export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1";
 
+export type SlackPermission = "private" | "messages" | "send" | "upload";
+
 export interface McpServerConfig {
   id: string;
   builtin_id: string | null;
@@ -35,6 +37,7 @@ export interface McpServerConfig {
   image_mappings_active?: boolean;
   connector_id?: string | null;
   oauth_flow?: "web" | null;
+  slack_permissions?: SlackPermission[] | null;
   disabled_tools?: string[];
   probe_error?: string | null;
   created_at: string;
@@ -260,6 +263,7 @@ export function createMcpServer(payload: {
   oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
   connectorId?: string | null;
+  slackPermissions?: SlackPermission[];
   oauthFlow?: "web" | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
@@ -276,6 +280,7 @@ export function createMcpServer(payload: {
         oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
         connector_id: payload.connectorId ?? null,
+        slack_permissions: payload.slackPermissions,
         oauth_flow: payload.oauthFlow ?? null,
       },
     }),
@@ -297,6 +302,7 @@ export function updateMcpServer(
     oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
     oauthFlow?: "web" | null;
+    slackPermissions?: SlackPermission[];
     disabledTools?: string[];
   },
 ): Promise<McpServerConfig> {
@@ -316,6 +322,7 @@ export function updateMcpServer(
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
   if (payload.oauthFlow !== undefined) body.oauth_flow = payload.oauthFlow;
+  if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   return trackMcpServerMutation(

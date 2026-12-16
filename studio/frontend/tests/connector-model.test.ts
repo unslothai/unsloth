@@ -21,6 +21,8 @@ import {
   probeRequiresSignIn,
   sameConnectorView,
   signInKeyFor,
+  slackAppSetup,
+  slackPermissionsChanged,
 } from "../src/features/connectors/connector-model.ts";
 
 const t: Parameters<typeof connectorStatus>[0] = (key, values) => {
@@ -174,4 +176,37 @@ test("a server's sign-in key follows its provisional attempt while that attempt 
   assert.equal(signInKeyFor({ "new:gmail": waiting }, "srv"), "new:gmail");
   assert.equal(signInKeyFor({ "new:gmail": { status: "failed", target: "srv" } }, "srv"), "srv");
   assert.equal(signInKeyFor({ "new:gmail": waiting }, "other"), "other");
+});
+
+test("Slack app creation includes only the selected user scopes and current Studio callback", () => {
+  const groups = {
+    public: ["channels:read", "channels:history", "search:read.public"],
+    private: ["groups:history"],
+    messages: ["im:history"],
+    send: ["chat:write"],
+    upload: ["files:write"],
+  };
+  for (const host of ["http://localhost:8888", "https://studio.example.com/path", "https://sample.trycloudflare.com"]) {
+    const callback = host + "/api/mcp/servers/oauth/callback";
+    const setup = slackAppSetup(callback, groups, []);
+    const link = new URL(setup.url);
+    assert.equal(link.origin, "https://api.slack.com");
+    assert.equal(link.searchParams.get("new_app"), "1");
+    assert.deepEqual(JSON.parse(link.searchParams.get("manifest_json")!), {
+      display_information: { name: "Unsloth Studio" },
+      oauth_config: { redirect_urls: [callback], scopes: { user: groups.public } },
+      settings: { is_mcp_enabled: true },
+    });
+    const extra = slackAppSetup(callback, groups, ["send", "messages"]);
+    assert.deepEqual(extra.scopes, [...groups.public, "chat:write", "im:history"]);
+  }
+});
+
+test("Slack permissions survive unrelated edits and clearing them requests new consent", () => {
+  const saved = server({ connector_id: "slack", slack_permissions: ["private", "send"] });
+  const input = { name: "Slack", url: saved.url, catalog: true, clientId: null, auth: "oauth" } as const;
+  assert.equal(slackPermissionsChanged(saved, ["send", "private"]), false);
+  assert.deepEqual(connectorEdits(saved, input), {});
+  assert.deepEqual(connectorEdits(saved, { ...input, slackPermissions: [] }), { slackPermissions: [] });
+  assert.equal(slackPermissionsChanged(server(), []), false);
 });

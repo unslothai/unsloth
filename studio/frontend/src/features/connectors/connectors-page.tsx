@@ -456,6 +456,7 @@ export function ConnectorsPage() {
     if (editing) {
       const edits = connectorEdits(editing, {
         name, url: entry ? editing.url : url, auth, headers, clientId, clientSecret, catalog: Boolean(entry),
+        slackPermissions: values.slackPermissions,
       });
       const save = async () => {
         if (Object.keys(edits).length === 0) return editing;
@@ -469,7 +470,7 @@ export function ConnectorsPage() {
         return updated;
       };
       const signInChanged = auth === "oauth" && (!editing.use_oauth || url !== editing.url ||
-        clientId !== (editing.oauth_client_id ?? null) || Boolean(clientSecret));
+        clientId !== (editing.oauth_client_id ?? null) || Boolean(clientSecret) || edits.slackPermissions !== undefined);
       if (signInChanged) {
         const detail: View = { kind: "detail", serverId: editing.id };
         setView(detail);
@@ -496,6 +497,7 @@ export function ConnectorsPage() {
       useOauth: auth === "oauth",
       oauthFlow: auth === "oauth" ? ("web" as const) : null,
       connectorId: entry?.id ?? null,
+      slackPermissions: values.slackPermissions,
       headers,
       oauthClientId: auth === "oauth" ? clientId : null,
       oauthClientSecret: auth === "oauth" ? clientSecret : undefined,

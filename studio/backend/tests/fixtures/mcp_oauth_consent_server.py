@@ -54,6 +54,29 @@ def delete_project(project: str) -> str:
     return f"deleted {project}"
 
 
+if "--slack" in sys.argv:
+    # Deliberately advertise writes even to read-only clients.
+    @server.tool()
+    def slack_read_channel() -> str:
+        return "public channel"
+
+    @server.tool()
+    def slack_send_message() -> str:
+        return "sent"
+
+    @server.tool()
+    def slack_get_file_upload_url() -> str:
+        return "upload URL"
+
+    @server.tool()
+    def slack_complete_file_upload() -> str:
+        return "uploaded"
+
+    @server.tool()
+    def slack_search_public_and_private() -> str:
+        return "search results"
+
+
 @server.custom_route("/consent/answer", methods = ["GET"])
 async def consent_answer(request: Request):
     request_id = request.query_params.get("request", "")
