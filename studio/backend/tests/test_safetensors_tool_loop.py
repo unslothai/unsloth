@@ -3473,7 +3473,6 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits. Let me know which ones you want and I'll apply them.",
             "I'll apply the edits. Tell me which to keep, then I'll update the file.",
             "I'll apply the edits. If you'd like, I'll apply them now.",
-            "I'll apply the edits. If so, I'll apply them.",
             "I'll apply the edits. If these look good, I'll apply them.",
             "I'll apply the edits. If you're happy with this, I'll make them.",
             "I'll apply the edits if you'd like.",
@@ -3486,6 +3485,10 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits once you've had a look.",
             "I'll apply the edits. Approve and I'll proceed.",
             "I'll apply the edits. Give me the go-ahead and I'll start.",
+            "I'll apply the edits. Want me to apply them? If so, I'll start.",
+            "I'll apply the edits. Should I? If yes, I'll proceed.",
+            "I'll apply the edits. I won't touch anything until you confirm.",
+            "I'll apply the edits. I'll hold off until you reply.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3527,6 +3530,12 @@ class TestGGUFSafetensorsHealingParity:
             "I'll wait a moment and check the status again.",
             "I'll run the tests. If it works, I'll deploy it.",
             "I'll run the script. If that works, I'll move on to the next file.",
+            "I'll check whether the file exists; if so, I'll read it with Python.",
+            "I'll check if it exists. If so, I'll read it.",
+            "Does the file exist? If so, I'll read it.",
+            "I'll hold off on deleting anything and inspect the directory first.",
+            "I'll stand by the server while it boots, then check the logs.",
+            "I'll wait for your build to finish, then check the logs.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
