@@ -685,7 +685,12 @@ def _driver_libcuda() -> Path | None:
     ldconfig = shutil.which("ldconfig") or "/sbin/ldconfig"
     try:
         listing = subprocess.run(
-            [ldconfig, "-p"], capture_output = True, text = True, timeout = 10
+            [ldconfig, "-p"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
         ).stdout
         folders += [
             str(Path(line.rsplit("=>", 1)[1].strip()).parent)
