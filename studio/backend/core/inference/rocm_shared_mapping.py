@@ -280,14 +280,13 @@ def share_mapped_weights(
 
 
 class SharedCopySources:
-    """Shared read-only views used only as the source of one copy to the card, never stored on a module (so nothing
-    can write through them). For copies that run before ``share_pipeline_mapped_weights`` (the int8 build at load).
-    ``/proc/self/maps`` is read once; pages are checked per tensor. Never raises; ``view`` returns None to keep the
-    private source."""
+    """Read-only shared views used only as the source of one copy to the card, never stored on a module, for copies
+    before ``share_pipeline_mapped_weights`` (the int8 build). ``/proc/self/maps`` is reread per view: the per-tensor
+    shard build unmaps each window, so a cached map would resolve a reused address to the old file offset. Never
+    raises; ``view`` returns None to keep the private source."""
 
     def __init__(self) -> None:
         self._ready: Optional[bool] = None
-        self._maps: list = []
         self._fd: Optional[int] = None
         self._dirty: Optional[list] = None
         self._cache: dict = {}
@@ -299,13 +298,11 @@ class SharedCopySources:
             self._ready = False
             try:
                 if shared_mapping_wanted():
-                    self._maps = _private_file_maps()
-                    if self._maps:
-                        try:
-                            self._fd = os.open("/proc/self/pagemap", os.O_RDONLY)
-                        except OSError:
-                            self._dirty = _dirty_ranges()
-                        self._ready = self._fd is not None or self._dirty is not None
+                    try:
+                        self._fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+                    except OSError:
+                        self._dirty = _dirty_ranges()
+                    self._ready = self._fd is not None or self._dirty is not None
             except Exception:  # noqa: BLE001
                 self._ready = False
         return bool(self._ready)
@@ -314,7 +311,12 @@ class SharedCopySources:
         if not self._open():
             return None
         try:
-            got = _shared_view(_plain(tensor), self._maps, self._fd, self._cache, self._dirty)
+            maps = _private_file_maps()
+            got = (
+                _shared_view(_plain(tensor), maps, self._fd, self._cache, self._dirty)
+                if maps
+                else None
+            )
         except Exception:  # noqa: BLE001 - that copy reads its private view
             return None
         if got is not None:
@@ -323,7 +325,6 @@ class SharedCopySources:
         return got
 
     def close(self) -> None:
-        # The file mappings go with the last copy-source view.
         self._cache.clear()
         if self._fd is not None:
             try:

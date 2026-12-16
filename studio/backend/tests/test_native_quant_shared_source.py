@@ -222,7 +222,7 @@ def test_not_on_rocm_nothing_changes(tmp_path, monkeypatch):
     from core.inference.rocm_bf16 import is_rocm_torch
 
     if is_rocm_torch(torch):
-        pytest.skip("ROCm torch shares by default")
+        pytest.skip(reason = "a ROCm torch shares by default, so the not-ROCm path cannot run here")
     dit, _whole = _mapped_dit(tmp_path)
     seen = _build(dit, monkeypatch)
     assert seen and all(p[3] == "p" for p in seen)
@@ -278,3 +278,41 @@ def test_shared_copy_sources_never_raise_without_proc(monkeypatch, rocm_mapping)
     src = rsm.SharedCopySources()
     assert src.view(torch.zeros(4)) is None
     src.close()
+
+
+def test_a_reused_window_address_reads_the_current_mapping(tmp_path, monkeypatch, rocm_mapping):
+    # The per-tensor shard build maps and unmaps one window per weight; a later window can land on a freed address.
+    import gc
+    import mmap
+
+    from core.inference.rocm_shared_mapping import SharedCopySources
+
+    page = mmap.ALLOCATIONGRANULARITY
+    path = tmp_path / "shard.bin"
+    path.write_bytes(bytes([1]) * page + bytes([2]) * page)
+
+    def window(offset):
+        fh = open(path, "rb")
+        try:
+            mm = mmap.mmap(fh.fileno(), page, offset = offset, access = mmap.ACCESS_COPY)
+        finally:
+            fh.close()
+        return torch.frombuffer(mm, dtype = torch.uint8, count = page)
+
+    sources = SharedCopySources()
+    first = window(0)
+    address = first.data_ptr()
+    assert torch.equal(sources.view(first), first)
+    del first
+    gc.collect()
+    for _ in range(8):
+        second = window(page)
+        if second.data_ptr() == address:
+            break
+        del second
+        gc.collect()
+    else:
+        pytest.skip(reason = "the kernel never reused the freed window address")
+    got = sources.view(second)
+    assert got is not None and torch.equal(got, second) and int(got[0]) == 2
+    sources.close()
