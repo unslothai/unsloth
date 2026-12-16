@@ -239,9 +239,12 @@ const MATH_ACCENTS: Record<string, string> = {
   ddot: "double dot",
 };
 const MATH_SILENT = new Set(
-  "left right big Big bigg Bigg displaystyle textstyle quad qquad mathbf mathit mathsf mathtt mathrm operatorname mathcal mathbb mathfrak boldsymbol bm boxed underline limits nolimits".split(
+  "left right big Big bigg Bigg displaystyle textstyle quad qquad mathbf mathit mathsf mathtt mathrm mathcal mathbb mathfrak boldsymbol bm boxed underline limits nolimits".split(
     " ",
   ),
+);
+const MATH_ENV_ARGS = new Set(
+  "array darray subarray alignat alignat* alignedat".split(" "),
 );
 const MATH_NAME_RE = /[A-Za-z]+/y;
 const MATH_LETTER_RE = /^[A-Za-z]/;
@@ -296,7 +299,12 @@ function mathToSpeech(tex: string): string {
       }
       case "vec":
         return ` vector ${group()} `;
+      case "operatorname":
+        if (tex[at] === "*") at++;
+        return " ";
       case "begin":
+        if (MATH_ENV_ARGS.has(rawGroup().trim())) rawGroup();
+        return " ";
       case "end":
         rawGroup();
         return " ";
