@@ -6673,6 +6673,58 @@ _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exce
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
+# r12 r75 expert-first: DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card (RTX 5090). Auto DSpark
+# decoded at 0.57x of spec-off there (nsys: cache_fill 78.5% of GPU time, the sidecar starves the expert cache).
+# Dropping DSpark for ngram-mod and spending its VRAM on experts + KV at -ub 1024: d0 50.1 vs 32.8 tok/s, d16k 45.8
+# vs 31.7, chat 42.5 vs 33.5, pp8k 871 vs 782, context 90,624 -> 160,000. UNSLOTH_DSV41_EXPERT_FIRST=0 turns it off.
+_DSV41_EXPERT_FIRST_ENV = "UNSLOTH_DSV41_EXPERT_FIRST"
+_DSV41_EXPERT_FIRST_MODEL = "DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"
+_DSV41_EXPERT_FIRST_DRAFT = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
+_DSV41_EXPERT_FIRST_SHAPE = ("deepseek41", 40, 384, 6)
+_DSV41_EXPERT_FIRST_VRAM_MIB = (31 * 1024, 32 * 1024)
+_DSV41_EXPERT_FIRST_MIN_HOST_MIB = 240 * 1024
+
+
+def _dsv41_expert_first_ok(
+    *,
+    architecture: Optional[str],
+    n_layers: Optional[int],
+    n_experts: Optional[int],
+    n_expert_used: Optional[int],
+    model_path: Optional[str],
+    draft_path: Optional[str],
+    gpu_total_mib: Sequence[float],
+    n_detected_gpus: int,
+    host_ram_mib: Optional[float],
+    expert_shares: Optional[tuple[float, float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """The measured r75 case: the 1214 UD-IQ1_S target and its Q8_0 DSpark, one 31-32 GiB card (the only one in the
+    host), >= 240 GiB host RAM on Linux, and the probe giving >= 6 points of resident expert share back (< 15% with
+    the drafter). ``expert_shares`` is the planner's (without, with) DSpark resident share."""
+    env = os.environ if env is None else env
+    if _moe_switch(_DSV41_EXPERT_FIRST_ENV, env) == "off":
+        return False
+    if not sys.platform.startswith("linux"):
+        return False
+    if (architecture, n_layers, n_experts, n_expert_used) != _DSV41_EXPERT_FIRST_SHAPE:
+        return False
+    if os.path.basename(model_path or "") != _DSV41_EXPERT_FIRST_MODEL:
+        return False
+    if os.path.basename(draft_path or "") != _DSV41_EXPERT_FIRST_DRAFT:
+        return False
+    if len(gpu_total_mib) != 1 or n_detected_gpus != 1:
+        return False
+    if not (_DSV41_EXPERT_FIRST_VRAM_MIB[0] <= gpu_total_mib[0] <= _DSV41_EXPERT_FIRST_VRAM_MIB[1]):
+        return False
+    if (host_ram_mib or 0) < _DSV41_EXPERT_FIRST_MIN_HOST_MIB:
+        return False
+    if expert_shares is None:
+        return False
+    _without, _with = expert_shares
+    return _with < 0.15 and _without - _with >= 0.06
+
+
 # Auto keeps a spilled Inkling 2 Mini's DSpark only if no expert leaves the GPU: 54-86% shares decoded 0.30-0.97x of
 # off (L4, T4, RTX 6000 Ada, #21204's 4070 / 5070 Ti); a 71% load won 1.04-1.07x on fast host RAM, 0.31x on an L4.
 _SIDECAR_SPILL_MIN_RESIDENT_SHARE = 1.0
@@ -34146,6 +34198,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _dsv41_expert_first = False
                 _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
@@ -36257,6 +36310,77 @@ class LlamaCppBackend:
                                     return None
                             return _without, _with
 
+                        # r75 expert-first (Auto only; an explicit DSpark choice keeps the drafter). The sidecar competes with
+                        # the target's active experts on every decode step, even on a 32 GiB GPU.
+                        if (
+                            _spec_canon_requested == "auto"
+                            and _mtp_effective == "dspark"
+                            and self._architecture == _DSV41_EXPERT_FIRST_SHAPE[0]
+                            and _mtp_will_engage
+                            and not _draft_on_cpu
+                            and not _target_fits_somewhere
+                            and not explicit_ctx
+                            and not _oom_ctx_cap
+                            and not intent.gguf_lora_path
+                            and not intent.n_cpu_moe
+                            and not intent.tensor_split
+                            and not intent.cpu_fallback
+                            # The spill slot pass below reduces the default four to two.
+                            and intent.n_parallel_from_default
+                            and n_parallel == 4
+                            and not os.environ.get(_MOE_SPILL_SLOTS_ENV)
+                            and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
+                            and not _user_named_batch
+                            and n_batch is None
+                            and n_ubatch is None
+                            and spec_draft_n_max is None
+                            and _mtp_eff_n_max == 3
+                            and not spec_draft_cache_type
+                            and not _kv_step_user_type
+                            and planned_flash_attn
+                            and planned_kv_unified
+                            and not swa_full
+                            and os.environ.get("LLAMA_DSV41_SPARSE", "1") == "1"
+                            and not any(k.startswith("LLAMA_MOE_CACHE") for k in os.environ)
+                            and gpu_memory_mode == "auto"
+                            and not tensor_parallel
+                            and not is_vulkan_backend
+                            and server_caps.get("fit_measures_borrowed_drafts")
+                            and server_caps.get("supports_moe_cache_auto")
+                            and server_caps.get("supports_ngram_mod")
+                            and _moe_switch(_MOE_CACHE_ENV) == "auto"
+                            and _moe_switch(_MOE_CACHE_ALL_ENV) == "auto"
+                            and _moe_switch(_MOE_SPILL_UBATCH_ENV) == "auto"
+                            and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and _moe_switch(_DSV41_EXPERT_FIRST_ENV) != "off"
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if _dsv41_expert_first_ok(
+                                architecture = self._architecture,
+                                n_layers = self._n_layers,
+                                n_experts = self._n_experts,
+                                n_expert_used = self._expert_used_count,
+                                model_path = model_path,
+                                draft_path = dspark_draft_path,
+                                gpu_total_mib = [total_by_idx.get(g[0], 0) for g in gpus],
+                                n_detected_gpus = len(_detected_gpus or ()),
+                                # MemTotal (cgroup limit), not MemAvailable: a 241 GiB host reads under 240 free.
+                                host_ram_mib = self._host_memory_capacity_mib(),
+                                expert_shares = _spill_shares,
+                            ):
+                                _dsv41_expert_first = True
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.info(
+                                    "Auto keeps VRAM for DeepSeek experts (probe estimate %.1f%% resident vs "
+                                    "%.1f%% with DSpark). Select DSpark to force the drafter.",
+                                    100 * _spill_shares[0],
+                                    100 * _spill_shares[1],
+                                )
                         # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
                         if (
                             not _target_fits_somewhere
@@ -38897,6 +39021,10 @@ class LlamaCppBackend:
                         discrete_gpu = _moe_spill_discrete_gpu,
                         user_named_batch = _user_named_batch,
                     )
+                    # Keep the Auto DSpark micro-batch ceiling. Raising it to 2048
+                    # after dropping the draft can reduce the context below Auto.
+                    if _dsv41_expert_first and _spill_n_ubatch == 2048:
+                        _spill_n_ubatch = 1024
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
                     if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
                         _share_before = (
