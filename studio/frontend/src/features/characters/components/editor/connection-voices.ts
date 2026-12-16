@@ -29,34 +29,29 @@ export function speechModelOptions(
   return current && !options.includes(current) ? [...options, current] : options;
 }
 
-export function useSpeechCatalog(connection: ExternalProviderConfig | undefined): readonly ConnectionSpeechModel[] | undefined {
-  const direct = connection && isDirectOpenAISpeechProvider(connection) ? connection : undefined;
-  const [loaded, setLoaded] = useState<{ id: string; catalog: readonly ConnectionSpeechModel[] }>();
+/** Loads `load()` once per key; undefined until it settles, and when the key is empty. */
+function useKeyed<T>(key: string, load: () => Promise<T>): T | undefined {
+  const [loaded, setLoaded] = useState<{ key: string; value: T }>();
   useEffect(() => {
-    if (!direct) return;
+    if (!key) return;
     let live = true;
-    void speechCatalog(direct).then((catalog) => live && setLoaded({ id: direct.id, catalog }));
+    void load().then((value) => live && setLoaded({ key, value }));
     return () => {
       live = false;
     };
-  }, [direct]);
-  return direct && loaded?.id === direct.id ? loaded.catalog : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key identifies the load
+  }, [key]);
+  return key && loaded?.key === key ? loaded.value : undefined;
+}
+
+export function useSpeechCatalog(connection: ExternalProviderConfig | undefined): readonly ConnectionSpeechModel[] | undefined {
+  const direct = connection && isDirectOpenAISpeechProvider(connection) ? connection : undefined;
+  return useKeyed(direct ? direct.id : "", () => (direct ? speechCatalog(direct) : Promise.resolve(undefined)));
 }
 
 export function useConnectionVoices(providerId: string, model: string): ConnectionVoice[] {
   // The off switch is browser-only, so the backend would still contact the endpoint.
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const key = enabled && providerId ? `${providerId}\n${model}` : "";
-  const [voices, setVoices] = useState<{ key: string; list: ConnectionVoice[] }>({ key: "", list: [] });
-  useEffect(() => {
-    if (!key) return;
-    let live = true;
-    fetchConnectionVoices(providerId, model)
-      .then((list) => live && setVoices({ key, list }))
-      .catch(() => live && setVoices({ key, list: [] }));
-    return () => {
-      live = false;
-    };
-  }, [key, providerId, model]);
-  return key && voices.key === key ? voices.list : [];
+  return useKeyed(key, () => fetchConnectionVoices(providerId, model).catch(() => [])) ?? [];
 }

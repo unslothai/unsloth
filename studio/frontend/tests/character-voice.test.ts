@@ -254,7 +254,7 @@ test("a voice sample saved after other edits keeps those edits", () => {
 
 test("the character editor picks its own connection, speech model, voice and style (#23595)", () => {
   const editor = read("features/characters/components/editor/voice-editor.tsx");
-  assert.match(editor, /custom: "characters\.voice\.engineConnection"/);
+  assert.match(editor, /custom: "characters\.voice\.connection"/);
   assert.match(editor, /<ConnectionVoiceFields voice=\{current\} update=\{update\} \/>/);
   assert.match(editor, /<ConnectionVoicePicker/);
   assert.match(editor, /update\(\{ providerInstructions: event\.target\.value \}\)/);

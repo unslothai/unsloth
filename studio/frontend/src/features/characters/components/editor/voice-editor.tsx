@@ -3,7 +3,6 @@
 
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
@@ -46,7 +45,7 @@ const ENGINES: TtsEngine[] = ["studio", "system", "custom"];
 const ENGINE_LABEL: Record<TtsEngine, TranslationKey> = {
   studio: "settings.voice.readAloud.engineStudio",
   system: "settings.voice.readAloud.engineSystem",
-  custom: "characters.voice.engineConnection",
+  custom: "characters.voice.connection",
 };
 const ENGINE_HINT: Record<string, TranslationKey> = {
   studio: "characters.voice.studioHint",
@@ -356,7 +355,6 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
             className="min-h-16 max-w-xl"
             value={current.providerInstructions ?? ""}
             maxLength={2000}
-            placeholder={t("characters.voice.stylePlaceholder")}
             aria-label={t("characters.voice.style")}
             onChange={(event) => update({ providerInstructions: event.target.value })}
           />

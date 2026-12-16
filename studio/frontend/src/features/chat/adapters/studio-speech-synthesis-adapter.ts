@@ -418,11 +418,7 @@ export async function generateStudioTtsAudio(
   return `data:audio/wav;base64,${data.audio.data}`;
 }
 
-export interface CustomTtsOverride {
-  providerId?: string;
-  providerModel?: string;
-  providerInstructions?: string;
-}
+type CustomTtsOverride = Pick<SpeechVoiceOverride, "providerId" | "providerModel" | "providerInstructions">;
 
 export function customTtsTarget(
   override: CustomTtsOverride | null | undefined,
