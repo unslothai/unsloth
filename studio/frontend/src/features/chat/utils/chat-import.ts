@@ -358,7 +358,6 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
 // ShareGPT's own speaker names; an OpenAI message never uses them.
 const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
 
-/** A from/value turn, or a human/gpt role: datasets write these under "messages" too, and the backend formatter reads them. */
 function isShareGptTurn(turn: unknown): boolean {
   if (typeof turn !== "object" || turn === null) {
     return false;
