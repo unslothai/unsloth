@@ -8519,6 +8519,7 @@ def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp
     assert sorted(p.name for p in saved.glob("*.unsloth-old*")) == [
         "SOUL.md.unsloth-old",
         "memories.unsloth-old",
+        "skills.unsloth-old",
     ]
 
 
@@ -8839,14 +8840,14 @@ def test_hermes_concurrent_native_write_wins_during_migration(fake_studio, tmp_p
     (home / "memories").mkdir(parents = True)
     (home / "memories" / "USER.md").write_text("saved")
     native = user / "memories" / "USER.md"
-    import_entry = start._import_hermes_entry
+    link = os.link
 
-    def write_before_import(source, destination, undo):
+    def write_before_import(source, destination):
         if destination == native:
             native.write_text("live")
-        import_entry(source, destination, undo)
+        link(source, destination)
 
-    monkeypatch.setattr(start, "_import_hermes_entry", write_before_import)
+    monkeypatch.setattr(os, "link", write_before_import)
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     assert native.read_text() == "live"
@@ -8890,8 +8891,11 @@ def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_pat
 
     def fail_second(source, destination):
         if Path(destination).parent == user / "memories":
-            moved.append(source)
+            moved.append(destination)
             if len(moved) == 2:
+                replacement = tmp_path / "live"
+                replacement.write_text("updated")
+                replacement.replace(moved[0])
                 raise PermissionError("cannot move")
         return link(source, destination)
 
@@ -8901,8 +8905,8 @@ def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_pat
     assert "cannot move" in result.output
     assert (saved / "USER.md").read_text() == "legacy memory"
     assert (saved / "other.md").read_text() == "second file"
-    assert not (user / "memories" / "USER.md").exists()
-    assert not (user / "memories" / "other.md").exists()
+    assert moved[0].read_text() == "updated"
+    assert not moved[1].exists()
 
 
 def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkeypatch):
@@ -8938,29 +8942,21 @@ def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
     (skill / "SKILL.md").write_text("complete skill")
     native = tmp_path / "native"
     native.mkdir()
-    backup = source.with_suffix(".unsloth-old")
-    rename = os.rename
     copytree = shutil.copytree
-
-    def cross_device(src, dst, *args, **kwargs):
-        if Path(src) == skill:
-            raise OSError(errno.EXDEV, "different filesystems")
-        return rename(src, dst, *args, **kwargs)
 
     def interrupted_copy(src, dst, *args, **kwargs):
         Path(dst).mkdir()
         (Path(dst) / "SKILL.md").write_text("partial")
         raise OSError(errno.ENOSPC, "disk full")
 
-    monkeypatch.setattr(os, "rename", cross_device)
     monkeypatch.setattr(shutil, "copytree", interrupted_copy)
     with pytest.raises(OSError, match = "disk full"):
-        start._move_new_hermes_files(source, native, backup)
+        start._backup_hermes_entry(source, native, adopt = True)
     assert not (native / "personal").exists()
     assert (skill / "SKILL.md").read_text() == "complete skill"
 
     monkeypatch.setattr(shutil, "copytree", copytree)
-    start._move_new_hermes_files(source, native, backup)
+    start._backup_hermes_entry(source, native, adopt = True)
     assert (native / "personal" / "SKILL.md").read_text() == "complete skill"
 
 

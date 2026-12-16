@@ -7255,48 +7255,30 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
     )
 
 
-def _import_hermes_entry(source: Path, destination: Path, undo: contextlib.ExitStack) -> None:
-    directory = source.is_dir() and not source.is_symlink()
-    if directory:
-        try:
-            source.rename(destination)
-        except FileExistsError:
-            return
-        except OSError as exc:
-            if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
-                raise
-        else:
-            undo.callback(destination.rename, source)
-            return
-    # Stage files and cross-volume trees. An editor can replace the source at any
-    # time, so leave it for backup and never unlink it after publishing the copy.
-    with tempfile.TemporaryDirectory(dir = destination.parent) as stage:
-        pending = Path(stage) / source.name
-        if directory:
-            shutil.copytree(source, pending, symlinks = True)
-        else:
-            shutil.copy2(source, pending, follow_symlinks = False)
-        try:
-            if directory:
-                pending.rename(destination)
+def _copy_missing_hermes_entries(target: Path, entry: Path) -> None:
+    # Stage the whole batch before publishing. Never undo a published file:
+    # another session may already have edited or replaced it.
+    if target.is_dir():
+        pairs = [(child, entry / child.name) for child in target.iterdir()]
+    else:
+        pairs = [(target, entry)]
+    missing = [(src, dst) for src, dst in pairs if not os.path.lexists(dst)]
+    if not missing:
+        return
+    with tempfile.TemporaryDirectory(dir = missing[0][1].parent) as stage:
+        for child, destination in missing:
+            pending = Path(stage) / destination.name
+            if child.is_dir():
+                shutil.copytree(child, pending, symlinks = True)
             else:
-                os.link(pending, destination)
-        except FileExistsError:
-            return
-        undo.callback(_remove_overlay_entry, destination)
-
-
-def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
-    with contextlib.ExitStack() as undo:
-        for child in list(target.iterdir()):
-            destination = entry / child.name
-            if not os.path.lexists(destination):
-                _import_hermes_entry(child, destination, undo)
-        if any(target.iterdir()):
-            target.rename(backup)
-        else:
-            target.rmdir()
-        undo.pop_all()
+                shutil.copy2(child, pending, follow_symlinks = False)
+        for _, destination in missing:
+            pending = Path(stage) / destination.name
+            with contextlib.suppress(FileExistsError):
+                if pending.is_dir():
+                    pending.rename(destination)
+                else:
+                    os.link(pending, destination)
 
 
 def _backup_hermes_entry(
@@ -7309,21 +7291,9 @@ def _backup_hermes_entry(
     while os.path.lexists(backup):
         backup = target.with_name(f"{target.name}.unsloth-old{n}")
         n += 1
-    if adopt:
-        if not os.path.lexists(entry):
-            with contextlib.ExitStack() as undo:
-                _import_hermes_entry(target, entry, undo)
-                if target.exists():
-                    target.rename(backup)
-                undo.pop_all()
-            if not backup.exists():
-                return
-        elif target.is_dir() and entry.is_dir():
-            _move_new_hermes_files(target, entry, backup)
-            if not backup.exists():
-                return
-    if os.path.lexists(target):
-        target.rename(backup)
+    if adopt and (not os.path.lexists(entry) or (target.is_dir() and entry.is_dir())):
+        _copy_missing_hermes_entries(target, entry)
+    target.rename(backup)
     typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
 
 
