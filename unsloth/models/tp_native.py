@@ -8738,6 +8738,43 @@ def _tp_rollout_copies(data_size, data_rank):
     return copies if ranks == [r // copies for r in range(world)] else 1
 
 
+def _tp_explicit_generation_batch(config):
+    """Express an explicit GRPO / RLOO batch as steps before TRL divides it by the whole world.
+
+    TP peers sample the same completions. As in _tp_grpo_repeat_sampler, only data
+    replicas add rows, and split_batches already shares one batch among them.
+    """
+    import os
+
+    from ..parallel_env import read_layout
+
+    layout = read_layout()
+    if layout is None or layout.tp <= 1 or layout.cp > 1 or layout.pp > 1:
+        return None
+    accelerator = config.get("accelerator_config")
+    if isinstance(accelerator, (str, os.PathLike)):
+        from transformers.trainer_pt_utils import AcceleratorConfig
+        accelerator = AcceleratorConfig.from_json_file(accelerator)
+        config["accelerator_config"] = accelerator
+    split = (
+        accelerator.get("split_batches", False)
+        if isinstance(accelerator, dict)
+        else getattr(accelerator, "split_batches", False)
+    )
+    batch = config["per_device_train_batch_size"] * (1 if split else layout.dp)
+    requested = config["generation_batch_size"]
+    if requested <= 0 or batch <= 0 or requested % batch:
+        raise ValueError(
+            f"Unsloth: generation_batch_size ({requested}) must be a positive multiple of the "
+            f"data-parallel batch size ({batch}). Tensor parallel peers share completions."
+        )
+    if requested % config["num_generations"]:
+        raise ValueError("Unsloth: generation_batch_size must be divisible by num_generations.")
+    config["steps_per_generation"] = requested // batch
+    config["generation_batch_size"] = None
+    return requested
+
+
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
     args = trainer.args

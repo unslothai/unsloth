@@ -109,6 +109,8 @@ for algo in ("grpo", "rloo"):
     )
     if "max_prompt_length" in Config.__dataclass_fields__:
         kwargs["max_prompt_length"] = 16
+    if os.environ.get("UNSLOTH_TEST_EXPLICIT_GENERATION_BATCH") == "1":
+        kwargs["generation_batch_size"] = 4
     if algo == "grpo":
         kwargs["scale_rewards"] = "batch"
     else:
