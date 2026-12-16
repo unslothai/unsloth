@@ -320,6 +320,15 @@ whose `outlines-core` pin has no Python 3.13 wheel; SGLang only imports it for
 `--grammar-backend outlines`. Every lock drops `nvidia-cutlass-dsl-libs-cu12`: CUTLASS DSL loads the newest
 CUDA flavour the driver runs, and the engines require driver 580 (CUDA 13).
 
+`engine_releases.py status` lists the newest stable vLLM and SGLang release built on each PyTorch
+minor and which of them are locked. When the first release built on a new PyTorch appears (torch
+2.15: SGLang's next release pins 2.15.0; vLLM has none yet), `engine_releases.py lock <engine>
+<torch> --cuda <flavour>` drafts and compiles its lock from the engine's newest one, with an
+`.overrides` file when the release pins another patch of that torch than Unsloth installs, and
+prints the `PROFILES` row. PyTorch 2.15 ships CUDA 13.2 builds only, so its rows carry
+`"cuda": "cu132"` and the nvcc, nvvm, cccl and crt pins move to CUDA 13.2. Until such a row
+exists, a torch 2.15 install gets the fallback release in an isolated environment.
+
 Add a release to `PROFILES` (newest first) and `PYTHON` in `engine_install.py` when
 changing the runtime baseline. Move `"fallback": True` to a newer release only when Unsloth's
 default install moves to its PyTorch: it is what WSL and every unmatched PyTorch install. SGLang's requirements explicitly pin its required Flash

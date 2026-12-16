@@ -249,7 +249,9 @@ def _release(engine: str) -> dict:
         return _fallback_release(releases)
     torch = _studio_packages().get("torch")
     for release in releases:
-        if _same_build(torch, release["torch"], flavor["cuda"]) and _driver_admits(release):
+        # A release may name its own CUDA flavour (torch 2.15 ships cu132 builds only).
+        cuda = release.get("cuda", flavor["cuda"])
+        if _same_build(torch, release["torch"], cuda) and _driver_admits(release):
             return release
     return _fallback_release(releases)
 
@@ -1651,6 +1653,12 @@ def _install_flashinfer_kernels(
         return False
 
 
+def _cuda_version(flavour: str) -> str:
+    """cu130 -> 13.0, cu132 -> 13.2: the CUDA a PyTorch wheel of that flavour reports."""
+    digits = flavour.removeprefix("cu")
+    return f"{int(digits[:-1])}.{int(digits[-1])}"
+
+
 def _smoke_source(engine: str) -> str:
     """Imports the engine and the precision libraries its lock carries, on the locked torch build."""
     wanted = profile(engine)
@@ -1665,7 +1673,7 @@ def _smoke_source(engine: str) -> str:
     runtime = (
         "assert torch.version.hip"
         if wanted["platform"] == "rocm"
-        else "assert torch.version.cuda == '13.0'"
+        else f"assert torch.version.cuda == {_cuda_version(wanted['cuda'])!r}"
     )
     return (
         "".join(f"import {module}\n" for module in modules)
