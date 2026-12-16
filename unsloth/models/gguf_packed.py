@@ -3093,8 +3093,7 @@ def _llama3_rope_factors(
 
 
 def _read_gguf_rope_freqs(path):
-    # The window decision before a load and the restore after it read the same file: each read parses the whole
-    # header (about 10 s for a 128k-token vocabulary on CPU), so one read per file version serves both.
+    # Cached per file version: the header parse takes about 10 s for a 128k-token vocabulary on CPU.
     shards = tuple(gguf_split_paths(path))
     key = tuple(
         (os.path.realpath(shard), os.stat(shard).st_size, os.stat(shard).st_mtime_ns)

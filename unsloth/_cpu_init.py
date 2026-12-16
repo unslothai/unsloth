@@ -158,7 +158,7 @@ def _cpu_lora_init():
 
 
 def _cpu_adapter_info(lora_init, args, kwargs):
-    """Return the fast PiSSA flag and, for a GGUF adapter, the base that owns its rotary metadata."""
+    """Return the fast PiSSA flag and the adapter's base model as (name, revision), or None."""
     name = args[0] if args else kwargs.get("model_name")
     if name is None:
         return False, None
@@ -517,7 +517,7 @@ def _cpu_from_pretrained(
     lora_init = _cpu_lora_init()
     fast_pissa, adapter_base = _cpu_adapter_info(lora_init, args, kwargs)
     if kwargs.get("gguf_file") and adapter_base is not None:
-        # The adapter's revision and subfolder do not locate the base GGUF. Keep kwargs intact for PEFT.
+        # The adapter's revision and subfolder do not locate the base GGUF.
         where.update(revision = adapter_base[1], subfolder = None)
     pissa_init = lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
     # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.

@@ -1549,8 +1549,6 @@ def test_repeated_default_packed_loads_keep_a_registered_attention_when_kernels_
 
 
 def test_rope_freqs_read_once_per_file_version(tmp_path, monkeypatch):
-    # The window decision before a load and the restore after it read the same GGUF: one header parse serves both,
-    # and a rewritten file is read again.
     _new_gguf_path()
     import gguf
 
