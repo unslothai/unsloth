@@ -7245,9 +7245,7 @@ _EXPANDABLE_PAGE_BYTES = {"large": 20 << 20, "small": 2 << 20}
 
 
 def _expandable_releasable_bytes(seg: dict) -> int:
-    """Free bytes of one expandable segment the OOM retry can hand back: only whole pages under inactive blocks
-    (a page with any live byte stays mapped), except the largest inactive block counts in full since it can back
-    an allocation of its size in place."""
+    """Releasable bytes: whole pages in inactive blocks, plus the largest block in full (it can back one allocation)."""
     page = _EXPANDABLE_PAGE_BYTES.get(str(seg.get("segment_type") or "large"), 20 << 20)
     base = seg.get("address")
     offset = 0
@@ -7267,8 +7265,7 @@ def _expandable_releasable_bytes(seg: dict) -> int:
 
 
 def _decode_usable_cache_bytes(device: Optional[int]) -> Optional[int]:
-    """Default-pool cache one large allocation can use after the OOM retry: whole free fixed segments plus the whole
-    free pages of expandable segments; a partly used fixed segment's split blocks cannot back it. None if unreadable."""
+    """Usable cache after the OOM retry; split blocks of a partly used fixed segment cannot back a large allocation."""
     try:
         from .diffusion_cuda_graph import _allocator_segments
 
@@ -7357,7 +7354,6 @@ def release_for_decode(
 # "0": re-pin the lent encoder groups after every VAE decode, even when each planned-size decode calls them back.
 DECODE_LEND_KEEP_STREAMED_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
 _DECODE_RECALLS_ATTR = "_unsloth_decode_lend_recalls"
-# Group ids the previous planned-size decode called back (``restore.parts``).
 _DECODE_RECALLED_GROUPS_ATTR = "_unsloth_decode_lend_recalled_groups"
 # Planned-size decodes in a row that called the encoder lend back before its groups stay streamed.
 _DECODE_RECALLS_TO_KEEP = 2
@@ -7385,7 +7381,7 @@ def _keep_recalled_lend_streamed(
     previous = getattr(pipe, _DECODE_RECALLED_GROUPS_ATTR, None) or frozenset()
     try:
         setattr(pipe, _DECODE_RECALLED_GROUPS_ATTR, ids)
-    except Exception:  # noqa: BLE001 - a pipe refusing attributes keeps every recalled group below
+    except Exception:  # noqa: BLE001
         pass
     if count < _DECODE_RECALLS_TO_KEEP:
         return restore

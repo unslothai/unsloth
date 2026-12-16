@@ -199,8 +199,6 @@ def test_every_decode_has_at_least_the_room_the_re_pinning_lend_gave(
 
 @pytest.mark.parametrize("keep", [None, "0"])
 def test_only_groups_recalled_twice_stay_streamed(monkeypatch, keep):
-    """Eight 512 MiB encoder groups, a 512 MiB lend: the first decode calls back group 7, the second (a bigger
-    shortfall) groups 4-7. Only group 7 was called back twice, so groups 4-6 re-pin; real release + restore."""
     import core.inference.diffusion_cuda_graph as cg
 
     if keep is not None:
