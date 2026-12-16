@@ -7251,7 +7251,7 @@ export const en = {
     },
   },
   chatComposer: {
-    placeholder: "Ask anything, @ to mention",
+    placeholder: "Ask anything. @ to mention",
     imageEditPlaceholder: "Type your edits for your image",
     comparePlaceholder: "Send to both models...",
     messageInput: "Message input",
