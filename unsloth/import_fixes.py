@@ -6567,6 +6567,70 @@ def patch_trainer_max_steps_none():
     Trainer.__init__ = __init__
 
 
+def _modules_with_baked_eos(model):
+    """Submodules that copied config.eos_token_id into their own state at construction (Qwen4's n-gram PLE embedding
+    starts a new n-gram segment after the pretrained EOS): changing the config later cannot reach them."""
+    found = []
+    try:
+        modules = model.modules()
+    except Exception:
+        return found
+    for module in modules:
+        if module is model or not hasattr(module, "ngram_embedding"):
+            continue
+        eos = module.__dict__.get("eos_token_id")
+        if isinstance(eos, int) and not isinstance(eos, bool):
+            found.append(module)
+    return found
+
+
+def patch_align_special_tokens_baked_eos():
+    # Trainer.train() aligns config.eos_token_id with the tokenizer's (transformers >= 5). A model whose modules baked
+    # the pretrained EOS in at construction (Qwen4 n-gram embeddings) keeps using that EOS in memory, but the saved
+    # config would carry the tokenizer's: the reloaded model then hashes n-grams differently from the one that
+    # trained. Keep the config EOS such a model was built with; the generation config still gains the tokenizer's
+    # EOS, so generation stops on it as before.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        import transformers.trainer as trainer_module
+    except Exception:
+        return
+    original = getattr(trainer_module, "align_special_tokens", None)
+    if original is None or getattr(original, "_unsloth_baked_eos", False):
+        return
+
+    @functools.wraps(original)
+    def align_special_tokens(model, processing_class, *args, **kwargs):
+        baked = _modules_with_baked_eos(model)
+        if not baked:
+            return original(model, processing_class, *args, **kwargs)
+        configs = []
+        config = getattr(model, "config", None)
+        for candidate in (config, getattr(config, "get_text_config", lambda: None)()):
+            if candidate is not None and all(candidate is not seen for seen, _ in configs):
+                configs.append((candidate, getattr(candidate, "eos_token_id", None)))
+        result = original(model, processing_class, *args, **kwargs)
+        kept = {int(module.eos_token_id) for module in baked}
+        for candidate, eos in configs:
+            if getattr(candidate, "eos_token_id", None) != eos:
+                setattr(candidate, "eos_token_id", eos)
+                if align_special_tokens._unsloth_warned:
+                    continue
+                align_special_tokens._unsloth_warned = True
+                logger.warning(
+                    f"Unsloth: kept config eos_token_id = {eos!r} (the tokenizer's is "
+                    f"{getattr(getattr(processing_class, 'tokenizer', processing_class), 'eos_token_id', None)!r}): "
+                    f"{type(baked[0]).__name__} uses EOS {sorted(kept)} inside the model, so a saved config with "
+                    "another EOS would reload into a different model. The generation config still stops on both."
+                )
+        return result
+
+    align_special_tokens._unsloth_baked_eos = True
+    align_special_tokens._unsloth_warned = False
+    trainer_module.align_special_tokens = align_special_tokens
+
+
 def patch_trainer_torchao_block_size():
     # optim = "adamw_torch_4bit" / "adamw_torch_8bit" with optim_args = "block_size=128": transformers passes the
     # parsed string through, and torchao's `numel % block_size` then fails on the first update.
