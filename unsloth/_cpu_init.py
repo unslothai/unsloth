@@ -664,8 +664,7 @@ def _install_cpu_muon(config_cls = _SFTConfig):
         mark_muon,
     )
 
-    # Checks the __init__ itself, not the class flag: a dataclass subclass of a patched config (GKDConfig of
-    # SFTConfig) inherits the flag but generates its own, unpatched __init__.
+    # Check the __init__, not the class flag: dataclass subclasses (GKDConfig) inherit the flag, not the patch.
     if isinstance(config_cls, type) and not getattr(
         config_cls.__init__, "_unsloth_cpu_muon_init", False
     ):
@@ -774,7 +773,6 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
-# Configs newer TRL exports only from trl.experimental (the GPU route patches those trainers there too).
 _CPU_EXPERIMENTAL_CONFIGS = {
     "ORPOConfig": "orpo",
     "CPOConfig": "cpo",
@@ -790,7 +788,7 @@ def _cpu_rl_config(name):
         import warnings
 
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # TRLExperimentalWarning on first import
+            warnings.simplefilter("ignore")
             module = importlib.import_module("trl.experimental." + _CPU_EXPERIMENTAL_CONFIGS[name])
         config = getattr(module, name, None)
     return config

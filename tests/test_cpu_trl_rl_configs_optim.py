@@ -81,7 +81,6 @@ def test_cpu_rl_configs_honour_unsloth_optimizers_like_sft(tmp_path):
             assert value == sft[optim], f"{key}: got {value}, SFTConfig gives {sft[optim]}"
             checked += 1
     names = {key.split(":")[0] for key in result}
-    # Every supported TRL has these; CPO / ORPO / GKD / Online DPO moved to trl.experimental in newer TRL.
     missing = {"RewardConfig", "CPOConfig", "ORPOConfig", "GKDConfig", "OnlineDPOConfig"} - names
     assert not missing, f"configs not probed: {sorted(missing)}, probed {sorted(names)}"
     assert checked >= 4 * (
