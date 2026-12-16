@@ -150,6 +150,7 @@ import {
   isThreadOwnedSettingKey,
   isThreadSamplingEditMarker,
   isThreadScopedParamKey,
+  isThreadScopedSettingKey,
   normalizeSavedThreadScopedSettings,
   sanitizeThreadScopedSettings,
 } from "../utils/thread-scoped-settings";
@@ -616,7 +617,14 @@ const CROSS_WINDOW_SETTINGS = [
     "researchModelTimeoutSeconds",
     (raw: string) => (isSupportedResearchModelTimeout(Number(raw)) ? Number(raw) : DEFAULT_RESEARCH_MODEL_TIMEOUT_SECONDS),
   ],
+  [CHAT_TOOLS_ENABLED_KEY, "toolsEnabled", (raw: string) => raw === "true"],
+  [CHAT_CODE_TOOLS_ENABLED_KEY, "codeToolsEnabled", (raw: string) => raw === "true"],
+  [CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, "webFetchToolsEnabled", (raw: string) => raw === "true"],
+  [CHAT_DEEP_RESEARCH_ENABLED_KEY, "deepResearchEnabled", (raw: string) => raw === "true"],
+  [CHAT_MCP_ENABLED_KEY, "mcpEnabledForChat", (raw: string) => raw === "true"],
 ] as const;
+
+const CROSS_WINDOW_PARAMS_EDIT = "inferenceParams";
 
 // Edits only: a settings load also rewrites the value keys, with whatever the server had when it answered.
 export const CROSS_WINDOW_EDIT_KEY = "unsloth_chat_cross_window_setting_edit";
@@ -4007,6 +4015,15 @@ function persistParamEdit(
       ? { inferenceParamsByModel: { [modelId]: rememberedChanges } }
       : {}),
   });
+  writeStorageValue(
+    CROSS_WINDOW_EDIT_KEY,
+    JSON.stringify({
+      key: CROSS_WINDOW_PARAMS_EDIT,
+      raw: JSON.stringify(changedParams),
+      checkpoint: modelId,
+      nonce: Math.random(),
+    }),
+  );
 }
 
 function getHydratedCustomPresets(
@@ -7385,15 +7402,21 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
-    let edit: { key?: unknown; raw?: unknown };
+    let edit: { key?: unknown; raw?: unknown; checkpoint?: unknown };
     try {
       edit = JSON.parse(event.newValue);
     } catch {
       return;
     }
+    if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
+      adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint);
+      return;
+    }
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
     if (!match || typeof edit.raw !== "string") return;
     const [, field, parse] = match;
+    if (isThreadScopedSettingKey(field) && openChatHolds(field)) return;
+    if (isClampedPillKey(field) && isPillClampedOff(useChatRuntimeStore.getState(), field)) return;
     // Counts as an edit here too, so an older settings GET still in flight cannot write it back.
     scalarSettingMutationVersions[field] += 1;
     useChatRuntimeStore.setState((state) => ({
@@ -7402,6 +7425,34 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
     }));
   });
+}
+
+function openChatHolds(key: ThreadScopedSettingKey): boolean {
+  return firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) !== undefined;
+}
+
+function adoptParamsFromAnotherWindow(raw: string, checkpoint: unknown): void {
+  let changed: Record<string, unknown>;
+  try {
+    changed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  const state = useChatRuntimeStore.getState();
+  if (checkpoint !== state.params.checkpoint) return;
+  const adopted: PersistedInferenceParams = {};
+  for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
+    if (!(key in changed)) continue;
+    if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
+    inferenceParamMutationVersions()[key] += 1;
+    (adopted as Record<string, unknown>)[key] = changed[key];
+  }
+  if (!hasKeys(adopted)) return;
+  noteThreadScopedDefaults(adopted);
+  useChatRuntimeStore.setState((current) => ({
+    params: { ...current.params, ...adopted },
+    queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
+  }));
 }
 
 function applyRememberedModelPills(state: ChatRuntimeStore): void {
