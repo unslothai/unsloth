@@ -11934,7 +11934,27 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        # A qualified live Linear (e.g. mlp.shared_experts.down_proj) is
+        # already a v5 target. PEFT also maps its suffix to the routed stack.
+        pinned = set()
+        if preserve_parameter_targets and before and not isinstance(before, str):
+            dotted = {t for t in before if isinstance(t, str) and "." in t}
+            if dotted:
+                for name, module in model.named_modules():
+                    if not _is_lora_linear_target(module):
+                        continue
+                    suffix = name
+                    while "." in suffix:
+                        if suffix in dotted:
+                            pinned.add(suffix)
+                        suffix = suffix.partition(".")[2]
+                if pinned:
+                    if pinned == set(before):
+                        return
+                    peft_config.target_modules = set(before) - pinned
         result = original_convert(peft_config, model, *args, **kwargs)
+        if pinned:
+            peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
         try:
