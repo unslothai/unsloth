@@ -17,10 +17,24 @@ GEOMETRY_LATENTS = (32, 16, 4, 8)
 LOW_MEMORY_GEOMETRY_PX = (256, 128, 32, 64)
 LOW_MEMORY_ATTR = "_unsloth_video_seamfree_low_memory"
 STATS_ATTR = "_unsloth_video_seamfree_stats"
+# "0": a HunyuanVideo-1.5 floor tile is tried even when its decode cannot fit (it OOMs, then takes the stock tiles).
+PRICE_ENV = "UNSLOTH_VIDEO_VAE_SEAMFREE_PRICE"
+# HunyuanVideo-1.5's decoder runs every output frame of a tile in one pass; its last up block holds at least the block
+# input, its norm-act copy and the conv output at full resolution (848x480x121: 21.3 GiB for a 30x32 tile, 5.7 stock).
+HV15_LIVE_FULL_RES = 3
 
 
 def disabled() -> bool:
     return (os.environ.get(SEAMFREE_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _price_enabled() -> bool:
+    return (os.environ.get(PRICE_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _device_free_bytes(device: Any) -> Optional[int]:
+    from .video_vae_untiled import _free_bytes
+    return _free_bytes(device)
 
 
 def _hv15(vae: Any) -> bool:
@@ -56,6 +70,46 @@ def tiles(vae: Any, height: int, width: int) -> tuple[int, int, list, list]:
     th = min(int(height), max(floor, ch))
     tw = min(int(width), max(floor, cw))
     return th, tw, tile_starts(height, th, overlap), tile_starts(width, tw, overlap)
+
+
+def hv15_tile_bytes(vae: Any, z: Any, th: int, tw: int) -> Optional[int]:
+    """Lower bound of HunyuanVideo-1.5's decoder peak for one ``th`` x ``tw``-latent tile of ``z``; None if unreadable."""
+    try:
+        from .video_vae_untiled import _decoder_itemsize
+
+        channels = int(vae.decoder.conv_out.conv.in_channels)
+        temporal = int(getattr(vae.config, "temporal_compression_ratio", 4) or 4)
+        frames = (int(z.shape[2]) - 1) * temporal + 1
+        ratio = _ratio(vae)
+        itemsize = _decoder_itemsize(vae)
+    except Exception:  # noqa: BLE001
+        return None
+    return (
+        HV15_LIVE_FULL_RES
+        * max(1, int(z.shape[0]))
+        * channels
+        * frames
+        * (int(th) * ratio)
+        * (int(tw) * ratio)
+        * itemsize
+    )
+
+
+def floor_tile_cannot_fit(vae: Any, z: Any) -> bool:
+    """HunyuanVideo-1.5: a floor tile wider than the stock tile whose lower-bound peak exceeds free memory would run
+    most of its decode, OOM, and retry in the stock tiles; True sends that decode to the stock tiles first."""
+    if not _hv15(vae) or not _price_enabled():
+        return False
+    height, width = int(z.shape[-2]), int(z.shape[-1])
+    th, tw, _, _ = tiles(vae, height, width)
+    ch, cw = _caller_tile(vae)
+    if th * tw <= min(ch, height) * min(cw, width):
+        return False
+    need = hv15_tile_bytes(vae, z, th, tw)
+    if need is None:
+        return False
+    free = _device_free_bytes(getattr(z, "device", None))
+    return free is not None and need > free
 
 
 def _untiled(vae: Any, z: Any) -> Any:
@@ -125,7 +179,20 @@ def install(
     def _tiled_decode(self: Any, z: Any, *args: Any, **kwargs: Any) -> Any:
         if disabled():
             return stock(z, *args, **kwargs)
-        stats = self.__dict__.setdefault(STATS_ATTR, {"seamfree": 0, "oom_fallback": 0})
+        stats = self.__dict__.setdefault(
+            STATS_ATTR, {"seamfree": 0, "oom_fallback": 0, "priced_stock": 0}
+        )
+        if floor_tile_cannot_fit(self, z):
+            stats["priced_stock"] = stats.get("priced_stock", 0) + 1
+            if logger is not None:
+                logger.info(
+                    "video.vae_seamfree_tiles: %s %s-latent tiles of %d latent frames cannot fit in free memory; this "
+                    "decode takes the stock tiles",
+                    type(self).__name__,
+                    "x".join(str(v) for v in tiles(self, int(z.shape[-2]), int(z.shape[-1]))[:2]),
+                    int(z.shape[2]),
+                )
+            return stock(z, *args, **kwargs)
         try:
             dec = tiled_decode(self, z)
         except Exception as exc:  # noqa: BLE001
