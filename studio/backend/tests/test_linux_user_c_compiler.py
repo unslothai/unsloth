@@ -19,8 +19,7 @@ _INSTALL_SCRIPT = Path(__file__).resolve().parents[2] / "install_python_stack.py
 _log = logging.getLogger("test_linux_cc")
 
 
-# These write a POSIX shell shim and run it, or check POSIX ownership and modes (os.getuid), which Windows lacks;
-# on Windows ensure_linux_c_compiler returns before any of it (test_non_linux_is_a_no_op).
+# The shim path needs os.getuid and /bin/sh; on Windows the product code never reaches it (test_non_linux_is_a_no_op).
 posix_shim = pytest.mark.skipif(os.name == "nt", reason = "writes and runs a POSIX shell shim")
 
 
