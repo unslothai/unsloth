@@ -351,14 +351,19 @@ def _edge_addresses() -> list:
         resolved = socket.getaddrinfo(_EDGE_HOST, 443, type = socket.SOCK_STREAM)
     except Exception:
         return addresses
+    families = set()
     for info in resolved:
         address = info[4][0]
         # macOS reports the A records as IPv4-mapped under AF_INET6; the mapped and bare forms are one frontend.
         if address.startswith("::ffff:"):
             address = address[len("::ffff:") :]
-        if address not in addresses:
+        # One frontend per family: the resolver can list two IPv6 records first, and a host without an
+        # IPv6 route would then find the edge unreachable without ever trying IPv4.
+        family = ":" in address
+        if family not in families:
+            families.add(family)
             addresses.append(address)
-    return addresses[:2]
+    return addresses
 
 
 def _is_studio_health(body: bytes) -> bool:

@@ -2045,3 +2045,29 @@ def test_download_later_attempts_get_only_the_remaining_time(monkeypatch, tmp_pa
         is False
     )
     assert timeouts == [60.0, 48.5, 35.5]
+
+
+def test_edge_addresses_try_ipv4_when_ipv6_records_come_first(monkeypatch):
+    # A host with no IPv6 route would find two IPv6 frontends unreachable and never try IPv4.
+    import socket as socket_module
+
+    resolved = [
+        (socket_module.AF_INET6, 1, 6, "", ("2606:4700::6810:e684", 443, 0, 0)),
+        (socket_module.AF_INET6, 1, 6, "", ("2606:4700::6810:e784", 443, 0, 0)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.230.132", 443)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.231.132", 443)),
+    ]
+    monkeypatch.setattr(socket_module, "getaddrinfo", lambda *_a, **_kw: resolved)
+    assert ct._edge_addresses() == ["2606:4700::6810:e684", "104.16.230.132"]
+
+
+def test_edge_addresses_keep_one_frontend_when_only_ipv4_resolves(monkeypatch):
+    import socket as socket_module
+
+    resolved = [
+        (socket_module.AF_INET, 1, 6, "", ("104.16.230.132", 443)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.231.132", 443)),
+    ]
+    monkeypatch.setattr(socket_module, "getaddrinfo", lambda *_a, **_kw: resolved)
+    assert ct._edge_addresses() == ["104.16.230.132"]
+
