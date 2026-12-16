@@ -1426,7 +1426,10 @@ def test_an_already_loaded_zoo_module_wins_over_the_light_package(monkeypatch, f
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "requires writer fd evidence")
 @pytest.mark.parametrize("protected", [False, True])
-def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_path, protected):
+@pytest.mark.parametrize("linked_cache", [False, True])
+def test_a_stopped_download_does_not_leave_its_partial_behind(
+    monkeypatch, tmp_path, protected, linked_cache
+):
     import subprocess
     from utils.process_lifetime import adopt_pid
     from hub.utils import hf_cache_state
@@ -1436,7 +1439,12 @@ def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_p
     for var in ("UNSLOTH_DISABLE_XET", "UNSLOTH_STABLE_DOWNLOADS", "HF_HUB_DISABLE_XET"):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
-    blobs = tmp_path / "models--ztest--xet-dl" / "blobs"
+    cache = tmp_path / "cache"
+    if linked_cache:
+        target = tmp_path / "storage"
+        target.mkdir()
+        cache.symlink_to(target, target_is_directory = True)
+    blobs = cache / "models--ztest--xet-dl" / "blobs"
     blobs.mkdir(parents = True)
     earlier = blobs / f"{'b' * 64}.0badc0de.incomplete"
     earlier.write_bytes(b"x" * 1024)
@@ -1475,7 +1483,7 @@ def test_a_stopped_download_does_not_leave_its_partial_behind(monkeypatch, tmp_p
             FILE,
             None,
             cancel_event = cancel_event,
-            cache_dir = str(tmp_path),
+            cache_dir = str(cache),
         )
     assert stopped.exists() == protected
     assert earlier.exists() and peer.exists() and resumable.exists()

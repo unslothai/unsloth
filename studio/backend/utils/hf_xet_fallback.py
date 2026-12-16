@@ -950,7 +950,7 @@ class _DownloadCancellation:
                 if entry.is_symlink() or (entry / "blobs").is_symlink():
                     continue
                 for path, (worker, info) in self.files.items():
-                    if path.parent != (entry / "blobs").absolute() or worker.is_running():
+                    if worker.is_running() or not path.parent.samefile(entry / "blobs"):
                         continue
                     blob = incomplete_blob_hash(path.name)
                     if not blob or blob_download_lock_held(entry, blob):
