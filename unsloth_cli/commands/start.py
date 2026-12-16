@@ -7261,22 +7261,32 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
 def _copy_missing_hermes_entries(target: Path, entry: Path) -> None:
     # Stage the whole batch before publishing. Never undo a published file:
     # another session may already have edited or replaced it.
-    if target.is_dir():
-        pairs = [(child, entry / child.name) for child in target.iterdir()]
-    else:
-        pairs = [(target, entry)]
-    missing = [(src, dst) for src, dst in pairs if not os.path.lexists(dst)]
+    pairs = [(target, entry)]
+    missing = []
+    while pairs:
+        src, dst = pairs.pop()
+        if not os.path.lexists(dst):
+            missing.append((src, dst))
+        elif src.is_dir() and dst.is_dir():
+            # Merge categories, but never mix files from two versions of a skill.
+            if (
+                target.name == "skills"
+                and src != target
+                and ((src / "SKILL.md").is_file() or (dst / "SKILL.md").is_file())
+            ):
+                continue
+            pairs.extend((child, dst / child.name) for child in src.iterdir())
     if not missing:
         return
     with tempfile.TemporaryDirectory(dir = missing[0][1].parent) as stage:
-        for child, destination in missing:
-            pending = Path(stage) / destination.name
+        for index, (child, _) in enumerate(missing):
+            pending = Path(stage) / str(index)
             if child.is_dir():
                 shutil.copytree(child, pending, symlinks = True)
             else:
                 shutil.copy2(child, pending, follow_symlinks = False)
-        for _, destination in missing:
-            pending = Path(stage) / destination.name
+        for index, (_, destination) in enumerate(missing):
+            pending = Path(stage) / str(index)
             with contextlib.suppress(FileExistsError):
                 if pending.is_dir():
                     pending.rename(destination)

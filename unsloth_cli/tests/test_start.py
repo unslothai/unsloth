@@ -8503,6 +8503,16 @@ def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp
     (saved / "SOUL.md").write_text("You are Hermes.\n")
     (saved / "skills" / "bundled").mkdir(parents = True)
 
+    for category in ("personal", "work"):
+        (user / "skills" / category).mkdir(exist_ok = True)
+        skill = saved / "skills" / category / "new"
+        skill.mkdir(parents = True)
+        (skill / "SKILL.md").write_text(category)
+    conflict = saved / "skills" / "personal" / "standup"
+    conflict.mkdir()
+    (conflict / "SKILL.md").write_text("old version")
+    (conflict / "helper.txt").write_text("old helper")
+
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     assert (saved / "memories" / "USER.md").read_text() == "bike locker LOCKER-5581\n"
@@ -8511,7 +8521,12 @@ def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp
     assert (saved / "SOUL.md").read_text() == "Call the user Commodore.\n"
     assert (saved / "SOUL.md.unsloth-old").read_text() == "You are Hermes.\n"
     assert (user / "skills" / "bundled").is_dir()
-    assert (saved / "skills" / "personal" / "standup" / "SKILL.md").is_file()
+    for category in ("personal", "work"):
+        assert (user / "skills" / category / "new" / "SKILL.md").read_text() == category
+    assert (conflict / "SKILL.md").read_text() == "standup\n"
+    assert not (conflict / "helper.txt").exists()
+    backup = saved / "skills.unsloth-old" / "personal" / "standup"
+    assert (backup / "helper.txt").read_text() == "old helper"
 
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
