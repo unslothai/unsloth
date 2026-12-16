@@ -147,7 +147,9 @@ def test_native_table_wrapped_by_an_aria_grid_keeps_its_columns(roles):
     assert "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n" in out
 
 
-@pytest.mark.parametrize("ignored", ["<template><table></table></template>", "<table hidden></table>"])
+@pytest.mark.parametrize(
+    "ignored", ["<template><table></table></template>", "<table hidden></table>"]
+)
 def test_ignored_native_table_does_not_end_the_aria_grid(ignored):
     page = (
         f'<main>{_INTRO}<div role="grid"><div role="row"><div role="columnheader">Plan</div>'
