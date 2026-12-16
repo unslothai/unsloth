@@ -61,6 +61,10 @@ class OptionRule:
     values: Mapping[str, tuple[str, ...]] = field(default_factory = lambda: _EMPTY)
     # Option names a workflow never shows or sends, keyed by workflow id or "*" for every workflow.
     hidden: Mapping[str, frozenset[str]] = field(default_factory = lambda: _EMPTY)
+    # Option name -> (option, values) pairs; the option is sent only when one of them matches.
+    requires: Mapping[str, tuple[tuple[str, tuple[str, ...]], ...]] = field(
+        default_factory = lambda: _EMPTY
+    )
     # Where each recommended value comes from: a model_params.json key, a C++ file:line or a URL.
     sources: Mapping[str, str] = field(default_factory = lambda: _EMPTY)
 
@@ -427,8 +431,10 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                     "max_tokens": None,
                     "text_chunk_size": 8192,
                 },
-                # Only Base cloning reads these; CustomVoice and VoiceDesign refuse a request with them.
+                # Base cloning options; Speak runs only on CustomVoice and VoiceDesign.
                 hidden = {"speak": frozenset({"text_conditioning_mode", "x_vector_only_mode"})},
+                # session.cpp refuses text_conditioning_mode unless x_vector_only_mode=true.
+                requires = {"text_conditioning_mode": (("x_vector_only_mode", ("true",)),)},
                 sources = {
                     "temperature": "model_params.json qwen3_tts",
                     "top_k": "model_params.json qwen3_tts",
