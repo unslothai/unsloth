@@ -39,20 +39,26 @@ if out["has_align"]:
             self.eos_token_id = eos
             self.ngram_embedding = torch.nn.Embedding(8, 4)
 
+    class LongcatNgramEmbedding(torch.nn.Module):
+        def __init__(self, eos):
+            super().__init__()
+            self.eos_token_id = eos
+            self.embedders = torch.nn.ModuleList([torch.nn.Embedding(8, 4)])
+
     def build(baked):
         model = t.LlamaForCausalLM(t.LlamaConfig(vocab_size = 64, hidden_size = 32, intermediate_size = 64,
                                                  num_hidden_layers = 1, num_attention_heads = 2,
                                                  num_key_value_heads = 1, bos_token_id = 1, eos_token_id = 2,
                                                  pad_token_id = 0))
         if baked:
-            model.model.ple = NGram(model.config.eos_token_id)
+            model.model.ple = baked(model.config.eos_token_id)
         return model
 
-    for baked in (True, False):
+    for name, baked in (("baked", NGram), ("named", LongcatNgramEmbedding), ("plain", None)):
         model = build(baked)
         trainer_module.align_special_tokens(model, tok)
         gen = model.generation_config.eos_token_id
-        out["baked" if baked else "plain"] = {
+        out[name] = {
             "config_eos": model.config.eos_token_id,
             "generation_eos": gen if isinstance(gen, list) else [gen],
         }
@@ -84,9 +90,12 @@ def test_baked_eos_survives_trainer_alignment(tmp_path):
     )
     out = json.loads(result.read_text())
     if not out["has_align"]:
-        pytest.skip("this transformers has no align_special_tokens")
+        pytest.skip(
+            "transformers < 5 has no module-level align_special_tokens (Qwen4 needs >= 5.26)"
+        )
     # A model with a module that baked EOS 2 keeps config EOS 2; generation still stops on the tokenizer's 4.
     assert out["baked"]["config_eos"] == 2, out
     assert 4 in out["baked"]["generation_eos"], out
+    assert out["named"]["config_eos"] == 2, out
     # Stock alignment untouched elsewhere.
     assert out["plain"]["config_eos"] == 4, out

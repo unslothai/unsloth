@@ -6569,14 +6569,19 @@ def patch_trainer_max_steps_none():
 
 def _modules_with_baked_eos(model):
     """Submodules that copied config.eos_token_id into their own state at construction (Qwen4's n-gram PLE embedding
-    starts a new n-gram segment after the pretrained EOS): changing the config later cannot reach them."""
+    and LongCat-Lite-Sparse's n-gram embedding start a new n-gram segment after the pretrained EOS): changing the
+    config later cannot reach them."""
     found = []
     try:
         modules = model.modules()
     except Exception:
         return found
     for module in modules:
-        if module is model or not hasattr(module, "ngram_embedding"):
+        if module is model:
+            continue
+        if not (
+            hasattr(module, "ngram_embedding") or "ngramembedding" in type(module).__name__.lower()
+        ):
             continue
         eos = module.__dict__.get("eos_token_id")
         if isinstance(eos, int) and not isinstance(eos, bool):
