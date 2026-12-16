@@ -986,8 +986,7 @@ def resolve_override_for_load(
         override = get_model_override(key)
         if override:
             return resolve_model_override_key(key) or key, override
-    # Last, and only on a miss (it reads the folder): the picker keys a standalone .gguf by its file.
-    # The owner's own lookup only, so a managed account cannot probe folders or read the owner's file rows.
+    # Last, on a miss only (it reads the folder); owner-only, so managed accounts never read owner file rows.
     weights = folder_quant_fallback_key(load_id, variant) if folder_fallback else None
     if weights and weights not in candidates:
         override = get_model_override(weights)
@@ -1001,7 +1000,6 @@ def resolve_override_for_load(
 
 
 def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[str]:
-    """The picked .gguf whose saved row a load of this folder's quant falls back to, for the owner."""
     if (
         not variant
         or not is_owner_context()

@@ -297,7 +297,6 @@ def test_already_loaded_does_not_reload(monkeypatch):
 
 
 def _picked_file(tmp_path, folder):
-    """A .gguf the picker loads by its file path, while a scan root lists its folder."""
     weights = tmp_path / folder / "abliterated-Q6_K.gguf"
     weights.parent.mkdir(parents = True)
     weights.write_bytes(b"GGUF" + b"\0" * 64)
@@ -313,7 +312,6 @@ def _gguf_lora_folder(folder):
 
 
 def _stamped_adapter(folder):
-    # No manifest: the loader finds the adapter by the base file name it was stamped with.
     import gguf
     import numpy as np
 
@@ -348,7 +346,6 @@ def test_folder_load_reads_the_picked_files_settings(monkeypatch, tmp_path, fold
 
 
 def test_the_shared_resolver_finds_the_picked_files_row(monkeypatch, tmp_path):
-    # The switch load, replay, owner-flag and panel reads all call this resolver.
     weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
     _mock_override_store(monkeypatch)
     folder, alias = str(weights.parent), "Qwen4-35B-A3b/abliterated"
@@ -372,7 +369,6 @@ def test_a_managed_account_does_not_read_the_owners_file_row_by_folder(override_
     lookup = (str(weights.parent), None, "Q6_K")
     assert run_as(managed, settings.resolve_override_for_load, *lookup) == (None, {})
     assert settings.resolve_override_for_load(*lookup)[0] == str(weights)
-    # The owner's ordinary folder row is still inherited.
     settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
     assert (
         run_as(managed, settings.resolve_override_for_load, *lookup)[0] == f"{weights.parent}:Q6_K"
@@ -398,7 +394,6 @@ def test_a_partial_folder_save_keeps_what_its_loads_inherited(override_store, tm
     assert (resolved["llama_extra_args"], resolved["load_mode"]) == (["--keep", "16"], "mmap")
 
 
-# Either spelling of the folder's own row is read before the file's, so the file's row stays out of it.
 @pytest.mark.parametrize("action", ["save", "forget"])
 @pytest.mark.parametrize("own_row", ["{folder}:Q6_K", "{folder}"])
 def test_a_folder_with_its_own_row_leaves_the_file_row_alone(
@@ -419,7 +414,6 @@ def test_a_folder_with_its_own_row_leaves_the_file_row_alone(
 
 
 def test_forgetting_the_folder_keeps_the_picked_files_row(override_store, tmp_path):
-    # The Chat picker loads the file by that row; the folder only borrows it.
     weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
     settings.set_model_override(str(weights), max_seq_length = 6144)
     removed = _put(f"{weights.parent}:Q6_K", remove = True)
@@ -485,7 +479,6 @@ def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(overrid
 
 @pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget"])
 def test_a_clear_under_a_bare_folder_row_keeps_reading_it(override_store, tmp_path, cleared):
-    # The bare folder row answers before the file's, so no quant row is needed to shadow the file.
     weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
     settings.set_model_override(str(weights.parent), custom_context_length = 8192)
     folder = f"{weights.parent}:Q6_K"
