@@ -88,5 +88,6 @@ def test_every_vllm_generation_trainer_forwards_sampling_params(tmp_path):
     result = json.loads(lines[-1][len("PROBE ") :])
     built = {k: v for k, v in result.items() if isinstance(v, bool)}
     if not built:
-        pytest.skip(f"this TRL builds no VLLMGeneration: {result}")
+        # TRL < 0.28 builds SamplingParams in the trainer itself (covered by the rl.py source replacement).
+        pytest.skip(reason = f"this TRL builds no VLLMGeneration: {result}")
     assert all(built.values()), result
