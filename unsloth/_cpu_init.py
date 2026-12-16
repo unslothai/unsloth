@@ -793,6 +793,72 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
+def _install_cpu_lr_groups(config_cls = _SFTConfig):
+    # LoRA+ / embedding learning rates on every TRL config, as UnslothTrainingArguments takes them: stock TRL configs
+    # refuse the keywords, so pop them before TRL's __init__ and set them after; Trainer.create_optimizer (below)
+    # builds the parameter groups through UnslothTrainer's.
+    import functools
+
+    if not isinstance(config_cls, type) or getattr(
+        config_cls.__init__, "_unsloth_lr_groups_init", False
+    ):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        extra = {
+            key: kwargs.pop(key, None) for key in ("loraplus_lr_ratio", "embedding_learning_rate")
+        }
+        ratio = extra["loraplus_lr_ratio"]
+        if ratio is not None and not ratio > 0:
+            raise ValueError(
+                f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
+            )
+        original_init(self, *args, **kwargs)
+        for key, value in extra.items():
+            # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
+            if value is not None or not hasattr(self, key):
+                setattr(self, key, value)
+
+    __init__._unsloth_lr_groups_init = True
+    config_cls.__init__ = __init__
+
+
+def _install_cpu_lr_groups_optimizer():
+    import functools
+
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    original = Trainer.create_optimizer
+    if getattr(original, "_unsloth_cpu_lr_groups", False):
+        return
+
+    @functools.wraps(original)
+    def create_optimizer(self, *args, **kwargs):
+        training_args = getattr(self, "args", None)
+        wants = (
+            getattr(training_args, "loraplus_lr_ratio", None) is not None
+            or getattr(training_args, "embedding_learning_rate", None) is not None
+        )
+        if (
+            wants
+            and getattr(self, "optimizer", None) is None
+            and not isinstance(self, UnslothTrainer)
+        ):
+            return UnslothTrainer.create_optimizer(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    create_optimizer._unsloth_cpu_lr_groups = True
+    Trainer.create_optimizer = create_optimizer
+
+
+_install_cpu_lr_groups()
+_install_cpu_lr_groups_optimizer()
+
+
 def _cpu_experimental_rl_config(name):
     # Newer TRL moved these configs to trl.experimental.*; each import is written
     # out so no module name is assembled at runtime.
@@ -839,6 +905,7 @@ for _name in (
         _install_cpu_muon(_config)
         _install_cpu_adamw_4bit(_config)
         _install_cpu_max_steps_none(_config)
+        _install_cpu_lr_groups(_config)
 del (
     _name,
     _config,
@@ -847,6 +914,8 @@ del (
     _install_cpu_muon,
     _install_cpu_adamw_4bit,
     _install_cpu_max_steps_none,
+    _install_cpu_lr_groups,
+    _install_cpu_lr_groups_optimizer,
 )
 
 
@@ -912,12 +981,21 @@ class UnslothTrainingArguments(_SFTConfig):
             unmark_muon(self)
 
 
+def _parent_create_optimizer(trainer, *args, **kwargs):
+    # A DPO / GRPO / ... trainer reaches UnslothTrainer.create_optimizer through the Trainer hook above, where
+    # super() would raise: run the base Trainer's there (it returns self.optimizer, Muon rounding included).
+    if isinstance(trainer, UnslothTrainer):
+        return super(UnslothTrainer, trainer).create_optimizer(*args, **kwargs)
+    from transformers import Trainer
+    return Trainer.create_optimizer(trainer, *args, **kwargs)
+
+
 class UnslothTrainer(_SFTTrainer):
     def create_optimizer(self, *args, **kwargs):
         embedding_lr = getattr(self.args, "embedding_learning_rate", None)
         ratio = getattr(self.args, "loraplus_lr_ratio", None)
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
-            return super().create_optimizer(*args, **kwargs)
+            return _parent_create_optimizer(self, *args, **kwargs)
         model = self.model
         decay = set(self.get_decay_parameter_names(model))
         custom = getattr(self, "optimizer_cls_and_kwargs", None)
@@ -1031,8 +1109,8 @@ class UnslothTrainer(_SFTTrainer):
             if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
-        # super() returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
-        return super().create_optimizer(*args, **kwargs)
+        # The parent returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
+        return _parent_create_optimizer(self, *args, **kwargs)
 
     def create_scheduler(
         self,

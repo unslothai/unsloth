@@ -779,6 +779,13 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
         **kwargs,
     ):
 {RLConfig_extra_args}
+        # LoRA+ / embedding learning rates (UnslothTrainingArguments' options) on every TRL config: popped here,
+        # since TRL's own __init__ would refuse them, then set below for the trainer's create_optimizer.
+        _unsloth_lr_groups = {{_k: kwargs.pop(_k, None) for _k in ("loraplus_lr_ratio", "embedding_learning_rate")}}
+        if _unsloth_lr_groups["loraplus_lr_ratio"] is not None and not _unsloth_lr_groups["loraplus_lr_ratio"] > 0:
+            raise ValueError(
+                f"Unsloth: loraplus_lr_ratio must be a positive number, got {{_unsloth_lr_groups['loraplus_lr_ratio']!r}}."
+            )
         # One dict so the filter sees the mirrored parameters AND `**kwargs`:
         # filtering kwargs alone would double-bind any argument TRL renamed,
         # since the new name is itself a mirrored parameter.
@@ -807,6 +814,10 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
                     f"which is self.per_device_train_batch_size * gradient_accumulation_steps."
                 )
         self.unsloth_logit_chunk_multiplier = unsloth_logit_chunk_multiplier
+        for _k, _v in _unsloth_lr_groups.items():
+            # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
+            if _v is not None or not hasattr(self, _k):
+                setattr(self, _k, _v)
         {max_seq_length_post}
 {RLConfig_post}
 pass
@@ -1962,6 +1973,31 @@ def _sft_prediction_step_skips_unsloth(trainer_cls):
         if "super().prediction_step" not in source:
             return klass.__qualname__
     return None
+
+
+def _wrap_lr_groups_optimizer(trainer_cls):
+    """LoRA+ (``loraplus_lr_ratio``) and ``embedding_learning_rate`` on every patched TRL trainer, not only
+    ``UnslothTrainer``: the config accepts both, so build the optimizer through ``UnslothTrainer.create_optimizer``
+    (its own parameter groups) whenever either is set. Without them the trainer's own create_optimizer runs."""
+    original = trainer_cls.create_optimizer
+    if getattr(original, "_unsloth_lr_groups", False):
+        return
+
+    @functools.wraps(original)
+    def create_optimizer(self, *args, **kwargs):
+        training_args = getattr(self, "args", None)
+        wants = (
+            getattr(training_args, "loraplus_lr_ratio", None) is not None
+            or getattr(training_args, "embedding_learning_rate", None) is not None
+        )
+        if wants and getattr(self, "optimizer", None) is None:
+            from unsloth.trainer import UnslothTrainer
+            if not isinstance(self, UnslothTrainer):
+                return UnslothTrainer.create_optimizer(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    create_optimizer._unsloth_lr_groups = True
+    trainer_cls.create_optimizer = create_optimizer
 
 
 def _wrap_sft_evaluate_cap(trainer_cls):
@@ -4755,6 +4791,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     if _patched_config is not None:
         _register_config_pickle_fallback(_displaced_config, _patched_config)
 
+    # Every patched trainer, not only SFT: DPO / GRPO / KTO ... take LoRA+ and embedding learning rates too.
+    try:
+        _wrap_lr_groups_optimizer(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(
+            f"Unsloth: Could not route LoRA+ / embedding learning rates for {RLTrainer_name}: {e}"
+        )
     if trainer_file == "sft_trainer":
         try:
             for _config_base in getattr(created_module, f"Unsloth{RLConfig_name}").__mro__[1:]:
