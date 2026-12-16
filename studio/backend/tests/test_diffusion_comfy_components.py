@@ -400,6 +400,71 @@ def _convrot_int8(weight: "torch.Tensor", group: int):
     return codes, scale.reshape(rows)
 
 
+@pytest.mark.parametrize("fmt", ["int8_tensorwise", "float8_e4m3fn"])
+def test_comfy_encoder_cache_blob_keeps_scales(tmp_path, monkeypatch, fmt):
+    from core.inference.diffusion_comfy_quant import scan_comfy_quant
+
+    pytest.importorskip("accelerate")
+    cfg, ref = _tiny_qwen3()
+    stem = "model.layers.0.mlp.down_proj"
+    out = {"model." + k: v for k, v in ref.state_dict().items()}
+    weight = out[stem + ".weight"]
+    conf = {"format": fmt}
+    if fmt == "int8_tensorwise":
+        conf.update(convrot = True, convrot_groupsize = 16)
+        codes, scale = _convrot_int8(weight, 16)
+    else:
+        scale = weight.abs().max() / 448.0
+        codes = (weight / scale).to(torch.float8_e4m3fn)
+    out[stem + ".weight"] = codes
+    out[stem + ".weight_scale"] = scale
+    out[stem + ".comfy_quant"] = _quant_blob(conf)
+    blob = _save(tmp_path / "blobs" / ("a" * 64), out)
+    regular = _save(tmp_path / "regular.safetensors", out)
+    monkeypatch.delenv("UNSLOTH_COMFY_COMPONENT_BLOBS", raising = False)
+    assert scan_comfy_quant(blob) is None
+
+    def build(path):
+        return C.build_text_encoder(
+            path, encoder_cls = transformers.Qwen3Model, config = cfg, dtype = torch.float32
+        )
+
+    expected = build(regular)
+    got = build(blob)
+    layer = got.layers[0].mlp.down_proj
+    if fmt == "int8_tensorwise":
+        assert layer.weight.dtype == torch.int8
+        assert torch.equal(layer.weight_scale.flatten(), scale)
+    else:
+        assert torch.equal(layer.weight, codes.float() * scale)
+    assert C.resident_bytes(blob) == C.resident_bytes(regular)
+    with torch.no_grad():
+        ids = torch.tensor([[1, 2, 3]])
+        assert torch.equal(got(ids).last_hidden_state, expected(ids).last_hidden_state)
+    monkeypatch.setenv("UNSLOTH_COMFY_COMPONENT_BLOBS", "0")
+    assert not C.quant_layers(blob)
+
+
+def test_comfy_symlinked_component_checks_quant_declaration(tmp_path, monkeypatch):
+    stem = "model.layers.0.mlp.down_proj"
+    blob = _save(
+        tmp_path / "blobs" / "abc123",
+        {
+            stem + ".weight": torch.zeros(8, 8, dtype = torch.int8),
+            stem + ".comfy_quant": _quant_blob({"format": "int8_tensorwise"}),
+            "model.layers.0.self_attn.q_norm.weight": torch.ones(8),
+        },
+    )
+    link = tmp_path / "qwen.safetensors"
+    try:
+        link.symlink_to(blob)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    monkeypatch.delenv("UNSLOTH_COMFY_COMPONENT_BLOBS", raising = False)
+    with pytest.raises(C.ComponentFileError, match = "weight_scale is missing"):
+        C.validate_component_specs([str(link)], None, model_path = None)
+
+
 def test_qwen3_comfy_layout_int8_convrot_stays_int8(tmp_path):
     cfg, ref = _tiny_qwen3()
     group = 16
