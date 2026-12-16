@@ -381,7 +381,7 @@ def test_omitted_random_state_seeds_each_call_and_restores_the_rng(checkpoint):
         return torch.get_rng_state(), np.random.get_state()[1].copy(), random.getstate()
 
     explicit = adapters(load(), random_state = 3407)
-    lora_init_seed.reset_default_lora_seed_counter()  # as in a fresh process
+    lora_init_seed.reset_default_lora_seed_counter()
     model = load()
     random.seed(1)
     np.random.seed(1)
@@ -389,12 +389,10 @@ def test_omitted_random_state_seeds_each_call_and_restores_the_rng(checkpoint):
     before = snapshot()
     first = adapters(model)
     after = snapshot()
-    # No hidden reseed and no draws from the caller's streams.
     assert torch.equal(after[0], before[0])
     assert np.array_equal(after[1], before[1]) and after[2] == before[2]
-    # The first omitted seed matches random_state = 3407, so fresh processes and ranks agree.
+    # First omitted seed == 3407, so fresh processes and ranks agree.
     assert first and all(torch.equal(first[n], explicit[n]) for n in first)
-    # A second get_peft_model in the same process (LoRA, merge, LoRA again) draws a new basis.
     second = adapters(load())
     assert all(not torch.equal(first[n], second[n]) for n in first)
 
@@ -819,7 +817,7 @@ def test_toy_task_beats_the_base_model(checkpoint, tmp_path, monkeypatch):
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(checkpoint), use_gradient_checkpointing = False
     )
-    # A fixed LoRA init: an omitted random_state draws 3407 + the number of earlier calls in this process.
+    # Pin the init: an omitted random_state is 3407 + earlier calls in this process.
     model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16, random_state = 3407)
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(120)], tokenizer, model)
     train, held = FastDecisionModel.split_holdout(items, 3407, fraction = 0.25)
@@ -969,7 +967,6 @@ def test_gradient_accumulation_matches_one_large_batch(checkpoint, tmp_path):
                 dtype = torch.float32,
                 use_gradient_checkpointing = False,
             )
-            # Both accumulation runs must start from one LoRA init.
             model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, random_state = 3407)
             model.eval()
             items, _ = FastDecisionModel.build_dataset(

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""get_peft_model without random_state: every rank draws one LoRA init, and every distributed route still
-starts its replicas from one adapter.
-
-Per route, two runs of one training step on gloo CPU ranks: "same" (random_state = 5 on every rank) and "omitted"
-(no random_state, after rank r seeded its global RNG with 1000 + r, as unrelated per-rank work would leave it).
-In "omitted" every rank must draw the identical adapter (hashed before any sharding or broadcast), the caller's
-RNG must be left as it was, and a LoRA tensor that ranks hold identically in "same" must stay identical after
-training."""
+"""Omitted random_state: every rank draws one identical LoRA init per route, though per-rank global RNGs differ."""
 
 import multiprocessing
 import os
@@ -116,7 +109,7 @@ def _case(rank, world, tmp, ckpt, moe, seeds):
 
     try:
         from unsloth._lora_init_seed import seed_default_lora_init
-    except ImportError:  # a checkout without the default LoRA seed
+    except ImportError:
 
         def seed_default_lora_init(fn):
             return fn
@@ -145,7 +138,7 @@ def _case(rank, world, tmp, ckpt, moe, seeds):
                 "down_proj",
             ]
         model = get_peft_model(model, LoraConfig(**kwargs))
-        # Per tensor: under transformers 4 expert parallel a rank leaves the experts it does not own on meta.
+        # transformers 4 expert parallel leaves unowned experts on meta; skip them.
         drawn["init"] = {
             n: hashlib.sha256(p.detach().float().numpy().tobytes()).hexdigest()
             for n, p in model.named_parameters()
@@ -273,7 +266,6 @@ def _spawn(world, env, moe, seeds):
 
 
 def _pairs_equal(results):
-    """{name: set of (i, j) rank pairs holding the identical tensor}."""
     names = set().union(*(r["adapter"] for r in results))
     out = {}
     for n in names:

@@ -3431,7 +3431,7 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed the adapter init like FastModel.get_peft_model; an omitted seed arrives as 3407 + call count.
+                # Seed like FastModel.get_peft_model; an omitted seed arrives here as 3407 + call count.
                 if random_state is not None:
                     from transformers import set_seed as transformers_set_seed
                     transformers_set_seed(random_state)
