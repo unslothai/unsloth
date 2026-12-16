@@ -884,7 +884,10 @@ function RowMenu({
           e.preventDefault();
           onCloseFocus();
         }}
+        // React bubbles portal events to the row, whose click would also open the result.
+        onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          e.stopPropagation();
           const index = Number(e.key) - 1;
           if (/^[1-9]$/.test(e.key) && entries[index]) {
             e.preventDefault();

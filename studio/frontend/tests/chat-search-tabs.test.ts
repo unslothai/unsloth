@@ -186,3 +186,10 @@ test("chat search ignores accents and word order", () => {
   );
   assert.equal(userHits.length, 1);
 });
+
+test("the row menu keeps its clicks and keys from reaching the row behind it", () => {
+  const menu = DIALOG.slice(DIALOG.indexOf("function RowMenu("));
+  const content = menu.slice(menu.indexOf("<DropdownMenuContent"), menu.indexOf("<DropdownMenuSeparator"));
+  assert.match(content, /onClick=\{\(e\) => e\.stopPropagation\(\)\}/);
+  assert.match(content, /onKeyDown=\{\(e\) => \{\s*e\.stopPropagation\(\);/);
+});
