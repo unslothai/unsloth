@@ -97,7 +97,6 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
     replicas = results[::2]
     for algo in ("grpo", "rloo"):
         steps = len(replicas[0][algo]["steps"])
-        # Four distinct completions cover both optimizer steps on TP2.
         assert steps == (1 if explicit else 2), replicas[0][algo]
         seen = 0
         for step in range(steps):
