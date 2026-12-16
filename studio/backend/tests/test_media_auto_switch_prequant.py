@@ -115,7 +115,7 @@ def test_every_listing_lets_a_cached_prequant_stand_in_for_the_denoiser(module):
     """A Fast download's base is listed complete, so the pickers show it on device and the Hub offers no resume."""
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[1] / module).read_text()
+    src = (Path(__file__).resolve().parents[1] / module).read_text(encoding = "utf-8")
     assert "prequant_stands_in(" in src
 
 
