@@ -19,13 +19,12 @@ import {
 
 const MAX_SKILL_ROWS = 5;
 
-/** Skills a + menu search (or an @ token) matches; none until something is typed. */
 export function usePlusSkillMatches(
   query: string,
   enabled: boolean,
 ): SkillRecord[] {
   const { skills } = useSkillsCatalog();
-  // A fresh search re-reads the folders (throttled), so a skill written since page load is offered.
+  // Picks up skills written since page load (throttled).
   const searching = enabled && query !== "";
   useEffect(() => {
     if (searching) refreshSkillsCatalog();
@@ -39,7 +38,6 @@ export function usePlusSkillMatches(
   );
 }
 
-/** Picking inserts the @name mention the send path reads; the search already took the typed query out. */
 export function PlusSkillRows({
   skills,
   inputRef,

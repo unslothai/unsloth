@@ -329,7 +329,7 @@ export function usePlusMenuSearch(
   const contentRef = useRef<HTMLDivElement>(null);
   // Held from a pick until the text moves again, so the picked row's onSelect still sees the search.
   const picked = useRef<string | null>(null);
-  // Opened by an @: the text before it is the base, so a pick takes the @ out along with the query.
+  // Opened by @: the base stops before it, so a pick removes the @ too.
   const atBase = useRef<string | null>(null);
   const atSeen = useRef(false);
   if (!open) {
@@ -343,7 +343,6 @@ export function usePlusMenuSearch(
   const typed = open ? text.slice(base.current?.length ?? 0) : "";
   const viaAt = open && atBase.current !== null;
   if (viaAt && typed.startsWith("@")) atSeen.current = true;
-  // The @ was deleted or the text before it edited: plain typing again.
   const atGone =
     viaAt &&
     atSeen.current &&
@@ -356,8 +355,7 @@ export function usePlusMenuSearch(
     if (atGone) onCloseRef.current();
   }, [atGone]);
 
-  // An @ starting a word at the end of the text opens the panel; mid-word it is an address or a handle.
-  // On the document: dictation swaps the textarea out, and a listener on the old node would go deaf.
+  // Mid-word @ is an address. On the document: dictation remounts the textarea.
   useEffect(() => {
     if (open) return;
     const onInput = (event: Event) => {
@@ -478,7 +476,6 @@ export function usePlusMenuSearch(
       } else if (event.key === "Enter" && !event.shiftKey) {
         (current ?? (query ? list[0] : undefined))?.click();
       } else if (event.key === "Tab" && !event.shiftKey && (current || query)) {
-        // As Enter; with nothing to pick, Tab keeps moving focus.
         (current ?? list[0])?.click();
       } else if (
         event.key === "ArrowRight" &&

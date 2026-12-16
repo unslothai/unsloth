@@ -24,7 +24,6 @@ export function replaceMentionToken(
   };
 }
 
-/** The draft with an @name mention appended, spaced off the text before it. */
 export function skillMentionText(current: string, name: string): string {
   const gap = current && !/\s$/.test(current) ? " " : "";
   return `${current}${gap}@${name} `;

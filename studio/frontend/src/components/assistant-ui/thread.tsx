@@ -5868,7 +5868,7 @@ const Composer: FC<{
         !event.isComposing &&
         event.target instanceof Element &&
         editorRef.current?.contains(event.target) &&
-        // An open + menu (often from an @) takes this Escape; the composer stays as it is.
+        // An open + menu owns this Escape.
         !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
         setIsWritingExpanded(false);
@@ -7296,7 +7296,7 @@ const ComposerToolsMenu: FC<{
     (s) => s.supportsBuiltinCodeExecution,
   );
   const imageToolShown = useChatRuntimeStore(imageToolAvailable);
-  // Skills off sends no read_skill, so a mention would load nothing; Code is not needed, read_skill suffices.
+  // Skills off sends no read_skill; Code is not required.
   const [skillsSwitchOn] = useSkillsSwitch();
   const imageToolsEnabled = useChatRuntimeStore((s) => s.imageToolsEnabled);
   const setImageToolsEnabled = useChatRuntimeStore(
