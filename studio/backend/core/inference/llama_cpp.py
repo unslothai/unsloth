@@ -27820,6 +27820,55 @@ class LlamaCppBackend:
             logger.debug("Non-chat GGUF header probe failed for %s: %s", hf_repo, e)
             return None
 
+    @staticmethod
+    def _nemo_128_head_tensors(f, tensor_count: int) -> bool:
+        """Check the projection widths in the tensor directory, without reading weights."""
+        if tensor_count != 363:  # 40 dense blocks of 9 tensors, plus embeddings, norm and output
+            return False
+        expected = {
+            f"blk.{layer}.attn_{projection}.weight".encode(): (5120, heads * 128)
+            for layer in range(40)
+            for projection, heads in (("q", 32), ("k", 8), ("v", 8))
+        }
+        try:
+            for _ in range(tensor_count):
+                length = struct.unpack("<Q", f.read(8))[0]
+                if not 0 < length <= 128:
+                    return False
+                name = f.read(length)
+                rank = struct.unpack("<I", f.read(4))[0]
+                if not 1 <= rank <= 4:
+                    return False
+                dims = struct.unpack(f"<{rank}Q", f.read(8 * rank))
+                if len(f.read(12)) != 12:  # type and offset
+                    return False
+                if name in expected and dims != expected.pop(name):
+                    return False
+        except (OSError, struct.error):
+            return False
+        return not expected
+
+    def _nemo_head_flags(self, extra_args: Optional[Sequence[str]]) -> list[str]:
+        if not getattr(self, "_fix_nemo_heads", False):
+            return []
+        keys = (
+            "llama.attention.key_length",
+            "llama.attention.value_length",
+            "llama.rope.dimension_count",
+        )
+        # Respect explicit overrides, including comma-separated and --override-kv= forms.
+        supplied = set()
+        args = iter(extra_args or ())
+        for arg in args:
+            if _flag_name(arg) == "--override-kv":
+                value = arg.split("=", 1)[1] if "=" in arg else next(args, "")
+                supplied.update(item.partition("=")[0].strip() for item in value.split(","))
+        flags = []
+        for key in keys:
+            if key not in supplied:
+                flags.extend(["--override-kv", f"{key}=int:128"])
+        return flags
+
     def _read_gguf_metadata(self, gguf_path: str) -> None:
         """Metadata lives in shard 1 of split GGUFs; per-model flags are reset first so none carry over."""
         # Reset so stale flags do not carry over when switching models.
@@ -27890,6 +27939,8 @@ class LlamaCppBackend:
         self._is_diffusion = False
         self._gguf_header_parsed = False
         self._gguf_split_index = None
+        self._fix_nemo_heads = False
+        self._rope_dimension_count = None
 
         try:
             canvas_seen = False
@@ -28003,6 +28054,7 @@ class LlamaCppBackend:
                                         f"{arch}.embedding_length_per_layer_input": "embedding_length_per_layer_input",
                                         f"{arch}.attention.key_length": "kv_key_length",
                                         f"{arch}.attention.value_length": "kv_value_length",
+                                        f"{arch}.rope.dimension_count": "rope_dimension_count",
                                         f"{arch}.attention.sliding_window": "sliding_window",
                                         f"{arch}.attention.sliding_window_pattern": "sliding_window_pattern",
                                         f"{arch}.full_attention_interval": "full_attention_interval",
@@ -28094,6 +28146,21 @@ class LlamaCppBackend:
                         break
                 else:
                     kv_complete = True
+                    # The original Unsloth Nemo 2407 export omitted both head lengths
+                    # and wrote 5120 / 32 = 160 for RoPE. Its Q/K/V tensors use 128.
+                    if (
+                        arch == "llama"
+                        and general.get("general.name") == "Mistral Nemo Instruct 2407"
+                        and general.get("general.organization") == "Unsloth"
+                        and (self._n_layers, self._embedding_length, self._n_heads, self._n_kv_heads)
+                        == (40, 5120, 32, 8)
+                        and self._kv_key_length is None
+                        and self._kv_value_length is None
+                        and self._rope_dimension_count == 160
+                        and self._nemo_128_head_tensors(f, _tensor_count)
+                    ):
+                        self._fix_nemo_heads = True
+                        self._kv_key_length = self._kv_value_length = 128
 
             if self._n_layers is not None and self._n_layers > _GGUF_MAX_LAYERS:
                 logger.warning(
@@ -41889,6 +41956,7 @@ class LlamaCppBackend:
                 ]
                 if engram_path:
                     cmd.extend(["--ple", engram_path])
+                cmd.extend(self._nemo_head_flags(extra_args))
                 # Gate on whether the build has -fa and whether it takes a value (old builds: bare bool).
                 if _caps.get("supports_flash_attn", True):
                     _managed_fa = _managed_flash_attn_on(
