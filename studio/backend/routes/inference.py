@@ -34681,7 +34681,9 @@ async def _proxy_to_external_provider(
 
                     def on_prompt(body):
                         nonlocal thought_closers
-                        thought_closers = thought_closers_for(body)
+                        # A flagged continuation resumes the partial, so no generation prompt opens a thought.
+                        if not body.get("continue_final_message"):
+                            thought_closers = thought_closers_for(body)
 
                     overrides["on_prompt"] = on_prompt
                 lines = client.stream_chat_completion(
