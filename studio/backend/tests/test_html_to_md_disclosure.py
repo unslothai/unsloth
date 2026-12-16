@@ -178,3 +178,27 @@ def test_unterminated_noscript_starts_stay_linear():
     started = time.perf_counter()
     html_to_markdown(html, main_content = True)
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_header_menu_toggle_stays_dropped(main_content):
+    html = (
+        '<html><body><header><a href="/">Logo</a>'
+        '<button aria-expanded="false" aria-controls="mm">Open main menu</button>'
+        '<div id="mm" hidden><ul><li><a href="/p">Products</a></li></ul></div></header>'
+        f"<p>{_INTRO}</p></body></html>"
+    )
+    out = html_to_markdown(html, main_content = main_content)
+    assert "Open main menu" not in out and "Products" not in out
+    assert "Pricing sentence 7" in out
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_table_row_expander_keeps_its_row_hidden(main_content):
+    html = (
+        f"<html><body><p>{_INTRO}</p><table><tr><th>Name</th></tr>"
+        '<tr><td>Mail<button aria-expanded="false" aria-controls="r">Expand</button></td></tr>'
+        '<tr id="r" hidden><td>Secret row</td></tr></table></body></html>'
+    )
+    out = html_to_markdown(html, main_content = main_content)
+    assert "Secret row" not in out and "Expand" not in out

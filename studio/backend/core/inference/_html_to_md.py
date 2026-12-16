@@ -2021,8 +2021,12 @@ class _MarkdownRenderer(HTMLParser):
             self._prepare_table_start(tag)
 
         disclosure = _disclosure_targets(tag, attr_dict) if attr_dict else []
+        # header toggles are site menus; table row expanders stay dropped with their button
         if disclosure and (
-            self._hidden_marks or (_is_hidden_element(attr_dict) if hidden is None else hidden)
+            self._hidden_marks
+            or (_is_hidden_element(attr_dict) if hidden is None else hidden)
+            or self._in_table
+            or "header" in self._open_tags
         ):
             disclosure = []
         elif disclosure and self._text_suppressed():
@@ -2030,8 +2034,7 @@ class _MarkdownRenderer(HTMLParser):
             disclosure = []
         self._disclosure_panels.update(disclosure)
         if tag in _SKIP_TAGS and not (
-            (title_button and self._heading_marks)
-            or (disclosure and not (self._heading_marks or self._in_table))
+            (title_button and self._heading_marks) or (disclosure and not self._heading_marks)
         ):
             if tag == "math" and not self._text_suppressed() and not _is_hidden_element(attr_dict):
                 self._math = [[]]
