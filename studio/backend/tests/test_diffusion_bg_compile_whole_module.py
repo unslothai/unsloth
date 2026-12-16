@@ -218,8 +218,7 @@ def test_a_compile_kicked_under_another_renders_stance_still_compiles():
 
 
 def test_a_stance_taken_right_after_the_wait_does_not_count_as_compiled():
-    """A render can take its stance between the wait and the first mark and drop it during the call: the call ran
-    eager, so the job must retry rather than report done with nothing compiled."""
+    """A stance held at the first mark and dropped mid-call ran the call eager: retry, not done."""
     if not callable(getattr(torch.compiler, "set_stance", None)):
         pytest.skip("torch has no compiler.set_stance")
     from core.inference import diffusion_batch_race
