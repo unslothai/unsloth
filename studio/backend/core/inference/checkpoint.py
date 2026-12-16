@@ -67,6 +67,12 @@ _CALENDAR_SERIES = {
     for name in names
     if name
 }
+# Each value in a restriction or inclusion can remain binding, even in a long series.
+_CUMULATIVE_RULE = re.compile(
+    r"\b(?:always|never|must|not|no|without|except|exclude|omit|skip|avoid|include|require|"
+    r"keep|retain|redact|allow|deny|forbid|ignore)\b|n['’]t\b",
+    re.IGNORECASE,
+)
 
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
@@ -212,6 +218,8 @@ def _pick(
         deferred: set[str] = set()
         for index in newest + order:
             text = entries[index][0]
+            if _CUMULATIVE_RULE.search(text):
+                continue
             # Split out numbers even in scripts without spaces.
             words = re.findall(r"\d+|[^\d\s]+", text.casefold())
             if len(words) < 2:

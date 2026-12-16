@@ -3394,6 +3394,20 @@ def test_independent_constraints_in_the_same_sentence_pattern_survive(old, new):
     assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[-6:]
 
 
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [f"Exclude invoices dated {month}." for month in ("January", "February", "March")],
+        [f"Do not include invoice {n}." for n in range(1, 4)],
+        [f"Always redact account {n}." for n in range(1, 4)],
+    ],
+)
+def test_cumulative_rules_keep_their_priority_over_older_requests(rules):
+    opening = ["Include all invoices.", "Use a table."]
+    recent = ["Check spelling.", "Fix pagination.", "Sort rows.", *rules, "Generate the report."]
+    assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[1:]
+
+
 def test_repeated_followups_do_not_displace_multiple_changes():
     changes = ["Report year 2026.", "Write all text in French."]
     messages = ["Use 2024.", "Use dollars.", *changes]
