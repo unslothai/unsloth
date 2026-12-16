@@ -3315,6 +3315,33 @@ def test_checkpoint_keeps_a_change_of_plan_across_repeated_resets(position):
         assert items[-1] == requests[turn - 3]
 
 
+@pytest.mark.parametrize(
+    ("opening", "change", "task"),
+    [
+        ("Use 2024 for all charts.", "2023.", "Make chart {} for the next department."),
+        ("Use 2024.", "Use 2023.", "Use blue labels for the chart in section {}."),
+        ("Reply in German.", "En español, por favor.", "Calcula el total de la fila {}."),
+        ("按季度汇总。", "只看月度数据。", "请处理第{}个部门的销售数据。"),
+    ],
+)
+def test_repeated_followups_leave_room_for_distinct_instructions(opening, change, task):
+    requests = [opening, "Use a table."]
+    requests.extend(task.format(i) for i in range(10))
+    requests.append(change)
+    requests.extend(task.format(i) for i in range(10, 40))
+    items = carried_forward_items(_user_turns(*requests), max_items = 8)
+    assert len(items) == 8
+    assert items.index(opening) < items.index(change)
+    assert items[-1] == requests[-1]
+
+
+def test_an_unrelated_mention_of_instead_gets_no_special_priority():
+    example = "Explain the word 'instead' in the introduction."
+    fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]
+    requests = ["Review the invoices.", "Use EUR.", example, *fresh]
+    assert carried_forward_items(_user_turns(*requests), max_items = 5) == [*requests[:2], *fresh]
+
+
 def test_latest_correction_outranks_the_opening_when_space_is_tight():
     old = "Write the report in French."
     change = "Correction: write it in German."

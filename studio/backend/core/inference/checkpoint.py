@@ -121,15 +121,6 @@ def _neutralise(text: str) -> str:
     return _DELIMITERS.sub(lambda match: match.group(0).replace("<", "‹"), text)
 
 
-# A later explicit revision can otherwise disappear while the opening it changed
-# is reserved at every reset. Only rank already eligible user text, never attachments.
-_REVISION = re.compile(
-    r"^(?:correction\b|change of plans?\b|actually\b|scratch that\b|on second thought\b)"
-    r"|\b(?:from now on|going forward|instead)\b",
-    re.IGNORECASE,
-)
-
-
 def _pick(
     entries: list[Optional[tuple[str, int]]],
     *,
@@ -201,35 +192,65 @@ def _pick(
     if not unit:
         return _walk(plain)
 
-    # Keep the newest usable request first. Give one slot to the latest explicit
-    # revision beyond the opening pair, even on a refit of a previously rendered block.
-    held = set(unit)
-    newest = next((i for i in plain if i not in held and _takeable(i)), None)
-    priority = [] if newest is None else [newest]
-    opening_end = unit[1] if len(unit) > 1 else unit[0]
-    for index in plain:
-        if index <= opening_end:
-            break
-        entry = entries[index]
-        if entry and entry[1] <= max_tokens and _REVISION.search(entry[0]):
-            if index != newest:
-                priority.append(index)
-            break
+    def _diverse_order(indices: list[int]) -> list[int]:
+        """Newest first, then least overlap with the requests already selected.
+        Break ties by recency. A run of near-identical follow-ups can still
+        fill spare slots, without displacing every other instruction.
+        """
+        terms: dict[int, set[str]] = {}
+        for index in indices:
+            entry = entries[index]
+            if entry is None or entry[1] > max_tokens:
+                continue
+            text = entry[0].casefold()
+            words = text.split()
+            # Character pairs also work for scripts without word separators.
+            if len(words) == 1 and len(text) > 1:
+                terms[index] = {text[i : i + 2] for i in range(len(text) - 1)}
+            else:
+                terms[index] = set(words)
 
-    chosen = _walk(priority + spend + plain)
+        overlap = dict.fromkeys(terms, 0.0)
+        order = []
+        while overlap and len(order) < max_items:
+            index = min(overlap, key = overlap.__getitem__)
+            order.append(index)
+            del overlap[index]
+            selected = terms[index]
+            for other in overlap:
+                common = len(selected & terms[other])
+                if not common:
+                    continue
+                # Jaccard similarity, without allocating the union.
+                similarity = common / (len(selected) + len(terms[other]) - common)
+                overlap[other] = max(overlap[other], similarity)
+        return order + list(overlap)
+
+    recent = _diverse_order([i for i in plain if i > unit[-1]])
+    if reserve_leading:
+        # Keep the prior block together if possible, with its opening last.
+        spend = _diverse_order(spend[:-1]) + spend[-1:]
+    fallback = recent + list(reversed(unit[1:]))
+    # If the two highest-priority requests fit individually but not together,
+    # avoid spending the remaining budget on a potentially stale opening.
+    if len(unit) > 1 and len(recent) > 1:
+        newest, previous = (entries[i] for i in recent[:2])
+        if newest and previous and newest[1] + previous[1] > max_tokens:
+            return _walk(fallback)
+    chosen = _walk(recent[:1] + spend + recent[1:])
+    if len(unit) < 2:
+        return chosen
     opening_text = _item(unit[0])[0]
     if opening_text not in chosen:
         return chosen
-    # A revision might fit alone but not beside the newest turn. In that case
-    # do not spend the remaining tokens on the instruction it superseded.
-    missing = [index for index in unit[1:] + priority if _item(index)[0] not in chosen]
+    missing = [index for index in unit[1:] if _item(index)[0] not in chosen]
     if not missing:
         return chosen
     if not any(_takeable(index) for index in missing):
         # Missing units over budget: opening is usually the only fit; dropping it buys nothing.
         return chosen
     # Whole or nothing: half a unit carries the abandoned request without its correction.
-    return _walk(priority + [index for index in plain if index != unit[0]]) or chosen
+    return _walk(fallback) or chosen
 
 
 def _select_items(
@@ -273,7 +294,7 @@ def carried_forward_items(
     max_items: int = MAX_ITEMS,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
-    """Newest-first walk, no length floor (a floor left chats with empty blocks); returns oldest first."""
+    """Keep the newest request and a diverse set of earlier ones. Return oldest first."""
     if not evicted or max_tokens <= 0 or max_items <= 0:
         return []
     return _select_items(
