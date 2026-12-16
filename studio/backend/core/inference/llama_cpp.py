@@ -10057,31 +10057,20 @@ def _qwen4_iq3_pass_env(
     return {**env, _FIT_FEWER_PASSES_ENV: "1"}
 
 
-# Layer-major MoE prompts (unslothai/llama.cpp#651) run each layer over a group of ubatches and upload every needed
-# host expert once per group. The library grows n_batch up to LLAMA_MOE_LAYER_MAJOR_BATCH (default 4096) after --fit,
-# rounded down to a multiple of the planned -b, so the ubatch boundaries and the output stay the same. At the default
-# Gemma-4 26B's 12 GB pair (-b 1792 -ub 896) gets 3584, so an 8K prompt runs 4 + 4 + 2 ubatches and uploads the
-# spilled experts three times. Covering 8192 tokens per group (8960 there) gave pp8k +19%, d16k TTFT -23%, d0 +2% and
-# the same greedy text on an RTX 4070 12 GB, and pp8k +7% to +12% on an RTX 3060, RTX 5070 and RTX 5060 Ti 16 GB. The
-# library still splits a group when free VRAM is short, so --fit and the expert cache are untouched. Gemma-4 only:
-# Qwen4-35B-A3B on a 16 GB card (-b 2048 -ub 1024 -> 8192) lost 4-8% prompt speed, because the compute buffers of
-# the first 8-ubatch group leave too little room for the later ones (smaller groups, more uploads); its 12 GB plan
-# (-ub 1536) is not grouped at all. UNSLOTH_MOE_GROUPS=0 keeps the library default.
+# Layer-major MoE (unslothai/llama.cpp#651) uploads each spilled expert once per group of ubatches. Groups are tuned
+# for Gemma-4 on 12-16 GB CUDA cards only: an 8-ubatch group lost 4-8% prompt speed on Qwen4-35B-A3B (16 GB).
 _MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
 _LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
 _LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
 _LM_LIB_DEFAULT_BATCH = 4096
 _LM_GROUP_TOKENS = 8192
 _LM_GROUP_MAX_UBATCHES = 10
-# Measured on 12 GB and 16 GB cards only.
 _LM_GROUP_VRAM_MIB = (11776, 16896)
-# Host room kept beyond the weights and the larger group's attention masks.
 _LM_GROUP_HOST_SPARE_MIB = 4096
 
 
 def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
-    """The smallest multiple of n_batch covering _LM_GROUP_TOKENS, at most _LM_GROUP_MAX_UBATCHES ubatches, or None
-    when that is no larger than what the library picks by default."""
+    """Group batch near _LM_GROUP_TOKENS in whole -b multiples, or None if not above the library default."""
     if n_batch <= 0 or n_ubatch <= 0 or n_ctx <= 0 or n_batch % n_ubatch:
         return None
     want = -(-_LM_GROUP_TOKENS // n_batch) * n_batch
@@ -10106,8 +10095,6 @@ def _moe_layer_major_batch_env(
     lib_dir: Optional[Path],
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[dict]:
-    """``env`` plus a larger LLAMA_MOE_LAYER_MAJOR_BATCH for a single-GPU CUDA Gemma-4 launch with an expert
-    cache on a 12-16 GB card, or None. Any inherited LLAMA_MOE_LAYER_MAJOR* setting (other than _LOG) wins."""
     if (
         not family
         or gpu_backend != "cuda"
@@ -10133,7 +10120,7 @@ def _moe_layer_major_batch_env(
     batch = _lm_group_batch(n_batch, n_ubatch, n_ctx)
     if batch is None:
         return None
-    # The host holds one f16 attention mask of n_ctx x n_ubatch per group member: price the extra members.
+    # Host cost: an f16 attention mask (n_ctx x n_ubatch) per extra group member.
     default = max(n_batch, min(_LM_LIB_DEFAULT_BATCH, n_ctx) // n_batch * n_batch)
     extra_mib = (batch - default) * n_ctx * 2 / (1 << 20)
     if (
