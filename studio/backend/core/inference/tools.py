@@ -15034,6 +15034,14 @@ def _runs_local_mcp(server: dict) -> bool:
     return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
+def _mcp_mode_allowed(server: dict) -> bool:
+    if server.get("builtin_id") == "blender":
+        from integrations.blender.service import config_for as blender_config_for
+
+        return bool(blender_config_for(server).get("hosted")) == hosted_blender.configured()
+    return True
+
+
 def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
     if hosted_blender.is_server(server):
         return include_stdio and hosted_blender.authorized()
@@ -15526,7 +15534,10 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if (server.get("is_enabled") or (allow_disabled and server["id"] in selected))
+        if (
+            server.get("is_enabled")
+            or (allow_disabled and server["id"] in selected and _mcp_mode_allowed(server))
+        )
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -16046,7 +16057,10 @@ def execute_tool(
         display = server.get("display_name") or server_id
         selected = _MCP_SERVER_IDS.get()
         allow_disabled = (
-            _MCP_ALLOW_DISABLED.get() and selected is not None and server_id in selected
+            _MCP_ALLOW_DISABLED.get()
+            and selected is not None
+            and server_id in selected
+            and _mcp_mode_allowed(server)
         )
         if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
