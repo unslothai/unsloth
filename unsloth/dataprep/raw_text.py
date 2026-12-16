@@ -163,6 +163,15 @@ class RawTextDataLoader:
         if not text or not text.strip():
             return []
 
+        # Tokenized rows are never tokenized again, so add the BOS the tokenizer would, counted in chunk_size.
+        bos = []
+        bos_id = getattr(self.tokenizer, "bos_token_id", None)
+        if return_tokenized and bos_id is not None and chunk_size > 2:
+            if list(self.tokenizer("a")["input_ids"])[:1] == [bos_id]:
+                bos = [bos_id]
+                chunk_size -= 1
+                stride = min(stride, chunk_size - 1)
+
         tokenized = self.tokenizer(text, return_tensors = "pt", add_special_tokens = False)
         tokens = tokenized["input_ids"]
 
@@ -184,6 +193,8 @@ class RawTextDataLoader:
                 tokens = tokens.tolist() if hasattr(tokens, "tolist") else list(tokens)
                 if eos_token_id is not None:
                     tokens.append(eos_token_id)
+                if tokens[:1] != bos:
+                    tokens = bos + tokens
 
                 attention_mask = [1] * len(tokens)
                 return [{"input_ids": tokens, "attention_mask": attention_mask}]
@@ -241,6 +252,8 @@ class RawTextDataLoader:
                 )
                 if is_last and eos_token_id is not None:
                     chunk_tokens_list.append(eos_token_id)
+                if chunk_tokens_list[:1] != bos:
+                    chunk_tokens_list = bos + chunk_tokens_list
 
                 attention_mask = [1] * len(chunk_tokens_list)
 

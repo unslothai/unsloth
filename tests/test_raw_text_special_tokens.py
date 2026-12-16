@@ -155,3 +155,21 @@ def test_text_chunks_never_skip_tokens_when_no_character_edge_is_near(raw_text):
     loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 5, stride = 2)
     chunks = loader.chunk_text("\u00e9\u00e9\u00e9\u00e9\u00e9xabcdefghi", return_tokenized = False)
     assert "x" in "".join(chunks)
+
+
+@pytest.mark.parametrize("chunk_size", [5, 64])
+@pytest.mark.parametrize("corpus", ["alpha beta gamma delta " * 3, "[BOS] alpha beta"])
+def test_tokenized_chunks_start_with_one_bos_when_the_tokenizer_adds_it(
+    raw_text, tokenizer, chunk_size, corpus
+):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = 1)
+
+    chunks = [chunk["input_ids"] for chunk in loader.chunk_text(corpus)]
+
+    assert all(ids[0] == tokenizer.bos_token_id for ids in chunks)
+    assert all(ids[1:2] != [tokenizer.bos_token_id] for ids in chunks)
+    assert max(map(len, chunks)) <= chunk_size
+    assert chunks[-1][-1] == tokenizer.eos_token_id
