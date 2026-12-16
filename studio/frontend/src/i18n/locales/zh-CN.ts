@@ -2469,6 +2469,8 @@ export const zhCN = {
         timeFormat24: "24 小时制时间",
         timeZone: "时区",
         timeZoneDescription: "以所选时区显示时间。",
+        fahrenheit: "以华氏度显示温度",
+        fahrenheitDescription: "以 °F 而非 °C 显示 CPU 和 GPU 温度。",
         time: "时间",
         timeDescription: "Unsloth 中所有时间的时钟格式和时区。",
         timeZoneSystem: "跟随系统",

@@ -2594,6 +2594,8 @@ export const th = {
         timeFormat24: "เวลาแบบ 24 ชั่วโมง",
         timeZone: "เขตเวลา",
         timeZoneDescription: "แสดงเวลาตามเขตเวลาที่คุณเลือก",
+        fahrenheit: "อุณหภูมิเป็นฟาเรนไฮต์",
+        fahrenheitDescription: "แสดงอุณหภูมิ CPU และ GPU เป็น °F แทน °C",
         time: "เวลา",
         timeDescription: "รูปแบบนาฬิกาและเขตเวลาสำหรับทุกเวลาที่แสดงใน Unsloth",
         timeZoneSystem: "ค่าเริ่มต้นของระบบ",

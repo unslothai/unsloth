@@ -13,6 +13,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import {
+  setTemperatureUnit,
+  TEMPERATURE_UNIT_STORAGE_KEY,
+  useTemperatureUnit,
+} from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
 // From the keys module, not the barrel or the store: both are in an import cycle with this file,
 // so the key was still in its temporal dead zone when the module-scope list below read it, killing
@@ -200,6 +205,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_prev_max_steps",
   "unsloth_prev_save_steps",
   ...TRAINING_UI_PREFERENCE_KEYS,
+  TEMPERATURE_UNIT_STORAGE_KEY,
   "unsloth_user_profile",
   "unsloth_profile_activity_chart",
   // Guided tour flags
@@ -260,6 +266,7 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
@@ -675,6 +682,17 @@ export function GeneralTab() {
           <Switch checked={spellCheck} onCheckedChange={setSpellCheck} />
         </SettingsRow>
         {isTauri ? <SpellCheckLanguageRow disabled={!spellCheck} /> : null}
+        <SettingsRow
+          label={t("settings.general.display.fahrenheit")}
+          description={t("settings.general.display.fahrenheitDescription")}
+        >
+          <Switch
+            checked={temperatureUnit === "F"}
+            onCheckedChange={(checked) =>
+              setTemperatureUnit(checked ? "F" : "C")
+            }
+          />
+        </SettingsRow>
         <SettingsRow
           label={t("settings.general.notifications.showLoadedModels")}
           description={t(

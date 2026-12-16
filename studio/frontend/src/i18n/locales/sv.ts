@@ -2635,6 +2635,8 @@ export const sv = {
         timeFormat24: "24-timmarsformat",
         timeZone: "Tidszon",
         timeZoneDescription: "Visa tider i den tidszon du väljer.",
+        fahrenheit: "Temperaturer i Fahrenheit",
+        fahrenheitDescription: "Visa CPU- och GPU-temperaturer i °F i stället för °C.",
         time: "Tid",
         timeDescription: "Klockformat och tidszon för alla tider som visas i Unsloth.",
         timeZoneSystem: "Systemstandard",

@@ -2701,6 +2701,8 @@ export const vi = {
         timeFormat24: "Định dạng 24 giờ",
         timeZone: "Múi giờ",
         timeZoneDescription: "Hiển thị giờ theo múi giờ bạn chọn.",
+        fahrenheit: "Nhiệt độ theo độ F",
+        fahrenheitDescription: "Hiển thị nhiệt độ CPU và GPU bằng °F thay vì °C.",
         time: "Thời gian",
         timeDescription: "Định dạng đồng hồ và múi giờ cho mọi thời gian hiển thị trong Unsloth.",
         timeZoneSystem: "Mặc định hệ thống",

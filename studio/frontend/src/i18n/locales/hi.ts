@@ -2506,6 +2506,8 @@ export const hi = {
         timeFormat24: "24-घंटे का समय",
         timeZone: "समय क्षेत्र",
         timeZoneDescription: "समय को अपने चुने हुए समय क्षेत्र में दिखाएँ।",
+        fahrenheit: "फ़ारेनहाइट में तापमान",
+        fahrenheitDescription: "CPU और GPU का तापमान °C के बजाय °F में दिखाएँ।",
         time: "समय",
         timeDescription: "Unsloth में दिखाए जाने वाले हर समय के लिए घड़ी का प्रारूप और समय क्षेत्र।",
         timeZoneSystem: "सिस्टम डिफ़ॉल्ट",

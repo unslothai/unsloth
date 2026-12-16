@@ -2479,6 +2479,8 @@ export const ja = {
         timeFormat24: "24時間表示",
         timeZone: "タイムゾーン",
         timeZoneDescription: "選択したタイムゾーンで時刻を表示します。",
+        fahrenheit: "温度を華氏で表示",
+        fahrenheitDescription: "CPU と GPU の温度を °C ではなく °F で表示します。",
         time: "時刻",
         timeDescription: "Unsloth に表示されるすべての時刻の時計形式とタイムゾーン。",
         timeZoneSystem: "システムのデフォルト",

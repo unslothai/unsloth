@@ -2731,6 +2731,8 @@ export const nl = {
         timeFormat24: "24-uursnotatie",
         timeZone: "Tijdzone",
         timeZoneDescription: "Toon tijden in de tijdzone die je kiest.",
+        fahrenheit: "Temperaturen in Fahrenheit",
+        fahrenheitDescription: "Toon CPU- en GPU-temperaturen in °F in plaats van °C.",
         time: "Tijd",
         timeDescription: "Klokweergave en tijdzone voor alle tijden in Unsloth.",
         timeZoneSystem: "Systeemstandaard",

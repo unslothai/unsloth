@@ -2683,6 +2683,8 @@ export const fa = {
         timeFormat24: "ساعت ۲۴ ساعته",
         timeZone: "منطقه زمانی",
         timeZoneDescription: "نمایش زمان در منطقه زمانی انتخابی شما.",
+        fahrenheit: "دما به فارنهایت",
+        fahrenheitDescription: "نمایش دمای CPU و GPU بر حسب °F به جای °C.",
         time: "زمان",
         timeDescription: "قالب ساعت و منطقه زمانی برای همه زمان‌های نمایش‌داده‌شده در Unsloth.",
         timeZoneSystem: "پیش‌فرض سیستم",

@@ -2486,6 +2486,8 @@ export const ko = {
         timeFormat24: "24시간제 시간",
         timeZone: "시간대",
         timeZoneDescription: "선택한 시간대로 시간을 표시합니다.",
+        fahrenheit: "화씨 온도",
+        fahrenheitDescription: "CPU 및 GPU 온도를 °C 대신 °F로 표시합니다.",
         time: "시간",
         timeDescription: "Unsloth에 표시되는 모든 시간의 시계 형식과 시간대입니다.",
         timeZoneSystem: "시스템 기본값",

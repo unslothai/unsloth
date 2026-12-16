@@ -2566,6 +2566,8 @@ export const he = {
         timeFormat24: "תצוגת 24 שעות",
         timeZone: "אזור זמן",
         timeZoneDescription: "הצגת שעות באזור הזמן שתבחרו.",
+        fahrenheit: "טמפרטורות בפרנהייט",
+        fahrenheitDescription: "הצגת טמפרטורות המעבד וה-GPU ב-°F במקום ב-°C.",
         time: "שעה",
         timeDescription: "תבנית השעון ואזור הזמן לכל הזמנים המוצגים ב-Unsloth.",
         timeZoneSystem: "ברירת המחדל של המערכת",

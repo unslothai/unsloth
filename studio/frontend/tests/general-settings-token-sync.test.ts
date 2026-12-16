@@ -153,6 +153,11 @@ function generalTab(initialToken: string) {
       setSpellCheck: noop,
       useSpellCheck: () => true,
     },
+    "@/lib/temperature-unit": {
+      TEMPERATURE_UNIT_STORAGE_KEY: "unsloth_temperature_unit",
+      setTemperatureUnit: noop,
+      useTemperatureUnit: () => "C",
+    },
     "@/lib/time-format": {
       TIME_FORMAT_STORAGE_KEY: "unsloth_time_format",
       TIME_ZONE_STORAGE_KEY: "unsloth_time_zone",

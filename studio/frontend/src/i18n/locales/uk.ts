@@ -2717,6 +2717,8 @@ export const uk = {
         timeFormat24: "24-годинний формат",
         timeZone: "Часовий пояс",
         timeZoneDescription: "Показувати час у вибраному часовому поясі.",
+        fahrenheit: "Температура за Фаренгейтом",
+        fahrenheitDescription: "Показувати температуру CPU та GPU в °F замість °C.",
         time: "Час",
         timeDescription: "Формат годинника й часовий пояс для всього часу в Unsloth.",
         timeZoneSystem: "Як у системі",

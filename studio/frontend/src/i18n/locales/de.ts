@@ -2529,6 +2529,8 @@ export const de = {
         timeFormat24: "24-Stunden-Format",
         timeZone: "Zeitzone",
         timeZoneDescription: "Uhrzeiten in der gewählten Zeitzone anzeigen.",
+        fahrenheit: "Temperaturen in Fahrenheit",
+        fahrenheitDescription: "CPU- und GPU-Temperaturen in °F statt °C anzeigen.",
         time: "Uhrzeit",
         timeDescription: "Uhrformat und Zeitzone für alle Zeitangaben in Unsloth.",
         timeZoneSystem: "Systemstandard",
