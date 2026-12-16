@@ -1916,7 +1916,9 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in."""
+        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
+        read_timeout widens the read timeout for a server that is silent while it reads a long prompt.
+        prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
