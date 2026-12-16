@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from core.inference._html_to_md import html_to_markdown
+from core.inference.tools import _render_page
+
+_INTRO = "<p>" + " ".join(f"Pricing sentence {i} about plans and seats." for i in range(8)) + "</p>"
+
+
+def _pricing_page(table: str, cell: str, tag: str) -> str:
+    def row(header: str, *cells: str) -> str:
+        return (
+            f'<div role="row"><{tag} role="rowheader">{header}</{tag}>'
+            + "".join(f'<{tag} role="{cell}">{c}</{tag}>' for c in cells)
+            + "</div>"
+        )
+
+    return (
+        "<html><head><title>Pricing</title></head><body><main><h1>Pricing</h1>"
+        f"{_INTRO}<h2>Compare all features</h2>"
+        f'<div role="{table}" aria-label="Compare plans">'
+        '<div role="rowgroup"><div role="row">'
+        f'<{tag} role="columnheader">Features</{tag}><{tag} role="columnheader">Starter</{tag}>'
+        f'<{tag} role="columnheader">Professional</{tag}></div></div>'
+        '<div role="rowgroup">'
+        '<div role="row"><div role="cell" aria-colspan="3">Design</div></div>'
+        + row("Variable modes", "", "10 modes")
+        + row("Projects", "3", "Unlimited")
+        + f"</div></div>{_INTRO}</main></body></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "table, cell", [("table", "cell"), ("grid", "gridcell"), ("treegrid", "gridcell")]
+)
+@pytest.mark.parametrize("tag", ["div", "span"])
+def test_aria_table_rows_keep_their_columns(table, cell, tag):
+    page = _pricing_page(table, cell, tag)
+    for out in (
+        html_to_markdown(page, main_content = True),
+        html_to_markdown(page),
+        _render_page(("html", "https://example.com/pricing", page), 20000),
+    ):
+        assert "| Features | Starter | Professional |\n| --- | --- | --- |\n" in out
+        assert "| Design |  |  |\n" in out
+        assert "| Variable modes |  | 10 modes |\n" in out
+        assert "| Projects | 3 | Unlimited |\n" in out
+
+
+def test_native_table_inside_an_aria_cell_stays_in_that_cell():
+    page = (
+        f"<main>{_INTRO}"
+        '<div role="grid"><div role="row"><div role="columnheader">Plan</div>'
+        '<div role="columnheader">Limits</div></div>'
+        '<div role="row"><div role="gridcell">Starter</div><div role="gridcell">'
+        "<table><tr><td>3 projects</td></tr></table></div></div></div>"
+        f"<p>After the grid.</p>{_INTRO}</main>"
+    )
+    out = html_to_markdown(page, main_content = True)
+    assert "| Starter | 3 projects |\n" in out
+    assert "After the grid." in out
+
+
+def test_aria_row_outside_a_table_stays_plain_text():
+    page = f'<main>{_INTRO}<div role="row"><div role="cell">Alone</div></div>{_INTRO}</main>'
+    out = html_to_markdown(page, main_content = True)
+    assert "Alone" in out
+    assert "|" not in out
+
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        '<div role="table"><div role="row"><div role="cell" aria-hidden="true"></div>'
+        '<div role="columnheader">Free</div><div role="columnheader">Starter</div></div>'
+        '<div role="row"><div role="rowheader">Editable boards</div><div role="cell">3</div>'
+        '<div role="cell">Unlimited</div></div></div>',
+        '<table><tr><th aria-hidden="true"></th><th>Free</th><th>Starter</th></tr>'
+        "<tr><td>Editable boards</td><td>3</td><td>Unlimited</td></tr></table>",
+    ],
+)
+def test_screen_reader_hidden_corner_cell_keeps_the_header_aligned(table):
+    out = html_to_markdown(f"<main>{_INTRO}{table}{_INTRO}</main>", main_content = True)
+    assert "|  | Free | Starter |\n| --- | --- | --- |\n| Editable boards | 3 | Unlimited |\n" in out

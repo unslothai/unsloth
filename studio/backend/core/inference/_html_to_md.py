@@ -138,6 +138,28 @@ def _is_aria_heading(attr_dict: dict) -> bool:
     return bool(role) and "heading" in role.lower().split()
 
 
+_ARIA_TABLE_PARTS = {
+    "table": "table",
+    "grid": "table",
+    "treegrid": "table",
+    "rowgroup": "tbody",
+    "row": "tr",
+    "cell": "td",
+    "gridcell": "td",
+    "columnheader": "th",
+    "rowheader": "th",
+}
+
+
+def _aria_table_part(attr_dict: dict) -> str | None:
+    role = attr_dict.get("role")
+    if not role:
+        return None
+    return next(
+        (_ARIA_TABLE_PARTS[r] for r in role.lower().split() if r in _ARIA_TABLE_PARTS), None
+    )
+
+
 # HTML5 optional end tags: a listed start tag implicitly closes an open element of the key type, else an unclosed p hidden swallows later siblings
 _P_CLOSING_TAGS = frozenset(
     {
@@ -1170,6 +1192,7 @@ class _MarkdownRenderer(HTMLParser):
         self._li_marker_pending: bool = False
 
         self._in_table: bool = False
+        self._aria_table_at: list[tuple[int, str]] = []
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
         self._in_cell: bool = False
@@ -1890,6 +1913,8 @@ class _MarkdownRenderer(HTMLParser):
             return False
         tables = self._open_at.get("table")
         target = tables[-1] if tables else -1
+        if self._aria_table_at and self._aria_table_at[-1][0] > target:
+            return False
         if target < 0:
             return True
         if self._latest_indexed_open_tag(_TABLE_NESTING_TAGS, target):
@@ -2037,6 +2062,17 @@ class _MarkdownRenderer(HTMLParser):
             self._finish_link()
             # the closing anchor still records its own heading as one inside a link, as before
             self._closed_link_for = True
+        part = (
+            None
+            if tag == "table" or tag in _TABLE_ONLY_START_TAGS or tag in _VOID_TAGS
+            else _aria_table_part(attr_dict)
+        )
+        if part and not (part == "table" or self._in_table):
+            part = None
+        # aria-hidden only hides a cell from screen readers; dropping it would shift the row's columns
+        if (part or tag) in _TABLE_CELL_TAGS and "aria-hidden" in attr_dict:
+            attr_dict = {k: v for k, v in attr_dict.items() if k != "aria-hidden"}
+            hidden = None
         entered = self._enter_tag(tag, attr_dict, hidden, aria_heading)
         if self._closed_link_for:
             self._closed_link_for = False
@@ -2066,6 +2102,14 @@ class _MarkdownRenderer(HTMLParser):
                 label = self.order_labels.get(self.getpos(), "")
             if label:
                 self._emit(f"\n\n**{label}**\n\n")
+
+        if part:
+            self._aria_table_at.append((len(self._open_tags) - 1, part))
+            tag = part
+            attr_dict = {
+                "colspan": attr_dict.get("aria-colspan"),
+                "rowspan": attr_dict.get("aria-rowspan"),
+            }
 
         if tag in _HEADING_TAGS:
             level = int(tag[1])
@@ -2256,6 +2300,13 @@ class _MarkdownRenderer(HTMLParser):
 
         if not self._exit_tag(tag):
             return
+
+        depth = len(self._open_tags)
+        while self._aria_table_at and self._aria_table_at[-1][0] > depth:
+            if self._aria_table_at.pop()[1] == "table":
+                self._finish_table()
+        if self._aria_table_at and self._aria_table_at[-1][0] == depth:
+            tag = self._aria_table_at.pop()[1]
 
         if tag == "li":
             self._li_marker_pending = False
