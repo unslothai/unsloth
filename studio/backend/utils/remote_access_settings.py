@@ -247,7 +247,6 @@ def remote_access_status(app_state) -> dict:
     owner = status["managed_by"]
     state = status["state"]
     stop_pending = bool(status.get("stop_pending"))
-    # A failed launch tunnel whose connector is gone can be retried, and stays the launch's.
     launch_retry = launch_managed and owner == "launch" and state == "error" and not stop_pending
     # Reported separately: a higher-precedence block hides it, but the UI still offers the fix.
     password_pending = not _admin_password_ready()
@@ -427,7 +426,7 @@ def stop_remote_access(app_state) -> dict:
 
 def maybe_auto_start_remote_access(app_state) -> bool:
     """Schedule persisted auto-start when current launch policy permits it."""
-    # The launch owns this run's tunnel: a failed one is retried by hand, never re-requested at boot.
+    # A launch tunnel that failed at boot is retryable; auto-starting it would re-hit a rate limit.
     if getattr(app_state, "remote_access_launch_managed", False):
         return False
     if not get_remote_access_auto_start():

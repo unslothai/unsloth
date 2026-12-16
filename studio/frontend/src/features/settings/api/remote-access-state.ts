@@ -92,7 +92,6 @@ export function remoteAccessPollDelay(
 
 export type RemoteAccessAction = "start" | "retry" | "stop";
 
-// Stop while a tunnel runs; after a failure, Retry, the launch's own tunnel included.
 export function remoteAccessAction(
   status: RemoteAccessStatus | null,
 ): RemoteAccessAction {

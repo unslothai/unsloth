@@ -681,7 +681,6 @@ def test_a_rate_limited_launch_tunnel_is_retried_by_hand_and_stays_launch_manage
             8888, managed_by = "launch", origin_host = "127.0.0.1"
         )
         assert launched is None and len(attempts) == 1
-        # A saved auto-start preference must not turn into an automatic retry.
         monkeypatch.setattr(remote_access, "get_remote_access_auto_start", lambda: True)
         assert remote_access.maybe_auto_start_remote_access(state) is False
         failed = remote_access.remote_access_status(state)

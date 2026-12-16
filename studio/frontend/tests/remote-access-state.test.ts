@@ -408,7 +408,6 @@ test("a failed launch tunnel offers Retry; a running one keeps a Stop only its o
     assert.equal(remoteAccessAction(running), "stop", state);
     assert.equal(running.canStop, false, state);
   }
-  // A stop that left the connector running is stopped again, never retried around.
   const unstopped = normalizeRemoteAccessStatus(
     apiStatus({
       state: "error",
