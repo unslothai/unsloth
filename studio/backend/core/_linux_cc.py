@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fallback C compiler for Triton on Linux hosts without gcc or clang: `cc`, else a `zig cc` shim."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -69,7 +67,7 @@ def _shim_dirs() -> list[str]:
     dirs = [os.path.join(sys.prefix, "bin")]
     try:
         uid = os.getuid()
-    except AttributeError:  # pragma: no cover - Linux only
+    except AttributeError:  # pragma: no cover
         uid = 0
     dirs.append(os.path.join(tempfile.gettempdir(), f"unsloth-cc-{uid}"))
     return dirs
@@ -154,7 +152,6 @@ def _clear_triton_compiler_cache() -> None:
 
 
 def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
-    """Return the C compiler Triton will use; sets CC to a fallback when the host has none, else None."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None

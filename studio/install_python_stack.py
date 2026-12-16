@@ -11186,7 +11186,6 @@ def _triton_kernels_step() -> None:
     )
 
 
-# ziglang's zig cc stands in for gcc/clang on hosts with none; core/_linux_cc.py wires it up.
 ZIGLANG_SPEC = "ziglang>=0.13.0"
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
 
