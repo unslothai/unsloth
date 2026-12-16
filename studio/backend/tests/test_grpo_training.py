@@ -297,6 +297,26 @@ def test_messages_drop_the_final_assistant_turn_which_becomes_the_answer():
     assert mapped[0]["answer"] == "Paris"
 
 
+def test_an_earlier_assistant_turn_is_history_not_the_answer():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {
+                "messages": [
+                    {"role": "user", "content": "1+1?"},
+                    {"role": "assistant", "content": "2"},
+                    {"role": "user", "content": "3+3?"},
+                ]
+            }
+        ]
+    )
+    with pytest.raises(grpo.GRPOConfigError, match = "answer column"):
+        grpo.build_prompt_dataset(ds, rewards = [{"type": "numeric_match"}])
+    mapped, _, answer = grpo.build_prompt_dataset(ds, rewards = [{"type": "xml_format"}])
+    assert answer is None and "answer" not in mapped.column_names
+    assert [m["content"] for m in mapped[0]["prompt"]] == ["1+1?", "2", "3+3?"]
+
+
 def test_missing_columns_fail_clearly():
     grpo = _grpo_module()
     ds = _dataset([{"text": "hello"}])

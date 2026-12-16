@@ -451,10 +451,12 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
 
 
 def _final_assistant(value: Any) -> Optional[str]:
-    if isinstance(value, (list, tuple)):
-        for m in reversed(value):
-            if isinstance(m, dict) and (m.get("role") or m.get("from")) in ("assistant", "gpt"):
-                return _content_text(m.get("content", m.get("value")))
+    """The reference answer only when the conversation ends on an assistant turn; an earlier
+    assistant reply stays prompt history, not the answer."""
+    if isinstance(value, (list, tuple)) and value:
+        m = value[-1]
+        if isinstance(m, dict) and (m.get("role") or m.get("from")) in ("assistant", "gpt"):
+            return _content_text(m.get("content", m.get("value")))
     return None
 
 
