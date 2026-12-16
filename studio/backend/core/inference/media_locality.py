@@ -326,10 +326,15 @@ def seeded_cache_repo(path: Any) -> Optional[str]:
             if not isinstance(index, dict) or _pipeline_components_present(snapshot):
                 return None
             seeded = tuple(c for c in _SEEDED_COMPONENTS if isinstance(index.get(c), list))
-            if not seeded or not all((snapshot / c / "config.json").is_file() for c in seeded):
-                return None
-            if not local_pipeline_components_are_complete(
-                snapshot, "model_index.json", excluded_components = seeded
+            # Weights of the rest, then every config (the seeded ones included) as the FLUX.3 path checks them.
+            if (
+                not seeded
+                or not local_pipeline_components_are_complete(
+                    snapshot, "model_index.json", excluded_components = seeded
+                )
+                or not local_pipeline_components_are_complete(
+                    snapshot, "model_index.json", config_only_model_components = True
+                )
             ):
                 return None
         owner, _, name = repo_dir.name[len("models--") :].partition("--")

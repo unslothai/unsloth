@@ -102,6 +102,9 @@ def test_a_seeded_snapshot_also_staged_for_the_encoder_seed_is_planned(tmp_path,
     [
         lambda s: (s / "transformer" / "config.json").unlink(),
         lambda s: (s / "text_encoder" / "config.json").unlink(),
+        # the seeded component's config is still read from the snapshot, so it has to parse
+        lambda s: (s / "transformer" / "config.json").write_text("{"),
+        lambda s: (s / "transformer" / "config.json").write_text("[]"),
         lambda s: (s / "vae" / "diffusion_pytorch_model.safetensors").unlink(),
         lambda s: (s / "tokenizer" / "tokenizer.json").unlink(),
         lambda s: (s.parent.parent / "refs" / "main").write_text("def456"),
@@ -183,9 +186,16 @@ def test_a_video_snapshot_with_a_seeded_text_encoder_is_planned_against_its_repo
     assert locality.missing_download_bytes(arb.VIDEO, pick) == 5
 
 
-def test_a_video_snapshot_missing_its_vae_is_still_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda s: (s / "vae" / "diffusion_pytorch_model.safetensors").unlink(),
+        lambda s: (s / "text_encoder" / "config.json").write_text("{"),
+    ],
+)
+def test_a_video_snapshot_with_another_gap_is_still_refused(tmp_path, monkeypatch, damage):
     snapshot = _wan_snapshot(tmp_path)
-    (snapshot / "vae" / "diffusion_pytorch_model.safetensors").unlink()
+    damage(snapshot)
     seen = _plan_with(monkeypatch, [])
     assert (
         locality.missing_download_bytes(arb.VIDEO, MediaModelPick(WAN, str(snapshot)))
