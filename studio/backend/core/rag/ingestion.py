@@ -526,12 +526,7 @@ def _finish_document(
     # add_chunks released the lock; re-check for a delete in that gap.
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
-    try:
-        store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
-    except Exception:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
+    store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
     _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
