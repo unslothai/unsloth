@@ -22,6 +22,8 @@ _LINUX = pytest.mark.skipif(sys.platform != "linux", reason = "local engine host
 def nvidia_host(monkeypatch):
     monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(wsl_host, "active", lambda: False)
+    # This host's GPUs and driver must not decide the vLLM 0.35 driver gate.
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: None)
 
 
 def _studio_torch(monkeypatch, torch):
@@ -174,3 +176,46 @@ def test_install_passes_the_release_overrides_to_the_check(monkeypatch, tmp_path
         check = next(a for a in calls if install._CHECK in a)
         assert check[check.index(install._CHECK) + 1] == str(install.requirements(engine))
         assert check[-1] == expected, (torch, engine)
+
+
+@_LINUX
+@pytest.mark.parametrize(
+    ("rows", "vllm"),
+    [
+        # Colab RTX PRO 6000 (sm_120) on driver 580: vLLM 0.35.0 fails to JIT its FlashAttention PTX.
+        ([["580.82.07", "12.0"]], "0.30.0"),
+        ([["590.44.01", "10.0"]], "0.30.0"),
+        ([["580.82.07", "9.0"]], "0.30.0"),
+        # One such GPU in a mixed host is enough.
+        ([["580.82.07", "8.9"], ["580.82.07", "12.1"]], "0.30.0"),
+        # Ampere / Ada run the sm_80 SASS; an R595 driver JITs the CUDA 13.2 PTX.
+        ([["580.82.07", "8.9"]], "0.35.0"),
+        ([["580.82.07", "7.5"]], "0.35.0"),
+        ([["595.45.04", "12.0"]], "0.35.0"),
+        ([["616.10", "12.0"]], "0.35.0"),
+        # Unknown driver (probe pending or nvidia-smi missing): the lock matches; installs probe first.
+        (install._PENDING, "0.35.0"),
+        (None, "0.35.0"),
+    ],
+)
+def test_vllm_035_needs_a_cuda_132_driver_from_hopper_on(monkeypatch, rows, vllm):
+    _studio_torch(monkeypatch, "2.14.1+cu130")
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
+    assert install.profile("vllm")["version"] == vllm
+    # SGLang 1.0.0 (Triton attention) has no such gate.
+    assert install.profile("sglang")["version"] == "1.0.0"
+
+
+def test_platforms_without_x86_64_engine_wheels_never_reach_the_torch214_locks(monkeypatch):
+    # Linux aarch64 (DGX Spark) and Windows ARM64 Studios on torch 2.14.1 get no managed vLLM / SGLang;
+    # Windows x64 runs them in WSL on the fallback release (covered above).
+    _studio_torch(monkeypatch, "2.14.1+cu130")
+    for release in ("vllm-linux-cu130-torch214", "sglang-linux-cu130-torch214"):
+        header = (install._REQUIREMENTS / f"{release}.txt").read_text(encoding = "utf-8")[:600]
+        assert "--python-platform x86_64-manylinux" in header
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: "aarch64")
+    assert "x86_64" in install.support_reason("vllm", wait = False)
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(wsl_host, "native_machine", lambda: "ARM64")
+    assert "x64" in wsl_host.support_reason()

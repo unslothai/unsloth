@@ -52,6 +52,10 @@ PROFILES = {
                 # vLLM 0.35.0 declares torch==2.14.0; the lock overrides it to the 2.14.1 patch
                 # release (same ABI) that SGLang 1.0.0 and a Studio on torch 2.14 use.
                 "overrides": ("torch",),
+                # Built with CUDA 13.2: its FlashAttention 2 ships sm_80 SASS plus PTX, so GPUs from
+                # Hopper (9.0) on JIT that PTX, which needs an R595 (CUDA 13.2) driver. On an older
+                # driver ("PTX was compiled with an unsupported toolchain") the fallback is used.
+                "ptx_driver": (595, 9.0),
             },
             {
                 "version": "0.30.0",
@@ -245,9 +249,29 @@ def _release(engine: str) -> dict:
         return _fallback_release(releases)
     torch = _studio_packages().get("torch")
     for release in releases:
-        if _same_build(torch, release["torch"], flavor["cuda"]):
+        if _same_build(torch, release["torch"], flavor["cuda"]) and _driver_admits(release):
             return release
     return _fallback_release(releases)
+
+
+def _driver_admits(release: dict) -> bool:
+    """False when a GPU here would JIT the release's PTX on a driver too old for its CUDA. An
+    unknown driver admits: an install asks support_reason first, which waits for the probe."""
+    gate = release.get("ptx_driver")
+    if not gate:
+        return True
+    rows = _driver_rows(None, wait = False)
+    if rows is _PENDING or not rows:
+        return True
+    floor, capability = gate
+    try:
+        return not any(
+            float(row[1]) >= capability and int(row[0].strip().split(".")[0]) < floor
+            for row in rows
+            if len(row) == 2
+        )
+    except ValueError:
+        return True
 
 
 def profile(engine: str) -> dict:

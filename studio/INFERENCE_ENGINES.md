@@ -139,6 +139,11 @@ vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch
 same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
 so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
 install check accepts the overridden pin only for that package.
+vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
+Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
+driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
+isolated) instead; Ampere and Ada GPUs share vLLM 0.35.0 from driver 580.
+
 FlashInfer 0.7 publishes its prebuilt kernels as one wheel per GPU architecture, which
 `flashinfer-kernels.json` does not describe yet, so the vLLM 0.35.0 environment compiles
 FlashInfer's kernels on its first launch, as before prebuilt kernels were installed.
