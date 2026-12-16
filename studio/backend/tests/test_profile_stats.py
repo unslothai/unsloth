@@ -1850,3 +1850,83 @@ def test_usage_csv_export_matches_profile_totals_and_scopes_api_rows(stats_db):
 def test_usage_csv_export_is_header_only_without_history(stats_db):
     from storage.profile_stats_db import USAGE_CSV_COLUMNS, export_usage_csv
     assert export_usage_csv(subject = "external-client") == ",".join(USAGE_CSV_COLUMNS) + "\n"
+
+
+def test_api_usage_persists_cached_tokens_and_summarizes_multi_day(stats_db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auth.authentication import get_current_subject
+    from routes import inference as inference_route
+    from storage.api_usage_db import summarize_api_usage
+
+    today = datetime.now(timezone.utc).replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    yesterday = today - timedelta(days = 1)
+
+    assert record_api_usage(
+        ApiUsageReceipt(
+            id = "cached-today",
+            subject = "external-client",
+            endpoint = "/v1/chat/completions",
+            model = "unsloth/gpt-oss-20b",
+            status = "completed",
+            prompt_tokens = 100,
+            completion_tokens = 20,
+            total_tokens = 120,
+            cached_tokens = 75,
+            created_at = int(today.timestamp() * 1000),
+        )
+    )
+    assert record_api_usage(
+        ApiUsageReceipt(
+            id = "cached-yesterday",
+            subject = "external-client",
+            endpoint = "/v1/completions",
+            model = "unsloth/qwen4",
+            status = "completed",
+            prompt_tokens = 200,
+            completion_tokens = 50,
+            total_tokens = 250,
+            cached_tokens = 100,
+            created_at = int(yesterday.timestamp() * 1000),
+        )
+    )
+    assert record_api_usage(
+        ApiUsageReceipt(
+            id = "other-subject",
+            subject = "someone-else",
+            endpoint = "/v1/chat/completions",
+            model = "unsloth/gpt-oss-20b",
+            status = "completed",
+            prompt_tokens = 999,
+            completion_tokens = 1,
+            total_tokens = 1000,
+            cached_tokens = 999,
+            created_at = int(today.timestamp() * 1000),
+        )
+    )
+
+    stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
+    assert stats["totals"]["apiCachedTokens"] == 175
+    assert stats["totals"]["cachedTokens"] == 175
+
+    summary = summarize_api_usage(days = 7, subject = "external-client", tz_name = "UTC")
+    assert summary["days"] == 7
+    assert summary["totals"] == {
+        "requests": 2,
+        "promptTokens": 300,
+        "cachedTokens": 175,
+        "completionTokens": 70,
+        "totalTokens": 370,
+        "cacheHitRate": round(175 / 300, 4),
+    }
+    assert len(summary["daily"]) == 7
+    assert summary["daily"][-1]["cachedTokens"] == 75
+    assert summary["daily"][-2]["cachedTokens"] == 100
+    assert [m["model"] for m in summary["models"]] == ["unsloth/qwen4", "unsloth/gpt-oss-20b"]
+
+    app = FastAPI()
+    app.include_router(inference_route.studio_router)
+    app.dependency_overrides = {get_current_subject: lambda: "external-client"}
+    res = TestClient(app).get("/monitor/history?days=7&tz_name=UTC")
+    assert res.status_code == 200
+    assert res.json()["totals"] == summary["totals"]
