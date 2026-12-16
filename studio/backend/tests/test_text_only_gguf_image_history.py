@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import base64
+from io import BytesIO
+
+import pytest
+
+pytest.importorskip("torch")
+
+from fastapi import FastAPI  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from auth.authentication import authenticated_via_api_key, get_current_subject  # noqa: E402
+import routes.inference as inference_route  # noqa: E402
+
+from .llama_backend_double import FakeLlamaCppBackend  # noqa: E402
+
+
+def _png_b64() -> str:
+    buf = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(buf, format = "PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _openai_image():
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_png_b64()}"}}
+
+
+def _anthropic_image():
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": _png_b64()},
+    }
+
+
+class _TextOnlyGguf(FakeLlamaCppBackend):
+    supports_tool_passthrough = True
+    context_length = 4096
+
+    def __init__(self):
+        self.dispatched: list[list[dict]] = []
+
+    def generate_chat_completion(self, **kwargs):
+        self.dispatched.append(kwargs["messages"])
+        yield "hi"
+        yield {"type": "metadata", "usage": {}, "timings": {}}
+
+    generate_chat_completion_with_tools = generate_chat_completion
+
+    def count_chat_tokens(self, *_a, **_k):
+        return 10
+
+
+def _client(monkeypatch, backend, switches = None):
+    async def _switch(*_a, **kwargs):
+        if switches is not None:
+            switches.append(kwargs)
+
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", _switch)
+    monkeypatch.setattr(inference_route, "current_date_prompt_line", lambda **_k: "")
+    app = FastAPI()
+    app.include_router(inference_route.router, prefix = "/v1")
+    app.dependency_overrides[get_current_subject] = lambda: "tester"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    return TestClient(app, raise_server_exceptions = False)
+
+
+def _has_image(messages) -> bool:
+    return any(
+        isinstance(m.get("content"), list)
+        and any(p.get("type") in ("image_url", "image") for p in m["content"])
+        for m in messages
+    )
+
+
+def _followup_after_image(**fields):
+    return {
+        "model": "test/model.gguf",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "What color?"}, _openai_image()]},
+            {"role": "assistant", "content": "Red"},
+            {"role": "user", "content": "Thanks, now say hi"},
+        ],
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_text_only_gguf_answers_a_followup_after_an_earlier_image(monkeypatch, stream):
+    backend = _TextOnlyGguf()
+    r = _client(monkeypatch, backend).post(
+        "/v1/chat/completions", json = _followup_after_image(stream = stream)
+    )
+
+    assert r.status_code == 200, r.text
+    [messages] = backend.dispatched
+    assert not _has_image(messages)
+    assert [m["role"] for m in messages if m["role"] != "system"] == ["user", "assistant", "user"]
+    assert "What color?" in str(messages)
+
+
+@pytest.mark.parametrize("latest_image", [False, True])
+def test_auto_switch_to_a_text_only_gguf_needs_vision_only_for_a_new_image(
+    monkeypatch, latest_image
+):
+    monkeypatch.setattr(inference_route, "_automatic_model_load_may_run", lambda: True)
+    body = _followup_after_image()
+    if latest_image:
+        body["messages"][-1]["content"] = [{"type": "text", "text": "And this?"}, _openai_image()]
+    switches = []
+    _client(monkeypatch, _TextOnlyGguf(), switches).post("/v1/chat/completions", json = body)
+
+    assert switches[0]["require_vision"]
+    assert switches[0]["tool_images_only"] is not latest_image
+
+
+def test_client_tool_passthrough_drops_earlier_images_on_text_only_gguf(monkeypatch):
+    seen = []
+
+    async def _passthrough(_backend, payload, *_a, **_k):
+        seen.append([m.model_dump(exclude_none = True) for m in payload.messages])
+        return JSONResponse({"ok": True})
+
+    monkeypatch.setattr(inference_route, "_openai_passthrough_non_streaming", _passthrough)
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]
+    r = _client(monkeypatch, _TextOnlyGguf()).post(
+        "/v1/chat/completions", json = _followup_after_image(tools = tools)
+    )
+
+    assert r.status_code == 200, r.text
+    assert seen and not _has_image(seen[0])
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "user", "content": [{"type": "text", "text": "What color?"}, _openai_image()]}],
+        [
+            {"role": "user", "content": [_openai_image()]},
+            {"role": "user", "content": "What color?"},
+        ],
+    ],
+)
+def test_text_only_gguf_still_refuses_an_image_in_the_latest_turn(monkeypatch, messages):
+    backend = _TextOnlyGguf()
+    r = _client(monkeypatch, backend).post(
+        "/v1/chat/completions", json = {"model": "test/model.gguf", "messages": messages}
+    )
+
+    assert r.status_code == 400, r.text
+    assert "does not support vision" in r.text
+    assert backend.dispatched == []
+
+
+def test_anthropic_messages_answer_a_followup_after_an_earlier_image(monkeypatch):
+    backend = _TextOnlyGguf()
+    switches = []
+    r = _client(monkeypatch, backend, switches).post(
+        "/v1/messages",
+        json = {
+            "model": "test/model.gguf",
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "What color?"}, _anthropic_image()]},
+                {"role": "assistant", "content": "Red"},
+                {"role": "user", "content": "Thanks, now say hi"},
+            ],
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    [messages] = backend.dispatched
+    assert not _has_image(messages)
+    assert switches[0]["require_vision"] and switches[0]["tool_images_only"]
