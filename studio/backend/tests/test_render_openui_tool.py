@@ -348,6 +348,16 @@ def test_retrieved_chart_values_and_calculators_pass_the_search_check():
     assert not _submit_program(_searched_controller(), calculator).is_error
 
 
+def test_compact_user_data_and_search_values_do_not_authorize_a_grouped_number():
+    controller = _searched_controller()
+    controller.messages_to_send(
+        [{"role": "user", "content": 'Compare {"sales":[1,234]} with January'}]
+    )
+    ui = 'root = Stack([BarChart(["A","B","Jan"],[Series("USD",[1,234,30])])])'
+    assert _submit_program(controller, ui.replace("234,30", "1234,30")).is_error
+    assert not _submit_program(controller, ui).is_error
+
+
 def test_without_a_search_this_turn_chart_literals_are_not_checked():
     controller = ToolLoopController(tools = [tools.RENDER_OPENUI_TOOL])
     sample = 'root = Stack([BarChart(["A", "B"], [Series("Hypothetical sample", [12, 18])])])'

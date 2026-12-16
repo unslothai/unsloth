@@ -8,6 +8,7 @@ import base64
 import codecs
 import copy
 import dataclasses
+from decimal import Decimal, localcontext
 from collections import OrderedDict, deque
 from collections.abc import Iterable
 import fnmatch
@@ -16037,10 +16038,55 @@ def _openui_chart_gap_error(code: str) -> "str | None":
 
 
 # Not after a name or bracket: $rate[0] is an index, not data.
+_OPENUI_NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _OPENUI_NUMERIC_ARRAY_RE = re.compile(
-    r"(?<![\w$\])])\[\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)*\s*\]"
+    rf"(?<![\w$\])])\[\s*{_OPENUI_NUMBER}(?:\s*,\s*{_OPENUI_NUMBER})*\s*\]"
 )
-_RETRIEVED_NUMBER_RE = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_RETRIEVED_NUMBER_RE = re.compile(
+    r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
+)
+_JSON_STRING_OR_COMMA = re.compile(r'"(?:[^"\\]|\\.)*"|,')
+
+
+def _openui_evidence_text(text: str) -> str:
+    """Separate adjacent JSON numbers only inside decoded containers. Keep quoted prose."""
+
+    def reject_constant(token):
+        raise json.JSONDecodeError("non-JSON constant", token, 0)
+
+    decoder = json.JSONDecoder(parse_constant = reject_constant, parse_int = str, parse_float = str)
+    pieces = []
+    start = cursor = 0
+    for match in re.finditer(r"[\[{]", text):
+        pos = match.start()
+        if pos < cursor:
+            continue
+        try:
+            _, end = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError as exc:
+            # Avoid retrying every prefix of a long malformed array.
+            cursor = max(pos + 1, exc.pos)
+            continue
+        except (RecursionError, ValueError):
+            break
+        pieces.append(text[start:pos])
+        pieces.append(
+            _JSON_STRING_OR_COMMA.sub(lambda m: ", " if m[0] == "," else m[0], text[pos:end])
+        )
+        start = cursor = end
+    return "".join(pieces) + text[start:]
+
+
+def _openui_finite_number(token: str) -> "Decimal | None":
+    if len(token.lower().partition("e")[2]) > 6:
+        return None
+    value = float(token)
+    if not math.isfinite(value) or (
+        value == 0 and re.search("[1-9]", token.lower().partition("e")[0])
+    ):
+        return None  # Overflow or a nonzero literal that underflowed to zero.
+    # Check range as rendered, but don't merge distinct evidence through binary rounding.
+    return Decimal(token)
 
 
 def openui_unretrieved_chart_values(ui: str, retrieved: str) -> "list[str]":
@@ -16051,16 +16097,33 @@ def openui_unretrieved_chart_values(ui: str, retrieved: str) -> "list[str]":
     or source, and a unit conversion written as a literal is flagged, so the repair message
     asks for an expression instead."""
     code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
-    found = [float(n.replace(",", "")) for n in _RETRIEVED_NUMBER_RE.findall(retrieved)]
-    rounded: dict[int, set[float]] = {}
+    found = [
+        value
+        for n in _RETRIEVED_NUMBER_RE.findall(_openui_evidence_text(retrieved))
+        if (value := _openui_finite_number(n.replace(",", ""))) is not None
+    ]
+    rounded: dict[int, set[Decimal]] = {}
     missing: list[str] = []
     for texts in _openui_series_data(code):
         for array in (a for text in texts for a in _OPENUI_NUMERIC_ARRAY_RE.findall(text)):
-            for token in re.findall(r"-?\d+(?:\.\d+)?", array):
-                decimals = len(token.partition(".")[2])
+            for token in re.findall(_OPENUI_NUMBER, array):
+                claim = _openui_finite_number(token)
+                if claim is None:
+                    if token not in missing:
+                        missing.append(token)
+                    continue
+                decimals = max(0, -claim.as_tuple().exponent)
                 if decimals not in rounded:
-                    rounded[decimals] = {round(value, decimals) for value in found}
-                if float(token) not in rounded[decimals] and token not in missing:
+                    with localcontext() as ctx:
+                        # Up to 309 integer digits in a finite double, plus a possible carry.
+                        ctx.prec = 310 + decimals
+                        rounded[decimals] = {
+                            value
+                            if value.as_tuple().exponent >= -decimals
+                            else round(value, decimals)
+                            for value in found
+                        }
+                if claim not in rounded[decimals] and token not in missing:
                     missing.append(token)
     return missing
 

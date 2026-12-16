@@ -1002,7 +1002,7 @@ def _openui_unretrieved_chart_values(
         ),
         "",
     )
-    return openui_unretrieved_chart_values(ui, "\n".join(retrieved)) if ui else []
+    return openui_unretrieved_chart_values(ui, "\n\x00\n".join(retrieved)) if ui else []
 
 
 # The chat adapter appends generated button context after this label; it is not the user's.
