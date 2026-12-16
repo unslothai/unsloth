@@ -38,6 +38,12 @@ import {
 import { checkDecisionDatasetColumns } from "./decision-dataset";
 import { shouldUseVisionDatasetCheck } from "./fresh-dataset-check";
 import { isMissingLocalDatasetCacheError } from "./local-cache-errors";
+import {
+  effectiveTrainingObjective,
+  isRlRole,
+  rlStartMissing,
+} from "./rl-roles";
+import { listRewards } from "../api/rewards-api";
 import { isRawTextDatasetFormat } from "./training-methods";
 import { normalizeTrainingStartError } from "./training-start-errors";
 import { createTrainingStartInputIdentity } from "./training-start-inputs";
@@ -343,8 +349,7 @@ export async function startFreshTrainingRun(): Promise<boolean> {
 }
 
 type AttemptHfTokenResult =
-  | { ready: false }
-  | { ready: true; token: string | null };
+  { ready: false } | { ready: true; token: string | null };
 
 async function prepareAttemptHfToken(
   attempt: FreshTrainingStartAttempt,
@@ -365,6 +370,13 @@ async function prepareSelectedDataset(
   hfToken: string | null,
 ): Promise<boolean> {
   const datasetName = getDatasetName(attempt.config);
+  if (
+    attempt.config.datasetSource === "s3" &&
+    effectiveTrainingObjective(attempt.config) !== "sft" &&
+    attempt.config.trainingMethod !== "cpt"
+  ) {
+    return attempt.cancel(translate("rl.dataset.s3Unsupported"));
+  }
   if (!datasetName) {
     return true;
   }
@@ -404,13 +416,64 @@ async function prepareSelectedDataset(
     (isImage || isAudio) &&
     attempt.config.datasetSource === "huggingface" &&
     attempt.config.datasetKnownCached;
+  const requestedObjective = effectiveTrainingObjective(attempt.config);
   if (!applyDetectedDatasetModality(attempt, isImage, isAudio)) {
     return false;
+  }
+  // A modality found only now can rule out the chosen RL objective: stop, never train SFT instead.
+  if (
+    requestedObjective !== "sft" &&
+    effectiveTrainingObjective(attempt.config) === "sft"
+  ) {
+    return attempt.cancel(translate("rl.objective.modelLocked"));
   }
   if (recheckCachedDataset || recheckDetectedVisionDataset) {
     return prepareSelectedDataset(attempt, hfToken);
   }
   if (hasIncompatibleTrainingModalities(attempt.config)) {
+    return attempt.cancel();
+  }
+  const objective = effectiveTrainingObjective(attempt.config);
+  if (objective !== "sft" && attempt.config.trainingMethod !== "cpt") {
+    // Rewards read their compare_to column; without it every row scores "missing".
+    const selected = new Set(attempt.config.grpoRewards.map((r) => r.name));
+    let compareTo: string[] = [];
+    if (objective === "grpo") {
+      let records: Awaited<ReturnType<typeof listRewards>>;
+      try {
+        records = (await listRewards()).filter(
+          (r) =>
+            selected.has(r.name) && !r.shadowed && r.valid && r.kind === "rule",
+        );
+      } catch (err) {
+        // Without the rules the compare_to check can't run, so don't start.
+        const error = err instanceof Error ? err.message : String(err);
+        return attempt.cancel(translate("rl.rewards.loadError", { error }));
+      }
+      // A duplicated run can name a reward since deleted or broken; the backend would refuse it.
+      const usable = new Set(records.map((r) => r.name));
+      const unavailable = [...selected].filter((name) => !usable.has(name));
+      if (unavailable.length > 0) {
+        return attempt.cancel(
+          translate("rl.rewards.unavailable", { names: unavailable.join(", ") }),
+        );
+      }
+      compareTo = records
+        .map((r) => r.rule?.compare_to)
+        .filter((c): c is string => typeof c === "string");
+    }
+    const missing = rlStartMissing(
+      objective,
+      check.columns,
+      attempt.config.rlRoleMapping,
+      compareTo,
+    ).map((name) =>
+      isRlRole(name) ? translate(`rl.dataset.role.${name}`) : name,
+    );
+    if (missing.length === 0) {
+      return true;
+    }
+    toast.error(translate("rl.dataset.missing", { roles: missing.join(", ") }));
     return attempt.cancel();
   }
   if (!needsManualMapping(attempt.config, check, isVlm, isAudio)) {
