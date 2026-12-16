@@ -3199,9 +3199,12 @@ function Write-StudioStdoutMirror {
 function step {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
-        [Parameter(Mandatory = $true)][string]$Value,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
         [string]$Color = "Green"
     )
+    # A tool on PATH that Windows will not run (Smart App Control, App Control) prints no version;
+    # that is a status line, never a reason to abort setup.
+    if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "found, but it did not run"; $Color = "Yellow" }
     $padded = if ($Label.Length -ge 15) { $Label.Substring(0, 15) } else { $Label.PadRight(15) }
     if ($script:StudioStdoutRedirected) {
         Write-StudioStdoutMirror ("  {0}{1}" -f $padded, $Value)
