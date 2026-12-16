@@ -2451,3 +2451,17 @@ def test_pick_is_rechecked_under_the_load_gate(backends, monkeypatch, variant):
             asyncio.run(inf.load_model_gated(request, None, "bob"))
         assert exc.value.status_code == 409
         load.assert_not_awaited()
+
+
+def test_picker_rejects_a_now_hidden_resident(backends, monkeypatch):
+    async def hidden(subject):
+        return inf.account_access.hidden_chat_status_response()
+
+    monkeypatch.setattr(inf, "get_status", hidden)
+    load = AsyncMock()
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/B", expected_resident = ("org/A", None))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_not_awaited()

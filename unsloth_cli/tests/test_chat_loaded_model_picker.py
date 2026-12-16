@@ -52,6 +52,14 @@ def studio(monkeypatch):
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/v1/chat/completions":
+                state["chat"] = payload
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(
+                    b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n'
+                )
+                return
             if self.path != "/api/inference/load":
                 self._send(404, {"detail": "Not Found"})
                 return
@@ -235,3 +243,26 @@ def test_picker_does_not_replace_a_pending_load(studio):
     result = _chat("\n/exit\n")
     assert result.exit_code == 1
     assert not studio["loads"]
+
+
+def test_native_gguf_attaches_without_loading_its_display_label(studio, monkeypatch):
+    studio["status"].update(model_identifier = None, active_model = "native.gguf")
+    monkeypatch.setattr(
+        chatmod, "resolve_model_config", lambda *a, **k: pytest.fail("label is not a path")
+    )
+    result = _chat("\nHi\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "hello" in result.output
+    assert "model" not in studio["chat"]
+    assert "native.gguf" in result.output
+    assert not studio["loads"]
+
+
+def test_switch_from_native_gguf_rechecks_the_label(studio):
+    studio["status"].update(model_identifier = None, active_model = "native.gguf")
+    result = _chat("2\ny\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Switching" in result.output
+    assert studio["loads"][0]["model_path"] == GEMMA
+    assert studio["loads"][0]["expected_resident"] == ["native.gguf", "Q4_K_M"]
+    assert "require_idle" not in studio["loads"][0]

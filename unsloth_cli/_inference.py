@@ -1256,6 +1256,15 @@ def _served_label(served: tuple) -> str:
     return f"'{served[0]}' ({served[1]})" if served[1] else f"'{served[0]}'"
 
 
+def chat_resident(status: Optional[dict]) -> Optional[str]:
+    if not status or status.get("yours") is False:
+        return None
+    # Studio exposes only a display label for a GGUF opened through a native file picker.
+    return status.get("model_identifier") or (
+        status.get("active_model") if status.get("is_gguf") else None
+    )
+
+
 class HttpChatBackend:
     """Chat against a running Unsloth server over its OpenAI-compatible API.
 
@@ -1273,6 +1282,7 @@ class HttpChatBackend:
         self._model_id = "default"
         # (path, (checkpoint, quant)): Unsloth answers an unloaded path with whatever is loaded.
         self._watched: Optional[tuple] = None
+        self._native_resident: Optional[tuple] = None
 
     def _request(
         self,
@@ -1378,9 +1388,7 @@ class HttpChatBackend:
             if (
                 current.get("load_in_flight")
                 or current.get("loading")
-                or current.get("yours") is False
-                or (current.get("model_identifier"), current.get("gguf_variant"))
-                != expected_resident
+                or (chat_resident(current), current.get("gguf_variant")) != expected_resident
             ):
                 typer.echo(
                     "Studio changed while the picker was open. Run unsloth chat again.", err = True
@@ -1430,6 +1438,17 @@ class HttpChatBackend:
             serving = self._serving(self._model_id)
             if serving and _path_key(serving[0]) == _path_key(self._model_id):
                 self._watched = (self._model_id, serving)
+
+    def _native_status(self, expected: tuple) -> Optional[dict]:
+        status = self._inference_status() or {}
+        if (
+            status.get("loading")
+            or status.get("load_in_flight")
+            or status.get("model_identifier")
+            or (chat_resident(status), status.get("gguf_variant")) != expected
+        ):
+            return None
+        return status
 
     def _serving(self, model_id: str) -> Optional[tuple]:
         """(checkpoint, quant) of the slot serving *model_id*, or None when status names none."""
@@ -1516,11 +1535,14 @@ class HttpChatBackend:
                     f"{_served_label(serving)}, not {_served_label(loaded)}. Rerun the command, "
                     "or load it again in Unsloth Studio."
                 )
+        if self._native_resident and not self._native_status(self._native_resident):
+            raise RuntimeError("The loaded model changed. Run unsloth chat again.")
         msgs = list(messages)
         if system_prompt:
             msgs = [{"role": "system", "content": system_prompt}, *msgs]
         body = {
-            "model": self._model_id,
+            # Omitting model uses the primary slot without asking Studio to resolve a display label.
+            **({} if self._native_resident else {"model": self._model_id}),
             "messages": msgs,
             "stream": True,
             "enable_thinking": enable_thinking,
@@ -1670,6 +1692,7 @@ def connect_studio_server(
     image_generator: Optional[str] = None,
     require_idle: bool = False,
     expected_resident: Optional[tuple[str, Optional[str]]] = None,
+    attach_native: bool = False,
 ):
     """Backend on a running Unsloth server, or None (caller loads locally)."""
     base_url = find_studio_server()
@@ -1708,6 +1731,17 @@ def connect_studio_server(
     if image_generator:
         backend._require_image_swap_support()
         backend.image_generator = image_generator
+    if attach_native:
+        status = backend._native_status(expected_resident) if expected_resident else None
+        if not status:
+            typer.echo(
+                "Studio changed while the picker was open. Run unsloth chat again.", err = True
+            )
+            raise typer.Exit(code = 1)
+        backend._native_resident = expected_resident
+        backend.gguf_variant = status.get("gguf_variant")
+        backend.supports_images = bool(status.get("is_vision"))
+        return backend
     from unsloth_cli._npu import npu_model_path, prepare_npu_model
 
     npu_path = npu_model_path(model)

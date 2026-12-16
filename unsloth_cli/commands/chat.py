@@ -12,6 +12,7 @@ import typer
 
 from unsloth_cli._inference import (
     SpeculativeType,
+    chat_resident,
     collect_stream,
     configure_quiet_logging,
     connect_studio_server,
@@ -195,7 +196,7 @@ def _pick_model(console, status: Optional[dict] = None) -> str:
     from unsloth_cli._model_picker import pick_model_entry
 
     status = status or {}
-    loaded = status.get("model_identifier") if status.get("yours") is not False else None
+    loaded = chat_resident(status)
     if not loaded:
         return pick_model_entry(console).model
     quant = status.get("gguf_variant") or ""
@@ -369,6 +370,7 @@ def chat(
         raise typer.Exit(code = 1)
 
     picker_guard = {}
+    attach_native = False
     if model is None:
         if is_mlx_distributed:
             if should_print:
@@ -385,15 +387,18 @@ def chat(
             raise typer.Exit(code = 1)
         model = _pick_model(console, studio_status)
         # Even if Studio only appeared while the picker was open, never replace an unseen model.
-        resident = status.get("model_identifier") if status.get("yours") is not False else None
+        resident = chat_resident(status)
         picker_guard = (
             {"expected_resident": (resident, status.get("gguf_variant"))}
             if resident
             else {"require_idle": True}
         )
+        attach_native = bool(resident and model == resident and not status.get("model_identifier"))
+        if attach_native:
+            picker_guard["attach_native"] = True
     from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
 
-    target = ollama_load_target(model)
+    target = model if attach_native else ollama_load_target(model)
     if target != model and not system_prompt:
         system_prompt = ollama_system_prompt(target)
     model = target
@@ -401,8 +406,10 @@ def chat(
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
-    npu_path = npu_model_path(model)
-    if npu_path:
+    npu_path = None if attach_native else npu_model_path(model)
+    if attach_native:
+        model_config = SimpleNamespace(display_name = model, is_gguf = True, is_lora = False)
+    elif npu_path:
         if image_generator:
             raise typer.BadParameter(image_swap_requirement)
         model = npu_path
@@ -467,6 +474,9 @@ def chat(
         )
     )
     server_mode = chat_backend is not None
+    if attach_native and not server_mode:
+        err.print("Studio disconnected. Run unsloth chat again.")
+        raise typer.Exit(code = 1)
     if npu_path and not server_mode:
         if should_print:
             err.print(

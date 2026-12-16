@@ -20743,7 +20743,14 @@ async def load_model_gated(
                 # Read the same account-visible identity as the picker, after waiting for the
                 # load gate. Keep status routing local to its task.
                 current = await asyncio.create_task(get_status(current_subject))
-                if (current.model_identifier, current.gguf_variant) != request.expected_resident:
+                if (
+                    not isinstance(current, InferenceStatusResponse)
+                    or (
+                        current.model_identifier or current.active_model,
+                        current.gguf_variant,
+                    )
+                    != request.expected_resident
+                ):
                     raise HTTPException(
                         status_code = 409,
                         detail = "The loaded model changed. Reopen the model picker and try again.",
