@@ -13462,9 +13462,6 @@ class LlamaCppBackend:
         intent = self._last_load_intent
         return intent.model_identifier if intent is not None else None
 
-    def wait_for_crash_reload(self, timeout: float) -> bool:
-        return self._crash_reload_done.wait(timeout)
-
     @property
     def is_active(self) -> bool:
         """True if a llama-server process exists (loading or loaded)."""

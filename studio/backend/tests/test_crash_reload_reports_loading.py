@@ -103,3 +103,52 @@ def test_no_reload_means_no_wait_and_nothing_loading(monkeypatch):
     b, _, _ = _crashed_backend(monkeypatch)
     assert _waiter().wait(2)
     assert asyncio.run(inference_route.get_status("tester")).loading == []
+
+
+def test_recovery_status_checks_visibility_of_the_reloading_model(monkeypatch):
+    b, reloading, release = _crashed_backend(monkeypatch)
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(
+        inference_route.account_access, "resident_hidden", lambda kind, ref = None: ref == MODEL
+    )
+    thread = threading.Thread(target = b._respawn_if_dead)
+    thread.start()
+    try:
+        assert reloading.wait(3)
+        assert asyncio.run(inference_route.get_status("tester")).loading == []
+    finally:
+        release.set()
+        thread.join(3)
+
+
+def test_stop_interrupts_only_its_waiter_without_tying_up_the_executor(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    b, reloading, release = _crashed_backend(monkeypatch)
+    thread = threading.Thread(target = b._respawn_if_dead)
+    thread.start()
+
+    async def exercise():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers = 1))
+        stop = threading.Event()
+        request = SimpleNamespace(state = SimpleNamespace(generation_cancel_event = stop))
+        other = asyncio.create_task(inference_route._await_crash_reload())
+        try:
+            await asyncio.sleep(0.05)
+            await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
+            waiting = asyncio.create_task(inference_route._await_crash_reload(request))
+            await asyncio.sleep(0.05)
+            stop.set()
+            with pytest.raises(inference_route.HTTPException) as exc:
+                await asyncio.wait_for(waiting, 1)
+            assert exc.value.status_code == 409
+            assert not other.done()
+        finally:
+            release.set()
+            await asyncio.wait_for(other, 2)
+
+    assert reloading.wait(3)
+    asyncio.run(exercise())
+    thread.join(3)
+    assert b.is_loaded
