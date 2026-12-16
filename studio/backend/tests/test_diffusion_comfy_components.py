@@ -422,7 +422,7 @@ def test_comfy_encoder_cache_blob_keeps_scales(tmp_path, monkeypatch, fmt):
     blob = _save(tmp_path / "blobs" / ("a" * 64), out)
     regular = _save(tmp_path / "regular.safetensors", out)
     monkeypatch.delenv("UNSLOTH_COMFY_COMPONENT_BLOBS", raising = False)
-    assert scan_comfy_quant(blob) is None  # unrelated file probes still require a suffix
+    assert scan_comfy_quant(blob) is None
 
     def build(path):
         return C.build_text_encoder(
