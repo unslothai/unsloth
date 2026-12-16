@@ -56,12 +56,18 @@ TOOL_UNATTENDED_MESSAGE = (
     "Only Full access, which the installation owner can give a task, allows calls like this."
 )
 
+TOOL_REFUSED_MESSAGE = (
+    "This call was not run: it needs the owner's approval, and this run is set to refuse such "
+    "calls instead of asking."
+)
+
 # On the slot, not the return value: tests patch wait_tool_decision with fakes returning bare
 # "allow"/"deny".
 DECISION_ANSWERED = "answered"
 DECISION_CANCELLED = "cancelled"
 DECISION_EXPIRED = "expired"
 DECISION_UNATTENDED = "unattended"
+DECISION_REFUSED = "refused"
 
 
 def decision_reason(slot) -> Optional[str]:
@@ -76,6 +82,8 @@ def denied_tool_message(reason) -> str:
         return TOOL_APPROVAL_EXPIRED_MESSAGE
     if reason == DECISION_UNATTENDED:
         return TOOL_UNATTENDED_MESSAGE
+    if reason == DECISION_REFUSED:
+        return TOOL_REFUSED_MESSAGE
     return TOOL_REJECTED_MESSAGE
 
 
@@ -196,6 +204,10 @@ def wait_tool_decision(
     # Run ids are account-local, so ask attendance under the same account, or one tenant follower answers for another tenant run.
     account_id = getattr(cancel_event, "durable_account_id", "") or ""
     renew_lease = getattr(cancel_event, "renew_lease", None)
+    # A caller that answers approvals itself (the claw, from its window or Telegram) sets its own
+    # wait on the event, or tells the gate to refuse at once; unattended work may then still ask.
+    attended_s = getattr(cancel_event, "approval_timeout_s", None)
+    refuse = bool(getattr(cancel_event, "approval_refuse", False))
 
     def _settle(verdict, reason):
         if not isinstance(slot, dict):
@@ -208,7 +220,11 @@ def wait_tool_decision(
         return verdict
 
     try:
-        if _is_unattended():
+        if refuse:
+            return _settle("deny", DECISION_REFUSED)
+        if attended_s is not None:
+            park, timeout = False, float(attended_s)
+        elif _is_unattended():
             return _settle("deny", DECISION_UNATTENDED)
         # `waited` resets when a follower is seen; `total` never does. Both bound a park.
         waited = 0.0

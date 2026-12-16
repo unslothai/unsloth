@@ -8,7 +8,7 @@ studio run; other launchers leave it unset, so no tools"""
 import contextvars
 from contextlib import contextmanager
 from functools import partial, wraps
-from typing import Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 _tool_policy: Optional[bool] = None
 _tool_policy_default: Optional[bool] = None
@@ -19,6 +19,12 @@ _force_disabled: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 _direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_policy_direct_local", default = False
+)
+# A caller's own approval rule for the requests it makes in-process (the claw sets one around its
+# turns): (name, arguments) -> True asks, False never asks, None leaves it to the rules below.
+# Tasks and tool threads copy the context they start in, so the request's tool loop sees it.
+confirmation_override: contextvars.ContextVar[Optional[Callable[[str, Any], Optional[bool]]]] = (
+    contextvars.ContextVar("tool_policy_confirmation_override", default = None)
 )
 
 
@@ -154,6 +160,10 @@ def needs_tool_confirmation(
         from core.inference import tools
         is_high_risk = is_high_risk or tools.is_high_risk_tool_call
         never_needs = never_needs or tools.never_needs_approval
+    rule = confirmation_override.get()
+    verdict = rule(name, arguments) if rule is not None and confirm_tool_calls else None
+    if verdict is not None:
+        return bool(verdict)
     if not confirm_tool_calls or bypass_permissions or never_needs(name):
         return False
     if permission_mode in ("off", "auto") and _is_computer_tool(name):
