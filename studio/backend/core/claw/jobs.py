@@ -72,6 +72,7 @@ _ARG_ALIASES = {
     "focus": ("focus", "current_focus"),
     "deliver": ("deliver", "notify", "delivery", "report"),
     "enabled": ("enabled", "active"),
+    "max_minutes": ("max_minutes", "timeout_minutes", "timeout"),
 }
 _DELIVER_ALIASES = {
     "on_finding": "on_finding",
@@ -95,6 +96,18 @@ _DELIVER_ALIASES = {
     "none": "never",
     "silent": "never",
 }
+
+
+def _run_limit_s(value: Any) -> int:
+    """max_minutes as seconds, within MIN_TIMEOUT_S and MAX_TIMEOUT_S."""
+    try:
+        minutes = float(str(value).strip().lower().removesuffix("min").removesuffix("m"))
+    except ValueError:
+        raise JobError(
+            f"max_minutes must be a number of minutes, {MIN_TIMEOUT_S // 60} to "
+            f"{MAX_TIMEOUT_S // 60}."
+        ) from None
+    return max(MIN_TIMEOUT_S, min(MAX_TIMEOUT_S, round(minutes * 60)))
 
 
 class JobError(ValueError):
@@ -284,7 +297,8 @@ def confirmation(job: dict, verb: str) -> str:
     from core.claw.schedule_text import describe_schedule
     return (
         f"Job '{job['slug']}' {verb}: {describe_schedule(job['schedule'])} ({job['timezone']}), "
-        f"next run {_local(job['nextRunAt'], job['timezone'])}, delivers {job['deliver']}"
+        f"next run {_local(job['nextRunAt'], job['timezone'])}, delivers {job['deliver']}, "
+        f"up to {round(job['timeoutS'] / 60)} min a run"
         + ("" if job["enabled"] else ", paused")
         + "."
     )
@@ -311,7 +325,11 @@ def manage(
                 _pick(args, "goal"),
                 _pick(args, "deliver"),
                 tz,
-                timeout_s = default_timeout_s,
+                timeout_s = (
+                    _run_limit_s(_pick(args, "max_minutes"))
+                    if _pick(args, "max_minutes") is not None
+                    else default_timeout_s
+                ),
                 focus = _pick(args, "focus"),
             )
             if wake:
@@ -341,8 +359,14 @@ def manage(
             enabled = _pick(args, "enabled")
             if enabled is not None:
                 fields["enabled"] = str(enabled).strip().lower() not in ("false", "0", "no", "off")
+            limit = _pick(args, "max_minutes")
+            if limit is not None:
+                fields["timeoutS"] = _run_limit_s(limit)
             if not fields and goal is None and focus is None:
-                return "Error: nothing to update. Give schedule, goal, focus, deliver or enabled."
+                return (
+                    "Error: nothing to update. Give schedule, goal, focus, deliver, enabled or "
+                    "max_minutes."
+                )
             job = store.update_job(job["id"], **fields) if fields else store.get_job(job["slug"])
             if wake:
                 wake()

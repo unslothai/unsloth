@@ -121,6 +121,26 @@ def test_job_tool_add_update_pause_resume_delete():
     assert jobs.manage({"action": "list"}, tz) == "No jobs yet."
 
 
+def test_a_job_run_limit_can_be_set_and_changed():
+    tz = "UTC"
+    created = jobs.manage(
+        {"action": "add", "name": "proofs", "schedule": "every 2h", "goal": "x", "max_minutes": 45},
+        tz,
+    )
+    assert "up to 45 min a run" in created
+    assert store.get_job("proofs")["timeoutS"] == 45 * 60
+    assert "up to 90 min" in jobs.manage(
+        {"action": "update", "name": "proofs", "timeout": "90m"}, tz
+    )
+    assert store.get_job("proofs")["timeoutS"] == 90 * 60
+    jobs.manage({"action": "update", "name": "proofs", "max_minutes": 600}, tz)
+    assert store.get_job("proofs")["timeoutS"] == jobs.MAX_TIMEOUT_S
+    bad = jobs.manage({"action": "update", "name": "proofs", "max_minutes": "long"}, tz)
+    assert "max_minutes must be a number" in bad
+    jobs.manage({"action": "add", "name": "plain", "schedule": "daily 09:00", "goal": "y"}, tz)
+    assert store.get_job("plain")["timeoutS"] == 900
+
+
 def test_job_tool_errors_are_actionable():
     tz = "UTC"
     assert "goal is required" in jobs.manage(

@@ -115,6 +115,11 @@ JOB = _fn(
             "enum": ["on_finding", "always", "never"],
             "description": "When a run's message reaches the owner. Default on_finding.",
         },
+        "max_minutes": {
+            "type": "integer",
+            "description": "For add/update: how long one run may take before it is stopped, "
+            "1 to 120 minutes. Default 15 unless the owner changed it.",
+        },
     },
     ["action"],
 )

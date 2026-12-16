@@ -384,6 +384,7 @@ _JOB_COLUMNS = {
     "nextRunAt": "next_run_at",
     "anchorAt": "anchor_at",
     "consecutiveFailures": "consecutive_failures",
+    "timeoutS": "timeout_s",
 }
 
 
