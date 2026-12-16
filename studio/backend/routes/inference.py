@@ -12119,6 +12119,82 @@ def _blob_identity(identity: Optional[tuple]) -> Optional[tuple]:
     return tuple(part[-4:] for part in identity) if identity else None
 
 
+def _local_gguf_load_identity(
+    load_path: str,
+    variant: Optional[str],
+    companion_roots: tuple[str, ...],
+    alias_id: Optional[str],
+    resident: tuple[str, Optional[str], Optional[str], Optional[str], Any],
+) -> Optional[tuple]:
+    """What a load of this local GGUF would hand llama-server, as the resident records it:
+    (weights and projector, adapter). None unless that load would also search the resident's
+    companion folder, find the drafters the resident launched with and read its saved settings."""
+    from core.inference.llama_cpp import _lora_file_identity
+    from utils.models import ModelConfig
+    from utils.models.model_config import _local_gguf_companion_search_root
+
+    resident_id, resident_file, resident_variant, resident_alias, resident_intent = resident
+    if not _looks_like_local_path(load_path) or not os.path.exists(os.path.expanduser(load_path)):
+        return None
+    if resident_intent is None:
+        return None
+    try:
+        # As on the load route, a local path needs no Hub guard.
+        config = ModelConfig.from_identifier(
+            model_id = load_path,
+            hf_token = account_access.ambient_hf_token(),
+            gguf_variant = variant,
+            gguf_companion_roots = companion_roots or None,
+        )
+        if config is None or not config.is_gguf or not config.gguf_file or not resident_file:
+            return None
+        if _local_gguf_companion_search_root(
+            load_path, config.gguf_file
+        ) != _local_gguf_companion_search_root(resident_id, resident_file):
+            return None
+
+        def _drafter(path: Optional[str]):
+            # Every shard by inode, as for the weights: a split set can share only its first file.
+            return path and (LlamaCppBackend._gguf_load_source_identity(path) or path)
+
+        drafters = (config.gguf_mtp_file, config.gguf_dspark_file, config.gguf_dflash_file)
+        resident_drafters = (
+            resident_intent.mtp_draft_path,
+            resident_intent.dspark_draft_path,
+            resident_intent.dflash_draft_path,
+        )
+        if tuple(map(_drafter, drafters)) != tuple(map(_drafter, resident_drafters)):
+            return None
+        # One model under two names only while this name reads the resident's saved-settings row:
+        # then it is served like the resident's own id, which keeps the resident whatever it launched with.
+        if _reads_other_settings_row(
+            load_path, alias_id, variant, (resident_id, resident_variant, resident_alias)
+        ):
+            return None
+    except Exception:
+        return None
+    return (
+        LlamaCppBackend._gguf_load_source_identity(config.gguf_file, config.gguf_mmproj_file),
+        _lora_file_identity(config.gguf_lora_file),
+    )
+
+
+def _reads_other_settings_row(
+    load_path: str,
+    alias_id: Optional[str],
+    variant: Optional[str],
+    resident: tuple[str, Optional[str], Optional[str]],
+) -> bool:
+    """Whether this load's saved-settings lookup lands on another row than the resident's own lookup."""
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    resident_id, resident_variant, resident_alias = resident
+    return (
+        resolve_override_for_load(load_path, alias_id, variant)[0]
+        != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]
+    )
+
+
 def _ollama_public_id(ref: str) -> Optional[str]:
     try:
         return ollama_model_ref_public_id(ref)
@@ -13287,6 +13363,38 @@ async def _maybe_auto_switch_model(
             if ollama_target
             else True
         )
+        # Only the owner's resident, loaded and advertised under other names, needs the source
+        # comparison; a managed account keeps the reload and its access checks. A resident launched
+        # with more than its files (extra args, vision off, a template) is not what the folder loads.
+        target_sources = (
+            await asyncio.to_thread(
+                _local_gguf_load_identity,
+                target_id,
+                variant,
+                gguf_companion_roots,
+                override_id,
+                (
+                    backend.model_identifier,
+                    getattr(backend, "_gguf_path", None),
+                    getattr(backend, "hf_variant", None),
+                    getattr(backend, "_openai_advertised_id", None),
+                    getattr(backend, "last_load_intent", None),
+                ),
+            )
+            if target_is_gguf
+            and not ollama_target
+            and not account_access.managed_account()
+            and backend.is_loaded
+            and backend.model_identifier
+            and not getattr(backend, "requested_extra_args", None)
+            and not getattr(backend, "_disable_vision", False)
+            and not getattr(backend, "_chat_template_override", None)
+            and {
+                backend.model_identifier.lower(),
+                (getattr(backend, "_openai_advertised_id", None) or "").lower(),
+            }.isdisjoint({target_id.lower(), override_id.lower()})
+            else None
+        )
 
         def _managed_engine_serves_target() -> bool:
             if (
@@ -13365,7 +13473,19 @@ async def _maybe_auto_switch_model(
                 if not ollama_same_system:
                     return False
             elif loaded_keys.isdisjoint({target_id.lower(), override_id.lower()}):
-                return False
+                # A picked .gguf and the folder another scan root lists are one model when the
+                # folder's load would hand llama-server the same files.
+                resident = (
+                    getattr(backend, "_gguf_load_identity", None),
+                    getattr(backend, "_gguf_lora_identity", None),
+                )
+                if (
+                    not target_sources
+                    or not target_sources[0]
+                    or not _looks_like_local_path(backend.model_identifier)
+                    or resident != target_sources
+                ):
+                    return False
             loaded_companion_roots = tuple(
                 getattr(backend, "_openai_gguf_companion_roots", ()) or ()
             )
