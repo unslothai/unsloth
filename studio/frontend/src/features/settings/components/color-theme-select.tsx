@@ -22,11 +22,15 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { pickHolidayTheme, useHolidayPhase } from "@/features/holiday";
 import {
+  CHRISTMAS_THEME_IDS,
   COLOR_THEMES,
-  FLAVOR_THEME_IDS,
   type ColorThemeId,
+  FLAVOR_THEME_IDS,
   UNSLOTH_THEME_IDS,
+  WINTER_THEME_IDS,
+  isHolidayThemeId,
 } from "../lib/color-themes";
 import { usePalette, useTheme } from "../stores/theme-store";
 
@@ -122,10 +126,14 @@ export function ColorThemeSelect() {
       `settings.appearance.palette.${id as (typeof UNSLOTH_THEME_IDS)[number]}`,
     );
 
+  const holidayPhase = useHolidayPhase();
   const renderItem = (id: ColorThemeId) => (
     <DropdownMenuItem
       key={id}
-      onSelect={() => setPalette(id)}
+      // Holiday picks remember the palette to restore when the season ends.
+      onSelect={() =>
+        isHolidayThemeId(id) ? pickHolidayTheme(id) : setPalette(id)
+      }
       data-palette-value={id}
       aria-checked={palette === id}
       role="menuitemradio"
@@ -174,6 +182,28 @@ export function ColorThemeSelect() {
             </div>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {holidayPhase &&
+          (holidayPhase === "christmas"
+            ? (["christmas", "winter"] as const)
+            : (["winter", "christmas"] as const)
+          ).map((group) => (
+            <DropdownMenuSub key={group}>
+              <DropdownMenuSubTrigger className="gap-2.5">
+                <ThemeChip colors={null} />
+                <span className="flex-1 whitespace-nowrap">
+                  {t(`settings.appearance.palette.${group}`)}
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="flex max-h-[min(--spacing(112),var(--radix-dropdown-menu-content-available-height))] w-64 flex-col">
+                <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+                  {(group === "christmas"
+                    ? CHRISTMAS_THEME_IDS
+                    : WINTER_THEME_IDS
+                  ).map(renderItem)}
+                </div>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
