@@ -8322,7 +8322,8 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   --plus-description: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
   --plus-tint: color-mix(in srgb, var(--plus-bg) 15%, transparent);
   --plus-heading-line: calc(var(--plus-font) * 18 / 13);
-  background-color: color-mix(in srgb, var(--glass-page-popover) 60%, transparent);
+  /* --glass-menu-fill at 85% of the menu floor, so strength and the readability floor still apply. */
+  background-color: color-mix(in srgb, var(--glass-page-popover) min(96%, calc(max(min(100%, calc(var(--glass-tint) + 30%)), var(--glass-read-floor, 0%), calc(var(--glass-menu-floor) * 0.85)) * var(--glass-opacity, 1))), transparent);
   background-image: linear-gradient(var(--plus-tint), var(--plus-tint));
 
   & > [data-slot="dropdown-menu-viewport"] {
