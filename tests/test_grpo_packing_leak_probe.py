@@ -330,9 +330,22 @@ def test_llama_gets_no_mask_hook():
     assert not any(flag in model.__dict__ for flag in FLAGS)
 
 
-def test_packing_off_installs_no_mask_hook(monkeypatch):
+@pytest.mark.parametrize("kind", ["opt", "blind"])
+def test_packing_off_installs_no_mask_hook(monkeypatch, kind):
+    import inspect
+
+    if kind == "blind":
+        # OPT passes position_ids itself on 5.27; this model always needs the hook.
+        if (
+            create_causal_mask is None
+            or "cache_position" in inspect.signature(create_causal_mask).parameters
+        ):
+            pytest.skip(reason = "transformers 4.x mask builder signature")
+        monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
+        model = _BlindLM()
+    else:
+        model = _tiny("opt")
     monkeypatch.setenv("UNSLOTH_GRPO_SEQ_PACKING", "0")
-    model = _tiny("opt")
     _namespace()[HELPER](_trainer(), model)
     assert not any(getattr(m, "_unsloth_mask_position_ids_hooked", False) for m in model.modules())
 
@@ -340,6 +353,8 @@ def test_packing_off_installs_no_mask_hook(monkeypatch):
 def test_kill_switch_keeps_the_old_behaviour(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "0")
     _probe_only(monkeypatch)
+    _no_mask_hook(monkeypatch)
+    _blind_opt_mask(monkeypatch)
     model = _tiny("opt")
     _namespace()[HELPER](_trainer(), model)
     assert not any(flag in model.__dict__ for flag in FLAGS)
