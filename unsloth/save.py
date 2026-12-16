@@ -5948,8 +5948,11 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._gguf_load import ADAPTER_GGUF_RECORD
+
     moved = []
-    for name in _LORA_ADAPTER_FILES:
+    # The GGUF record names the base a GGUF-trained adapter loads onto, so it travels with the adapter.
+    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD,):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
