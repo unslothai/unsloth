@@ -330,6 +330,15 @@ jobs:
             tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
             tests/test_diffusion_int8_cutlass_priced_race.py
 
+      - name: Studio Hub tests
+        # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
+        # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
+        # only for packages that cannot be imported, and must not share a session with tests/.
+        if: matrix.scope == 'full' && matrix.shard == 'rest'
+        working-directory: studio/backend
+        run: |
+          python -m pytest hub/tests -q -rs --tb=short --timeout=330
+
       - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
         # without it (it skipped these cases). trl stays at Studio's pin, which keeps datasets at the studio.txt version.
