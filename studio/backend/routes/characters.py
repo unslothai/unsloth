@@ -56,7 +56,6 @@ class CharacterVoice(BaseModel):
     studioVoiceId: Optional[ShortText] = None
     systemVoiceURI: Optional[Annotated[str, Field(max_length = 1000)]] = None
     providerVoice: Optional[ShortText] = None
-    # Unset follows Settings > Voice.
     providerId: Optional[Id] = None
     providerModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
     providerInstructions: Optional[Annotated[str, Field(max_length = 2000)]] = None

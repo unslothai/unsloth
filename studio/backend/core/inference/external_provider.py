@@ -7540,7 +7540,6 @@ class ExternalProviderClient:
         require_clone: bool = False,
     ) -> list[dict[str, str]]:
         voices: list[dict[str, str]] = []
-        # require_clone: only a model advertising clone may see the saved voices (shared connections).
         saved_voices = not require_clone
         if model:
             try:

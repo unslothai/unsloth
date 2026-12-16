@@ -29,7 +29,6 @@ export function speechModelOptions(
   return current && !options.includes(current) ? [...options, current] : options;
 }
 
-/** Loads `load()` once per key; undefined until it settles, and when the key is empty. */
 function useKeyed<T>(key: string, load: () => Promise<T>): T | undefined {
   const [loaded, setLoaded] = useState<{ key: string; value: T }>();
   useEffect(() => {

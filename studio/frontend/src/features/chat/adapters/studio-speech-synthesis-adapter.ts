@@ -425,7 +425,6 @@ export function customTtsTarget(
   settings: { ttsProviderId: string; ttsProviderModel: string },
 ): { providerId: string; model: string } {
   const providerId = override?.providerId?.trim() || settings.ttsProviderId;
-  // The Settings model belongs to the Settings connection; another connection needs its own.
   const settingsModel =
     providerId === settings.ttsProviderId ? settings.ttsProviderModel : "";
   return {

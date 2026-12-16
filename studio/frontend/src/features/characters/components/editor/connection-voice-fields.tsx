@@ -134,7 +134,6 @@ export function ConnectionVoicePicker({
       value={value}
       maxLength={200}
       autoFocus={typing}
-      // Leaving the box empty returns to the list.
       onBlur={() => !value && setTyping(false)}
       placeholder={fallback}
       aria-label={t("characters.voice.voice")}

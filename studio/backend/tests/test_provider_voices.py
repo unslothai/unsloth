@@ -127,7 +127,6 @@ def test_a_disabled_connection_is_refused(voices):
 
 
 def test_voice_listing_shapes():
-    # Studio objects, Kokoro-FastAPI name lists (deduped), junk skipped, capped at 500.
     listed = parse_voice_listing(["a", {"voice_id": "b"}, {"name": "c"}, "a", 3, {"id": " "}])
     assert [v["id"] for v in listed] == ["a", "b", "c"]
     assert parse_voice_listing({"voices": None}) == []
