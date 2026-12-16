@@ -10,6 +10,9 @@ every time the port moves.
 Dismissal records the allocation it was dismissed AT, not a bare boolean: someone who
 acts on the advice, raises 32 GB to 64 GB and still runs short is in a new situation
 worth one more mention, which a flag would silence forever.
+
+Dismissal silences only the load-time toast; Settings > Resources still shows the advice
+and can clear the dismissal.
 """
 
 from __future__ import annotations
@@ -80,3 +83,9 @@ def dismiss_notice(current_gb: Optional[float]) -> Optional[float]:
     except Exception:
         return existing
     return value
+
+
+def clear_dismissal() -> None:
+    """Settings' "Show again": the next load that outgrows the allocation notifies again. Raises, unlike dismiss_notice, so the button can say it failed."""
+    from storage.studio_db import upsert_app_settings
+    upsert_app_settings({IGPU_CARVEOUT_NOTICE_KEY: None}, read_back = False)

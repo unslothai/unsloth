@@ -9745,7 +9745,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
 
 
 def _live_carveout_advice(llama_backend: LlamaCppBackend) -> Optional[dict]:
-    """Re-read here, not cleared on dismissal: the settings route holds no backend reference, and a resident reuse skips the launch-time gate."""
+    """The one dismissal gate: the backend keeps dismissed advice for Settings, and a resident reuse returns it here too."""
     advice = getattr(llama_backend, "last_carveout_advice", None)
     if not advice:
         return None
@@ -9758,6 +9758,19 @@ def _live_carveout_advice(llama_backend: LlamaCppBackend) -> Optional[dict]:
         # once more is the safe side.
         pass
     return advice
+
+
+def resident_carveout_advice() -> Optional[dict]:
+    """For Settings: dismissed or not, since the chat adopts a resident model without /load and never re-toasts it. Largest need among the loaded GGUFs this account can see."""
+    backends = [slot.llama for slot in model_slots.visible()]
+    if not account_access.resident_hidden("chat", _loaded_slot_ident()):
+        backends.append(_llama_cpp_backend)
+    found = [
+        advice
+        for backend in backends
+        if backend.is_loaded and (advice := getattr(backend, "last_carveout_advice", None))
+    ]
+    return max(found, key = lambda advice: advice.get("needed_gb") or 0, default = None)
 
 
 def _gguf_load_response(

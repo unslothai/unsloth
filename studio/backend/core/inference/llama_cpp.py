@@ -21775,11 +21775,7 @@ class LlamaCppBackend:
             # and not on Vulkan, which was classified above.
             if not is_vulkan_backend and not self._amd_apu_wants_unified_memory(gpu_indices):
                 return
-            # Asked last, so the common path never pays a database round trip.
-            from utils.igpu_carveout_notice_settings import notice_already_dismissed
-
-            if notice_already_dismissed(advice.get("current_gb")):
-                return
+            # Kept even when dismissed: Settings still shows it, and the route drops it from the load response.
             advice["message"] = self._igpu_carveout_advice_message(advice)
             self._last_carveout_advice = advice
             logger.info(
