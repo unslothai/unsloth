@@ -30,7 +30,7 @@ test("Fahrenheit converts before rounding", () => {
   assert.equal(formatTemperature(0, "F"), "32°F");
   assert.equal(formatTemperature(100, "F"), "212°F");
   assert.equal(formatTemperature(-40, "F"), "-40°F");
-  // 61.4 C = 142.52 F; rounding the Celsius first would give 142.
+  // 61.4 C = 142.52 F; rounding Celsius first would give 142.
   assert.equal(formatTemperature(61.4, "F"), "143°F");
   assert.equal(temperatureValue(85, "F"), 185);
   assert.equal(temperatureSuffix("F"), "°F");
