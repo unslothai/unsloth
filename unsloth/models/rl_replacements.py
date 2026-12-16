@@ -8903,6 +8903,7 @@ def _unsloth_grpo_npr_key(row):
             except (TypeError, ValueError):
                 pass  # Opaque objects have no stable repr; visit below still hashes their media.
             else:
+                # The "json" tag keeps this apart from a string column holding the same text.
                 scalars.append((name, "json", encoded))
         visit(value)
     prompt = row.get("prompt", None)

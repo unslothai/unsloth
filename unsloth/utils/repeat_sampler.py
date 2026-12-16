@@ -29,6 +29,7 @@ def install_npr_checkpointing(trainer):
         result = save_rng(output_dir, *args, **kwargs)
         snapshot = getattr(trainer, "_unsloth_npr_epoch", None)
         if trainer.args.should_save and snapshot is not None:
+            # Mid-epoch: replay the epoch's start state; refills drew extra permutations since.
             replay = bool(trainer.state.epoch % 1)
             rng = None
             epoch_solved, generator, start_rng = snapshot
