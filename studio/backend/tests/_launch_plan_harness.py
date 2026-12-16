@@ -65,8 +65,6 @@ PROFILES = {
     # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
-    # Text-only load on a 16-thread host whose build ships --kv-resident and the CUDA resident-KV
-    # library (the FLEET4 RTX 3080 box): the 8-10 GB Qwen4 Q4 spec-off plan grows 32K -> 48K.
     "txt16_kvr": {
         "cpus": 16,
         "phys": 16,
@@ -229,7 +227,6 @@ def cells(full = None):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
-    # 64 GB hosts stay at 32K: the 48K slot needs half the available host RAM still free.
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for vram in (8, 10):
             for ram in (64, 128):
@@ -797,7 +794,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
     if prof.get("kvr_lib"):
-        # A --kv-resident build: the CUDA library reads GGML_CUDA_KV_RESIDENT.
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
             d, g, name, *a, **k

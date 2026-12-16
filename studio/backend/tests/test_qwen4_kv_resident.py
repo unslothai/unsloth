@@ -297,7 +297,6 @@ def _plain_ok(
 def test_plain_window_admission():
     assert _plain_ok()
     assert _plain_ok(free_mib = 9928, total_mib = 10240)
-    # The measured FLEET4 RTX 3080 plan: ubatch 1536 and 60 GB of available host RAM.
     assert _plain_ok(
         cmd = [*_PLAIN, "--ubatch-size", "1536", "--cache-ram", "8192"],
         free_mib = 9928,

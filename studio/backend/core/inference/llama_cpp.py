@@ -10885,10 +10885,7 @@ def _qwen4_window_ctx_ok(
     )
 
 
-# 8-10 GB Qwen4 Q4 plans where Auto gives up embedded MTP: grow the single F16 slot
-# 32K -> 48K and keep the stock 32K prefix resident on 2 MiB pages (one straddle and
-# one sink page). Measured on an RTX 3080 10 GB: same speed within A/A, identical
-# greedy text, a 44K prompt loads. On by default; UNSLOTH_QWEN4_PLAIN_WINDOW=0 turns it off.
+# 8-10 GB Qwen4 Q4 plans where Auto gives up embedded MTP: grow the F16 slot 32K -> 48K.
 _QWEN4_PLAIN_WINDOW_ENV = "UNSLOTH_QWEN4_PLAIN_WINDOW"
 _QWEN4_PLAIN_WINDOW_CELLS = 28672
 # Full pinned backing plus room for the extra 16K cells of a saved F16 state.
@@ -10916,9 +10913,8 @@ def _qwen4_plain_window_ok(
         and total_mib - free_mib <= 512
         and (available_mib or 0) >= 48 * 1024
         and peak_bytes
-        # Leave at least half the available host budget free after the larger pinned load.
         and 2 * (peak_bytes + _QWEN4_PLAIN_WINDOW_HOST) <= available_mib * 1024**2
-        # Only the measured quant: IQ3 keeps fewer expert hits and was not benchmarked.
+        # Only the benchmarked quant; IQ3 was never measured.
         and os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl")
         and _argv_moe_cache_auto(cmd)
         and _last_flag_value(cmd, frozenset({"--fit"})) == "on"
@@ -43432,8 +43428,7 @@ class LlamaCppBackend:
                             "of the routed experts if ROCm cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
-                # Price this separately after the thin-link CPU decision. Re-running the
-                # earlier speculative fit could select a different drafter or KV type.
+                # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
                 _plain_window = bool(
                     _qwen4_plain_window_enabled(os.environ)
                     and _spill_cache_cap.get("uncapped", 0) >= _QWEN4_WINDOW_CTX
@@ -44833,7 +44828,6 @@ class LlamaCppBackend:
                             str(_QWEN4_PLAIN_WINDOW_CELLS),
                         ]
                         if _grow_plain:
-                            # Keep the original argv for every recovery rung.
                             _plain_base = run_cmd
                             run_cmd = list(run_cmd)
                             run_cmd[run_cmd.index("-c") + 1] = str(_QWEN4_WINDOW_CTX)
@@ -45250,7 +45244,6 @@ class LlamaCppBackend:
                             and _crashed_proc.returncode != 0
                         )
                         if _grow_plain and _startup_crashed:
-                            # Restore the original context before giving up the expert cache.
                             logger.warning(
                                 "48K resident KV launch failed. Retrying the stock 32K plan."
                             )
