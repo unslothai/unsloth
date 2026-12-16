@@ -12992,6 +12992,12 @@ class DiffusionBackend:
                                     )
                                     self._raise_if_load_cancelled(_load_token)
                                 _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
+                                # Offline, staging may resolve the base in the import-time cache root after a
+                                # Settings cache change (one root only, else None); Krea assembles from that
+                                # snapshot then. Online it still resolves its components by repository id.
+                                component_dir = _base_local_dir
+                                if fam.name == KREA2_FAMILY_NAME and not local_files_only:
+                                    component_dir = None
                                 # A hosted pre-cast fp8 text encoder skips the dense TE download; the cast re-applies idempotently.
                                 pipe_kwargs.update(
                                     te_prequant_pipe_kwargs(
@@ -13003,19 +13009,9 @@ class DiffusionBackend:
                                         hf_token = hf_token,
                                         logger = logger,
                                         local_files_only = local_files_only,
-                                        # krea assembles from fetch_base below, never the staged dir
-                                        dense_source = (
-                                            None
-                                            if fam.name == KREA2_FAMILY_NAME
-                                            else _base_local_dir
-                                        )
+                                        dense_source = component_dir
                                         or (fetch_base if local_files_only else None),
-                                        # the config from the dir assembly reads, the id for checkpoint compatibility
-                                        config_source = (
-                                            None
-                                            if fam.name == KREA2_FAMILY_NAME
-                                            else _base_local_dir
-                                        ),
+                                        config_source = component_dir,
                                         dense_twins = _twins_ok,
                                     )
                                 )
@@ -13332,7 +13328,7 @@ class DiffusionBackend:
                                     try:
                                         # fp32 on an fp16-only card would widen the DiT to 51 GB in host RAM.
                                         small_host = self._small_host_decision(
-                                            fetch_base,
+                                            component_dir or fetch_base,
                                             pipe_kwargs,
                                             target,
                                             dtype,
@@ -13340,7 +13336,7 @@ class DiffusionBackend:
                                             dense_denoiser = small_host_dense,
                                             fetch = _per_component_small_host_fetch(
                                                 fetch_base,
-                                                None,
+                                                component_dir,
                                                 local_files_only,
                                                 hub_token,
                                                 skip = tuple(pipe_kwargs),
@@ -13348,7 +13344,7 @@ class DiffusionBackend:
                                             ),
                                         )
                                         pipe = load_krea2_pipeline(
-                                            fetch_base,
+                                            component_dir or fetch_base,
                                             dtype,
                                             hf_token = hf_token,
                                             check_cancelled = lambda: self._raise_if_load_cancelled(
