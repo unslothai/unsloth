@@ -175,6 +175,8 @@ DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
+# "0": place the VAE once per image instead of once per lockstep decode group on sequential / parked-VAE tiers.
+GROUP_VAE_DECODE_ENV = "UNSLOTH_H3_IMAGE_GROUP_VAE_DECODE"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
 
@@ -846,6 +848,34 @@ def size_short_edge(
         max(multiple, round(width * scale / multiple) * multiple),
         max(multiple, round(height * scale / multiple) * multiple),
     )
+
+
+# "0": the request guard charges each extra reference the flat 1 MP of an SD-style canvas (8192 MiB), 66-70 GB for a
+# 9-picture edit at any canvas.
+GUARD_REFERENCE_PRICE_ENV = "UNSLOTH_H3_IMAGE_GUARD_REFERENCE_PRICE"
+# MiB the request guard charges per MP of extra-reference DiT rows: about 1.8x the measured per-row slope
+# (STREAM_WORKING_GB_PER_MP, 0.30 GB/MP). A reference is only rows in the one joint sequence; its VAE encode runs and
+# frees before the denoise, so nothing per reference is live beside the others.
+GUARD_REFERENCE_MIB_PER_MP = 512
+# The scale the guard's ``condition_pixels`` are charged at (``estimate_tiled_image_runtime_mib``).
+_GUARD_CONDITION_MIB_PER_MP = 8192
+
+
+def guard_reference_price_enabled() -> bool:
+    return not _env_off(GUARD_REFERENCE_PRICE_ENV)
+
+
+def guard_condition_pixels(sizes: Sequence[tuple]) -> Optional[int]:
+    """Condition pixels the request guard charges for the extra references (Picture 2 on), on its 8192 MiB/MP scale:
+    each at the area the VAE copy takes under the reference short-edge rule, at ``GUARD_REFERENCE_MIB_PER_MP``. Picture
+    1 is not charged here (as before). None under the kill switch (the flat charge stands)."""
+    if not guard_reference_price_enabled():
+        return None
+    rows = 0
+    for width, height in sizes:
+        w, h = size_short_edge(int(width), int(height), *H3_IMAGE_REFERENCE_SHORT_EDGE)
+        rows += w * h
+    return int(rows * GUARD_REFERENCE_MIB_PER_MP // _GUARD_CONDITION_MIB_PER_MP)
 
 
 # Reference edit workflow: Picture 1 to this many MP (area), then cover-cropped to multiples of 32.
@@ -1691,6 +1721,10 @@ def pinned_stream_enabled() -> bool:
 def stream_spread_enabled() -> bool:
     """Streamed DiT blocks spaced among the resident ones, so their copies overlap resident compute (same weights)."""
     return not _env_off(STREAM_SPREAD_ENV)
+
+
+def group_vae_decode_enabled() -> bool:
+    return not _env_off(GROUP_VAE_DECODE_ENV)
 
 
 def stream_inflight() -> int:
@@ -2802,6 +2836,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._unsloth_h3_device: Any = None
         self._unsloth_h3_te_loader: Optional[Callable[[], Any]] = None
         self._unsloth_h3_streamers: list = []
+        self._unsloth_h3_enter_depth: dict[str, int] = {}
         self._unsloth_h3_last_stats: dict = {}
         self._unsloth_h3_ref_posteriors: "OrderedDict[tuple, Any]" = OrderedDict()
         self._unsloth_h3_ref_stats: dict = {"hits": 0, "misses": 0}
@@ -2959,15 +2994,19 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if module is None:
             return None
         if self._placement() == PLACE_SEQUENTIAL:
-            try:
-                module.to(self._device())
-            except BaseException:
-                # Module.to can fail after a prefix reached the card, before the phase's finally is active.
+            depths = self.__dict__.setdefault("_unsloth_h3_enter_depth", {})
+            depth = int(depths.get(name, 0))
+            if depth == 0:
                 try:
-                    self._leave(name)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
-                raise
+                    module.to(self._device())
+                except BaseException:
+                    # Module.to can fail after a prefix reached the card, before the phase's finally is active.
+                    try:
+                        self._leave(name)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
+                    raise
+            depths[name] = depth + 1
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.enter()
@@ -2979,8 +3018,14 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return
         placement = self._placement()
         if placement == PLACE_SEQUENTIAL:
-            module.to("cpu")
-            _empty_cache()
+            depths = self.__dict__.setdefault("_unsloth_h3_enter_depth", {})
+            depth = int(depths.get(name, 0))
+            if depth > 1:
+                depths[name] = depth - 1
+            else:
+                depths.pop(name, None)
+                module.to("cpu")
+                _empty_cache()
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.leave()
@@ -3003,6 +3048,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             streamer.remove()
             streamer._host.clear()
         self._unsloth_h3_streamers.clear()
+        self.__dict__.setdefault("_unsloth_h3_enter_depth", {}).clear()
         self._unsloth_h3_te_loader = None
         self.__dict__.get("_unsloth_h3_ref_posteriors", OrderedDict()).clear()
         owned = getattr(self, "_unsloth_h3_owned", ())
@@ -4023,11 +4069,23 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._leave("transformer")
         out = []
         shape = [len(b) for b in batches]
-        for job in jobs:
-            job["stats"]["lockstep"] = len(jobs)
-            job["stats"]["batched"] = shape
-            out_h, out_w = job.get("out_size") or (height, width)
-            out.append(self._render_finish(job, out_h, out_w, output_type))
+        group_vae = (
+            output_type != "latent"
+            and len(jobs) >= 2
+            and group_vae_decode_enabled()
+            and getattr(self, "vae", None) is not None
+        )
+        if group_vae:
+            self._enter("vae")
+        try:
+            for job in jobs:
+                job["stats"]["lockstep"] = len(jobs)
+                job["stats"]["batched"] = shape
+                out_h, out_w = job.get("out_size") or (height, width)
+                out.append(self._render_finish(job, out_h, out_w, output_type))
+        finally:
+            if group_vae:
+                self._leave("vae")
         return out
 
     def _decode(self, latents: Any, height: int, width: int, output_type: str) -> list:

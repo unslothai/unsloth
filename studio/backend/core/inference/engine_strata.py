@@ -331,8 +331,10 @@ class Strata(ServerEngine):
     exact_token_count = True
     # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
     sets_device_mask = True
+    picks_context = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
+    prompt_progress = True
 
     def install_reason(self) -> str | None:
         from importlib.util import find_spec
@@ -480,8 +482,7 @@ class Strata(ServerEngine):
                 "--feed",
                 f"{_RELEASES}/v{self.version}/strata-feed.json",
                 *model_args,
-                "--context",
-                launch.context,
+                *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,
                 "--gpu",
@@ -537,6 +538,10 @@ class Strata(ServerEngine):
         return (
             isinstance(health, dict) and health.get("status") == "ok" and bool(health.get("loaded"))
         )
+
+    def served_context(self, health, get) -> int:
+        context = health.get("max_context") if isinstance(health, dict) else None
+        return context if type(context) is int and context > 0 else 0
 
     def count_tokens(self, post, model, body) -> int:
         # Strata's Anthropic-shaped endpoint takes the system prompt as a field.

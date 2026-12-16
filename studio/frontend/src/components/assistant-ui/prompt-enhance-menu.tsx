@@ -59,6 +59,7 @@ import {
   Refresh01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type KeyboardEvent,
@@ -402,7 +403,7 @@ export function PromptEnhanceSubmenu({
         <span className="relative flex shrink-0 items-center gap-1">
           {o.pinned ? (
             <HugeiconsIcon
-              icon={PinIcon}
+              icon={PinSolidIcon}
               strokeWidth={1.75}
               className="absolute right-0 size-[calc(14px*var(--ui-space-scale,1))] text-muted-foreground transition-opacity group-hover/enhance:opacity-0 group-data-[highlighted]/enhance:opacity-0"
             />

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .diffusion_families import IDEOGRAM4_FAMILY_NAME
+from .diffusion_families import IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME
 
 # Planner declined (dense shards kept): the loader must not re-decide and fetch the artifact inline.
 PIPELINE_SEED_DECLINED = "__declined__"
@@ -16,7 +16,7 @@ PIPELINE_SEED_DECLINED = "__declined__"
 DENOISER_COMPONENT = "transformer"
 
 # Ideogram's assembler never sees ``pipe_kwargs``, so a seed would be dropped after the plan dropped its dense shards.
-_UNSEEDABLE_PIPELINE_FAMILIES = (IDEOGRAM4_FAMILY_NAME,)
+_UNSEEDABLE_PIPELINE_FAMILIES = (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
 
 
 def pipeline_seed_supported(fam: Any) -> bool:

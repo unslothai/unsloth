@@ -33,7 +33,8 @@ import {
   renameChatProject,
   updateChatProjectInstructions,
 } from "../hooks/use-chat-projects";
-import type { ProjectRecord } from "../types";
+import type { ProjectMemoryMode, ProjectRecord } from "../types";
+import { ProjectMemorySection } from "./project-memory";
 import { listMcpServers, type McpServerConfig } from "../api/mcp-servers-api";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
@@ -214,6 +215,9 @@ export function EditProjectDialog({
   const [sandboxFolder, setSandboxFolder] = useState(
     project?.sandboxWorkingFolder ?? false,
   );
+  const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>(
+    project?.memoryMode ?? "default",
+  );
   const [busy, setBusy] = useState(false);
   const [folderBusy, setFolderBusy] = useState(false);
   const nameImeRef = useRef(newInputImeState());
@@ -234,6 +238,7 @@ export function EditProjectDialog({
     setInstructions(project?.instructions ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
     setSandboxFolder(project?.sandboxWorkingFolder ?? false);
+    setMemoryMode(project?.memoryMode ?? "default");
     setBusy(false);
     setFolderBusy(false);
   }
@@ -256,8 +261,13 @@ export function EditProjectDialog({
       mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
   const sandboxChanged =
     sandboxFolder !== (project.sandboxWorkingFolder ?? false);
+  const memoryModeChanged = memoryMode !== (project.memoryMode ?? "default");
   const dirty =
-    nameChanged || instructionsChanged || mcpChanged || sandboxChanged;
+    nameChanged ||
+    instructionsChanged ||
+    mcpChanged ||
+    sandboxChanged ||
+    memoryModeChanged;
 
   function close() {
     if (busy || folderBusy) return;
@@ -285,6 +295,10 @@ export function EditProjectDialog({
         await updateStoredChatProject(target.id, {
           sandboxWorkingFolder: sandboxFolder,
         });
+      }
+      if (memoryModeChanged) {
+        await updateStoredChatProject(target.id, { memoryMode });
+        void refreshContextUsage({ invalidate: true });
       }
       onOpenChange(false);
     } catch (err) {
@@ -386,6 +400,13 @@ export function EditProjectDialog({
             className="mt-0.5 resize-none rounded-xl"
           />
         </div>
+        <ProjectMemorySection
+          key={`memory-${project.id}`}
+          projectId={project.id}
+          value={memoryMode}
+          onChange={setMemoryMode}
+          disabled={busy || folderBusy}
+        />
         <ProjectMcpServers
           key={`mcp-${project.id}`}
           value={mcpServerIds}

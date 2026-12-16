@@ -550,6 +550,7 @@ from .import_fixes import (
     patch_peft_weight_converter_compatibility,
     patch_peft_float8_adapter_upcast,
     patch_peft_shared_active_adapter,
+    patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
     patch_accelerate_recursively_apply,
@@ -566,7 +567,7 @@ fix_transformers_flash_attention_mrope_packed_sequence()
 fix_transformers_flash_attention_mrope_packed_rows()
 fix_transformers_chunked_mask_block_sequence_ids()
 fix_transformers_flex_mask_graph_breaks()
-# CVE-2026-4372 / 5241 / 9856 and the tokenizer_config.json vocab path traversal, no-ops once
+# Config and path-traversal patches; no-ops once
 # transformers carries the fix; before any config or tokenizer loads.
 fix_transformers_untrusted_config_fields()
 fix_transformers_chat_template_path_traversal()
@@ -661,6 +662,7 @@ fix_peft_transformers_weight_conversion_import()
 patch_peft_weight_converter_compatibility()
 patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
+patch_peft_lora_only_bias()
 # After peft is importable, so the already-bound is_torchao_available in peft.tuners.lora.torchao is
 # replaced too, not just import_utils'.
 fix_peft_stale_torchao_import_error()
@@ -729,6 +731,7 @@ del fix_peft_transformers_weight_conversion_import
 del patch_peft_weight_converter_compatibility
 del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
+del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
 del patch_accelerate_recursively_apply

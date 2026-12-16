@@ -82,6 +82,13 @@ def _forks(entries: list[dict], branch: list[dict]) -> list[int]:
     return [i for i, entry in enumerate(branch) if children.get(entry.get("parentId"), 0) > 1]
 
 
+def _image(block: dict) -> dict | None:
+    mime = str(block.get("mimeType") or "")
+    if block.get("type") == "image" and block.get("data") and mime.startswith("image/"):
+        return {"data": str(block["data"]), "mimeType": mime}
+    return None
+
+
 def _parts(message: dict) -> list[dict]:
     content = message.get("content")
     if isinstance(content, str):
@@ -94,13 +101,9 @@ def _parts(message: dict) -> list[dict]:
         kind = block.get("type")
         if kind == "text":
             parts += text_part(block.get("text"))
-        elif (
-            kind == "image"
-            and block.get("data")
-            and str(block.get("mimeType") or "").startswith("image/")
-        ):
+        elif image := _image(block):
             images.append(
-                {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
+                {"type": "image", "image": f"data:{image['mimeType']};base64,{image['data']}"}
             )
         elif kind == "toolCall":
             args = block.get("arguments")
@@ -111,6 +114,15 @@ def _parts(message: dict) -> list[dict]:
                 )
             )
     return images + parts
+
+
+def _result(message: dict) -> str | dict:
+    blocks = [b for b in message.get("content") or [] if isinstance(b, dict)]
+    text = clean_text(
+        "\n\n".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")
+    )
+    images = [image for b in blocks if (image := _image(b))]
+    return {"text": text, "images": images} if images else text
 
 
 def _bash_parts(message: dict) -> list[dict]:
@@ -161,13 +173,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if role == "toolResult":
             call = calls.get(str(message.get("toolCallId")))
             if call is not None:
-                call["result"] = clean_text(
-                    "\n\n".join(
-                        str(b.get("text") or "")
-                        for b in message.get("content") or []
-                        if isinstance(b, dict) and b.get("type") == "text"
-                    )
-                )
+                call["result"] = _result(message)
             continue
         if role == "bashExecution":
             # v1 entries have no ids: keep the positional ids the old reader gave the other turns.

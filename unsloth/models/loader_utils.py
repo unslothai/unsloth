@@ -16,6 +16,7 @@ import hashlib
 import json
 import importlib
 import os
+import sys
 import torch
 import re
 import tempfile
@@ -223,6 +224,14 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
+def _plain_repo_filename(name):
+    """A repo-relative file name: no drive, root, share prefix or `..` under POSIX or Windows rules."""
+    if not isinstance(name, str) or not name or ":" in name:
+        return False
+    parts = name.replace("\\", "/").split("/")
+    return parts[0] != "" and ".." not in parts
+
+
 def _complete_in_cache(
     repo_id,
     cache_dir = None,
@@ -248,7 +257,10 @@ def _complete_in_cache(
             return cached("model.safetensors") is not None
         with open(index, encoding = "utf-8") as f:
             shards = set(json.load(f)["weight_map"].values())
-        return bool(shards) and all(isinstance(s, str) and cached(s) is not None for s in shards)
+        # Shard names come from the repo; probing a share path on Windows signs in to that host.
+        if not all(_plain_repo_filename(s) for s in shards):
+            return False
+        return bool(shards) and all(cached(s) is not None for s in shards)
     except Exception:
         return False
 
@@ -3915,6 +3927,94 @@ def _dequantize_routed_linear_(module):
     return module
 
 
+_NATIVE_FP8_SCALE_NAMES = (
+    "weight_scale_inv",
+    "weight_scale",
+    "input_scale",
+    "input_scale_ub",
+    "activation_scale",
+)
+
+
+def _densify_packed_for_modules_to_save(module):
+    """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
+    if not isinstance(module, torch.nn.Module):
+        return 0
+    int4 = sys.modules.get("unsloth.models.compressed_tensors_int4")
+    mxfp4 = sys.modules.get("unsloth.models.mxfp4_compressed_linear")
+    count = 0
+    for sub in list(module.modules()):
+        if isinstance(sub, _UnslothNVFP4Linear) or getattr(
+            sub, "_unsloth_compressed_tensors_fp8", False
+        ):
+            _dequantize_routed_linear_(sub)
+            count += 1
+            continue
+        if int4 is not None and isinstance(sub, int4.Int4PackedLinear):
+            int4._densify(sub, stash_packed = False)
+            count += 1
+            continue
+        if mxfp4 is not None and isinstance(sub, mxfp4.Mxfp4PackedLinear):
+            mxfp4._densify(sub, stash_packed = False)
+            count += 1
+            continue
+        weight = sub._parameters.get("weight")
+        if (
+            isinstance(sub, torch.nn.Linear)
+            and isinstance(weight, torch.Tensor)
+            and weight.dtype in _FP8_DTYPES
+        ):
+            dense = _native_fp8_dense_weight(sub)
+            if dense is not None:
+                for name in _NATIVE_FP8_SCALE_NAMES:
+                    sub._parameters.pop(name, None)
+                    sub._buffers.pop(name, None)
+                if not hasattr(sub, "_hf_hook"):
+                    sub.__dict__.pop("forward", None)
+                old = sub.__dict__.get("_old_forward")
+                hooked = old is not None and getattr(old, "__func__", None) is type(sub).forward
+                sub.__class__ = torch.nn.Linear
+                if hooked:
+                    sub._old_forward = types.MethodType(torch.nn.Linear.forward, sub)
+                sub.weight = torch.nn.Parameter(dense, requires_grad = False)
+                count += 1
+                continue
+        for name, param in list(sub._parameters.items()):
+            if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
+                dtype = param.packed_dtype
+            elif hasattr(param, "mxfp4_scales"):
+                dtype = param.mxfp4_dtype
+            else:
+                continue
+            sub._parameters[name] = torch.nn.Parameter(
+                param.dequantize(dtype = dtype), requires_grad = False
+            )
+            count += 1
+    return count
+
+
+def _patch_peft_modules_to_save_for_packed():
+    try:
+        from peft.utils.other import ModulesToSaveWrapper
+    except Exception:
+        return False
+    if getattr(ModulesToSaveWrapper, "_unsloth_packed_densify", False):
+        return True
+    original_init = ModulesToSaveWrapper.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, module_to_save, *args, **kwargs):
+        _densify_packed_for_modules_to_save(module_to_save)
+        return original_init(self, module_to_save, *args, **kwargs)
+
+    ModulesToSaveWrapper.__init__ = __init__
+    ModulesToSaveWrapper._unsloth_packed_densify = True
+    return True
+
+
+_patch_peft_modules_to_save_for_packed()
+
+
 def _patch_peft_for_routed_compressed_tensors():
     """PEFT merges add a dense delta into base_layer.weight and DoRA reads it: give both the dense weight."""
     try:
@@ -5459,7 +5559,6 @@ def _index_weight_map(path):
 def _bin_dtypes(path):
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
 
-    # torch < 2.6 can run code from the pickle even with weights_only (CVE-2025-32434).
     refuse_pickle_checkpoint_on_old_torch(path)
     # mmap + weights_only reads the pickle and storage metadata, not the tensor bytes.
     state_dict = torch.load(path, map_location = "cpu", mmap = True, weights_only = True)
