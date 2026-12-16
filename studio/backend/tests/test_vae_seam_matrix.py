@@ -32,7 +32,6 @@ import _seam_cells as S  # noqa: E402
 
 def _has(module: str, attr: str = "") -> bool:
     import importlib
-
     try:
         mod = importlib.import_module(f"core.inference.{module}")
     except ImportError:
@@ -71,18 +70,18 @@ def _param(cell):
     marks = [] if cell.fast else [pytest.mark.slow]
     reason = _known_bad(cell)
     if reason:
-        marks.append(pytest.mark.xfail(reason=reason, strict=True))
-    return pytest.param(cell, id=cell.id, marks=marks)
+        marks.append(pytest.mark.xfail(reason = reason, strict = True))
+    return pytest.param(cell, id = cell.id, marks = marks)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
     for name in (
         "UNSLOTH_FLUX_VAE_FULL_MAP", "UNSLOTH_FLUX_VAE_STRIPS", "UNSLOTH_DIFFUSION_VAE_WIDE_TILES",
         "UNSLOTH_DIFFUSION_VAE_MAX_TILE", "UNSLOTH_VIDEO_VAE_WIDE_TILES", "UNSLOTH_VIDEO_VAE_UNTILED",
         "UNSLOTH_DIFFUSION_VAE_CANVAS", "UNSLOTH_VIDEO_VAE_MPS_PERTAP", "UNSLOTH_VIDEO_VAE_ROCM_PERTAP",
     ):  # fmt: skip
-        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name, raising = False)
 
 
 def _shard(cells):
@@ -125,7 +124,7 @@ def test_fake_device_reports_the_device_and_keeps_cpu_data(monkeypatch):
         H.to_fake(conv, "mps")
         x = H.to_fake(torch.randn(1, 3, 8, 8), "mps")
         y = conv(x)
-        e = torch.empty(2, device=y.device)
+        e = torch.empty(2, device = y.device)
         assert y.device.type == "mps" and y.is_mps and conv.weight.device.type == "mps"
         assert e.device.type == "mps" and bool(torch.isnan(e).all())  # poisoned
     assert torch.equal(
@@ -141,6 +140,6 @@ def test_the_checks_catch_a_seam_and_an_unwritten_band():
     seam[..., 32, :] += 0.5
     band = ref.clone()
     band[..., 40:48, :] = float("nan")
-    assert H.check(ref.clone(), ref, tol=1e-6).ok
-    assert not H.check(seam, ref, tol=1.0, line_tol=0.1).ok
-    assert not H.check(band, ref, tol=1.0).ok
+    assert H.check(ref.clone(), ref, tol = 1e-6).ok
+    assert not H.check(seam, ref, tol = 1.0, line_tol = 0.1).ok
+    assert not H.check(band, ref, tol = 1.0).ok
