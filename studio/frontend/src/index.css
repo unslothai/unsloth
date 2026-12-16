@@ -5582,7 +5582,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
 	margin-top: 0;
 	padding-top: calc(3px * var(--ui-space-scale, 1));
-	/* Arrow keys scroll the active row clear of the pinned heading and of the foot fade (plus the 8px bleed). */
+	/* Keeps arrow-key rows clear of the pinned heading and the fade (plus the 8px bleed). */
 	scroll-padding-block: calc(34px * var(--ui-space-scale, 1)) calc(52px * var(--ui-space-scale, 1));
 	background-color: inherit;
 	mask-image: none;
@@ -5594,7 +5594,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	z-index: 2;
 	height: 0;
 }
-/* Always drawn, faded in, so it eases in and out as the list reaches its end instead of popping. */
+/* Always drawn, so it can fade in and out. */
 .composer-plus-menu .plus-menu-dock::before {
 	content: "";
 	position: absolute;
@@ -5622,7 +5622,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .composer-plus-menu[data-more-below] .plus-menu-dock::before {
 	opacity: 1;
 }
-/* Closed by a search that matched nothing: gone at once, never an emptied panel shrinking away. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-quiet] {
 	animation: none;
 }
@@ -5636,7 +5635,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 /* Anchored to the panel, not the scrolling viewport, so the scrollbar never clips it. */
 .unsloth-plus-menu.composer-plus-menu[data-slot] {
 	position: relative;
-	/* Not a scroll container: the viewport bleeds past the foot, and scrolling the panel shifted heading and fade. */
+	/* Not a scroll container: the viewport bleeds past the foot. */
 	overflow: clip;
 }
 .unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-item"].plus-customize-btn {
@@ -5660,7 +5659,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
-/* 2px wider than the thumb's borders need, taken back from the padding, so the thumb sits off the edge. */
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
 	width: 18px;
 }
@@ -8318,7 +8316,7 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
     margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
   }
-  /* --plus-push: how far the next heading has climbed into the band; it lifts the label and the clip together. */
+  /* --plus-push: how far the next heading is into the band; lifts label and clip together. */
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
     clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
   }

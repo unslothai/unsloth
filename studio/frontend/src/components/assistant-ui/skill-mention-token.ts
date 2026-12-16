@@ -52,7 +52,6 @@ export function rankMentionSkills<T extends MentionSkill>(
   limit: number,
 ): T[] {
   const needle = query.toLowerCase();
-  // Spacing-blind as well, so "releasenotes" finds release-notes.
   const compact = needle.replace(/[^\p{L}\p{N}]+/gu, "");
   const tiers: T[][] = [[], [], []];
   for (const skill of skills) {

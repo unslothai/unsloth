@@ -169,14 +169,14 @@ export function PlusSubContent({
   );
 }
 
-/** One heading's rows: the group bounds its sticky heading, so the next heading pushes it up. */
+/** Bounds its sticky heading, so the next heading pushes it out. */
 export function PlusMenuGroup({ children }: { children: ReactNode }) {
   return (
     <DropdownMenuGroup className="plus-menu-group">{children}</DropdownMenuGroup>
   );
 }
 
-/** Typing past every row means the text is a message, not a search: close before painting an empty panel. */
+// Layout effect: closed before an empty panel paints.
 export function usePlusCloseOnNoResults(noResults: boolean, close: () => void) {
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -576,7 +576,7 @@ export function usePlusMenuSearch(
           } else next ??= heading;
         }
         content.toggleAttribute("data-plus-sections", sticky);
-        // Glass draws the pinned label itself: the arriving heading pushes it up, as sticky groups do natively.
+        // Glass draws the pinned label itself, so it needs the push sticky gives natively.
         let push = 0;
         if (pinned && next) {
           const band =
@@ -592,8 +592,7 @@ export function usePlusMenuSearch(
         }
       };
       update();
-      // The viewport bleeds past the panel's foot, so scrollIntoView would scroll the panel too
-      // (heading and fade shift up); `overflow: clip` stops it where supported.
+      // The viewport bleeds past the foot, so scrollIntoView can scroll the panel; for WebKit without `overflow: clip`.
       const pin = () => {
         if (content.scrollTop) content.scrollTop = 0;
       };
