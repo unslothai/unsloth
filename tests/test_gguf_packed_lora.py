@@ -787,16 +787,24 @@ def test_an_adapter_over_a_gguf_folder_without_config_reads_the_base_config_from
     assert seen == ["llama"]
 
 
-def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path):
+@pytest.mark.parametrize("pinned", [False, True])
+def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path, pinned):
     # `from_pretrained(<adapter folder>, gguf_file = ...)`: the GGUF is in the adapter's base, not in that folder.
     _new_gguf_path()
     import types
 
     base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
     factors = gp._llama3_rope_factors(base, 8.0)
-    (tmp_path / "base").mkdir()
+    folder = tmp_path / "base"
+    adapter = types.SimpleNamespace(base_model_name_or_path = str(folder))
+    if pinned:
+        # Only the base revision in adapter_config.json has the file in the offline cache.
+        adapter.base_model_name_or_path = "test-org/llama"
+        adapter.revision = "a" * 40
+        folder = tmp_path / "models--test-org--llama" / "snapshots" / adapter.revision
+    folder.mkdir(parents = True)
     (tmp_path / "lora").mkdir()
-    _write_llama_gguf(tmp_path / "base" / "tiny.gguf", rope_freqs = factors.numpy())
+    _write_llama_gguf(folder / "tiny.gguf", rope_freqs = factors.numpy())
     rotary = nn.Module()
     rotary.register_buffer("inv_freq", base.clone())
     model = nn.Module()
@@ -804,10 +812,15 @@ def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path)
     model.config = types.SimpleNamespace(
         model_type = "llama", rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
     )
-    model.peft_config = {
-        "default": types.SimpleNamespace(base_model_name_or_path = str(tmp_path / "base"))
-    }
-    assert gp.restore_gguf_rope_freqs(model, str(tmp_path / "lora"), "tiny.gguf", revision = "v1")
+    model.peft_config = {"default": adapter}
+    assert gp.restore_gguf_rope_freqs(
+        model,
+        str(tmp_path / "lora"),
+        "tiny.gguf",
+        revision = "v1",
+        cache_dir = str(tmp_path),
+        local_files_only = True,
+    )
     torch.testing.assert_close(rotary.inv_freq, base / factors)
     assert model.config.rope_parameters["rope_type"] == "llama3"
 

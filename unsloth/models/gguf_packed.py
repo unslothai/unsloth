@@ -3179,10 +3179,11 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     peft_configs = getattr(model, "peft_config", None)
     if isinstance(peft_configs, dict) and peft_configs:
         # A saved adapter was named: the GGUF sits with its base, and `revision` is the adapter's.
-        base = getattr(next(iter(peft_configs.values())), "base_model_name_or_path", None)
+        adapter = next(iter(peft_configs.values()))
+        base = getattr(adapter, "base_model_name_or_path", None)
         if base:
             model_name = os.fspath(base)
-            hub_kwargs.pop("revision", None)
+            hub_kwargs["revision"] = getattr(adapter, "revision", None)
     theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
     found = _gguf_llama3_rope(model_name, gguf_file, theta, **hub_kwargs)
     if found is None:

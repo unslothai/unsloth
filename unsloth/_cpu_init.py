@@ -157,10 +157,11 @@ def _cpu_lora_init():
     return _load_by_file("_cpu_lora_init", "models", "lora_init.py")
 
 
-def _adapter_used_fast_pissa(lora_init, args, kwargs):
+def _cpu_adapter_info(lora_init, args, kwargs):
+    """Return the fast PiSSA flag and, for a GGUF adapter, the base that owns its rotary metadata."""
     name = args[0] if args else kwargs.get("model_name")
     if name is None:
-        return False
+        return False, None
     name = str(name)
     hub = {
         k: kwargs[k]
@@ -169,13 +170,16 @@ def _adapter_used_fast_pissa(lora_init, args, kwargs):
     }
     token = kwargs.get("token") or os.environ.get("HF_TOKEN")
     revision = kwargs.get("revision")
-    if os.path.isdir(name):
-        name = os.path.join(name, hub.pop("subfolder", ""))
-    else:
+    local = os.path.isdir(name)
+    base = None
+    if not local or kwargs.get("gguf_file"):
         from unsloth_zoo.cpu.loader import _adapter_base_model
-        if _adapter_base_model(name, token, revision, **hub) is None:
-            return False
-    return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub)
+        base = _adapter_base_model(name, token, revision, **hub)
+        if not local and base is None:
+            return False, None
+    if local:
+        name = os.path.join(name, hub.pop("subfolder", ""))
+    return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub), base
 
 
 def _report_cpu_memory(stage, owner):
@@ -511,7 +515,10 @@ def _cpu_from_pretrained(
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
     }
     lora_init = _cpu_lora_init()
-    fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
+    fast_pissa, adapter_base = _cpu_adapter_info(lora_init, args, kwargs)
+    if kwargs.get("gguf_file") and adapter_base is not None:
+        # The adapter's revision and subfolder do not locate the base GGUF. Keep kwargs intact for PEFT.
+        where.update(revision = adapter_base[1], subfolder = None)
     pissa_init = lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
     # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.
     tokenizer_overrides = (
@@ -529,6 +536,8 @@ def _cpu_from_pretrained(
         # The GPU loaders' RoPE handling (legacy "type", rope_theta on transformers 5, automatic scaling).
         kwargs["rope_scaling_resolver"] = _cpu_rope_scaling_resolver
         name = kwargs.get("model_name", args[0] if args else None)
+        if adapter_base is not None:
+            name = adapter_base[0]
         if kwargs.get("gguf_file") and isinstance(name, (str, os.PathLike)):
             kwargs["rope_scaling_resolver"] = functools.partial(
                 _cpu_rope_scaling_resolver,
@@ -549,9 +558,7 @@ def _cpu_from_pretrained(
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
     if kwargs.get("gguf_file"):
-        _gguf_packed_module()._remember_gguf_load(
-            model, kwargs["gguf_file"], kwargs.get("subfolder")
-        )
+        _gguf_packed_module()._remember_gguf_load(model, kwargs["gguf_file"], where["subfolder"])
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     # As the GPU loaders: transformers v5 can replace a byte-level pre-tokenizer, dropping every space and newline.
