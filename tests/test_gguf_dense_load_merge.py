@@ -144,3 +144,24 @@ def test_residual_init_on_a_dense_gguf_load_exports_the_trained_weights(
         tensors.update(load_file(f))
     for name in ("model.layers.0.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.weight"):
         torch.testing.assert_close(tensors[name], expected[name], rtol = 0, atol = 1e-4)
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_dense_gguf_load_is_not_a_reusable_gguf_export_checkpoint(tmp_path, record):
+    # The non-PEFT save_pretrained_gguf path converts the loaded folder when it can reuse it. A dense GGUF load's
+    # folder holds only the .gguf, so the export must write the in-memory weights (and size that write) instead.
+    from transformers import AutoModelForCausalLM
+    from unsloth import save as unsloth_save
+
+    _new_gguf_path()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path, gguf_file = "tiny.gguf", dtype = torch.float32
+    )
+    assert not list(tmp_path.glob("*.safetensors"))
+    if record:
+        gp._remember_gguf_load(model, "tiny.gguf")
+        assert gp.is_gguf_dense_load(model)
+    # Control: without the GGUF load record the local folder is still treated as the loaded checkpoint.
+    assert unsloth_save._gguf_reuses_loaded_checkpoint(model) is (not record)
+    assert unsloth_save._gguf_writes_16bit_checkpoint(model) is record

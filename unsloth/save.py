@@ -4679,9 +4679,10 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
     if _attached_mtp_head(model) is not None:
         return False
     # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
-    from unsloth.models.gguf_packed import is_gguf_packed_model
+    # A dense GGUF load (gguf_packed = False) holds its 16-bit weights only in memory: its folder has no safetensors.
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
-    if is_gguf_packed_model(model):
+    if is_gguf_packed_model(model) or is_gguf_dense_load(model):
         return False
     # A ModelScope load keeps its snapshot here, since `_name_or_path` holds the repo id (#3726).
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
