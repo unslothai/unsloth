@@ -24,7 +24,6 @@ export function usePlusSkillMatches(
   enabled: boolean,
 ): { matches: SkillRecord[]; pending: boolean } {
   const { skills, loading } = useSkillsCatalog();
-  // Picks up skills written since page load (throttled).
   const searching = enabled && query !== "";
   const [settled, setSettled] = useState(false);
   useEffect(() => {
@@ -44,7 +43,7 @@ export function usePlusSkillMatches(
         : [],
     [enabled, query, skills],
   );
-  // Until the refresh lands, "no match" may only mean a skill not fetched yet.
+  // A pending refresh may still bring the match.
   return { matches, pending: searching && (!settled || loading) };
 }
 

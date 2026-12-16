@@ -168,7 +168,6 @@ export function TitleTooltipLayer() {
   }, []);
 
   const preferTop = shown?.trigger.dataset.tooltipSide === "top";
-  // data-tooltip-kbd: a shortcut chip after the text.
   const kbd = shown?.trigger.dataset.tooltipKbd;
   useLayoutEffect(() => {
     const tip = tipRef.current;

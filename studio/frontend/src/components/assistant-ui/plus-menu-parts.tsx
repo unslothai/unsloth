@@ -327,7 +327,6 @@ export function usePlusMenuSearch(
   const contentRef = useRef<HTMLDivElement>(null);
   // Held from a pick until the text moves again, so the picked row's onSelect still sees the search.
   const picked = useRef<string | null>(null);
-  // Opened by @: the base stops before it, so a pick removes the @ too.
   const atBase = useRef<string | null>(null);
   const atSeen = useRef(false);
   if (!open) {
@@ -353,7 +352,7 @@ export function usePlusMenuSearch(
     if (atGone) onCloseRef.current();
   }, [atGone]);
 
-  // Mid-word @ is an address. On the document: dictation remounts the textarea.
+  // On the document: dictation remounts the textarea.
   useEffect(() => {
     if (open) return;
     const onInput = (event: Event) => {

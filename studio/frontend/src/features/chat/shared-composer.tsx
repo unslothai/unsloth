@@ -1253,7 +1253,6 @@ export function SharedComposer({
         !event.isComposing &&
         event.target instanceof Element &&
         editorRef.current?.contains(event.target) &&
-        // An open + menu owns this Escape.
         !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
         setIsWritingExpanded(false);
