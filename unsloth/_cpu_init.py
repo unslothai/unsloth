@@ -1076,10 +1076,13 @@ def _cpu_ulysses_collate(collator, examples):
         from dataclasses import replace
         from unsloth_zoo.cpu.trainer import cpu_packing_supported
 
-        # Leave older TRL's in-collator truncation alone when lengths could go stale.
+        # Stale lengths (truncate_dataset slices input_ids, not seq_lengths; older TRL's
+        # in-collator truncation) would misplace boundaries: keep the plain path then.
         limit = getattr(collator, "max_length", None)
-        if not cpu_packing_supported() or (
-            limit is not None and any(len(row["input_ids"]) > limit for row in examples)
+        if not cpu_packing_supported() or any(
+            sum(row["seq_lengths"]) != len(row["input_ids"])
+            or (limit is not None and len(row["input_ids"]) > limit)
+            for row in examples
         ):
             return type(collator).torch_call(collator, examples)
         collator = replace(collator, padding_free = True)

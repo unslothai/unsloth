@@ -385,3 +385,40 @@ def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
         assert sorted(res["lengths"]) == [20, 25, 29, 35], res
         assert len(res["losses"]) == 2, res
     assert results[0]["losses"] == pytest.approx(results[1]["losses"], rel = 1e-5)
+
+
+def test_cpu_ulysses_collate_skips_stale_prepacked_lengths():
+    # truncate_dataset slices input_ids to max_length but not seq_lengths; flattening with the old
+    # lengths would misplace every boundary, so such a batch must behave exactly like TRL's own collate.
+    pytest.importorskip("trl")
+    code = (
+        _ROUTE
+        + """
+import json
+from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+from unsloth._cpu_init import _cpu_ulysses_collate
+collator = DataCollatorForLanguageModeling(pad_token_id = 0)
+stale = [{"input_ids": list(range(1, 9)), "seq_lengths": [6, 6]}, {"input_ids": list(range(1, 9)), "seq_lengths": [8]}]
+def outcome(fn):
+    try:
+        batch = fn(stale)
+    except Exception as error:
+        return type(error).__name__
+    return {k: list(v.shape) for k, v in batch.items() if hasattr(v, "shape")}
+plain = outcome(lambda rows: type(collator).torch_call(collator, rows))
+ours = outcome(lambda rows: _cpu_ulysses_collate(collator, rows))
+fresh = _cpu_ulysses_collate(collator, [{"input_ids": list(range(1, 9)), "seq_lengths": [5, 3]}])
+print("RESULT " + json.dumps({
+    "plain": plain, "ours": ours, "padding_free": collator.padding_free,
+    "fresh_lengths": fresh["packed_seq_lengths"].tolist() if "packed_seq_lengths" in fresh else None,
+}))
+"""
+    )
+    out = _run(code, timeout = 300)
+    result = _result(out)
+    assert result["ours"] == result["plain"], result
+    assert result["padding_free"] is False, result
+    from unsloth_zoo.cpu.trainer import cpu_packing_supported
+
+    if cpu_packing_supported():
+        assert result["fresh_lengths"] == [5, 3], result
