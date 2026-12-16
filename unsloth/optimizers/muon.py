@@ -1472,9 +1472,21 @@ def _spec_covers(spec, shape):
     return covered == n
 
 
-def _owner_block_spec(p, spec, is_sr):
-    """Valid 2-D fused block spec for _owner_ns_mesh, matching _split_fused's coverage and SR gates."""
+def _q8_row_blocks(spec):
+    # Packed momentum can follow whole, contiguous row ranges, including on the FSDP2 owner.
+    return spec[0] == 0 and all(s.step in (None, 1) for s in spec[1])
+
+
+def _owner_block_spec(
+    p,
+    spec,
+    is_sr,
+    eight = False,
+):
+    """Valid 2-D fused block spec for _owner_ns_mesh, matching _split_fused's coverage, 8-bit and SR gates."""
     if spec is None or not _spec_covers(spec, tuple(p.shape)):
+        return None
+    if eight and not _q8_row_blocks(spec):
         return None
     tp_parts = getattr(p, "_unsloth_tp_parts", None)
     if tp_parts is not None and len(tp_parts[1]) > 1:
@@ -2161,12 +2173,7 @@ class UnslothMuon(torch.optim.Optimizer):
             views = None
             q8 = isinstance(buf, _Q8Momentum)
             if q8 and spec is not None:
-                if not (
-                    p.ndim == 2
-                    and spec[0] == 0
-                    and buf[1].shape[0] == p.shape[0]
-                    and all(s.step in (None, 1) for s in spec[1])
-                ):
+                if not (p.ndim == 2 and buf[1].shape[0] == p.shape[0] and _q8_row_blocks(spec)):
                     spec = None
             if (
                 spec is not None
@@ -2478,10 +2485,10 @@ class UnslothMuon(torch.optim.Optimizer):
         rounding = sr is not None and any(id(p) in sr_steps for p, _, _ in items)
         # CPU adds round by layout, so tall replies use the single-process strides; CUDA keeps contiguous rows.
         columns = host.type == "cpu" and device.type == "cpu"
-        split_on = not eight and bool(self.__dict__.get("fused_blocks")) and _split_fused_on()
+        split_on = bool(self.__dict__.get("fused_blocks")) and _split_fused_on()
         block_specs = [
             _owner_block_spec(
-                p, self.fused_blocks.get(id(p)) if split_on else None, id(p) in sr_steps
+                p, self.fused_blocks.get(id(p)) if split_on else None, id(p) in sr_steps, eight
             )
             for p, _, _ in items
         ]
