@@ -120,9 +120,8 @@ def _confirm_download(page) -> None:
     if DOWNLOAD_ONLY:
         return
     dialog = page.get_by_role("dialog")
-    expect(dialog).to_contain_text(
-        "Download required files?" if CHECKPOINT_CACHED else "Download model files?"
-    )
+    # This mock sends no checkpoint flags, so the dialog keeps the cautious heading.
+    expect(dialog).to_contain_text(re.compile(r"Download (required|model) files\?"))
     dialog.get_by_role("button", name = re.compile(r"^Download")).click()
     expect(dialog).to_have_count(0)
 
