@@ -4951,6 +4951,11 @@ def _generation_prompt_opens_think(
     return prefix.rfind("<think>") > prefix.rfind("</think>")
 
 
+def _sf_reasoning_prefix_groups(flags: dict, model_info: dict) -> Optional[dict]:
+    # Only MLX keeps the chat's KV between turns; transformers re-reads the whole chat every turn anyway.
+    return flags.get("reasoning_prefix_groups") if model_info.get("is_mlx") else None
+
+
 def _sf_reasoning_prefill_mode(
     features: dict,
     enable_thinking: Optional[bool],
@@ -22406,7 +22411,7 @@ async def _load_model_impl(
                     supports_reasoning = _sf_supports_reasoning,
                     reasoning_style = _sf_reasoning_style,
                     reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
-                    reasoning_prefix_groups = _sf_flags.get("reasoning_prefix_groups"),
+                    reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, _model_info),
                     reasoning_always_on = _sf_flags["reasoning_always_on"],
                     supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
                     preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -23316,7 +23321,7 @@ async def _load_model_impl(
             supports_reasoning = _sf_flags["supports_reasoning"],
             reasoning_style = _sf_flags["reasoning_style"],
             reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
-            reasoning_prefix_groups = _sf_flags.get("reasoning_prefix_groups"),
+            reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, _model_info),
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -26279,7 +26284,7 @@ async def _slot_status(current_subject: str):
             supports_reasoning = _sf_flags["supports_reasoning"],
             reasoning_style = _sf_flags["reasoning_style"],
             reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
-            reasoning_prefix_groups = _sf_flags.get("reasoning_prefix_groups"),
+            reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, model_info),
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),

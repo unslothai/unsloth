@@ -77,3 +77,12 @@ def test_validated_off_alias_still_reports_groups():
     groups = flags["reasoning_prefix_groups"]
     assert groups is not None
     assert groups["off"] == groups["medium"] != groups["high"]
+
+
+def test_only_mlx_safetensors_loads_report_groups():
+    from routes.inference import _sf_reasoning_prefix_groups
+
+    flags = {"reasoning_prefix_groups": {"off": 0, "on": 1}}
+    assert _sf_reasoning_prefix_groups(flags, {"is_mlx": True}) == {"off": 0, "on": 1}
+    assert _sf_reasoning_prefix_groups(flags, {"is_mlx": False}) is None
+    assert _sf_reasoning_prefix_groups(flags, {}) is None
