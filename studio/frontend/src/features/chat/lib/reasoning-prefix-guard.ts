@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import { clampReasoningEffortToLevels } from "@/features/chat/provider-capabilities";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type ReasoningOption, shouldConfirmReasoningChange } from "./reasoning-prefix";
 
@@ -14,7 +15,11 @@ export function guardReasoningChange(
   apply: () => void,
 ): void {
   const s = useChatRuntimeStore.getState();
-  const from = { enabled: s.reasoningEnabled, effort: s.reasoningEffort };
+  const effort =
+    s.reasoningEffortLevels.length > 0
+      ? clampReasoningEffortToLevels(s.reasoningEffort, s.reasoningEffortLevels, s.reasoningEffortDefault)
+      : s.reasoningEffort;
+  const from = { enabled: s.reasoningEnabled, effort };
   const usage = s.contextUsage;
   const tokens =
     usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? 0;
@@ -22,6 +27,14 @@ export function guardReasoningChange(
     apply();
     return;
   }
+  const scope = (st: typeof s) => `${st.activeThreadId}\u0000${st.params.checkpoint}`;
+  const origin = scope(s);
+  const applyInScope = () => {
+    if (scope(useChatRuntimeStore.getState()) === origin) apply();
+  };
   // Deferred so a closing menu does not take the dialog's focus trap with it.
-  setTimeout(() => useReasoningPrefixGuardStore.setState({ pending: { tokens, apply } }), 0);
+  setTimeout(
+    () => useReasoningPrefixGuardStore.setState({ pending: { tokens, apply: applyInScope } }),
+    0,
+  );
 }

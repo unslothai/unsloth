@@ -54,3 +54,36 @@ test("a background load restores the visible model's prefix groups", () => {
   );
   assert.match(list, /"reasoningPrefixGroups"/);
 });
+
+test("a stored effort the model lacks is compared as the effort it runs at", async () => {
+  useChatRuntimeStore.setState({
+    reasoningEnabled: true,
+    reasoningEffort: "medium",
+    reasoningEffortLevels: ["high", "max"],
+    reasoningEffortDefault: "high",
+    reasoningPrefixGroups: { off: 0, high: 1, max: 2 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  let applied = 0;
+  guardReasoningChange({ effort: "max" }, () => applied++);
+  await tick();
+  assert.equal(applied, 0);
+  assert.ok(useReasoningPrefixGuardStore.getState().pending);
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});
+
+test("a pending change is dropped once the chat it came from is gone", async () => {
+  useChatRuntimeStore.setState({
+    activeThreadId: "thread-a",
+    reasoningEnabled: false,
+    reasoningPrefixGroups: { off: 0, on: 1 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  let applied = 0;
+  guardReasoningChange({ enabled: true }, () => applied++);
+  await tick();
+  useChatRuntimeStore.setState({ activeThreadId: "thread-b" });
+  useReasoningPrefixGuardStore.getState().pending?.apply();
+  assert.equal(applied, 0);
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});
