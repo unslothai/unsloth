@@ -133,3 +133,44 @@ def test_checkpoint_with_head_on_muon_still_loads():
         p.grad = torch.randn_like(p)
     opt.step()
     assert set(opt.state[new.score.weight]) == {"step", "exp_avg", "exp_avg_sq"}
+
+
+def test_checkpoint_from_before_task_heads_with_2d_norm_still_loads():
+    # Saved with norms already on AdamW but the head on Muon: a 2-D norm weight tells this layout from the oldest.
+    class TinyForSequenceClassification(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(16, 16, bias = False)
+            self.norm = torch.nn.LayerNorm((8, 16), bias = False)
+            self.score = torch.nn.Linear(16, 2, bias = False)
+
+    torch.manual_seed(0)
+    old, new = TinyForSequenceClassification(), TinyForSequenceClassification()
+    saved = M.UnslothMuon(
+        list(old.parameters()), lr = 0.02, adamw_param_ids = M._adamw_only_ids(old, heads = False)
+    )
+    for p in old.parameters():
+        p.grad = torch.randn_like(p)
+    saved.step()
+    assert "momentum_buffer" in saved.state[old.score.weight]
+    assert "exp_avg" in saved.state[old.norm.weight]
+    opt = M.UnslothMuon(list(new.parameters()), lr = 0.02, adamw_param_ids = M.adamw_param_ids_for(new))
+    opt.load_state_dict(saved.state_dict())
+    route = {id(p): g["use_muon"] for g in opt.param_groups for p in g["params"]}
+    assert route == {
+        id(new.proj.weight): True,
+        id(new.norm.weight): False,
+        id(new.score.weight): False,
+    }
+    assert not opt.state.get(new.score.weight)
+    assert torch.equal(
+        opt.state[new.proj.weight]["momentum_buffer"],
+        saved.state[old.proj.weight]["momentum_buffer"],
+    )
+    assert torch.equal(
+        opt.state[new.norm.weight]["exp_avg"], saved.state[old.norm.weight]["exp_avg"]
+    )
+    for p in new.parameters():
+        p.grad = torch.randn_like(p)
+    opt.step()
+    assert set(opt.state[new.score.weight]) == {"step", "exp_avg", "exp_avg_sq"}

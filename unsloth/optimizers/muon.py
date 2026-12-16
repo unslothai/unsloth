@@ -1252,10 +1252,16 @@ _TASK_HEADS = (
 )
 
 
-def _adamw_only_ids(model, legacy = False):
-    # legacy: routing from before norms, biases and task heads moved to AdamW, for old checkpoints.
+def _adamw_only_ids(
+    model,
+    legacy = False,
+    heads = None,
+):
+    # legacy: routing from before norms, biases and task heads moved to AdamW; heads = False: before task heads only.
     ids = set(_embedding_weight_ids(model))
-    if not legacy:
+    if heads is None:
+        heads = not legacy
+    if heads:
         ids |= _task_head_weight_ids(model)
     for module in model.modules():
         if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
@@ -1595,7 +1601,9 @@ class UnslothMuon(torch.optim.Optimizer):
             adamw_defaults["lr"] = adamw_lr
         adamw_ids = set(adamw_param_ids)
         legacy_ids = getattr(adamw_param_ids, "legacy", None)
-        legacy_layout = []
+        if legacy_ids is None or isinstance(legacy_ids, (set, frozenset)):
+            legacy_ids = (legacy_ids,)
+        legacy_layouts = [[] for _ in legacy_ids]
         self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
         self._adamw_ids = adamw_ids
 
@@ -1613,15 +1621,17 @@ class UnslothMuon(torch.optim.Optimizer):
             members = [members] if isinstance(members, torch.Tensor) else list(members)
             if "use_muon" in group:
                 split = {bool(group.pop("use_muon")): members}
-                legacy_split = split
+                legacy_splits = [split] * len(legacy_ids)
             else:
                 split = {True: [], False: []}
-                legacy_split = {True: [], False: []}
+                legacy_splits = [{True: [], False: []} for _ in legacy_ids]
                 for p in members:
                     split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
-                    old = legacy_ids if legacy_ids is not None else adamw_ids
-                    legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
-            legacy_layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
+                    for old, legacy_split in zip(legacy_ids, legacy_splits):
+                        old = old if old is not None else adamw_ids
+                        legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
+            for layout, legacy_split in zip(legacy_layouts, legacy_splits):
+                layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
             for use_muon in (True, False):
                 members = split.get(use_muon)
                 if not members:
@@ -1641,10 +1651,11 @@ class UnslothMuon(torch.optim.Optimizer):
             )
         defaults = {"lr": lr, "weight_decay": weight_decay}
         super().__init__(groups, defaults)
-        layout = [len(m) for _, m in legacy_layout]
-        self._legacy_layout = (
-            legacy_layout if layout != [len(g["params"]) for g in groups] else None
-        )
+        sizes = [len(g["params"]) for g in groups]
+        # Newest first: a checkpoint loads through the first layout whose group sizes match it.
+        self._legacy_layouts = [
+            layout for layout in legacy_layouts if [len(m) for _, m in layout] != sizes
+        ]
 
     def __setstate__(self, state):
         super().__setstate__(state)
@@ -1658,7 +1669,7 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("_ns_replicated", {})
         self.__dict__.setdefault("_adamw_ids", set())
         self.__dict__.setdefault("_route_defaults", _default_routes())
-        self.__dict__.setdefault("_legacy_layout", None)
+        self.__dict__.setdefault("_legacy_layouts", [])
 
     def add_param_group(self, param_group):
         routes = self.__dict__.get("_route_defaults")
@@ -1701,13 +1712,10 @@ class UnslothMuon(torch.optim.Optimizer):
     def load_state_dict(self, state_dict):
         """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
         saved = [len(g["params"]) for g in state_dict["param_groups"]]
-        legacy = self.__dict__.get("_legacy_layout")
-        if (
-            legacy
-            and saved != [len(g["params"]) for g in self.param_groups]
-            and saved == [len(m) for _, m in legacy]
-        ):
-            return self._load_legacy(state_dict, legacy)
+        if saved != [len(g["params"]) for g in self.param_groups]:
+            for legacy in self.__dict__.get("_legacy_layouts", []):
+                if saved == [len(m) for _, m in legacy]:
+                    return self._load_legacy(state_dict, legacy)
         self._load(state_dict)
 
     def _load_legacy(self, state_dict, legacy):
@@ -4311,7 +4319,10 @@ def _parse_optim_args(optim_args):
 
 def adamw_param_ids_for(model):
     ids = _AdamwIds(_adamw_only_ids(model))
-    ids.legacy = frozenset(_adamw_only_ids(model, legacy = True))
+    ids.legacy = (
+        frozenset(_adamw_only_ids(model, heads = False)),
+        frozenset(_adamw_only_ids(model, legacy = True)),
+    )
     return ids
 
 
