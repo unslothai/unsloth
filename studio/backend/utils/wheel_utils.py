@@ -202,6 +202,12 @@ def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
 # Keyed on the torch minor, and exact rather than a floor: a wheel is built against one minor and there is no evidence any future one will load it, which is exactly the assumption that made the upstream wheels stop working here. A new torch minor adds a row only after the workflow has built and smoke-tested it.
 _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
 
+# torch minors served by an older minor's assets, per platform. torch 2.15 left the extension ABI these wheels use unchanged: every libtorch / c10 symbol the torch2.14 wheels import is still exported by 2.15.0 (linux_x86_64, linux_aarch64, win_amd64), and on a GPU they import and pass each project's own tests on torch 2.15.0+cu132 the same as on the 2.14.1+cu130 control (see the PR). Only the platforms measured on a GPU are listed; linux_aarch64 and win_arm64 keep their own cells until they are.
+_UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
+    ("linux_x86_64", "2.15"): "2.14",
+    ("win_amd64", "2.15"): "2.14",
+}
+
 # The package version published on that tag, which is not the version the upstream branches resolve: the builds are newer because they had to be cut from a source revision that compiles against torch 2.13 at all. flash-attn 2.8.4 in particular exists only as a commit upstream, carrying the c++20 switch from Dao-AILab/flash-attention#2899.
 _UNSLOTH_PREBUILT_VERSIONS = {
     "flash_attn": "2.8.4",
@@ -318,8 +324,11 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
     if env is None:
         return None
     platform_tag = str(env.get("platform_tag") or "")
-    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, str(env.get("torch_mm"))))
-    if env.get("torch_mm") not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
+    torch_mm = str(env.get("torch_mm"))
+    # The torch minor whose assets this env gets: its own, or the one listed as reused for it.
+    asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
+    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
+    if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
         return None
     # cu13 only. The workflow builds against the CUDA 13 toolkit and nothing else.
     if env.get("cuda_major") != "13":
@@ -356,7 +365,7 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
 
     filename = (
         f"{filename_prefix}-{package_version}"
-        f"+cu{env['cuda_major']}torch{env['torch_mm']}"
+        f"+cu{env['cuda_major']}torch{asset_torch_mm}"
         f"cxx11abi{env['cxx11abi']}-{python_tag}-{python_tag}"
         f"-{env['platform_tag']}.whl"
     )
