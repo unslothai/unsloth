@@ -58,7 +58,6 @@ def _rates(model, optimizer):
 def test_gpu_optimizer_groups_give_embedding_lora_factors_the_embedding_rate(
     targets, embedding_lr, ratio, require_match
 ):
-    # require_match=True is what UnslothTrainer passes; the factors must match, or the optimizer raises.
     import torch
     from unsloth.trainer import _create_unsloth_optimizer
 
