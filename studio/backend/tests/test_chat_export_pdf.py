@@ -353,3 +353,26 @@ def test_code_background_continues_with_code_across_pages():
                 drawing["fill"] and drawing["rect"].width > 400 and drawing["rect"].height > 20
                 for drawing in page.get_drawings()
             )
+
+
+def test_pdf_fonts_keep_valid_directories_and_shaping_features():
+    import struct
+    from fontTools.ttLib import TTFont
+    from core.chat_pdf import _without_code_ligatures
+
+    fonts = Path(__file__).resolve().parents[1] / "assets/pdf"
+    for path in fonts.glob("*.ttf"):
+        raw = _without_code_ligatures(path.read_bytes())
+        count, search, _, shift = struct.unpack_from(">4H", raw, 4)
+        assert search + shift == 16 * count
+        assert sum(word for (word,) in struct.iter_unpack(">I", raw)) % (1 << 32) == 0xB1B0AFBA
+        with TTFont(path) as old, TTFont(io.BytesIO(raw), checkChecksums = 2) as new:
+            expected = old["GSUB"].table.FeatureList.FeatureRecord
+            actual = new["GSUB"].table.FeatureList.FeatureRecord
+            assert len(expected) == len(actual)
+            for before, after in zip(expected, actual):
+                assert after.FeatureTag == before.FeatureTag
+                if before.FeatureTag in {"calt", "liga", "dlig"}:
+                    assert not after.Feature.LookupListIndex
+                else:
+                    assert after.Feature.LookupListIndex == before.Feature.LookupListIndex
