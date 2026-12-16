@@ -7007,12 +7007,12 @@ def _unsloth_fp16_skip_watch(trainer):
                 "and training resumes once it fits. To start lower, set UNSLOTH_FP16_INIT_SCALE (e.g. 8192 or "
                 "1024) before importing Unsloth, or train in bfloat16 on a GPU that supports it."
             )
-        if after <= 1.0 and not state["warned_low"]:
+        if before <= 1.0 and not state["warned_low"]:
             state["warned_low"] = True
             logger.warning(
                 f"Unsloth: float16 gradients are still inf / NaN at loss scale {before:g} after {run} skipped "
-                "steps in a row. This is not a loss scale overflow: the forward or backward produces non-finite "
-                "values, so no weights are being updated."
+                "steps in a row, so the forward or backward most likely produces non-finite values that a lower "
+                "loss scale will not fix."
             )
 
     def update(new_scale = None):

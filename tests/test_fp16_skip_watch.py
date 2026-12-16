@@ -117,7 +117,7 @@ def test_non_finite_at_low_scale_is_called_out():
     for _ in range(4):
         _step(trainer, weight, optimizer, overflow = True)
     assert len(log.messages) == 2
-    assert "not a loss scale overflow" in log.messages[1]
+    assert "a lower loss scale will not fix" in log.messages[1]
 
 
 def test_wraps_once_and_skips_disabled_or_missing():
