@@ -75,7 +75,7 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 
 export function ConnectorDetail({
   server, entry, status, authState, tools, toolsLoading, busy, checking, signIn,
-  signInPrompted, onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
+  signInPrompted, onBack, fromWorkspace, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
@@ -89,7 +89,7 @@ export function ConnectorDetail({
   signIn: SignInState | undefined;
   signInPrompted: boolean;
   onBack: () => void;
-  fromGoogle?: boolean;
+  fromWorkspace?: "google" | "microsoft";
   onEnabledChange: (enabled: boolean) => void;
   onSignIn: (fresh: boolean) => void;
   onSignOut: () => void;
@@ -116,7 +116,7 @@ export function ConnectorDetail({
   const tokenRow = Boolean(tokenHeader) && (!entry || entry.auth === "token");
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
-      <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
+      <SubpageHeader parent={fromWorkspace === "google" ? "Google Workspace" : fromWorkspace === "microsoft" ? "Microsoft 365" : undefined} onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex flex-wrap items-center gap-3.5">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40">
@@ -132,7 +132,7 @@ export function ConnectorDetail({
             <ConnectorAddress url={server.url} docs={entry?.docs_url} />
           </div>
           <div className="flex flex-wrap gap-2">
-            {(!entry || entry.id === "slack" || entry.id === "microsoft-365" ||
+            {(!entry || entry.id === "slack" ||
               (entry.id === "dropbox" && (entry.needs_client || server.oauth_client_id))) && (
               <Button type="button" size="sm" variant="ghost" disabled={accountBusy} onClick={onEdit}>
                 {entry?.id === "slack" ? t("settings.connectors.slackAccess") : t("settings.apiKeys.audioApi.edit")}

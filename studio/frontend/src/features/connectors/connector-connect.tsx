@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
-import type { MicrosoftService, SlackPermission } from "../chat/api/mcp-servers-api";
+import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
@@ -16,17 +15,9 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 import type { ConnectorAuth, ConnectorEntry } from "./api";
-import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
-import { canParseUrl, microsoftServicesChanged, slackAppSetup, slackPermissionsChanged } from "./connector-model";
+import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
+import { canParseUrl, slackAppSetup, slackPermissionsChanged } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
-
-const microsoftServices = [
-  ["mail", "Outlook Mail"],
-  ["calendar", "Outlook Calendar"],
-  ["files", "OneDrive & Excel"],
-  ["teams", "Microsoft Teams"],
-  ["sharepoint", "SharePoint"],
-] as const;
 
 export interface ConnectValues {
   name: string;
@@ -36,7 +27,6 @@ export interface ConnectValues {
   token: string;
   clientId: string;
   clientSecret: string;
-  microsoftServices?: MicrosoftService[];
   slackPermissions?: SlackPermission[];
 }
 
@@ -139,7 +129,6 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     token: "",
     clientId: editing?.oauth_client_id ?? "",
     clientSecret: "",
-    microsoftServices: entry?.id === "microsoft-365" ? editing?.microsoft_services ?? ["mail"] : undefined,
     slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
   }));
   const [slackAppOpened, setSlackAppOpened] = useState(false);
@@ -151,15 +140,10 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const name = custom ? values.name.trim() || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
   const slack = entry?.slack_scopes;
-  const portal = entry?.id === "microsoft-365"
-    ? { name: "Microsoft Entra", url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" }
-    : entry?.id === "dropbox" ? { name: "Dropbox App Console", url: "https://www.dropbox.com/developers/apps/create" } : null;
-  const needsClient = Boolean(entry?.needs_client || ((slack || portal) && editing?.oauth_client_id));
+  const dropbox = entry?.id === "dropbox";
+  const needsClient = Boolean(entry?.needs_client || ((slack || dropbox) && editing?.oauth_client_id));
   const newSlack = !editing && slack;
-  const accessChanged = Boolean(editing && (
-    (values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions)) ||
-    (values.microsoftServices && microsoftServicesChanged(editing, values.microsoftServices))
-  ));
+  const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
   const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
   const invalidUrl = urlTouched && Boolean(values.url.trim()) && !urlOk;
   const keepsSavedToken = Boolean(
@@ -169,7 +153,6 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const canSubmit =
     !busy &&
     !waiting &&
-    values.microsoftServices?.length !== 0 &&
     (custom ? values.name.trim().length > 0 && urlOk : true) &&
     (values.auth !== "token" || values.token.trim().length > 0 || keepsSavedToken) &&
     (values.auth !== "oauth" || !values.clientSecret || Boolean(values.clientId.trim())) &&
@@ -179,7 +162,43 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
           (values.clientSecret ||
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
-  const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack || values.microsoftServices) || values.auth === "token";
+  const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
+  const guided = (dropbox && needsClient) || entry?.id === "discord";
+  const tokenLabel = entry?.id === "discord" ? t("settings.connectors.discordBotToken") : t("settings.connectors.token");
+  const tokenField = (
+    <SecretInput
+      id="connector-token"
+      value={values.token}
+      placeholder={keepsSavedToken ? t("settings.connectors.saved") : tokenLabel}
+      token
+      onChange={(token) => set({ token })}
+    />
+  );
+  const clientFields = (
+    <>
+      <FieldRow stacked id="connector-client-id" label={entry?.id === "dropbox" ? "App key" : "Client ID"}>
+        <Input
+          id="connector-client-id"
+          value={values.clientId}
+          spellCheck={false}
+          onChange={(event) => set({ clientId: event.target.value })}
+          className="h-10 font-mono text-sm"
+        />
+      </FieldRow>
+      <FieldRow
+        stacked
+        id="connector-client-secret"
+        label={entry?.id === "dropbox" ? "App secret" : t("settings.connectors.secret")}
+        description={editing?.has_oauth_client_secret ? t("settings.connectors.saved") : undefined}
+      >
+        <SecretInput
+          id="connector-client-secret"
+          value={values.clientSecret}
+          onChange={(clientSecret) => set({ clientSecret })}
+        />
+      </FieldRow>
+    </>
+  );
   const title = editing
     ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}`
     : custom ? t("settings.connectors.custom") : entry.name;
@@ -218,30 +237,38 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
-            {values.microsoftServices && (
-              <section className="flex flex-col gap-2" data-microsoft-services="">
-                <h2 className="text-sm font-semibold">{t("settings.connectors.readOnly")}</h2>
-                <div className="divide-y divide-border/60 rounded-2xl border border-border/80 px-4">
-                  {microsoftServices.map(([id, label]) => {
-                    const selected = values.microsoftServices ?? [];
-                    return (
-                      <label key={id} htmlFor={`microsoft-${id}`} className="flex cursor-pointer items-center justify-between gap-4 py-2.5 text-sm">
-                        {label}
-                        <Switch
-                          id={`microsoft-${id}`}
-                          aria-label={label}
-                          checked={selected.includes(id)}
-                          onCheckedChange={(enabled) => set({
-                            microsoftServices: enabled ? [...selected, id] : selected.filter((item) => item !== id),
-                          })}
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-              </section>
+            {guided && (
+              <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
+                <SetupStep
+                  n={1}
+                  title={dropbox ? "Dropbox App Console" : "Discord Developer Portal"}
+                  link={{ label: t("shell.search.footer.open"), url: dropbox ? "https://www.dropbox.com/developers/apps/create" : entry.token_url! }}
+                >
+                  <p>{entry.client_hint ?? entry.token_hint}</p>
+                  {dropbox && (
+                    <>
+                      <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
+                      {new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
+                        <p>{t("settings.connectors.temporaryRedirect", { provider: entry.name })}</p>
+                      )}
+                    </>
+                  )}
+                </SetupStep>
+                <SetupStep n={2} title={dropbox ? t("settings.connectors.paste") : tokenLabel}>
+                  {dropbox ? (
+                    <div className="grid min-w-0 grid-cols-1 gap-3 text-foreground @min-[570px]:grid-cols-2">
+                      {clientFields}
+                    </div>
+                  ) : (
+                    <>
+                      <label className="sr-only" htmlFor="connector-token">{tokenLabel}</label>
+                      {tokenField}
+                    </>
+                  )}
+                </SetupStep>
+              </ol>
             )}
-            {(newSlack || (portal && needsClient)) && new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
+            {newSlack && new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
               <p className="text-xs text-muted-foreground">{t("settings.connectors.temporaryRedirect", { provider: entry?.name ?? "" })}</p>
             )}
             {editing && slack && values.slackPermissions && (
@@ -314,7 +341,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     </SelectContent>
                   </Select>
                 </FieldRow>
-                {values.auth === "token" && !advancedHeaders && (
+                {!guided && values.auth === "token" && !advancedHeaders && (
                   <FieldRow stacked id="connector-header" label={t("settings.connectors.header")}>
                     <Input
                       id="connector-header"
@@ -328,7 +355,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
               </>
             )}
 
-            {values.auth === "token" && !advancedHeaders && (
+            {!guided && values.auth === "token" && !advancedHeaders && (
               <FieldRow
                 stacked
                 id="connector-token"
@@ -344,7 +371,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                           onClick={() => openExternalLink(entry.token_url ?? "")}
                           className="inline-flex items-center gap-0.5 rounded-sm font-medium text-foreground underline-offset-2 hover:underline"
                         >
-                          {entry.id === "discord" ? "Discord Developer Portal" : t("settings.connectors.create")}
+                          {t("settings.connectors.create")}
                           <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
                         </button>
                       </>
@@ -352,17 +379,11 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                   </>
                 }
               >
-                <SecretInput
-                  id="connector-token"
-                  value={values.token}
-                  placeholder={keepsSavedToken ? t("settings.connectors.saved") : t("settings.connectors.token")}
-                  token
-                  onChange={(token) => set({ token })}
-                />
+                {tokenField}
               </FieldRow>
             )}
 
-            {values.auth === "oauth" && (needsClient || custom) && (
+            {!guided && values.auth === "oauth" && (needsClient || custom) && (
               <>
                 {custom && (
                   <button
@@ -379,17 +400,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                   <>
                     {entry?.client_hint && (
                       <p className="text-sm leading-relaxed text-muted-foreground">
-                        {entry.client_hint}{" "}
-                        {portal && (
-                          <button
-                            type="button"
-                            onClick={() => openExternalLink(portal.url)}
-                            className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
-                          >
-                            {portal.name}
-                            <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
-                          </button>
-                        )}
+                        {entry.client_hint}
                       </p>
                     )}
                     {!slack && (
@@ -397,27 +408,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                         <CopyField id="connector-redirect" value={connectorCallbackUrl()} />
                       </FieldRow>
                     )}
-                    <FieldRow stacked id="connector-client-id" label={entry?.id === "dropbox" ? "App key" : "Client ID"}>
-                      <Input
-                        id="connector-client-id"
-                        value={values.clientId}
-                        spellCheck={false}
-                        onChange={(event) => set({ clientId: event.target.value })}
-                        className="h-10 font-mono text-sm"
-                      />
-                    </FieldRow>
-                    <FieldRow
-                      stacked
-                      id="connector-client-secret"
-                      label={entry?.id === "dropbox" ? "App secret" : t("settings.connectors.secret")}
-                      description={editing?.has_oauth_client_secret ? t("settings.connectors.saved") : undefined}
-                    >
-                      <SecretInput
-                        id="connector-client-secret"
-                        value={values.clientSecret}
-                        onChange={(clientSecret) => set({ clientSecret })}
-                      />
-                    </FieldRow>
+                    {clientFields}
                   </>
                 )}
               </>

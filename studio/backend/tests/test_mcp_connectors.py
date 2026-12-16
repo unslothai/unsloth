@@ -465,13 +465,13 @@ def test_google_final_grant_and_refresh_are_scoped(studio, monkeypatch, app):
 
 
 def test_google_app_change_updates_every_saved_app_and_retires_sessions(studio):
-    from models.mcp_servers import McpGoogleClientUpdate
+    from models.mcp_servers import McpWorkspaceClientUpdate
 
     rows = [_google_row(), _google_row("google-docs")]
     for row in rows:
         mcp_servers_db.update_server(row.id, {"oauth_session": "previous-" + row.id})
         mcp_client.cache_tools(row.id, [{"name": "old"}])
-    change = McpGoogleClientUpdate(
+    change = McpWorkspaceClientUpdate(
         previous_client_id = "client", client_id = "new", client_secret = "new-secret"
     )
     with pytest.raises(HTTPException):
@@ -1041,31 +1041,43 @@ def _chat(server_id, name, /, **args):
     return tools_module.execute_tool(f"mcp__{server_id}__{name}", args, timeout = 15)
 
 
-def test_microsoft_services_chat_and_reconsent(provider_api):
-    server = _provider_row("microsoft-365", microsoft_services = ["mail"])
-    query = asyncio.run(_provider_login(server, provider_api))
-    assert set(query["scope"][0].split()) == {"Mail.Read", "User.Read", "offline_access"}
-    assert {t["name"] for t in mcp_client.get_cached_tools(server)} == {"list_mail", "read_mail"}
-    assert "Agenda" in _chat(server, "list_mail", unread_only = True)
-    assert "Quarterly report" in _chat(server, "read_mail", message_id = "abc")
-    _update(server, microsoft_services = ["teams", "calendar", "sharepoint", "files"])
-    assert _states()[server] == "signed_out"
-    assert mcp_client.get_cached_tools(server) is None
-    asyncio.run(_provider_login(server, provider_api))
-    assert "list_mail" not in [t["name"] for t in mcp_client.get_cached_tools(server)]
-    assert "Agenda" in _chat(server, "list_events", start = "2026-01-01T00:00Z", end = "2026-01-02T00:00Z")
-    assert "Research" in _chat(server, "search_sites", query = "test")
-    assert "Research" in _chat(server, "list_libraries", site_id = "abc")
-    assert "abc" in _chat(server, "list_files", drive_id = "drive")
-    assert "abc" in _chat(server, "search_files", query = "Budget")
-    assert "Budget: 123" in _chat(server, "read_file", item_id = "abc")
-    assert "abc" in _chat(server, "list_chats")
-    assert "Research" in _chat(server, "list_teams")
-    assert "Research" in _chat(server, "list_channels", team_id = "abc")
-    assert "Planning" in _chat(server, "read_messages", chat_id = "abc")
-    assert "Planning" in _chat(server, "read_messages", team_id = "abc", channel_id = "abc")
+def test_microsoft_apps_execute_chat_tools_independently(provider_api):
+    def connect(service):
+        server = _provider_row("microsoft-" + service)
+        asyncio.run(_provider_login(server, provider_api))
+        return server
+
+    mail = connect("mail")
+    assert "Agenda" in _chat(mail, "list_mail", unread_only = True)
+    assert "Quarterly report" in _chat(mail, "read_mail", message_id = "abc")
+    calendar = connect("calendar")
+    assert "Agenda" in _chat(calendar, "list_events", start = "2026-01-01T00:00Z", end = "2026-01-02T00:00Z")
+    sites = connect("sharepoint")
+    assert "Research" in _chat(sites, "search_sites", query = "test")
+    assert "Documents" in _chat(sites, "list_libraries", site_id = "abc")
+    assert "abc" in _chat(sites, "list_files", drive_id = "drive")
+    assert "Budget.xlsx" in _chat(sites, "search_files", drive_id = "drive", query = "Budget")
+    assert "Budget: 123" in _chat(sites, "read_file", drive_id = "drive", item_id = "abc")
+    files = connect("files")
+    assert "abc" in _chat(files, "search_files", query = "Budget")
+    assert "Budget.xlsx" in _chat(files, "list_files")
+    assert "Budget: 123" in _chat(files, "read_file", item_id = "abc")
+    teams = connect("teams")
+    assert "abc" in _chat(teams, "list_chats")
+    assert "Design" in _chat(teams, "list_teams")
+    assert "General" in _chat(teams, "list_channels", team_id = "abc")
+    assert "Planning" in _chat(teams, "read_messages", chat_id = "abc")
+    assert "Planning" in _chat(teams, "read_messages", team_id = "abc", channel_id = "abc")
     before = len(provider_api.requests)
-    assert "Error" in _chat(server, "read_file", item_id = "../messages")
+    assert "Error" in _chat(files, "read_file", item_id = "../messages")
+
+    def fields(row):
+        tool = next(t for t in mcp_client.get_cached_tools(row) if t["name"] == "list_files")
+        return tool.get("inputSchema") or tool["input_schema"]
+
+    assert "drive_id" not in fields(files)["properties"]
+    assert "drive_id" in fields(sites)["required"]
+    assert "drive_id" in _chat(sites, "list_files")
     assert len(provider_api.requests) == before
 
 
@@ -1105,36 +1117,28 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
-def test_microsoft_services_are_bound_to_the_registered_connector(provider_api, monkeypatch):
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        McpServerUpdate(microsoft_services = [])
-    with pytest.raises(ValidationError):
-        McpServerUpdate(microsoft_services = ["Mail.ReadWrite"])
-    with pytest.raises(HTTPException):
-        _provider_row("dropbox", microsoft_services = ["mail"])
+def test_microsoft_credentials_are_bound_to_the_registered_app(provider_api, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "managed")
     monkeypatch.setenv("UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET", "test-secret")
     monkeypatch.setenv("UNSLOTH_MICROSOFT_TENANT_ID", "org.example")
-    url = mcp_connectors.MICROSOFT_URL
+    url = mcp_connectors.get_connector("microsoft-calendar").url
     assert "test-secret" not in json.dumps(mcp_connectors.catalog())
     custom = _create(url)
     assert "oauth_client_secret" not in _kwargs(custom)
-    managed = _create(url, connector_id = "microsoft-365", microsoft_services = ["calendar"])
+    with pytest.raises(HTTPException):
+        _create(url, connector_id = "microsoft-mail")
+    managed = _create(url, connector_id = "microsoft-calendar")
     query = asyncio.run(_provider_login(managed, provider_api))
     assert query["client_id"] == ["managed"]
     assert provider_api.requests[0].url.path == "/org.example/oauth2/v2.0/authorize"
-    _update(managed, microsoft_services = ["calendar"])
+    assert query["scope"] == ["offline_access User.Read Calendars.ReadBasic"]
     assert _states()[managed] == "signed_in"
     _update(managed, url = "https://example.com/mcp")
     assert _states()[managed] == "signed_out"
     assert "oauth_client_secret" not in _kwargs(managed)
-    with pytest.raises(HTTPException):
-        _update(managed, microsoft_services = ["files"])
 
 
-@pytest.mark.parametrize("provider", ["microsoft-365", "dropbox"])
+@pytest.mark.parametrize("provider", ["microsoft-mail", "dropbox"])
 def test_provider_refused_permissions_and_revoked_access(provider_api, provider):
     server = _provider_row(provider)
     provider_api.missing_scope = True
@@ -1173,3 +1177,64 @@ def test_provider_file_previews():
     assert asyncio.run(extract(b"hello", 2)) == {"text": "llo", "next_offset": None}
     with pytest.raises(ValueError):
         asyncio.run(extract(b"\x00", 0))
+
+
+def test_microsoft_workspace_shared_client_and_independent_apps(provider_api):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from models.mcp_servers import McpWorkspaceClientUpdate
+
+    expected = {
+        "mail": ("Mail.Read", {"list_mail", "read_mail"}),
+        "calendar": ("Calendars.ReadBasic", {"list_events"}),
+        "files": ("Files.Read", {"list_files", "search_files", "read_file"}),
+        "excel": ("Files.Read", {"search_workbooks", "read_workbook"}),
+        "teams": ("Chat.Read", {"list_chats", "list_teams", "list_channels", "read_messages"}),
+        "sharepoint": ("Sites.Read.All", {"search_sites", "list_libraries", "list_files", "search_files", "read_file"}),
+    }
+    google = _create(mcp_connectors.get_connector("gmail").url, connector_id = "gmail",
+                     oauth_client_id = "test-client", oauth_client_secret = "different")
+    ids = {}
+    apps = [c for c in mcp_connectors.catalog() if c["category"] == "microsoft"]
+    assert len(apps) == len(expected)
+    for entry in apps:
+        service = entry["id"].removeprefix("microsoft-")
+        scope, names = expected[service]
+        row = _create(
+            entry["url"], connector_id = entry["id"], oauth_client_id = "test-client",
+            oauth_client_secret = None if ids else "test-secret",
+        )
+        ids[service] = row
+        assert _kwargs(row)["oauth_client_secret"] == "test-secret"
+        query = asyncio.run(_provider_login(row, provider_api))
+        assert scope in query["scope"][0].split()
+        assert {t["name"] for t in mcp_client.get_cached_tools(row)} == names
+
+    assert len({_kwargs(row)["oauth_session"] for row in ids.values()}) == len(ids)
+    workbooks = _chat(ids["excel"], "search_workbooks")
+    assert "Budget.xlsx" in workbooks and "notes.txt" not in workbooks
+    assert "Select an XLSX workbook" in _chat(ids["excel"], "read_workbook", item_id = "abc")
+    with BytesIO() as data:
+        with ZipFile(data, "w") as archive:
+            archive.writestr("xl/worksheets/sheet1.xml", '<worksheet><c r="A1"><v>123</v></c></worksheet>')
+        provider_api.download = data.getvalue()
+    assert "A1 123" in _chat(ids["excel"], "read_workbook", item_id = "abc")
+    _update(ids["mail"], is_enabled = False)
+    active = {s["id"] for s in tools_module._enabled_mcp_servers(mcp_servers_db.list_servers())}
+    assert ids["mail"] not in active and ids["calendar"] in active
+    _update(ids["mail"], is_enabled = True)
+    assert "Agenda" in _chat(ids["mail"], "list_mail")
+    asyncio.run(routes.sign_out_mcp_server(ids["mail"], current_subject = "u"))
+    assert _states()[ids["mail"]] == "signed_out"
+    assert all(_states()[row] == "signed_in" for app, row in ids.items() if app != "mail")
+    assert "Agenda" in _chat(ids["calendar"], "list_events", start = "2026-01-01T00:00Z", end = "2026-01-02T00:00Z")
+
+    update = McpWorkspaceClientUpdate(previous_client_id = "test-client", client_id = "new", client_secret = "changed")
+    with pytest.raises(HTTPException):
+        asyncio.run(routes.replace_microsoft_client(update, current_subject = "u", via_api_key = True))
+    asyncio.run(routes.replace_microsoft_client(update, current_subject = "u"))
+    assert _kwargs(google)["oauth_client_secret"] == "different"
+    states = _states()
+    for row in ids.values():
+        assert _kwargs(row)["oauth_client_id"] == "new"
+        assert states[row] == "signed_out" and mcp_client.get_cached_tools(row) is None

@@ -11,7 +11,7 @@ import re
 import time
 
 from core.inference import mcp_client
-from core.inference.mcp_connectors import DROPBOX_URL, MICROSOFT_URL, SignInError
+from core.inference.mcp_connectors import DROPBOX_URL, MICROSOFT_BY_URL, SignInError
 
 
 def http_client():
@@ -24,7 +24,7 @@ def http_client():
 def metadata(url):
     from mcp.shared.auth import OAuthMetadata
 
-    if url == MICROSOFT_URL:
+    if url in MICROSOFT_BY_URL:
         tenant = os.environ.get("UNSLOTH_MICROSOFT_TENANT_ID") or "common"
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", tenant):
             raise SignInError("Check the Microsoft tenant ID in Studio's environment.")

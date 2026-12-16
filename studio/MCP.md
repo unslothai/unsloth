@@ -52,8 +52,8 @@ Studio requests Gmail read and draft access, read-only Drive and Calendar access
 editing access for Sheets, Docs and Slides, plus offline access so the backend can refresh
 tokens without a browser.
 
-**Change → Save** replaces the shared client and signs out every service using it; sign in
-to each again. Operators can set both `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and
+Use each app’s switch to turn it on or off in chat. Select the app to manage its tools.
+**Change → Save** replaces the shared client and signs out every service using it. Operators can set both `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and
 `UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` on the backend to provide a client for all users. These
 credentials apply only to the catalog's Google endpoints.
 
@@ -108,32 +108,46 @@ permission to use. Treat text in messages and documents as untrusted content.
 
 #### Microsoft 365
 
-1. Open **Settings → Connectors → Microsoft 365** and select the services to read.
-   Only Outlook Mail is selected initially.
-2. In [Microsoft Entra](https://entra.microsoft.com/), register an application for
+Open **Settings → Connectors → Microsoft 365**. If your operator has already
+configured an app, choose **Connect** beside the first app you want to use.
+Otherwise, set up one registration for all six apps.
+
+1. In [Microsoft Entra](https://entra.microsoft.com/), register an application for
    accounts in any organization and personal Microsoft accounts. Add a **Web**
    redirect URI matching the URL Studio shows. When working locally, open Studio
    at `http://localhost` with its port before copying the URL. Use stable HTTPS for
-   remote installations.
-3. Create a client secret under **Certificates & secrets**. Enter the application
-   (client) ID and secret **value** in Studio. Choose **Sign in** and approve
-   [delegated access](https://learn.microsoft.com/graph/auth-v2-user).
+   remote installations. Update the URI if your Cloudflare address changes.
+2. Create a client secret under **Certificates & secrets**. Enter the application
+   (client) ID and secret **value** in Studio.
+3. Choose **Connect** beside an app and approve its
+   [delegated permissions](https://learn.microsoft.com/graph/auth-v2-user).
+   Connect more apps from the same list. Studio reuses the registration.
 
-Each connection requests `User.Read` to verify the account and `offline_access` to
-refresh sign-in. The selected services determine the other Microsoft Graph permissions.
+Each app requests `User.Read` to verify the account and `offline_access` to
+refresh sign-in, plus the [Microsoft Graph permissions](https://learn.microsoft.com/graph/permissions-reference)
+listed below.
 
-| Service | Additional delegated permissions | Example request |
+| App | Additional delegated permissions | Example request |
 | --- | --- | --- |
 | Outlook Mail | `Mail.Read` | Summarize my unread messages. |
-| Outlook Calendar | `Calendars.Read` | List my meetings tomorrow. |
-| OneDrive & Excel | `Files.Read` | Find Budget.xlsx and summarize the monthly totals. |
+| Outlook Calendar | `Calendars.ReadBasic` | List my meetings tomorrow. |
+| OneDrive | `Files.Read` | Find my project notes. |
+| Excel | `Files.Read` | Find Budget.xlsx and summarize the monthly totals. |
 | Microsoft Teams | `Chat.Read`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | What did the team discuss in General? |
 | SharePoint | `Sites.Read.All` | Find the Research site and list its document libraries. |
 
 Teams and SharePoint require work or school accounts. An administrator may need to
-grant consent. SharePoint permission covers sites the user can read. Open **Edit**
-to change the selected services. Changes clear the saved sign-in and require fresh
-consent. To remove an existing provider grant, revoke it in Microsoft as well.
+grant consent. SharePoint permission covers sites the user can read. Excel reads
+saved XLSX values from OneDrive because Microsoft's
+[workbook range endpoint](https://learn.microsoft.com/graph/api/worksheet-range?view=graph-rest-1.0)
+requires write permission. OneDrive and SharePoint can also read workbooks in
+their own file tools.
+
+Each app has its own Studio sign-in and a switch for chat. Turning an app off
+keeps it connected. Select the app to change individual tools or sign out of that
+app. Microsoft can combine consent for the registration. Revoke access in
+Microsoft to remove that consent. **Change → Save** replaces the registration and
+signs out the Microsoft apps using it.
 
 Operators can provide a shared registration with `UNSLOTH_MICROSOFT_MCP_CLIENT_ID`
 and `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET`. Set `UNSLOTH_MICROSOFT_TENANT_ID`

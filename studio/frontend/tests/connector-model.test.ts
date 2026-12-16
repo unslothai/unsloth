@@ -18,8 +18,9 @@ import {
   connectorStatus,
   isSafeAuthorizationUrl,
   menuConnectors,
-  microsoftServicesChanged,
   tokenHeaders,
+  workspaceTiles,
+  buildConnectorGallery,
   probeRequiresSignIn,
   sameConnectorView,
   signInKeyFor,
@@ -213,19 +214,9 @@ test("Slack permissions survive unrelated edits and clearing them requests new c
   assert.equal(slackPermissionsChanged(server(), []), false);
 });
 
-test("Microsoft service selection needs fresh consent only when the set changes", () => {
-  const saved = server({ connector_id: "microsoft-365", microsoft_services: ["calendar", "mail"] });
-  const input = {
-    name: "Microsoft 365", url: saved.url, auth: "oauth" as const, catalog: true, clientId: null,
-  };
-  assert.equal(microsoftServicesChanged(saved, ["mail", "calendar"]), false);
-  assert.deepEqual(connectorEdits(saved, { ...input, microsoftServices: ["mail", "calendar"] }), {});
-  assert.deepEqual(connectorEdits(saved, { ...input, microsoftServices: ["files"] }), { microsoftServices: ["files"] });
-});
-
 test("native connectors require their catalog ID and Discord accepts raw or prefixed tokens", () => {
-  for (const id of ["microsoft-365", "dropbox", "discord"]) {
-    const catalog = [entry({ id })];
+  for (const id of ["microsoft-mail", "dropbox", "discord"]) {
+    const catalog = [entry({ id, category: id === "microsoft-mail" ? "microsoft" : "popular" })];
     assert.equal(connectorForServer(server(), catalog), undefined);
     assert.equal(connectorForServer(server({ connector_id: id }), catalog)?.id, id);
   }
@@ -234,4 +225,19 @@ test("native connectors require their catalog ID and Discord accepts raw or pref
     assert.deepEqual(tokenHeaders(discord, value), { Authorization: "Bot abc" });
   }
   assert.deepEqual(tokenHeaders(discord, "BotXYZ"), { Authorization: "Bot BotXYZ" });
+});
+
+test("the two workspace cards group individual apps and match searches for their services", () => {
+  const apps = [
+    entry({ id: "gmail", name: "Gmail", category: "google" }),
+    entry({ id: "microsoft-mail", name: "Outlook Mail", category: "microsoft" }),
+    entry({ id: "microsoft-excel", name: "Excel", category: "microsoft" }),
+  ];
+  assert.deepEqual(workspaceTiles(apps).map((w) => w.id), ["google-workspace", "microsoft-365"]);
+  assert.deepEqual(workspaceTiles(apps, "gmail").map((w) => w.provider), ["google"]);
+  assert.deepEqual(workspaceTiles(apps, "Microsoft 365 Excel").map((w) => w.provider), ["microsoft"]);
+  assert.deepEqual(workspaceTiles(apps, "outlook").map((w) => w.description), ["Outlook Mail · Excel"]);
+  assert.deepEqual(buildConnectorGallery(apps), []);
+  assert.equal(connectorForServer(server(), apps), undefined);
+  assert.equal(sameConnectorView({ kind: "google" }, { kind: "microsoft" }), false);
 });

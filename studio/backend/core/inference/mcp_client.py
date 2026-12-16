@@ -2327,9 +2327,9 @@ async def list_tools_async(
     async def _fetch() -> list[dict]:
         from core.inference.mcp_connectors import NATIVE_URLS
         if url in NATIVE_URLS:
-            from core.inference.mcp_providers import verify_provider
+            from core.inference.mcp_providers import provider_api
             validate_mcp_address(url)
-            await verify_provider(url, headers, use_oauth, oauth)
+            await provider_api(url, headers, use_oauth, oauth).verify()
         async with _client(url, headers, use_oauth, **oauth) as client:
             try:
                 raw_tools = await client.list_tools()
@@ -2423,7 +2423,6 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_flow",
         "oauth_session",
         "slack_permissions",
-        "microsoft_services",
         "connector_id",
         "is_enabled",
     }

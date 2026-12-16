@@ -11,7 +11,7 @@ from datetime import datetime
 from urllib.parse import quote, urlsplit
 
 from core.inference import mcp_provider_auth as auth
-from core.inference.mcp_connectors import DISCORD_URL, DROPBOX_URL, MICROSOFT_URL
+from core.inference.mcp_connectors import DISCORD_URL, DROPBOX_URL, MICROSOFT_URL, MICROSOFT_BY_URL
 
 _DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
 _MAX_BYTES = 8 * 1024 * 1024
@@ -61,42 +61,71 @@ def _check(status):
         raise ValueError(f"Provider returned HTTP {status}. Check the request and app permissions.")
 
 
-class _Provider:
-    def __init__(self, url, headers, use_oauth, oauth):
-        self.url = url
-        self.oauth = oauth
-        self.bot = None
-        if url == DISCORD_URL:
-            self.bot = next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), "")
-            if use_oauth or not re.fullmatch(r"Bot [!-~]+", self.bot):
-                raise ValueError("Enter a Discord bot token from the Developer Portal.")
-        elif url not in (DROPBOX_URL, MICROSOFT_URL) or not use_oauth or not oauth.get("oauth_scopes"):
-            raise ValueError("Add this service from Settings > Connectors.")
+async def _oauth_request(connection, oauth, method, url, *, headers = None, **kwargs):
+    token = await auth.bearer(connection, oauth)
+    for attempt in range(2):
+        response = await _read(method, url, headers = {**(headers or {}), "Authorization": "Bearer " + token}, **kwargs)
+        if response[0] != 401 or attempt:
+            return response
+        token = await auth.bearer(connection, oauth, refused = token)
 
-    async def request(self, path, *, params = None, body = None, download = False, text = False):
-        dropbox = self.url == DROPBOX_URL
-        url = _DOWNLOAD if download and dropbox else self.url + path
-        headers = {}
-        if self.bot:
-            headers["User-Agent"] = "DiscordBot (https://unsloth.ai, 1.0)"
-        if dropbox and download:
-            headers["Dropbox-API-Arg"] = json.dumps(body, ensure_ascii = True)
-            body = None
-        if text:
-            headers["Prefer"] = 'outlook.body-content-type="text"'
-        token = None
-        for attempt in range(2):
-            if self.bot:
-                headers["Authorization"] = self.bot
-            else:
-                token = await auth.bearer(self.url, self.oauth, refused = token)
-                headers["Authorization"] = "Bearer " + token
-            status, received, raw = await _read(
-                "POST" if dropbox else "GET", url, headers = headers, params = params, json = body
-            )
-            if status != 401 or self.bot:
-                break
-        if download and self.url == MICROSOFT_URL and status == 302:
+
+class _Discord:
+    name = "Discord"
+
+    def __init__(self, headers):
+        token = next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), "")
+        if not re.fullmatch(r"Bot [!-~]+", token):
+            raise ValueError("Enter a Discord bot token from the Developer Portal.")
+        self.headers = {"Authorization": token, "User-Agent": "DiscordBot (https://unsloth.ai, 1.0)"}
+
+    async def request(self, path, *, params = None):
+        status, _, raw = await _read("GET", DISCORD_URL + path, headers = self.headers, params = params)
+        _check(status)
+        return json.loads(raw)
+
+    async def verify(self):
+        if not (await self.request("/users/@me")).get("bot"):
+            raise ValueError("Use a Discord bot token.")
+
+
+class _Dropbox:
+    name = "Dropbox"
+
+    def __init__(self, oauth):
+        self.oauth = oauth
+
+    async def request(self, path, *, body = None):
+        status, _, raw = await _oauth_request(DROPBOX_URL, self.oauth, "POST", DROPBOX_URL + path, json = body)
+        _check(status)
+        return json.loads(raw)
+
+    async def download(self, path):
+        # The content endpoint takes JSON in a header, unlike Dropbox RPC calls.
+        status, _, raw = await _oauth_request(
+            DROPBOX_URL, self.oauth, "POST", _DOWNLOAD,
+            headers = {"Dropbox-API-Arg": json.dumps({"path": path}, ensure_ascii = True)},
+        )
+        _check(status)
+        return raw
+
+    async def verify(self):
+        if not (await self.request("/users/get_current_account")).get("account_id"):
+            raise ValueError("Dropbox account verification failed.")
+
+
+class _Graph:
+    def __init__(self, app, oauth):
+        self.app = app
+        self.name = app.name
+        self.oauth = oauth
+
+    async def request(self, path, *, params = None, download = False, text = False):
+        status, received, raw = await _oauth_request(
+            self.app.url, self.oauth, "GET", MICROSOFT_URL + path, params = params,
+            headers = {"Prefer": 'outlook.body-content-type="text"'} if text else None,
+        )
+        if download and status == 302:
             # Graph returns a short-lived URL. Never forward the bearer token to storage.
             location = received.get("location", "")
             parsed = urlsplit(location)
@@ -110,27 +139,28 @@ class _Provider:
         _check(status)
         return raw if download else json.loads(raw)
 
-
-async def verify_provider(url, headers, use_oauth, oauth):
-    """Probe the real account before reporting a successful connection or replacing a token."""
-    api = _Provider(url, headers, use_oauth, oauth)
-    if url == DISCORD_URL:
-        if not (await api.request("/users/@me")).get("bot"):
-            raise ValueError("Use a Discord bot token.")
-    elif url == MICROSOFT_URL:
-        if not (await api.request("/me", params = {"$select": "id"})).get("id"):
+    async def verify(self):
+        if not (await self.request("/me", params = {"$select": "id"})).get("id"):
             raise ValueError("Microsoft account verification failed.")
-    else:
-        if not (await api.request("/users/get_current_account")).get("account_id"):
-            raise ValueError("Dropbox account verification failed.")
+
+
+def provider_api(url, headers, use_oauth, oauth):
+    if url == DISCORD_URL and not use_oauth:
+        return _Discord(headers)
+    if use_oauth and oauth.get("oauth_scopes"):
+        if url == DROPBOX_URL:
+            return _Dropbox(oauth)
+        if url in MICROSOFT_BY_URL:
+            return _Graph(MICROSOFT_BY_URL[url], oauth)
+    raise ValueError("Add this service from Settings > Connectors.")
 
 
 def provider_server(url, headers, use_oauth, oauth):
     from fastmcp import FastMCP
     from mcp.types import ToolAnnotations
 
-    api = _Provider(url, headers, use_oauth, oauth)
-    server = FastMCP("Studio connectors")
+    api = provider_api(url, headers, use_oauth, oauth)
+    server = FastMCP(api.name)
 
     def read(fn):
         server.tool(annotations = ToolAnnotations(readOnlyHint = True, destructiveHint = False))(fn)
@@ -141,7 +171,7 @@ def provider_server(url, headers, use_oauth, oauth):
     elif url == DROPBOX_URL:
         _dropbox_tools(api, read)
     else:
-        _microsoft_tools(api, read, set(oauth["oauth_scopes"]))
+        _microsoft_tools(api, read, api.app.id)
     return server
 
 
@@ -211,10 +241,12 @@ def _dropbox_tools(api, read):
     async def read_file(path: str, offset: int = 0):
         """Read text, CSV, PDF, DOCX or XLSX in Dropbox (up to 8 MiB). Offset is in characters."""
         from core.inference.mcp_provider_files import extract
-        return await extract(await api.request("/files/download", body = {"path": path}, download = True), offset)
+        return await extract(await api.download(path), offset)
 
 
-def _microsoft_tools(api, read, scopes):
+def _microsoft_tools(api, read, app):
+    # Consent can accumulate across a single Entra registration. Only publish
+    # tools for this Studio connection, even if Graph returns additional scopes.
     async def listing(path, fields, limit = 20, **params):
         if fields:
             params["$select"] = fields
@@ -223,7 +255,7 @@ def _microsoft_tools(api, read, scopes):
         data = await api.request(path, params = params)
         return data["value"]
 
-    if "Mail.Read" in scopes:
+    if app == "microsoft-mail":
         @read
         async def list_mail(query: str = "", unread_only: bool = False, limit: int = 20):
             """Read recent Outlook messages or search by sender, subject or keywords. Returns IDs and previews."""
@@ -247,7 +279,7 @@ def _microsoft_tools(api, read, scopes):
             result["body"] = result["body"]["content"][:32000]
             return result
 
-    if "Calendars.Read" in scopes:
+    if app == "microsoft-calendar":
         @read
         async def list_events(start: str, end: str, limit: int = 30):
             """Read Outlook calendar events in an ISO 8601 time range with timezone offsets."""
@@ -259,7 +291,20 @@ def _microsoft_tools(api, read, scopes):
                 startDateTime = start, endDateTime = end, **{"$orderby": "start/dateTime"},
             )
 
-    if "Sites.Read.All" in scopes:
+    async def browse(drive, folder_id, limit):
+        parent = "/items/" + _segment(folder_id) if folder_id else "/root"
+        return await listing(drive + parent + "/children", "id,name,folder,size,webUrl,lastModifiedDateTime", limit)
+
+    async def search(drive, query, limit):
+        term = quote(query.replace("'", "''"), safe = "")
+        return await listing(drive + f"/root/search(q='{term}')", "id,name,webUrl,size", limit)
+
+    async def preview(drive, item_id, offset, *, workbook = False):
+        from core.inference.mcp_provider_files import extract
+        raw = await api.request(drive + f"/items/{_segment(item_id)}/content", download = True)
+        return await extract(raw, offset, workbook = workbook)
+
+    if app == "microsoft-sharepoint":
         @read
         async def search_sites(query: str):
             """Search SharePoint sites visible to the signed-in user."""
@@ -271,34 +316,50 @@ def _microsoft_tools(api, read, scopes):
             """List a SharePoint site's document libraries and drive IDs."""
             return await listing(f"/sites/{_segment(site_id)}/drives", "id,name,webUrl", None)
 
-    if "Files.Read" in scopes or "Sites.Read.All" in scopes:
-        def drive(drive_id):
-            if drive_id and "Sites.Read.All" in scopes:
-                return "/drives/" + _segment(drive_id)
-            if not drive_id and "Files.Read" in scopes:
-                return "/me/drive"
-            raise ValueError("Use a SharePoint library ID or enable OneDrive for personal files.")
+        @read
+        async def list_files(drive_id: str, folder_id: str = "", limit: int = 30):
+            """Browse a SharePoint document library. Use a drive ID from list_libraries."""
+            return await browse("/drives/" + _segment(drive_id), folder_id, limit)
 
         @read
-        async def list_files(folder_id: str = "", drive_id: str = "", limit: int = 30):
-            """Browse OneDrive or a SharePoint library by drive ID. Leave folder_id empty for the root."""
-            parent = "/items/" + _segment(folder_id) if folder_id else "/root"
-            return await listing(drive(drive_id) + parent + "/children", "id,name,folder,size,webUrl,lastModifiedDateTime", limit)
+        async def search_files(drive_id: str, query: str, limit: int = 20):
+            """Find documents in one SharePoint library by keyword."""
+            return await search("/drives/" + _segment(drive_id), query, limit)
 
         @read
-        async def search_files(query: str, drive_id: str = "", limit: int = 20):
-            """Search OneDrive or a SharePoint library by drive ID. Returns file IDs and links."""
-            term = quote(query.replace("'", "''"), safe = "")
-            return await listing(drive(drive_id) + f"/root/search(q='{term}')", "id,name,webUrl,size", limit)
+        async def read_file(drive_id: str, item_id: str, offset: int = 0):
+            """Read text, CSV, PDF, DOCX or XLSX in a SharePoint library by drive and item ID (up to 8 MiB)."""
+            return await preview("/drives/" + _segment(drive_id), item_id, offset)
+
+    if app == "microsoft-excel":
+        @read
+        async def search_workbooks(query: str = "", limit: int = 20):
+            """Find Excel XLSX workbooks in OneDrive by name. Returns workbook IDs."""
+            rows = await search("/me/drive", query.strip() or ".xlsx", 50)
+            return [r for r in rows if r["name"].lower().endswith(".xlsx")][:_limit(limit)]
 
         @read
-        async def read_file(item_id: str, drive_id: str = "", offset: int = 0):
-            """Read text, CSV, PDF, DOCX or Excel XLSX by ID (up to 8 MiB). Offset is in characters."""
-            from core.inference.mcp_provider_files import extract
-            raw = await api.request(drive(drive_id) + f"/items/{_segment(item_id)}/content", download = True)
-            return await extract(raw, offset)
+        async def read_workbook(item_id: str, offset: int = 0):
+            """Read stored cell values from an XLSX workbook by ID. Offset is in characters."""
+            return await preview("/me/drive", item_id, offset, workbook = True)
 
-    if "Chat.Read" in scopes:
+    if app == "microsoft-files":
+        @read
+        async def list_files(folder_id: str = "", limit: int = 30):
+            """Browse OneDrive. Leave folder_id empty to list the root."""
+            return await browse("/me/drive", folder_id, limit)
+
+        @read
+        async def search_files(query: str, limit: int = 20):
+            """Find OneDrive files by keyword. Returns file IDs and links."""
+            return await search("/me/drive", query, limit)
+
+        @read
+        async def read_file(item_id: str, offset: int = 0):
+            """Read text, CSV, PDF, DOCX or XLSX in OneDrive by ID (up to 8 MiB)."""
+            return await preview("/me/drive", item_id, offset)
+
+    if app == "microsoft-teams":
         @read
         async def list_chats(limit: int = 20):
             """List recent Microsoft Teams chats, including members and chat IDs."""
@@ -308,7 +369,9 @@ def _microsoft_tools(api, read, scopes):
         @read
         async def list_teams():
             """List the Microsoft Teams teams you have joined."""
-            return await listing("/me/joinedTeams", "id,displayName", None)
+            # joinedTeams does not accept OData query parameters.
+            teams = await api.request("/me/joinedTeams")
+            return [_pick(team, "id displayName") for team in teams["value"]]
 
         @read
         async def list_channels(team_id: str):
@@ -318,6 +381,8 @@ def _microsoft_tools(api, read, scopes):
         @read
         async def read_messages(chat_id: str = "", team_id: str = "", channel_id: str = "", limit: int = 20):
             """Read recent Teams messages. Supply either a chat ID or both team and channel IDs."""
+            if chat_id and (team_id or channel_id):
+                raise ValueError("Choose either a Teams chat or a channel.")
             if chat_id:
                 path = "/chats/" + _segment(chat_id)
             else:

@@ -30,14 +30,7 @@ _HUBSPOT_CLIENT_HINT = (
 MICROSOFT_URL = "https://graph.microsoft.com/v1.0"
 DROPBOX_URL = "https://api.dropboxapi.com/2"
 DISCORD_URL = "https://discord.com/api/v10"
-NATIVE_URLS = (MICROSOFT_URL, DROPBOX_URL, DISCORD_URL)
-MICROSOFT_SCOPES = {
-    "mail": ("Mail.Read",),
-    "calendar": ("Calendars.Read",),
-    "files": ("Files.Read",),
-    "teams": ("Chat.Read", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"),
-    "sharepoint": ("Sites.Read.All",),
-}
+_MICROSOFT_ENV = ("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET")
 _SLACK_ENV = ("UNSLOTH_SLACK_MCP_CLIENT_ID", "UNSLOTH_SLACK_MCP_CLIENT_SECRET")
 _SLACK_OAUTH = {
     "issuer": "https://mcp.slack.com",
@@ -130,6 +123,19 @@ def _google(
     )
 
 
+def _microsoft(service: str, name: str, path: str, description: str, *scopes: str) -> Connector:
+    return Connector(
+        f"microsoft-{service}", name, description, MICROSOFT_URL + path,
+        "https://learn.microsoft.com/graph/auth-v2-user", "microsoft",
+        needs_client = True, client_env = _MICROSOFT_ENV,
+        client_hint = (
+            "Register a Web app for any organization and personal Microsoft accounts. "
+            "Add this redirect URL and create a client secret. Use its value below."
+        ),
+        scopes = ("offline_access", "User.Read", *scopes),
+    )
+
+
 CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "slack",
@@ -140,20 +146,15 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_env = _SLACK_ENV,
     ),
-    _popular(
-        "microsoft-365",
-        "Microsoft 365",
-        "Read Outlook mail, calendars, OneDrive files, Excel workbooks, Teams and SharePoint.",
-        MICROSOFT_URL,
-        "https://learn.microsoft.com/graph/auth-v2-user",
-        needs_client = True,
-        client_env = ("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET"),
-        client_hint = (
-            "Register a Web app in Microsoft Entra. Choose accounts in any organization and personal "
-            "Microsoft accounts. Add this redirect URL, then create a client secret and copy its value. "
-            "Teams and SharePoint need a work or school account and may need admin consent."
-        ),
+    _microsoft("mail", "Outlook Mail", "/me/messages", "Search and read email.", "Mail.Read"),
+    _microsoft("calendar", "Outlook Calendar", "/me/calendar", "Read events and meetings.", "Calendars.ReadBasic"),
+    _microsoft("files", "OneDrive", "/me/drive", "Find and read files in OneDrive.", "Files.Read"),
+    _microsoft("excel", "Excel", "/me/drive/root", "Find and read .xlsx workbooks in OneDrive.", "Files.Read"),
+    _microsoft(
+        "teams", "Microsoft Teams", "/me/chats", "Read work or school chats and channels.",
+        "Chat.Read", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All",
     ),
+    _microsoft("sharepoint", "SharePoint", "/sites", "Read work or school sites and documents.", "Sites.Read.All"),
     _popular(
         "dropbox",
         "Dropbox",
@@ -163,9 +164,8 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_env = ("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "UNSLOTH_DROPBOX_MCP_CLIENT_SECRET"),
         client_hint = (
-            "Create a scoped Dropbox app. Choose Full Dropbox to read existing files or App folder "
-            "to limit access. Enable account_info.read, files.metadata.read and files.content.read, "
-            "add this redirect URL in Settings and enter your app key and app secret below."
+            "Create a scoped app. Choose App folder or Full Dropbox. Enable account_info.read, "
+            "files.metadata.read and files.content.read. Add this redirect URL in Settings."
         ),
         scopes = ("account_info.read", "files.metadata.read", "files.content.read"),
     ),
@@ -179,8 +179,8 @@ CONNECTORS: tuple[Connector, ...] = (
         token_header = "Authorization",
         token_prefix = "Bot ",
         token_hint = (
-            "Create a bot, enable Message Content Intent and install it on your server with View Channels "
-            "and Read Message History. Limit it to the channels you want Studio to read. Paste the bot token."
+            "Create a bot and enable Message Content Intent. Install it with View Channels "
+            "and Read Message History for the channels you want Studio to read."
         ),
         token_url = "https://discord.com/developers/applications",
     ),
@@ -332,6 +332,8 @@ CONNECTORS: tuple[Connector, ...] = (
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}
+MICROSOFT_BY_URL = {entry.url: entry for entry in CONNECTORS if entry.category == "microsoft"}
+NATIVE_URLS = frozenset(MICROSOFT_BY_URL) | {DROPBOX_URL, DISCORD_URL}
 _GOOGLE_BY_URL = {entry.url: entry for entry in CONNECTORS if entry.client_env == _GOOGLE_ENV}
 _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
@@ -453,18 +455,18 @@ def is_google(connector_id: Optional[str]) -> bool:
     return connector is not None and connector.client_env == _GOOGLE_ENV
 
 
-def google_rows(client_id: str, rows: list[dict]) -> list[dict]:
+def workspace_rows(provider: str, client_id: str, rows: list[dict]) -> list[dict]:
     return [
-        row
-        for row in rows
-        if is_google(row.get("connector_id"))
-        and connector_for_row(row)
-        and row.get("oauth_client_id") == client_id
+        row for row in rows
+        if row.get("oauth_client_id") == client_id
+        and (entry := connector_for_row(row)) is not None
+        and entry.category == provider
+        and provider in ("google", "microsoft")
     ]
 
 
-def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
-    saved = (row.get("oauth_client_secret") for row in google_rows(client_id, rows))
+def saved_workspace_secret(provider: str, client_id: str, rows: list[dict]) -> Optional[str]:
+    saved = (row.get("oauth_client_secret") for row in workspace_rows(provider, client_id, rows))
     return next(filter(None, saved), None)
 
 
@@ -475,11 +477,6 @@ def connector_oauth_kwargs(row: dict) -> dict:
     kwargs: dict[str, Any] = {}
     if connector.id == "slack":
         kwargs["oauth_scopes"] = slack_scopes(row)
-    elif connector.id == "microsoft-365":
-        services = (row.get("microsoft_services") or "mail").split()
-        kwargs["oauth_scopes"] = ["offline_access", "User.Read"] + [
-            scope for key, scopes in MICROSOFT_SCOPES.items() if key in services for scope in scopes
-        ]
     elif connector.scopes:
         kwargs["oauth_scopes"] = list(connector.scopes)
     if not row.get("oauth_client_id"):
@@ -857,7 +854,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     )
 
     url = server["url"]
-    native = url in (MICROSOFT_URL, DROPBOX_URL) and connector_for_row(server)
+    native = url in NATIVE_URLS and connector_for_row(server) is not None
     scoped = is_google(server.get("connector_id")) or server.get("connector_id") == "slack"
     if native:
         from core.inference.mcp_provider_auth import sign_in

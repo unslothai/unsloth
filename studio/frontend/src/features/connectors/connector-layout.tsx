@@ -10,12 +10,47 @@ import { ApiProviderLogo } from "@/features/chat";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { Copy01Icon, DiscordIcon, DropboxIcon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, Copy01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowLeftIcon, ArrowUpRightIcon, CircleAlertIcon, SearchIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
 import { type ReactNode, useRef, useState } from "react";
+
+export function SetupStep({ n, title, children, link }: {
+  n: number;
+  title: string;
+  children?: ReactNode;
+  link?: { label: string; url: string };
+}) {
+  return (
+    <li className="flex gap-3 py-4">
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+        {n}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-sm font-medium">{title}</span>
+          {link && (
+            <button
+              type="button"
+              onClick={() => openExternalLink(link.url)}
+              className="inline-flex items-center gap-0.5 rounded-sm text-xs font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {link.label}
+              <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
+            </button>
+          )}
+        </div>
+        {children && (
+          <div className="flex min-w-0 flex-col items-stretch gap-2 text-xs leading-relaxed text-muted-foreground">
+            {children}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
 
 export function ConnectorSearch({ value, onChange, label }: {
   value: string;
@@ -183,7 +218,8 @@ export function CopyField({ id, value }: { id: string; value: string }) {
 
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "paypal", "supabase",
+  "webflow", "stripe", "paypal", "supabase", "discord", "dropbox",
+  "microsoft-mail", "microsoft-calendar", "microsoft-files", "microsoft-excel", "microsoft-teams", "microsoft-sharepoint",
 ]);
 
 const PNG_LOGO_IDS = new Set([
@@ -209,15 +245,6 @@ export function ConnectorLogo({ connectorId, name, className }: {
   name: string;
   className?: string;
 }) {
-  if (connectorId === "discord" || connectorId === "dropbox") {
-    return (
-      <HugeiconsIcon
-        aria-hidden
-        icon={connectorId === "discord" ? DiscordIcon : DropboxIcon}
-        className={cn("size-5 shrink-0", connectorId === "discord" ? "text-[#5865f2]" : "text-[#0061ff]", className)}
-      />
-    );
-  }
   const src = connectorLogoSrc(connectorId);
   if (!src) {
     return (
@@ -237,6 +264,7 @@ export function ConnectorLogo({ connectorId, name, className }: {
       draggable={false}
       className={cn(
         "size-5 shrink-0 object-contain",
+        connectorId === "dropbox" && "scale-[1.4]",
         connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
         connectorId && DARK_LIGHTEN.has(connectorId) && "dark:invert dark:hue-rotate-180",
         className,

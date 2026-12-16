@@ -46,7 +46,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_session",
         "disabled_tools_json",
         "slack_permissions",
-        "microsoft_services",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
@@ -101,7 +100,6 @@ def create_server(
     connector_id: Optional[str] = None,
     oauth_flow: Optional[str] = None,
     slack_permissions: Optional[str] = None,
-    microsoft_services: Optional[str] = None,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -117,8 +115,8 @@ def create_server(
                 (id, display_name, url, headers_json,
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
-                 oauth_callback_host, connector_id, oauth_flow, slack_permissions, microsoft_services)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 oauth_callback_host, connector_id, oauth_flow, slack_permissions)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -138,7 +136,6 @@ def create_server(
                 connector_id,
                 oauth_flow,
                 slack_permissions,
-                microsoft_services,
             ),
         )
         conn.commit()
@@ -173,7 +170,7 @@ def update_server(id: str, changes: dict) -> bool:
         conn.close()
 
 
-def replace_google_client(server_ids: list[str], client_id: str, secret: str) -> None:
+def replace_workspace_client(server_ids: list[str], client_id: str, secret: str) -> None:
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()

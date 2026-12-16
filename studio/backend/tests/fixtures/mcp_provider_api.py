@@ -18,6 +18,7 @@ class ProviderAPI:
         self.reject_refresh = False
         self.status = 200
         self.missing_scope = False
+        self.download = b"Budget: 123"
 
     def client(self):
         return http.AsyncClient(transport = http.MockTransport(self.handle))
@@ -43,7 +44,7 @@ class ProviderAPI:
             })
         if host == "tenant.sharepoint.com":
             assert "authorization" not in request.headers
-            return http.Response(200, content = b"Budget: 123")
+            return http.Response(200, content = self.download)
         if host == "discord.com":
             if request.headers.get("authorization") != "Bot test-bot":
                 return http.Response(401)
@@ -66,12 +67,32 @@ class ProviderAPI:
             assert request.method == "GET"
             if path == "/v1.0/me":
                 return http.Response(200, json = {"id": "me"})
-            if path.endswith("/content"):
+            if path == "/v1.0/me/joinedTeams":
+                assert not request.url.query
+            route = path.removeprefix("/v1.0")
+            if route in ("/me/drive/items/abc/content", "/drives/drive/items/abc/content"):
                 return http.Response(302, headers = {"Location": "https://tenant.sharepoint.com/signed"})
-            if path.endswith("/messages/abc"):
+            if route == "/me/messages/abc":
+                assert request.headers["prefer"] == 'outlook.body-content-type="text"'
                 return http.Response(200, json = {"body": {"content": "Quarterly report"}})
-            return http.Response(200, json = {"value": [{"id": "abc", "subject": "Agenda", "isRead": False,
-                                                          "body": {"content": "Planning"}, "displayName": "Research"}]})
+            files = [{"id": "abc", "name": "Budget.xlsx"}, {"id": "def", "name": "notes.txt"}]
+            results = {
+                "/me/messages": [{"id": "abc", "subject": "Agenda", "isRead": False}],
+                "/me/calendar/calendarView": [{"subject": "Agenda"}],
+                "/sites": [{"id": "abc", "displayName": "Research"}],
+                "/sites/abc/drives": [{"id": "drive", "name": "Documents"}],
+                "/drives/drive/root/children": files,
+                "/drives/drive/root/search(q='Budget')": files,
+                "/me/drive/root/children": files,
+                "/me/drive/root/search(q='Budget')": files,
+                "/me/drive/root/search(q='.xlsx')": files,
+                "/me/chats": [{"id": "abc", "members": [{"displayName": "Alex"}]}],
+                "/me/joinedTeams": [{"id": "abc", "displayName": "Design"}],
+                "/teams/abc/channels": [{"id": "abc", "displayName": "General"}],
+                "/chats/abc/messages": [{"body": {"content": "Planning"}}],
+                "/teams/abc/channels/abc/messages": [{"body": {"content": "Planning"}}],
+            }
+            return http.Response(200, json = {"value": results[route]})
         assert request.method == "POST"
         if host == "content.dropboxapi.com":
             assert path == "/2/files/download"

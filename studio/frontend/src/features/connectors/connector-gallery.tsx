@@ -4,18 +4,17 @@
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightIcon, PlusIcon, SearchXIcon } from "lucide-react";
-import type { ConnectorEntry } from "./api";
+import type { ConnectorEntry, WorkspaceProvider } from "./api";
 import { ConnectorLogo } from "./connector-layout";
-import { buildConnectorGallery, googleWorkspaceMatches } from "./connector-model";
-import { GOOGLE_WORKSPACE_ID } from "./google-workspace";
+import { buildConnectorGallery, workspaceTiles } from "./connector-model";
 
-function Tile({ id, label, description, onClick }: {
+function Tile({ id, label, description, onClick, workspace = false }: {
+  workspace?: boolean;
   id: string;
   label: string;
   description: string;
   onClick: () => void;
 }) {
-  const workspace = id === GOOGLE_WORKSPACE_ID;
   const Icon = workspace ? ChevronRightIcon : PlusIcon;
   return (
     <button
@@ -40,22 +39,21 @@ function Tile({ id, label, description, onClick }: {
   );
 }
 
-export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, onPick, onGoogle }: {
+export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, onPick, onWorkspace }: {
   catalog: readonly ConnectorEntry[];
   addedIds: ReadonlySet<string>;
   query: string;
   hasSavedResults: boolean;
   onPick: (entry: ConnectorEntry) => void;
-  onGoogle: () => void;
+  onWorkspace: (provider: WorkspaceProvider) => void;
 }) {
   const t = useT();
   const groups = buildConnectorGallery(
     catalog.filter((entry) => !addedIds.has(entry.id)),
     query,
   );
-  const google = catalog.filter((entry) => entry.category === "google");
-  const showGoogle = googleWorkspaceMatches(catalog, query);
-  if (!groups.length && !showGoogle && !hasSavedResults) {
+  const workspaces = workspaceTiles(catalog, query);
+  if (!groups.length && !workspaces.length && !hasSavedResults) {
     return (
       <div role="status" className="flex flex-col items-center gap-2 py-12 text-sm text-muted-foreground">
         <SearchXIcon aria-hidden className="size-6" />
@@ -63,7 +61,7 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
       </div>
     );
   }
-  if (showGoogle && !groups.some((group) => group.id === "popular")) {
+  if (workspaces.length && !groups.some((group) => group.id === "popular")) {
     groups.unshift({ id: "popular", items: [] });
   }
   return groups.map((group) => {
@@ -73,14 +71,16 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
       <section key={group.id} data-settings-label={title} className="flex flex-col gap-3">
         <h2 className="font-heading text-base font-semibold">{title}</h2>
         <div className="grid grid-cols-1 gap-2.5 @min-[570px]:grid-cols-2">
-          {group.id === "popular" && showGoogle && (
+          {group.id === "popular" && workspaces.map((item) => (
             <Tile
-              id={GOOGLE_WORKSPACE_ID}
-              label="Google Workspace"
-              description={google.map((entry) => entry.name.replace(/^Google /, "")).join(" · ")}
-              onClick={onGoogle}
+              key={item.id}
+              workspace
+              id={item.id}
+              label={item.name}
+              description={item.description}
+              onClick={() => onWorkspace(item.provider)}
             />
-          )}
+          ))}
           {group.items.map((entry) => (
             <Tile
               key={entry.id}

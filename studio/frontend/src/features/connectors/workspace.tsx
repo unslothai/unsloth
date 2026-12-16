@@ -4,66 +4,31 @@
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
 import { ConnectionStatusLine } from "@/features/chat";
 import type { McpServerConfig } from "@/features/chat";
 import { SettingsSection } from "@/features/settings";
 import { isTauri } from "@/lib/api-base";
-import { openExternalLink } from "@/lib/open-link";
-import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useRef, useState } from "react";
-import type { ConnectorAuthState, ConnectorEntry } from "./api";
+import { useRef, useState } from "react";
+import type { ConnectorAuthState, ConnectorEntry, WorkspaceProvider } from "./api";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileUpIcon } from "lucide-react";
 import { SecretInput, SignInWaiting } from "./connector-connect";
-import { ConnectorError, ConnectorLogo, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
-import { type ConnectorStatus, googlePersonalSetup, parseGoogleClient } from "./connector-model";
+import { ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
+import { type ConnectorStatus, googlePersonalSetup, parseGoogleClient, WORKSPACES } from "./connector-model";
 import { connectorCallbackUrl, type useConnectorSignIn } from "./use-connector-sign-in";
-
-export const GOOGLE_WORKSPACE_ID = "google-workspace";
 
 const ENABLE_APIS_URL =
   "https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,gmailmcp.googleapis.com,drive.googleapis.com,drivemcp.googleapis.com,calendar-json.googleapis.com,calendarmcp.googleapis.com,sheets.googleapis.com,sheetsmcp.googleapis.com,docs.googleapis.com,docsmcp.googleapis.com,slides.googleapis.com,slidesmcp.googleapis.com";
 
-function Step({ n, title, children, link }: {
-  n: number;
-  title: string;
-  children?: ReactNode;
-  link?: { label: string; url: string };
-}) {
-  return (
-    <li className="flex gap-3 py-4">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-        {n}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-sm font-medium">{title}</span>
-          {link && (
-            <button
-              type="button"
-              onClick={() => openExternalLink(link.url)}
-              className="inline-flex items-center gap-0.5 rounded-sm text-xs font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              {link.label}
-              <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
-            </button>
-          )}
-        </div>
-        {children && (
-          <div className="flex min-w-0 flex-col items-stretch gap-2 text-xs leading-relaxed text-muted-foreground">
-            {children}
-          </div>
-        )}
-      </div>
-    </li>
-  );
-}
-
-export function GoogleWorkspace({
+export function Workspace({
+  provider, busyIds, onEnabledChange,
   entries, servers, authState, statusFor, signIn, busy, error, onBack, onOpen, onChangeClient,
   onConnect, onSignIn,
 }: {
+  provider: WorkspaceProvider;
+  busyIds: ReadonlySet<string>;
+  onEnabledChange: (server: McpServerConfig, enabled: boolean) => void;
   entries: ConnectorEntry[];
   servers: Map<string, McpServerConfig>;
   authState: Record<string, ConnectorAuthState>;
@@ -78,6 +43,8 @@ export function GoogleWorkspace({
   onSignIn: (server: McpServerConfig) => void;
 }) {
   const t = useT();
+  const workspace = WORKSPACES.find((item) => item.provider === provider)!;
+  const google = provider === "google";
   const callbackUrl = connectorCallbackUrl();
   const openLabel = t("shell.search.footer.open");
   const saved = [...servers.values()].find((server) => server.oauth_client_id);
@@ -102,15 +69,15 @@ export function GoogleWorkspace({
   const connected = [...servers.values()].filter((row) => authState[row.id] === "signed_in").length;
 
   return (
-    <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-google-workspace="">
+    <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-workspace={provider} data-google-workspace={google ? "" : undefined}>
       <SubpageHeader onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex items-center gap-3.5">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-muted/40">
-            <ConnectorLogo connectorId={GOOGLE_WORKSPACE_ID} name="Google Workspace" className="size-6" />
+            <ConnectorLogo connectorId={workspace.id} name={workspace.name} className="size-6" />
           </span>
           <div className="flex min-w-0 flex-col gap-1">
-            <h1 className="text-xl font-semibold font-heading">Google Workspace</h1>
+            <h1 className="text-xl font-semibold font-heading">{workspace.name}</h1>
             {connected > 0 && (
               <p className="text-sm text-muted-foreground">
                 {t("settings.connectors.connected")} · {connected}/{entries.length}
@@ -123,68 +90,82 @@ export function GoogleWorkspace({
           editing ? (
             <section className="rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
               <ol className="flex flex-col divide-y divide-border/60">
-                <Step
-                  n={1}
-                  title={t("settings.connectors.personal")}
-                  link={{ label: "Google Cloud", url: googlePersonalSetup(isTauri) }}
-                >
-                  {isTauri ? t("settings.connectors.desktopClient") : t("settings.connectors.client")}
-                  {!isTauri && <CopyField id="google-redirect" value={callbackUrl} />}
-                  <p>{t("settings.connectors.personalAccount")}</p>
-                </Step>
-                <Step n={2} title={t("settings.connectors.paste")}>
-                  <input
-                    ref={fileInput}
-                    type="file"
-                    accept=".json,application/json"
-                    hidden
-                    onChange={async (event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      event.target.value = "";
-                      setReading(true);
-                      clearImport();
-                      try {
-                        const text = file.size <= 64 * 1024 ? await file.text() : "";
-                        const client = parseGoogleClient(text, isTauri, callbackUrl);
-                        setImportError(!client);
-                        if (client) {
-                          setImported(true);
-                          setClientId(client.id);
-                          setClientSecret(client.secret);
-                        }
-                      } catch {
-                        setImportError(true);
-                      } finally {
-                        setReading(false);
-                      }
-                    }}
-                  />
-                  <Button
-                    type="button" className="self-start" size="sm" variant="outline"
-                    disabled={busy || reading}
-                    onClick={() => fileInput.current?.click()}
+                {google ? (
+                  <SetupStep
+                    n={1}
+                    title={t("settings.connectors.personal")}
+                    link={{ label: "Google Cloud", url: googlePersonalSetup(isTauri) }}
                   >
-                    {reading ? (
-                      <Spinner className="size-4" />
-                    ) : imported ? (
-                      <CheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <FileUpIcon className="size-4" />
+                    {isTauri ? t("settings.connectors.desktopClient") : t("settings.connectors.client")}
+                    {!isTauri && <CopyField id="google-redirect" value={callbackUrl} />}
+                    <p>{t("settings.connectors.personalAccount")}</p>
+                  </SetupStep>
+                ) : (
+                  <SetupStep n={1} title="Microsoft Entra" link={{ label: openLabel, url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" }}>
+                    <p>{entries[0]?.client_hint}</p>
+                    <CopyField id="microsoft-redirect" value={callbackUrl} />
+                    {new URL(callbackUrl).hostname.endsWith(".trycloudflare.com") && (
+                      <p>{t("settings.connectors.temporaryRedirect", { provider: workspace.name })}</p>
                     )}
-                    {t("settings.connectors.importClient")}
-                  </Button>
-                  {importError && <ConnectorError>{t("settings.connectors.invalidClient")}</ConnectorError>}
+                  </SetupStep>
+                )}
+                <SetupStep n={2} title={t("settings.connectors.paste")}>
+                  {google && (
+                    <>
+                      <input
+                        ref={fileInput}
+                        type="file"
+                        accept=".json,application/json"
+                        hidden
+                        onChange={async (event) => {
+                          const file = event.target.files?.[0];
+                          if (!file) return;
+                          event.target.value = "";
+                          setReading(true);
+                          clearImport();
+                          try {
+                            const text = file.size <= 64 * 1024 ? await file.text() : "";
+                            const client = parseGoogleClient(text, isTauri, callbackUrl);
+                            setImportError(!client);
+                            if (client) {
+                              setImported(true);
+                              setClientId(client.id);
+                              setClientSecret(client.secret);
+                            }
+                          } catch {
+                            setImportError(true);
+                          } finally {
+                            setReading(false);
+                          }
+                        }}
+                      />
+                      <Button
+                        type="button" className="self-start" size="sm" variant="outline"
+                        disabled={busy || reading}
+                        onClick={() => fileInput.current?.click()}
+                      >
+                        {reading ? (
+                          <Spinner className="size-4" />
+                        ) : imported ? (
+                          <CheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <FileUpIcon className="size-4" />
+                        )}
+                        {t("settings.connectors.importClient")}
+                      </Button>
+                      {importError && <ConnectorError>{t("settings.connectors.invalidClient")}</ConnectorError>}
+                    </>
+                  )}
                   <fieldset
                     disabled={busy || reading}
                     className="mt-1 grid min-w-0 grid-cols-1 gap-3 text-foreground @min-[570px]:grid-cols-2"
                   >
-                    <FieldRow stacked id="google-client-id" label="Client ID">
+                    <FieldRow stacked id={`${provider}-client-id`} label="Client ID">
                       <Input
-                        id="google-client-id"
+                        id={`${provider}-client-id`}
                         value={clientId}
                         spellCheck={false}
-                        placeholder="1234-abc.apps.googleusercontent.com"
+                        placeholder={google ? "1234-abc.apps.googleusercontent.com" : undefined}
                         autoComplete="off"
                         onChange={(event) => {
                           clearImport();
@@ -193,9 +174,9 @@ export function GoogleWorkspace({
                         className="h-10 font-mono text-xs md:text-xs"
                       />
                     </FieldRow>
-                    <FieldRow stacked id="google-client-secret" label={t("settings.connectors.secret")}>
+                    <FieldRow stacked id={`${provider}-client-secret`} label={t("settings.connectors.secret")}>
                       <SecretInput
-                        id="google-client-secret"
+                        id={`${provider}-client-secret`}
                         value={clientSecret}
                         onChange={(value) => {
                           clearImport();
@@ -205,40 +186,42 @@ export function GoogleWorkspace({
                     </FieldRow>
                   </fieldset>
                   {saved && (
-                    <p className="text-amber-700 dark:text-amber-400">{t("settings.connectors.googleChange")}</p>
+                    <p className="text-amber-700 dark:text-amber-400">{t("settings.connectors.workspaceChange", { provider: workspace.name })}</p>
                   )}
-                </Step>
+                </SetupStep>
               </ol>
-              <details className="group/help border-t border-border/60 py-3 text-sm">
-                <summary className="flex cursor-pointer items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">
-                  <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
-                  {t("settings.chat.groups.advanced.title")}
-                </summary>
-                <ol className="flex flex-col">
-                  <Step
-                    n={1}
-                    title={t("settings.connectors.project")}
-                    link={{ label: "Google Cloud", url: "https://console.cloud.google.com/projectcreate" }}
-                  />
-                  <Step n={2} title={t("settings.connectors.apis")} link={{ label: openLabel, url: ENABLE_APIS_URL }}>
-                    Gmail · Drive · Calendar · Sheets · Docs · Slides
-                  </Step>
-                  <Step
-                    n={3}
-                    title={t("settings.connectors.consent")}
-                    link={{ label: openLabel, url: "https://console.cloud.google.com/auth/branding" }}
-                  >
-                    {t("settings.connectors.testUser")}
-                  </Step>
-                  <Step
-                    n={4}
-                    title={t("settings.connectors.client")}
-                    link={{ label: openLabel, url: "https://console.cloud.google.com/auth/clients" }}
-                  >
-                    <CopyField id="google-web-redirect" value={callbackUrl} />
-                  </Step>
-                </ol>
-              </details>
+              {google && (
+                <details className="group/help border-t border-border/60 py-3 text-sm">
+                  <summary className="flex cursor-pointer items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">
+                    <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
+                    {t("settings.chat.groups.advanced.title")}
+                  </summary>
+                  <ol className="flex flex-col">
+                    <SetupStep
+                      n={1}
+                      title={t("settings.connectors.project")}
+                      link={{ label: "Google Cloud", url: "https://console.cloud.google.com/projectcreate" }}
+                    />
+                    <SetupStep n={2} title={t("settings.connectors.apis")} link={{ label: openLabel, url: ENABLE_APIS_URL }}>
+                      Gmail · Drive · Calendar · Sheets · Docs · Slides
+                    </SetupStep>
+                    <SetupStep
+                      n={3}
+                      title={t("settings.connectors.consent")}
+                      link={{ label: openLabel, url: "https://console.cloud.google.com/auth/branding" }}
+                    >
+                      {t("settings.connectors.testUser")}
+                    </SetupStep>
+                    <SetupStep
+                      n={4}
+                      title={t("settings.connectors.client")}
+                      link={{ label: openLabel, url: "https://console.cloud.google.com/auth/clients" }}
+                    >
+                      <CopyField id="google-web-redirect" value={callbackUrl} />
+                    </SetupStep>
+                  </ol>
+                </details>
+              )}
               {saved && (
                 <div className="flex justify-end gap-2 pb-4">
                   <Button
@@ -273,7 +256,7 @@ export function GoogleWorkspace({
               )}
             </section>
           ) : (
-            <FieldRow label="Google OAuth" description={saved?.oauth_client_id ?? ""}>
+            <FieldRow label={google ? "Google OAuth" : "Microsoft OAuth"} description={saved?.oauth_client_id ?? ""}>
               <div className="flex justify-end">
                 <Button
                   type="button" size="sm" variant="outline"
@@ -291,7 +274,7 @@ export function GoogleWorkspace({
           )
         )}
 
-        {needsClient && !editing && connected < entries.length && (
+        {google && needsClient && !editing && connected < entries.length && (
           <p className="text-sm text-muted-foreground">{t("settings.connectors.personalAccount")}</p>
         )}
 
@@ -305,10 +288,12 @@ export function GoogleWorkspace({
               const key = signIn.states[newKey] || !server ? newKey : server.id;
               const pending = signIn.states[key];
               const waiting = pending && pending.status !== "failed";
-              const status = server ? statusFor(server) : null;
               const needsSignIn = server && authState[server.id] !== "signed_in";
+              const status: ConnectorStatus | null = server && !server.is_enabled && !needsSignIn
+                ? { tone: "muted", label: t("settings.mcp.status.off") }
+                : server ? statusFor(server) : null;
               return (
-                <div key={entry.id} className="flex flex-wrap items-center gap-3 py-3" data-google-app={entry.id}>
+                <div key={entry.id} className="flex flex-wrap items-center gap-3 py-3" data-workspace-app={entry.id} data-google-app={google ? entry.id : undefined}>
                   <button
                     type="button"
                     disabled={!server}
@@ -334,18 +319,26 @@ export function GoogleWorkspace({
                     </div>
                   ) : server ? (
                     needsSignIn ? (
-                      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onSignIn(server)}>
+                      <Button type="button" size="sm" variant="outline" disabled={busy || Boolean(needsClient && editingSaved)} onClick={() => onSignIn(server)}>
                         {t("settings.connectors.signIn")}
                       </Button>
                     ) : (
-                      <Button type="button" variant="ghost" size="icon-sm" aria-label={entry.name} onClick={() => onOpen(server)}>
-                        <ChevronRightIcon className="size-4 rtl:rotate-180" />
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          aria-label={entry.name}
+                          checked={server.is_enabled}
+                          disabled={busy || busyIds.has(server.id)}
+                          onCheckedChange={(enabled) => onEnabledChange(server, enabled)}
+                        />
+                        <Button type="button" variant="ghost" size="icon-sm" aria-label={entry.name} onClick={() => onOpen(server)}>
+                          <ChevronRightIcon className="size-4 rtl:rotate-180" />
+                        </Button>
+                      </div>
                     )
                   ) : (
                     <Button
                       type="button" size="sm" variant="outline"
-                      disabled={busy || !ready || Boolean(saved && editing)}
+                      disabled={busy || !ready || Boolean(needsClient && saved && editing)}
                       title={ready ? undefined : t("settings.connectors.paste")}
                       onClick={() =>
                         onConnect(
@@ -354,7 +347,7 @@ export function GoogleWorkspace({
                           needsClient && editing ? clientSecret : "",
                         )
                       }
-                      data-google-connect={entry.id}
+                      data-workspace-connect={entry.id} data-google-connect={google ? entry.id : undefined}
                     >
                       {t("settings.connectors.connect")}
                     </Button>

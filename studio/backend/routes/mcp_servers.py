@@ -90,7 +90,7 @@ from models.mcp_servers import (
     McpStdioCommand,
     McpAuthState,
     McpGoogleApproval,
-    McpGoogleClientUpdate,
+    McpWorkspaceClientUpdate,
     McpConnectorResponse,
     McpOAuthFlowResponse,
     McpOAuthStart,
@@ -275,9 +275,6 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         image_mappings_active = _image_mappings_active(row),
         connector_id = row.get("connector_id"),
         oauth_flow = row.get("oauth_flow") if row.get("use_oauth") else None,
-        microsoft_services = (
-            (row.get("microsoft_services") or "mail").split() if row.get("connector_id") == "microsoft-365" else None
-        ),
         slack_permissions = (
             (row.get("slack_permissions") or "").split() if row.get("connector_id") == "slack" else None
         ),
@@ -645,12 +642,11 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Connector URL or authentication mismatch")
     if connector_id and use_oauth and payload.oauth_flow != OAUTH_FLOW_WEB:
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
-    if payload.microsoft_services is not None and connector_id != "microsoft-365":
-        raise HTTPException(status_code = 400, detail = "Microsoft services require a Microsoft 365 connector")
     if payload.slack_permissions is not None and connector_id != "slack":
         raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
-    if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
-        client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
+    entry = mcp_connectors.get_connector(connector_id)
+    if entry and entry.category in ("google", "microsoft") and client_id and not client_secret:
+        client_secret = mcp_connectors.saved_workspace_secret(entry.category, client_id, mcp_servers_db.list_servers())
 
     server_id = uuid.uuid4().hex[:16]
     mcp_servers_db.create_server(
@@ -665,8 +661,7 @@ async def create_mcp_server(
         oauth_client_secret = client_secret,
         oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
         connector_id = connector_id,
-        microsoft_services = _permission_names(payload.microsoft_services),
-        slack_permissions = _permission_names(payload.slack_permissions),
+        slack_permissions = _slack_permissions(payload.slack_permissions),
         oauth_flow = payload.oauth_flow if use_oauth else None,
     )
     if payload.disabled_tools:
@@ -676,7 +671,8 @@ async def create_mcp_server(
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
 
-def _permission_names(names) -> str | None:
+def _slack_permissions(names) -> str | None:
+    # Empty and pre-permission rows both mean public channel reads only.
     return " ".join(sorted(set(names))) if names else None
 
 
@@ -778,16 +774,10 @@ async def update_mcp_server(
             changes.setdefault("headers_json", None)
         if old.get("connector_id") == "slack":
             changes["slack_permissions"] = None
-        if old.get("connector_id") == "microsoft-365":
-            changes["microsoft_services"] = None
-    if "microsoft_services" in payload.model_fields_set:
-        if changes.get("connector_id", old.get("connector_id")) != "microsoft-365" or not payload.microsoft_services:
-            raise HTTPException(status_code = 400, detail = "Select at least one Microsoft 365 service")
-        changes["microsoft_services"] = _permission_names(payload.microsoft_services)
     if "slack_permissions" in payload.model_fields_set:
         if changes.get("connector_id", old.get("connector_id")) != "slack":
             raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
-        changes["slack_permissions"] = _permission_names(payload.slack_permissions)
+        changes["slack_permissions"] = _slack_permissions(payload.slack_permissions)
     if old.get("oauth_flow") == OAUTH_FLOW_WEB and changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_flow" in changes and not changes["oauth_flow"]:
             raise HTTPException(
@@ -840,7 +830,6 @@ async def update_mcp_server(
         ("url" in changes and changes["url"] != old["url"])
         or changes.get("use_oauth") is False
         or "slack_permissions" in changed
-        or "microsoft_services" in changed
         or any(
             changes.get(k, old.get(k)) != old.get(k)
             for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host", "oauth_flow")
@@ -1427,20 +1416,35 @@ def answer_google_approval(
 @router.put("/connectors/google-client", status_code = 204)
 @serialize_mcp_server_mutation
 async def replace_google_client(
-    payload: McpGoogleClientUpdate,
+    payload: McpWorkspaceClientUpdate,
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
+    await _replace_workspace_client("google", payload, via_api_key, no_credential)
+
+
+@router.put("/connectors/microsoft-client", status_code = 204)
+@serialize_mcp_server_mutation
+async def replace_microsoft_client(
+    payload: McpWorkspaceClientUpdate,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    await _replace_workspace_client("microsoft", payload, via_api_key, no_credential)
+
+
+async def _replace_workspace_client(provider, payload, via_api_key, no_credential):
     if via_api_key or no_credential:
-        raise HTTPException(status_code = 403, detail = "Change the Google app in Studio settings.")
+        raise HTTPException(status_code = 403, detail = "Change the app in Studio settings.")
     client_id = payload.client_id.strip()
     if not client_id or not payload.client_secret.strip():
-        raise HTTPException(status_code = 400, detail = "Enter the Google client ID and secret.")
-    rows = mcp_connectors.google_rows(payload.previous_client_id, mcp_servers_db.list_servers())
+        raise HTTPException(status_code = 400, detail = "Enter the client ID and secret.")
+    rows = mcp_connectors.workspace_rows(provider, payload.previous_client_id, mcp_servers_db.list_servers())
     if not rows:
-        raise HTTPException(status_code = 409, detail = "The saved Google app has changed.")
-    mcp_servers_db.replace_google_client(
+        raise HTTPException(status_code = 409, detail = "The saved app has changed.")
+    mcp_servers_db.replace_workspace_client(
         [row["id"] for row in rows], client_id, payload.client_secret
     )
     for row in rows:

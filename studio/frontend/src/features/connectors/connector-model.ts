@@ -3,7 +3,7 @@
 
 import type { useT } from "@/i18n";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
-import type { MicrosoftService, SlackPermission } from "../chat/api/mcp-servers-api";
+import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
@@ -11,6 +11,7 @@ import type {
   ConnectorAuthState,
   ConnectorCategory,
   ConnectorEntry,
+  WorkspaceProvider,
 } from "./api.ts";
 
 export const CONNECTOR_CALLBACK_PATH = "/api/mcp/servers/oauth/callback";
@@ -40,7 +41,7 @@ export function connectorForServer(
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
-    ((entry.category !== "google" && !["slack", "microsoft-365", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
+    ((entry.category !== "google" && entry.category !== "microsoft" && !["slack", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
     (entry.auth === "oauth") === server.use_oauth &&
     (entry.auth !== "token" || Object.keys(server.headers).some(
       (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),
@@ -63,8 +64,8 @@ export function signInKeyFor(
 export type ConnectorView =
   | { kind: "list" }
   | { kind: "connect"; entryId: string | null; editId?: string }
-  | { kind: "detail"; serverId: string; fromGoogle?: boolean }
-  | { kind: "google" };
+  | { kind: "detail"; serverId: string; fromWorkspace?: WorkspaceProvider }
+  | { kind: WorkspaceProvider };
 
 export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
   if (a.kind === "detail" && b.kind === "detail") return a.serverId === b.serverId;
@@ -105,6 +106,7 @@ export function matchesConnector(
     serverHost(server.url),
     entry && searchable(entry),
     entry?.category === "google" && "google workspace",
+    entry?.category === "microsoft" && "microsoft 365",
   ].filter(Boolean).join(" ").toLowerCase();
   return hasTerms(haystack, query);
 }
@@ -121,12 +123,20 @@ export function menuConnectors(
   });
 }
 
-export function googleWorkspaceMatches(
-  catalog: readonly ConnectorEntry[],
-  query = "",
-): boolean {
-  const google = catalog.filter((entry) => entry.category === "google");
-  return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
+export const WORKSPACES = [
+  { provider: "google", id: "google-workspace", name: "Google Workspace" },
+  { provider: "microsoft", id: "microsoft-365", name: "Microsoft 365" },
+] as const;
+
+export function workspaceTiles(catalog: readonly ConnectorEntry[], query = "") {
+  return WORKSPACES.flatMap((workspace) => {
+    const apps = catalog.filter((entry) => entry.category === workspace.provider);
+    if (!apps.length || !hasTerms([workspace.name.toLowerCase(), ...apps.map(searchable)].join(" "), query)) {
+      return [];
+    }
+    const description = apps.map((entry) => entry.name.replace(/^(Google|Microsoft) /, "")).join(" · ");
+    return [{ ...workspace, description }];
+  });
 }
 
 export function buildConnectorGallery(
@@ -250,7 +260,6 @@ export function connectorEdits(
     clientId: string | null;
     clientSecret?: string;
     catalog: boolean;
-    microsoftServices?: MicrosoftService[];
     slackPermissions?: SlackPermission[];
   },
 ) {
@@ -263,13 +272,9 @@ export function connectorEdits(
     oauthFlow?: "web";
     oauthClientId?: string | null;
     oauthClientSecret?: string;
-    microsoftServices?: MicrosoftService[];
     slackPermissions?: SlackPermission[];
     headers?: Record<string, string> | null;
   } = {};
-  if (input.microsoftServices && microsoftServicesChanged(server, input.microsoftServices)) {
-    patch.microsoftServices = input.microsoftServices;
-  }
   if (input.slackPermissions && slackPermissionsChanged(server, input.slackPermissions)) {
     patch.slackPermissions = input.slackPermissions;
   }
@@ -298,11 +303,6 @@ export function connectorEdits(
     patch.headers = null;
   }
   return patch;
-}
-
-export function microsoftServicesChanged(server: McpServerConfig, selected: MicrosoftService[]) {
-  const saved = server.microsoft_services ?? ["mail"];
-  return saved.length !== selected.length || selected.some((item) => !saved.includes(item));
 }
 
 export function slackPermissionsChanged(server: McpServerConfig, selected: SlackPermission[]) {
