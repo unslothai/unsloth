@@ -846,8 +846,7 @@ def _pin_host_copy(model: Any, config: dict) -> int:
         return 0
 
 
-# ``0``: own the host copy only when all of it fits above the floor (a host a little short keeps the whole mapping and
-# rereads it from disk on every new prompt: 30-33 s an encode vs 4 s owned on a 53 GB Colab L4 host).
+# ``0``: own the host copy only when all of it fits above the floor (a short host then rereads the file every prompt).
 OWN_PARTIAL_ENV = "UNSLOTH_LTX25_TE_OWN_PARTIAL"
 # A smaller remainder above the floor is not worth a pass over the weights.
 _OWN_PARTIAL_MIN_BYTES = 256 << 20
@@ -877,9 +876,8 @@ def _owned_bytes(model: Any) -> int:
 
 def _own_host_copy(model: Any) -> bool:
     """Copy host weights off the checkpoint's file mapping before the card encodes: kept mapped, the server's pins
-    evict the pages and each onload re-reads 23 GB (70-80 s per encode on an A100 host). When the whole copy does not
-    fit above the floor, the tensors that do are copied (the rest stay mapped and later calls copy more once room
-    appears); True once every host tensor is owned."""
+    evict the pages and each onload re-reads 23 GB. A short host copies what fits above the floor and later calls copy
+    more; True once every host tensor is owned."""
     import torch
 
     from core.inference.diffusion_te_embed_host import is_host_embedding
