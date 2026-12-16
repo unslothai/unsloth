@@ -241,6 +241,7 @@ from ._utils import (
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
+from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
 from ._decode_promote import generate_with_decode_promote, demote_for_training
@@ -7563,6 +7564,9 @@ class FastBaseModel:
             _bind_torch_checkpoint_funcs(model, _nonre_checkpoint)
         # Persist the configured GC mode so the trainer restores it verbatim: for_inference() clears the module flags every GRPO generation step, and TrainingArguments defaults gradient_checkpointing=False, which would silently disable it at train time (#4735).
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
+        # Full finetuning never reaches get_peft_model, where UNSLOTH_GC_KEEP_LAYERS is applied for LoRA; apply it here.
+        if full_finetuning and use_gradient_checkpointing and _gc_keep_layers_env() is not None:
+            skip_checkpointing(model, 0)
 
         # The Gemma3N audio conformer's variable-length tensors cause stride mismatches in the AOT autograd compiled backward under non-reentrant checkpointing, and TRL may override gradient_checkpointing_kwargs later, so intercept the enable and force use_reentrant=True.
         if "gemma3n" in _model_type.lower() or "gemma4" in _model_type.lower():
