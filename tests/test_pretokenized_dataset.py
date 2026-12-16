@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""`load_pretokenized_dataset`: the tokens.bin + document_offsets.npy reader, and SFT parity with
-the same documents tokenized through a Hugging Face text dataset."""
 
 from __future__ import annotations
 
@@ -22,8 +20,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 
 class _ModuleByFile:
-    # By file, so the reader tests need neither torch nor a working `import unsloth`; loaded on
-    # first use so a tree without the module fails per test instead of at collection.
+    # Loaded by file on first use: needs no torch or `import unsloth`; a missing module fails per test.
     _module = None
 
     def __getattr__(self, name):
@@ -103,7 +100,6 @@ def test_token_id_above_int32_is_refused(tmp_path):
     tokens_path, offsets_path = _write(tmp_path, [[1, 2**31]], "uint32")
     with pytest.raises(ValueError, match = "below 2\\*\\*31"):
         _load(tmp_path, tokens_path, offsets_path)
-    # A refused conversion leaves no cache entry behind for a later call to trust.
     assert not list((tmp_path / "cache").rglob("*.arrow"))
 
 
@@ -123,7 +119,6 @@ def test_no_tokens_at_all(tmp_path, docs):
 
 
 def test_offsets_may_skip_a_leading_prefix(tmp_path):
-    # Tokens before offsets[0] belong to no document.
     tokens_path, offsets_path = _write(tmp_path, [[1, 1], [2, 3], [4]], offsets = np.array([2, 4, 5]))
     assert _load(tmp_path, tokens_path, offsets_path)["input_ids"][:] == [[2, 3], [4]]
 
@@ -201,7 +196,6 @@ def test_concurrent_conversion_keeps_the_finished_file(tmp_path, monkeypatch):
 
 
 def test_dataset_is_disk_backed(tmp_path):
-    # Disk-backed, so packing / truncation maps write their caches to disk instead of host RAM.
     tokens_path, offsets_path = _write(tmp_path, [[1, 2], [3]])
     dataset = _load(tmp_path, tokens_path, offsets_path)
     assert dataset.cache_files and Path(dataset.cache_files[0]["filename"]).is_file()
@@ -235,8 +229,7 @@ def test_exported_from_dataprep_without_torch():
         assert "load_pretokenized_dataset" in (_ROOT / "unsloth" / name).read_text(), name
 
 
-# End to end: the same documents through a text dataset (tokenized by SFTTrainer) and through the
-# token file must give bit-identical batches and losses, with and without packing.
+# End to end: SFT on a text dataset (tokenized by SFTTrainer) and on the token file: identical batches and losses.
 _PARITY_PROBE = r"""
 import json, sys
 import numpy as np
