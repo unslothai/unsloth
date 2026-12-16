@@ -17,8 +17,7 @@ def _embedding_module_weight_ids(model):
 
 
 def _input_embedding_lora_ids(model):
-    # PEFT's Embedding.weight is the frozen base. Only the input lookup's
-    # factors (and DoRA magnitude) inherit embedding_learning_rate, not e.g. position LoRA.
+    # PEFT's Embedding.weight is frozen; the lookup trains via its LoRA factors and DoRA magnitude, which scales it.
     from torch.nn import ModuleDict, ParameterDict
 
     ids = set()

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""embedding_learning_rate also covers a LoRA adapter on the input embedding (lora_embedding_A / _B).
-
-PEFT's Embedding.weight is the frozen base, so neither the getter's weight identity nor the
-modules_to_save name ever matched the factors the optimizer steps: they trained at the base rate,
-and embedding_learning_rate = 0 did not freeze the lookup."""
-
 from __future__ import annotations
 
 import json
@@ -64,8 +58,7 @@ def _rates(model, optimizer):
 def test_gpu_optimizer_groups_give_embedding_lora_factors_the_embedding_rate(
     targets, embedding_lr, ratio, require_match
 ):
-    # require_match is what UnslothTrainer passes when Trainer hands create_optimizer the model: the
-    # factors used to match nothing there, so it raised instead of training at the base rate.
+    # require_match=True is what UnslothTrainer passes; the factors must match, or the optimizer raises.
     import torch
     from unsloth.trainer import _create_unsloth_optimizer
 
@@ -91,7 +84,6 @@ def test_gpu_optimizer_groups_give_embedding_lora_factors_the_embedding_rate(
 
 
 def test_gpu_optimizer_groups_give_embedding_dora_magnitude_the_embedding_rate():
-    # DoRA's magnitude also scales the lookup, so embedding_learning_rate = 0 must freeze it too.
     import torch
     from unsloth.trainer import _create_unsloth_optimizer
 
@@ -118,8 +110,6 @@ def test_gpu_optimizer_groups_leave_embedding_lora_alone_without_embedding_rate(
 
 
 def test_gpu_optimizer_groups_resume_a_checkpoint_saved_before_the_split(tmp_path):
-    # A checkpoint from before this change had both factors in the base-rate group (no marker): its
-    # moments must land on the same parameters, and the scheduler-free lr on the new rates.
     import torch
     from unsloth.trainer import _create_unsloth_optimizer
 
