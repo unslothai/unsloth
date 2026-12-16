@@ -1365,8 +1365,24 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     ]
     # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
     kernels_device = model.__dict__.get("_kernels_device", forwards)
+    repos = {m: m.__dict__.get("_kernel_repo", forwards) for m, _, _ in forwards}
     try:
         output = original(model, *args, **kwargs)
+        if default is model:
+            # A train() / eval() mode switch only swaps the Hub kernels. Its kernelize also drops (fallback) or
+            # rebinds every instance forward set since the load (Ulysses context parallel exchanges, ...), which
+            # then silently stop running: put those back. A plain bound class forward is no override.
+            for m, name, forward in forwards:
+                if m.__dict__.get(name) is forward or (
+                    getattr(forward, "__self__", None) is m
+                    and getattr(forward, "__func__", None) is getattr(type(m), "forward", None)
+                ):
+                    continue
+                m.__dict__[name] = forward
+                if repos[m] is forwards:
+                    m.__dict__.pop("_kernel_repo", None)
+                else:
+                    m.__dict__["_kernel_repo"] = repos[m]
         bound = [
             (m, forward)
             for m in model.modules()

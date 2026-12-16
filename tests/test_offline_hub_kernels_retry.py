@@ -464,3 +464,18 @@ def test_parent_mode_switch_with_a_kernelized_child_propagates(patched):
     with pytest.raises(ValueError, match = "could not verify publisher trust"):
         parent.train(False)
     assert parent.child._use_kernels and "_kernel_repo" in vars(parent.child.norm)
+
+
+def test_mode_switch_keeps_an_instance_forward_set_after_the_load(patched):
+    # transformers >= 5.24 kernelizes a default load; a trainer's train() re-kernelizes and kernelize's fallback pops
+    # every instance forward. One set after the load (Ulysses context parallel's Gated DeltaNet exchange) stays.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    wrapper = types.MethodType(lambda norm: "cp exchange", model.norm)
+    model.norm.forward = wrapper
+    hub_kernel = model.norm._old_forward
+    assert model.train(True) is model and model.resets == 0
+    assert vars(model.norm)["forward"] is wrapper
+    # The Hub kernel the switch rebound is not an override: it stays the switch's.
+    assert model.norm._old_forward is not hub_kernel and model.norm._old_forward() == "kernel"
+    assert vars(model.norm)["_kernel_repo"] == "kernels-community/rmsnorm"
