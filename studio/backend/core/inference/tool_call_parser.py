@@ -219,7 +219,7 @@ _HAND_BACK = re.compile(
     r"|^\W*if\s+(?:you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to|(?=\s*,))|you(?:['’]re|\s+are)\s+(?:ok(?:ay)?|happy|fine|good)"
     r"|(?:that|this|these|those)\s+(?:works\s+for\s+you|looks?\s+(?:good|right|ok(?:ay)?|fine)\s+to\s+you|sounds?\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\s+is|['’]s)\s+(?:ok(?:ay)?|fine)\s+(?:with|for|by)\s+you)\b"
     r"(?=[^.!?\n]{0,60}?\b(?:i['’]ll|i\s+will)\b(?!\s+also\b))"
-    r"|\b(?:i['’]ll|i\s+will)\b[^.!?\n]{0,120}?\bif\s+you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to)?\W*\Z"
+    r"|\b(?:i['’]ll|i\s+will)\b(?!\s+also\b)(?:(?!\b(?:i['’]ll|i\s+will|also)\b)[^.!?\n]){0,120}?\bif\s+you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to)?\W*\Z"
     r"|\b(?:i['’]ll|i\s+will|i['’]m|i\s+am)\s+(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\W*\Z"
     r"|\b(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\b(?:[^.!?\n]{0,60}?\b(?:(?:until|till)\s+you\b|(?:for|on)\s+"
     + _YOUR_INPUT
