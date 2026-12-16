@@ -8741,7 +8741,7 @@ def test_hermes_legacy_origin_does_not_inherit_the_current_profile(
     assert (home / "memories" / "USER.md").read_text() == "previous profile"
 
 
-def test_hermes_migrated_link_tracks_backed_up_memory(fake_studio, tmp_path, monkeypatch):
+def test_hermes_keeps_linked_memory_with_its_original_referent(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
     saved = tmp_path / "agents" / "hermes" / "memories"
@@ -8753,8 +8753,9 @@ def test_hermes_migrated_link_tracks_backed_up_memory(fake_studio, tmp_path, mon
         pytest.skip("needs symlink privilege")
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
-    assert (user / "memories" / "USER.md").read_text() == "legacy memory"
-    assert (saved / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+    assert "keeping linked Hermes files" in result.output
+    assert (saved / "USER.md").read_text() == "legacy memory"
+    assert (user / "memories" / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
 
 
 def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monkeypatch):
@@ -8797,17 +8798,14 @@ def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeyp
     assert (homes[2] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
 
 
-def test_hermes_failed_migration_keeps_saved_links_readable(fake_studio, tmp_path, monkeypatch):
+def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
     saved = tmp_path / "agents" / "hermes" / "memories"
     saved.mkdir(parents = True)
     (saved / "MEMORY.md").write_text("legacy memory")
     (saved / "other.md").write_text("second file")
-    try:
-        (saved / "USER.md").symlink_to("MEMORY.md")
-    except OSError:
-        pytest.skip("needs symlink privilege")
+    (saved / "USER.md").write_text("legacy memory")
     rename = os.rename
     moved = []
 
@@ -8885,6 +8883,33 @@ def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "copytree", copytree)
     start._move_new_hermes_files(source, native, backup)
     assert (native / "personal" / "SKILL.md").read_text() == "complete skill"
+
+
+@pytest.mark.parametrize("native_link", [False, True])
+def test_hermes_keeps_linked_legacy_stores_readable(
+    fake_studio, tmp_path, monkeypatch, native_link
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    if native_link:
+        original = home / "memories" / "MEMORY.md"
+        link = user / "memories" / "MEMORY.md"
+        link.unlink()
+    else:
+        original = home / "skills" / "personal" / "USER.md"
+        original.parent.mkdir(parents = True)
+        link = home / "memories" / "USER.md"
+    original.write_text("saved memory")
+    try:
+        link.symlink_to(original if native_link else "../skills/personal/USER.md")
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        assert link.read_text() == "saved memory"
 
 
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):

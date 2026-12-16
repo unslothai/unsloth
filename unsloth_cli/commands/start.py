@@ -7276,34 +7276,11 @@ def _import_hermes_entry(source: Path, destination: Path, undo: contextlib.ExitS
 
 
 def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
-    # Plan both destinations before moving anything. A link can point at a sibling
-    # that will be backed up instead of moving into the native home.
-    children = list(target.iterdir())
-    moving = {child.name for child in children if not os.path.lexists(entry / child.name)}
-    root = target.resolve()
-    rewrites = []
-    for child in children:
-        links = [child] if child.is_symlink() else child.rglob("*")
-        for link in links:
-            if not link.is_symlink():
-                continue
-            referent = link.resolve(strict = False)
-            if referent.is_relative_to(root):
-                relative = referent.relative_to(root)
-                if relative.parts:
-                    referent = (entry if relative.parts[0] in moving else backup) / relative
-            if link.readlink() != referent:
-                rewrites.append((link, referent, link.is_dir()))
-    # Keep the original links until all moves, including the backup, have succeeded.
-    with tempfile.TemporaryDirectory(dir = target.parent) as stage, contextlib.ExitStack() as undo:
-        for i, (link, referent, is_dir) in enumerate(rewrites):
-            original = Path(stage) / str(i)
-            link.rename(original)
-            undo.callback(original.replace, link)
-            link.symlink_to(referent, target_is_directory = is_dir)
-            undo.callback(link.unlink, missing_ok = True)
-        for name in sorted(moving):
-            _import_hermes_entry(target / name, entry / name, undo)
+    with contextlib.ExitStack() as undo:
+        for child in list(target.iterdir()):
+            destination = entry / child.name
+            if not os.path.lexists(destination):
+                _import_hermes_entry(child, destination, undo)
         if any(target.iterdir()):
             target.rename(backup)
         else:
@@ -7392,11 +7369,52 @@ def _hermes_session_home(home: Path) -> Path:
     return home
 
 
+def _hermes_linked_entries(home: Path, source: Path, state: dict) -> set[str]:
+    # Only ordinary saved files can be moved independently. Keep custom link
+    # layouts in place, including the saved entries that native links point to.
+    saved = {
+        name
+        for name in _HERMES_USER_FILES
+        if name not in state
+        and os.path.lexists(home / name)
+        and not (home / name).is_symlink()
+        and not _is_junction(home / name)
+    }
+    if not saved:
+        return set()
+    root = home.resolve()
+    keep = set()
+    for folder, names in ((home, saved), (source, _HERMES_USER_FILES)):
+        for name in names:
+            path = folder / name
+            paths = [path] if path.is_symlink() or _is_junction(path) else path.rglob("*")
+            for link in paths:
+                if not link.is_symlink() and not _is_junction(link):
+                    continue
+                if folder == home:
+                    keep.add(name)
+                dest = link.resolve(strict = False)
+                if dest.is_relative_to(root):
+                    relative = dest.relative_to(root)
+                    if relative.parts and relative.parts[0] in _HERMES_USER_FILES:
+                        keep.add(relative.parts[0])
+    return keep
+
+
 def _link_hermes_user_files(home: Path, source: Path) -> None:
     manifest = home / _HERMES_USER_FILES_MANIFEST
     state = _read_json_object(manifest) or {}
     state["source"] = str(source)
+    try:
+        keep = _hermes_linked_entries(home, source, state)
+    except (OSError, RuntimeError) as exc:
+        typer.echo(f"Warning: couldn't inspect Hermes links in {home}: {exc}", err = True)
+        _write_private_json(manifest, state)
+        return
     for name in _HERMES_USER_FILES:
+        if name in keep:
+            typer.echo(f"Warning: keeping linked Hermes files in {home / name}.", err = True)
+            continue
         entry = (source / name).resolve(strict = False)
         target = home / name
         try:
