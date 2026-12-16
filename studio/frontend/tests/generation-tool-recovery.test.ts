@@ -523,6 +523,8 @@ async function recoverRun(
     /** The real follower drops repeated seqs; a repeat would reach the publish a lone event skips. */
     yieldOnce?: boolean;
     hidden?: boolean;
+    status?: string;
+    context?: Record<string, unknown>;
   } = {},
 ) {
   class ChatGenerationStalledError extends Error {}
@@ -554,8 +556,9 @@ async function recoverRun(
   const run = {
     id: "run",
     threadId: "thread",
+    userMessageId: "user",
     assistantMessageId: "msg",
-    status: options.stallBefore ? "running" : "completed",
+    status: options.status ?? (options.stallBefore ? "running" : "completed"),
     lastEventSeq: options.stallBefore ?? payloads.length,
     requestPayload: {
       model: "claude-test",
@@ -610,6 +613,10 @@ async function recoverRun(
     isTerminalChatGenerationRun: () => !options.stallBefore,
     forgetServerActiveGenerationRun() {},
     ChatGenerationStalledError,
+    getResearchThreadState: async () => ({ activeRun: null, hasRun: true }),
+    ingestResearchUpdate() {},
+    toast: { error() {} },
+    ...options.context,
   });
   vm.runInContext(executable, context);
   const stored = {
@@ -657,6 +664,9 @@ async function recoverRun(
   return {
     content: final.content,
     shown: shown.messages[0].message.content,
+    shownMetadata: (
+      shown.messages[0].message as { metadata?: { custom?: Record<string, unknown> } }
+    ).metadata?.custom,
     imports,
     replayFrom,
     snapshots,
@@ -977,6 +987,49 @@ test("research handoffs stay hidden and approval cards finish", async () => {
     assert.equal(result.content.length, gated ? 1 : 0);
     if (gated)
       assert.equal(result.content[0].result, "Deep Research has started");
+  }
+});
+
+test("a research handoff replayed after a reload starts its research run", async () => {
+  const handoff = [
+    {
+      ...start(),
+      tool_name: "deep_research",
+      arguments: { question: "Research this" },
+    },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    { choices: [{ delta: { content: "I'm looking into it." } }] },
+  ];
+  for (const status of ["completed", "cancelled"]) {
+    const created: Record<string, unknown>[] = [];
+    const result = await recoverRun([], handoff, {
+      status,
+      context: {
+        getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+        deepResearchRunSettings: async () => ({
+          inferenceRequest: { model: "local-model" },
+        }),
+        createResearchRun: async (input: Record<string, unknown>) => {
+          created.push(structuredClone(input));
+          return { id: "research", assistantMessageId: "msg", lastEventSeq: 1 };
+        },
+      },
+    });
+    if (status === "cancelled") {
+      assert.deepEqual(created, []);
+      continue;
+    }
+    assert.deepEqual(created, [
+      {
+        threadId: "thread",
+        userMessageId: "user",
+        assistantMessageId: "msg",
+        question: "Research this",
+        inferenceRequest: { model: "local-model" },
+      },
+    ]);
+    assert.deepEqual(result.content, []);
+    assert.equal(result.shownMetadata?.researchRunId, "research");
   }
 });
 

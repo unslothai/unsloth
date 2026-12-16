@@ -542,6 +542,7 @@ import {
 } from "../utils/document-citation-source";
 import { mergeGoogleNativeParts } from "../utils/google-native-parts";
 import { cancelResearchRun, createResearchRun } from "./research-api";
+import type { CreateResearchRunInput } from "../types/research";
 import {
   cancelChatGenerationRun,
   ChatGenerationStalledError,
@@ -4926,6 +4927,132 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
   }
 }
 
+export async function deepResearchRunSettings(
+  runtime: ChatRuntimeState,
+  threadId: string,
+  readThreadRecord?: ThreadRecordReader,
+): Promise<
+  Omit<
+    CreateResearchRunInput,
+    "threadId" | "userMessageId" | "assistantMessageId" | "question"
+  >
+> {
+  const { params } = runtime;
+  const selectedCheckpoint = params.checkpoint.trim();
+  const researchExternalSelection =
+    parseExternalModelId(selectedCheckpoint);
+  const researchExternalProvider = researchExternalSelection
+    ? loadExternalProviders().find(
+        (provider) =>
+          provider.id === researchExternalSelection.providerId,
+      )
+    : null;
+  if (
+    !selectedCheckpoint ||
+    (researchExternalSelection &&
+      providerModelSupportsStudioTools(
+        researchExternalProvider?.providerType,
+        researchExternalSelection.modelId,
+      ) !== true)
+  ) {
+    throw new Error(
+      "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
+    );
+  }
+  const reasoningRequested =
+    runtime.reasoningAlwaysOn ||
+    (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
+  const inferenceRequest = buildResearchInferenceRequest({
+    checkpoint: pinnedCheckpoint(
+      servedCheckpoint(
+        runtime.loadedModels,
+        selectedCheckpoint,
+        runtime.activeGgufVariant,
+      ),
+      runtime.activeGgufVariant,
+    ),
+    external:
+      researchExternalSelection && researchExternalProvider
+        ? {
+            providerId: researchExternalProvider.id,
+            providerType: researchExternalProvider.providerType,
+            modelId: researchExternalSelection.modelId,
+            maxOutputTokens: getGroundedExternalMaxOutputTokens(
+              researchExternalProvider.providerType,
+              researchExternalSelection.modelId,
+              researchExternalProvider.maxOutputTokens,
+            ),
+            maxOutputTokensFromSavedCap: externalMaxOutputTokensNeedsConnectionCap(
+              researchExternalProvider.providerType,
+              researchExternalSelection.modelId,
+            ),
+            maxOutputTokensPublished: getPublishedExternalMaxOutputTokens(
+              researchExternalProvider.providerType,
+              researchExternalSelection.modelId,
+            ),
+            supportsReasoning: runtime.supportsReasoning,
+            supportsReasoningOff: runtime.supportsReasoningOff,
+          }
+        : undefined,
+    temperature: params.temperature,
+    topP: params.topP,
+    maxTokens: params.maxTokens,
+    reasoningRequested,
+    reasoningStyle: runtime.reasoningStyle,
+    reasoningEffort: runtime.reasoningEffort,
+    reasoningEffortLevels: runtime.reasoningEffortLevels,
+    clampReasoningEffort: (effort, levels) =>
+      clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
+  });
+  const researchProjectId = await resolveProjectId(
+    threadId,
+    readThreadRecord,
+  );
+  const projectRagEnabled = researchProjectId
+    ? await projectHasSources(researchProjectId)
+    : false;
+  const researchInstructions = await resolveChatInstructions(
+    threadId,
+    params.systemPrompt,
+    params.systemVariables,
+    readThreadRecord,
+    { agentsMd: true },
+  );
+  const ragScope =
+    runtime.ragEnabled || projectRagEnabled
+      ? {
+          ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
+            ? { kb_id: runtime.ragSource.kbId }
+            : runtime.ragEnabled
+              ? { thread_id: threadId }
+              : {}),
+          ...(projectRagEnabled && researchProjectId
+            ? { project_id: researchProjectId }
+            : {}),
+          default_top_k: runtime.ragTopK,
+          mode: runtime.ragMode,
+          autoinject: runtime.ragAutoInject,
+          autoinject_min_score: runtime.ragAutoInjectMinScore,
+        }
+      : undefined;
+  return {
+    inferenceRequest,
+    ...(researchInstructions ? { instructions: researchInstructions } : {}),
+    ...(ragScope ? { ragScope } : {}),
+    ...(runtime.researchMcpSources.length
+      ? { mcpSources: runtime.researchMcpSources }
+      : {}),
+    budgets: {
+      modelTimeoutSeconds: runtime.researchModelTimeoutSeconds,
+    },
+    websitePolicy: {
+      allowedDomains: [...runtime.researchWebsitePolicy.allowedDomains],
+      blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
+    },
+    ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
+  };
+}
+
 export function createOpenAIStreamAdapter(
   options: OpenAIStreamAdapterOptions = {},
 ): ChatModelAdapter {
@@ -5168,105 +5295,12 @@ export function createOpenAIStreamAdapter(
         const userMessageIndex = rawMessages.indexOf(userMessage);
         const userMessageParentId =
           userMessageIndex > 0 ? rawMessages[userMessageIndex - 1]!.id : null;
-        const { params } = runtime;
-        const selectedCheckpoint = params.checkpoint.trim();
-        const researchExternalSelection =
-          parseExternalModelId(selectedCheckpoint);
-        const researchExternalProvider = researchExternalSelection
-          ? loadExternalProviders().find(
-              (provider) =>
-                provider.id === researchExternalSelection.providerId,
-            )
-          : null;
-        if (
-          !selectedCheckpoint ||
-          (researchExternalSelection &&
-            providerModelSupportsStudioTools(
-              researchExternalProvider?.providerType,
-              researchExternalSelection.modelId,
-            ) !== true)
-        ) {
-          throw new Error(
-            "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
-          );
-        }
-        const reasoningRequested =
-          runtime.reasoningAlwaysOn ||
-          (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
-        const inferenceRequest = buildResearchInferenceRequest({
-          checkpoint: pinnedCheckpoint(
-            servedCheckpoint(
-              runtime.loadedModels,
-              selectedCheckpoint,
-              runtime.activeGgufVariant,
-            ),
-            runtime.activeGgufVariant,
-          ),
-          external:
-            researchExternalSelection && researchExternalProvider
-              ? {
-                  providerId: researchExternalProvider.id,
-                  providerType: researchExternalProvider.providerType,
-                  modelId: researchExternalSelection.modelId,
-                  maxOutputTokens: getGroundedExternalMaxOutputTokens(
-                    researchExternalProvider.providerType,
-                    researchExternalSelection.modelId,
-                    researchExternalProvider.maxOutputTokens,
-                  ),
-                  maxOutputTokensFromSavedCap: externalMaxOutputTokensNeedsConnectionCap(
-                    researchExternalProvider.providerType,
-                    researchExternalSelection.modelId,
-                  ),
-                  maxOutputTokensPublished: getPublishedExternalMaxOutputTokens(
-                    researchExternalProvider.providerType,
-                    researchExternalSelection.modelId,
-                  ),
-                  supportsReasoning: runtime.supportsReasoning,
-                  supportsReasoningOff: runtime.supportsReasoningOff,
-                }
-              : undefined,
-          temperature: params.temperature,
-          topP: params.topP,
-          maxTokens: params.maxTokens,
-          reasoningRequested,
-          reasoningStyle: runtime.reasoningStyle,
-          reasoningEffort: runtime.reasoningEffort,
-          reasoningEffortLevels: runtime.reasoningEffortLevels,
-          clampReasoningEffort: (effort, levels) =>
-            clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
-        });
-        const researchProjectId = await resolveProjectId(
+        const researchSettings = await deepResearchRunSettings(
+          runtime,
           resolvedThreadId,
           readThreadRecord,
-        );
-        const projectRagEnabled = researchProjectId
-          ? await projectHasSources(researchProjectId)
-          : false;
-        const researchInstructions = await resolveChatInstructions(
-          resolvedThreadId,
-          params.systemPrompt,
-          params.systemVariables,
-          readThreadRecord,
-          { agentsMd: true },
         );
         if (transitionSignal.aborted) return;
-        const ragScope =
-          runtime.ragEnabled || projectRagEnabled
-            ? {
-                ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
-                  ? { kb_id: runtime.ragSource.kbId }
-                  : runtime.ragEnabled
-                    ? { thread_id: resolvedThreadId }
-                    : {}),
-                ...(projectRagEnabled && researchProjectId
-                  ? { project_id: researchProjectId }
-                  : {}),
-                default_top_k: runtime.ragTopK,
-                mode: runtime.ragMode,
-                autoinject: runtime.ragAutoInject,
-                autoinject_min_score: runtime.ragAutoInjectMinScore,
-              }
-            : undefined;
 
         const threadKey = resolvedThreadId;
         // Background stop/archive/delete reach the run only via this map; register before create.
@@ -5280,7 +5314,7 @@ export function createOpenAIStreamAdapter(
         };
         runtime.registerThreadServerCancel(threadKey, researchServerCancel);
         releaseCurrentPreStreamRun();
-        void persistRunModel(params.checkpoint, runtime.activeGgufVariant);
+        void persistRunModel(runtime.params.checkpoint, runtime.activeGgufVariant);
         runtime.setThreadRunning(threadKey, true, {
           owner: researchServerCancel,
         });
@@ -5320,22 +5354,9 @@ export function createOpenAIStreamAdapter(
             threadId: resolvedThreadId,
             userMessageId: userMessage.id,
             assistantMessageId: unstable_assistantMessageId,
-            inferenceRequest,
             // omit empty fields: old backends reject unknown fields with 422.
             ...(researchQuestion ? { question: researchQuestion } : {}),
-            ...(researchInstructions ? { instructions: researchInstructions } : {}),
-            ...(ragScope ? { ragScope } : {}),
-            ...(runtime.researchMcpSources.length
-              ? { mcpSources: runtime.researchMcpSources }
-              : {}),
-            budgets: {
-              modelTimeoutSeconds: runtime.researchModelTimeoutSeconds,
-            },
-            websitePolicy: {
-              allowedDomains: [...runtime.researchWebsitePolicy.allowedDomains],
-              blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
-            },
-            ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
+            ...researchSettings,
           });
           researchRunId = createdRun.id;
           if (researchStopRequested) {
@@ -6354,7 +6375,7 @@ export function createOpenAIStreamAdapter(
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
         releaseCurrentPreStreamRun();
-        void persistRunModel(params.checkpoint, runtime.activeGgufVariant);
+        void persistRunModel(runtime.params.checkpoint, runtime.activeGgufVariant);
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
           // Group rounds read the speaker and plan off the reply, audio ones included.

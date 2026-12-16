@@ -52,6 +52,7 @@ import { StudioSpeechSynthesisAdapter } from "./adapters/studio-speech-synthesis
 import {
   ThreadAutosaveHandle,
   createOpenAIStreamAdapter,
+  deepResearchRunSettings,
   hasUncountableChatAudio,
   hasUncountableChatVideo,
   messagesContainImage,
@@ -70,7 +71,7 @@ import {
   selectCodeToolNames,
   selectedToolsRunInStudio as selectToolsRunInStudio,
 } from "./api/code-tool-placement";
-import { getResearchThreadState } from "./api/research-api";
+import { createResearchRun, getResearchThreadState } from "./api/research-api";
 import {
   cancelChatGenerationRun,
   type ChatGenerationRun,
@@ -1788,6 +1789,8 @@ function scheduleGenerationRecovery(
         generationIsSettled(run.status, cursor, run.lastEventSeq),
       );
 
+    let researchQuestion: string | null = null;
+    let lastRun: ChatGenerationRun | undefined;
     try {
       let lastPublishedStatus = "";
       let identityValidated = false;
@@ -1842,22 +1845,26 @@ function scheduleGenerationRecovery(
             schedule.attach(update.run.lastEventSeq);
             identityValidated = true;
           }
+          lastRun = update.run;
           let advanced = false;
           let recoveredProviderCompaction: ReturnType<
             typeof toolRecovery.apply
           >;
-          if (update.event?.type === "chunk") {
+          // Past the handoff the live stream stops reading, so the acknowledgement never lands.
+          const handedOff = researchQuestion !== null;
+          if (update.event?.type === "chunk" && !handedOff) {
             recoveredProviderCompaction = toolRecovery.apply(
               update.event.payload,
               raw.length,
               update.event.seq,
               update.run.requestPayload.session_id,
             );
+            researchQuestion = toolRecovery.researchQuestion();
           }
           if (update.event && update.event.seq > cursor) {
             advanced = true;
             cursor = update.event.seq;
-            if (update.event.type === "chunk") {
+            if (update.event.type === "chunk" && !handedOff) {
               const chunk = update.event.payload as {
                 _admissionStatus?: { state?: unknown; reason?: unknown };
                 _generationProgress?: unknown;
@@ -2025,6 +2032,50 @@ function scheduleGenerationRecovery(
       } catch (error) {
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
+      }
+      if (
+        researchQuestion !== null &&
+        lastRun &&
+        isTerminalChatGenerationRun(lastRun) &&
+        lastRun.status !== "cancelled"
+      ) {
+        try {
+          const state = await getResearchThreadState(threadId);
+          let researchRun =
+            state.activeRun?.assistantMessageId === storedMessage.id
+              ? state.activeRun
+              : null;
+          if (!researchRun && !state.hasRun) {
+            researchRun = await createResearchRun({
+              threadId,
+              userMessageId: lastRun.userMessageId,
+              assistantMessageId: storedMessage.id,
+              ...(researchQuestion ? { question: researchQuestion } : {}),
+              ...(await deepResearchRunSettings(
+                useChatRuntimeStore.getState(),
+                threadId,
+              )),
+            });
+          }
+          if (researchRun) {
+            ingestResearchUpdate(researchRun);
+            await commit(
+              {
+                ...currentMetadata,
+                researchRunId: researchRun.id,
+                researchRun,
+                serverManaged: true,
+                serverRevision: researchRun.lastEventSeq,
+              },
+              false,
+              false,
+            );
+          }
+        } catch (error) {
+          toast.error("Deep research could not start", {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
         // Fence the run server-side, or create_run 409s Continue and the next message.
