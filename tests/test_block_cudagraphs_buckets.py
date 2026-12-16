@@ -135,6 +135,23 @@ def test_leaves_other_batches_alone(monkeypatch, case):
     assert out is batch
 
 
+def test_shift_labels_padded_with_ignore_index():
+    batch = _batch()
+    batch["shift_labels"] = batch["labels"].clone()
+    out = bc.bucket_training_inputs(_Model().train(), batch)
+    assert out["shift_labels"].shape == (2, 112)
+    assert (out["shift_labels"][:, 100:] == -100).all()
+
+
+@pytest.mark.parametrize("limit, expected", [(100, 100), (111, 100), (112, 112), (2048, 112)])
+def test_bucket_never_exceeds_max_seq_length(limit, expected):
+    model = _Model().train()
+    model.max_seq_length = limit
+    out = bc.bucket_training_inputs(model, _batch())
+    assert out["input_ids"].shape[1] == expected
+    assert out["labels"].shape[1] == expected
+
+
 def test_forced_graphs_off_stops_padding():
     bc._CUDAGRAPH_STATE["off"] = "shapes"
     batch = _batch()

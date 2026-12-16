@@ -735,7 +735,9 @@ def bucket_training_inputs(
             return inputs
         batch, length = ids.shape
         target = graph_bucket_length(length)
-        if target <= length:
+        # The fast forward truncates input_ids past max_seq_length but not the labels.
+        limit = getattr(model, "max_seq_length", None)
+        if target <= length or (isinstance(limit, int) and 0 < limit < target):
             BUCKET_STATS["kept"] += 1
             return inputs
         extra = target - length
@@ -758,7 +760,7 @@ def bucket_training_inputs(
             if value.dim() != 2:
                 BUCKET_STATS["skipped"] += 1
                 return inputs
-            if key == "labels":
+            if key in ("labels", "shift_labels"):
                 fill = -100
             elif key == "input_ids":
                 pad = getattr(getattr(model, "config", None), "pad_token_id", None)
