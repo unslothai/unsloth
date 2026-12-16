@@ -96,7 +96,7 @@ _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 # dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
 # First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1, OpenCode 1.19 / 2.1 and the Mistral Vibe 3.2 TUI. MCP servers and project instructions add to it.
-_CLAUDE_PROMPT_TOKENS = 16_000
+_CLAUDE_PROMPT_TOKENS = 23_000
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
