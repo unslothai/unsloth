@@ -8136,6 +8136,12 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
     # Install the disable_gradient_checkpointing noop BEFORE patch_trl_rl_trainers, which imports more trl.* submodules: anything imported after the sys.modules walk keeps the old binding.
     patch_trl_disable_gradient_checkpointing()
     try:
+        import trl.trainer.utils  # noqa: F401
+        from ..import_fixes import fix_trl_fused_lm_head_backbone
+        fix_trl_fused_lm_head_backbone()
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch trl add_fused_lm_head's backbone lookup: {e}")
+    try:
         patch_trl_fused_lm_head_devices()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch trl add_fused_lm_head for split models: {e}")

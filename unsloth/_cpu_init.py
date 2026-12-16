@@ -74,6 +74,15 @@ del fix_trl_vllm_ascend
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
 install_cpu_training_defaults()
 
+# TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
+from .import_fixes import fix_trl_fused_lm_head_backbone
+
+try:
+    fix_trl_fused_lm_head_backbone()
+except Exception:
+    pass
+del fix_trl_fused_lm_head_backbone
+
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 
@@ -209,26 +218,44 @@ def _triton_missing():
     return False
 
 
-def _import_without_triton(module):
-    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton."""
+def _stub_package(sub):
+    """A bare unsloth.<sub> package (its __init__ not run), with a spec and bound on unsloth like a real import."""
+    import importlib.machinery
+    import sys
+
+    name = f"{__package__}.{sub}"
+    package = types.ModuleType(name)
+    package.__path__ = [os.path.join(os.path.dirname(os.path.abspath(__file__)), sub)]
+    package.__package__ = name
+    package.__spec__ = importlib.machinery.ModuleSpec(name, None, is_package = True)
+    package.__spec__.submodule_search_locations = package.__path__
+    sys.modules[name] = package
+    parent = sys.modules.get(__package__)
+    if parent is not None:
+        setattr(parent, sub, package)
+    return package
+
+
+def _import_without_triton(module, stub_models = False):
+    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton.
+
+    stub_models: always load unsloth.models as a bare package (unless already imported). Its __init__ applies Zoo's
+    GPU patches, which then read a stock PEFT Llama 4 expert LoRA built earlier as factor-swapped on every save."""
     import importlib
     import sys
 
     name = f"{__package__}.{module}"
+    if stub_models and module.startswith("models.") and f"{__package__}.models" not in sys.modules:
+        _stub_package("models")
     try:
         return importlib.import_module(name)
     except ImportError:
         if not _triton_missing():
             raise
-    root = os.path.dirname(os.path.abspath(__file__))
     for sub in ("kernels", "models"):
-        package_name = f"{__package__}.{sub}"
-        if package_name not in sys.modules:
-            # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
-            package = types.ModuleType(package_name)
-            package.__path__ = [os.path.join(root, sub)]
-            package.__package__ = package_name
-            sys.modules[package_name] = package
+        # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
+        if f"{__package__}.{sub}" not in sys.modules:
+            _stub_package(sub)
     return importlib.import_module(name)
 
 
@@ -1235,7 +1262,7 @@ def _install_cpu_parallel_resume_guard():
             # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
             try:
                 installed = _import_without_triton(
-                    "models.portable_resume"
+                    "models.portable_resume", stub_models = True
                 ).install_portable_resume(self)
             except Exception as e:
                 print(f"Unsloth: layout-portable resume not installed ({e}).")
@@ -1274,13 +1301,13 @@ def _install_cpu_parallel_resume_guard():
             and callback.ref_model is not None
             and callback.ref_model is getattr(self, "ref_model", None)
         ):
-            portable = _import_without_triton("models.portable_resume")
+            portable = _import_without_triton("models.portable_resume", stub_models = True)
             if not portable._sharded_trainer(self):
                 # Install the optimizer loader first so it stays inside the reference loader.
                 portable.install_portable_resume(self)
-                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
-                    self, callback.ref_model
-                )
+                _import_without_triton(
+                    "models.fsdp2_native", stub_models = True
+                )._checkpoint_synced_reference(self, callback.ref_model)
         return result
 
     Trainer.add_callback = add_callback
@@ -1302,13 +1329,16 @@ def _install_cpu_ademamix_layout_record():
 
     @functools.wraps(save)
     def _save_optimizer_and_scheduler(self, *args, **kwargs):
+        # Unwrapped here, not through models.portable_resume: importing unsloth.models applies Zoo's patches,
+        # which then read a Llama 4 stock PEFT expert LoRA as factor-swapped and rewrite every later save of it.
         inner = getattr(self, "optimizer", None)
-        if inner is not None:
-            inner = _import_without_triton("models.portable_resume")._inner(inner)
+        while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
+            inner = inner.optimizer
         register = getattr(inner, "register_state_dict_post_hook", None)
         if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
             return save(self, *args, **kwargs)
-        handle = register(_import_without_triton("models.fsdp2_bnb_optim").ademamix_layout_hook)
+        module = _import_without_triton("models.fsdp2_bnb_optim", stub_models = True)
+        handle = register(module.ademamix_layout_hook)
         try:
             return save(self, *args, **kwargs)
         finally:
