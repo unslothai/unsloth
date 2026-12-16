@@ -1728,6 +1728,22 @@ def test_a_run_uses_selected_mcp_server_even_when_unchecked_in_main_ui(monkeypat
         mcp_client.invalidate_tool_cache()
 
 
+def test_a_run_keeps_a_switched_off_managed_integration_off(monkeypatch):
+    from core.inference import tools
+    from storage import mcp_servers_db
+
+    custom = {"id": "custom", "url": "https://custom.example/mcp", "is_enabled": False}
+    blender = {**custom, "id": "blender-row", "builtin_id": "blender"}
+    monkeypatch.setattr(mcp_servers_db, "get_server_for_tool", lambda key: blender)
+    tools.set_mcp_server_scope(frozenset({"custom", "blender-row"}), allow_disabled = True)
+    try:
+        assert tools._enabled_mcp_servers([custom, blender]) == [custom]
+        result = tools.execute_tool("mcp__blender__get_scene_info", {})
+        assert result == "Error: MCP server 'blender-row' is disabled"
+    finally:
+        tools.set_mcp_server_scope(None)
+
+
 def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
 

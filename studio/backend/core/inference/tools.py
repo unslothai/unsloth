@@ -15034,14 +15034,6 @@ def _runs_local_mcp(server: dict) -> bool:
     return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
-def _mcp_mode_allowed(server: dict) -> bool:
-    if server.get("builtin_id") == "blender":
-        from integrations.blender.service import config_for as blender_config_for
-
-        return bool(blender_config_for(server).get("hosted")) == hosted_blender.configured()
-    return True
-
-
 def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
     if hosted_blender.is_server(server):
         return include_stdio and hosted_blender.authorized()
@@ -15516,6 +15508,16 @@ def set_mcp_server_scope(
     _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
 
 
+def _mcp_run_selects(server: dict) -> bool:
+    # A scheduled task's own pick outranks the chat on/off switch, except on managed integrations,
+    # where that switch records consent (and Blender's hosted/local mode).
+    return (
+        _MCP_ALLOW_DISABLED.get()
+        and server["id"] in (_MCP_SERVER_IDS.get() or ())
+        and not server.get("builtin_id")
+    )
+
+
 async def set_mcp_project_scope(session_id: str | None) -> None:
     selected = (
         await asyncio.to_thread(_mcp_project_server_ids, session_id)
@@ -15530,14 +15532,10 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
 
     keyless = keyless_caller(current_account())
     selected = _MCP_SERVER_IDS.get()
-    allow_disabled = _MCP_ALLOW_DISABLED.get() and selected is not None
     enabled = [
         server
         for server in servers
-        if (
-            server.get("is_enabled")
-            or (allow_disabled and server["id"] in selected and _mcp_mode_allowed(server))
-        )
+        if (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -16056,12 +16054,7 @@ def execute_tool(
         server_id = server["id"]
         display = server.get("display_name") or server_id
         selected = _MCP_SERVER_IDS.get()
-        allow_disabled = (
-            _MCP_ALLOW_DISABLED.get()
-            and selected is not None
-            and server_id in selected
-            and _mcp_mode_allowed(server)
-        )
+        allow_disabled = _mcp_run_selects(server)
         if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
