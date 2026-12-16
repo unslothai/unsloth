@@ -37,7 +37,6 @@ def is_unreadable_pages_error(error: object) -> bool:
 
 
 def local_ocr_configured() -> bool:
-    """Check the language-data directory using PyMuPDF's own OCR discovery."""
     try:
         import pymupdf
         return os.path.isdir(pymupdf.get_tessdata())

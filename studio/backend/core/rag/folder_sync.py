@@ -1621,7 +1621,6 @@ def _failure_signature(metadata: dict) -> list:
 
 
 def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, dict]:
-    """Return cached failures that should still be skipped for an unchanged file."""
     try:
         stored = json.loads(folder.get("failed_files") or "{}")
     except ValueError:
@@ -1811,7 +1810,6 @@ def _reconcile_folder(job_id: str) -> None:
             return True
         return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
 
-    # Skip unchanged failures until their retry window ends or the missing OCR provider becomes available.
     known_failed = {} if rebuild else _load_failed(folder, ocr_available)
     if any(
         known_failed.get(rel, {}).get("sig") != _failure_signature(current[rel]) for rel in work
