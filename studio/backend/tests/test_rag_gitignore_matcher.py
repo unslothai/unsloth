@@ -126,6 +126,33 @@ def test_a_rule_with_named_groups_keeps_its_own_regex():
     assert not matcher.is_ignored("xaa/b", False)
 
 
+@pytest.mark.parametrize(
+    "pattern, ignored, kept",
+    [
+        ("run-[[:digit:]].md", "nested/run-7.md", "nested/run-a.md"),
+        ("run-[[:digit:]].md", "run-0.md", "run-７.md"),
+        ("run-[![:digit:]].md", "run-a.md", "run-7.md"),
+        ("build/[A-F[:digit:]].txt", "build/E.txt", "nested/build/E.txt"),
+        ("build/[A-F[:digit:]].txt", "build/8.txt", "build/G.txt"),
+        ("[[:alpha:][:digit:]].md", "q.md", "_.md"),
+        ("[[:alpha:][:digit:]].md", "4.md", "é.md"),
+        ("a[[:punct:]]b.md", "a-b.md", "a/b.md"),
+    ],
+)
+def test_posix_character_classes(pattern, ignored, kept):
+    rules = tuple(gitignore.parse(pattern, ""))
+    matcher = gitignore.Matcher(rules)
+    assert matcher.is_ignored(ignored, False)
+    assert not matcher.is_ignored(kept, False)
+    assert gitignore.is_ignored(ignored, False, rules)
+    assert not gitignore.is_ignored(kept, False, rules)
+
+
+def test_unknown_posix_class_matches_nothing():
+    rules = gitignore.parse("[!a[:unknown:]].md", "")
+    assert not gitignore.Matcher(rules).is_ignored("b.md", False)
+
+
 def _write(
     root: Path,
     rel: str,
@@ -172,3 +199,15 @@ def test_scan_matches_through_one_matcher_per_gitignore(linkable_temp_base, tmp_
     }
     assert report["gitignored"] == 3
     assert sorted(built) == [3, 4]
+
+
+def test_scan_honours_posix_classes_in_gitignore(linkable_temp_base, tmp_path):
+    source = linkable_temp_base / f"posix-{tmp_path.name}"
+    _write(source, ".gitignore", "run-[[:digit:]].md\n!run-2.md\n")
+    _write(source, "nested/run-1.md")
+    _write(source, "nested/run-2.md")
+    _write(source, "run-x.md")
+
+    found, _ = folder_sync._scan(str(source))
+
+    assert set(found) == {"nested/run-2.md", "run-x.md"}

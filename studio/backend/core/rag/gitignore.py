@@ -6,10 +6,26 @@
 from __future__ import annotations
 
 import re
+import string
 from dataclasses import dataclass
 
 MAX_GITIGNORE_BYTES = 256 * 1024
 _MAX_GLOBSTARS = 3
+_CLASS_TOKEN = re.compile(r"\[:([^\]:]*):\]|\\.|[^\]]", re.DOTALL)
+_POSIX_CLASSES = {
+    "alnum": "A-Za-z0-9",
+    "alpha": "A-Za-z",
+    "blank": r"\t ",
+    "cntrl": r"\x00-\x1f\x7f",
+    "digit": "0-9",
+    "graph": "!-~",
+    "lower": "a-z",
+    "print": " -~",
+    "punct": re.escape(string.punctuation),
+    "space": r"\t\n\r ",
+    "upper": "A-Z",
+    "xdigit": "A-Fa-f0-9",
+}
 
 
 @dataclass(frozen = True)
@@ -20,10 +36,46 @@ class Rule:
     dir_only: bool
 
 
+def _character_class(pattern: str, start: int) -> tuple[str, int]:
+    """Match one character, with POSIX classes using Git's ASCII definitions."""
+    index = start + 1
+    negate = pattern[index : index + 1] in ("!", "^")
+    index += negate
+    literals = []
+    if pattern[index : index + 1] == "]":
+        literals.append(r"\]")
+        index += 1
+    choices = []
+    unknown = False
+    while match := _CLASS_TOKEN.match(pattern, index):
+        token, name = match[0], match[1]
+        if name is None:
+            literals.append(token if token == "-" else re.escape(token[-1]))
+        else:
+            if literals:
+                choices.append("[" + "".join(literals) + "]")
+                literals.clear()
+            chars = _POSIX_CLASSES.get(name)
+            if chars is None:
+                unknown = True
+            else:
+                choices.append(f"[{chars}]")
+        index = match.end()
+    if index == len(pattern):
+        return r"\[", start
+    if unknown:
+        return "(?!)", index
+    if literals:
+        choices.append("[" + "".join(literals) + "]")
+    body = "|".join(choices)
+    return (f"(?!{body})[^/]" if negate else f"(?!/)(?:{body})"), index
+
+
 def _tokens(pattern: str) -> list[tuple[str, str]]:
     """(kind, regex) pairs: "star", "char" (one non-"/" character), or "other"."""
     out: list[tuple[str, str]] = []
     i, n = 0, len(pattern)
+    last_bracket = pattern.rfind("]")
     while i < n:
         c = pattern[i]
         if c == "*":
@@ -41,22 +93,9 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
             out.append(("star", "[^/]*"))
         elif c == "?":
             out.append(("char", "[^/]"))
-        elif c == "[":
-            start = i + 1
-            if pattern[start : start + 1] in ("!", "^"):
-                start += 1
-            if pattern[start : start + 1] == "]":
-                start += 1
-            end = pattern.find("]", start)
-            if end == -1:
-                out.append(("char", re.escape(c)))
-            else:
-                body = pattern[i + 1 : end].replace("\\", "\\\\").replace("[", "\\[")
-                if body[:1] in ("!", "^"):
-                    # Like "*" and "?", a negated class never matches "/".
-                    body = "^/" + body[1:]
-                out.append(("char", "[" + body + "]"))
-                i = end
+        elif c == "[" and i < last_bracket:
+            regex, i = _character_class(pattern, i)
+            out.append(("char", regex))
         else:
             if c == "\\" and i + 1 < n:
                 i += 1
