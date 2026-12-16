@@ -17,11 +17,16 @@ GEOMETRY_LATENTS = (32, 16, 4, 8)
 LOW_MEMORY_GEOMETRY_PX = (256, 128, 32, 64)
 LOW_MEMORY_ATTR = "_unsloth_video_seamfree_low_memory"
 STATS_ATTR = "_unsloth_video_seamfree_stats"
+# Smallest batch x latent pixels whose MPS untiled decode ran out of memory: that size and larger take the tiles.
+MPS_OOM_ATTR = "_unsloth_video_mps_untiled_oom_px"
 # Apple MPS: a Wan decode whose peak fits runs untiled (seam-free and fastest there); "0" keeps the tiles.
 MPS_UNTILED_ENV = "UNSLOTH_VIDEO_VAE_MPS_UNTILED"
 # fp32 untiled peak per latent pixel on an M5 Max; the causal decode makes it independent of frame count.
 _MPS_UNTILED_BYTES_PER_LATENT_PIXEL = {8: 1.5 * 2**20, 16: 6 * 2**20}
+# Headroom x the estimate, measured as the smallest that passed on the M5 Max: torch 2.15 1.25; torch 2.14.1 (Studio's
+# macOS pin) 2-2.5, its Metal convolutions holding far more outside the allocator.
 _MPS_MARGIN = 1.25
+_MPS_MARGIN_TORCH_214 = 3.0
 _MPS_MARGIN_BYTES = 2 * 2**30
 
 
@@ -85,6 +90,15 @@ def _mps_free_bytes() -> int:
     return int(torch.mps.recommended_max_memory()) - int(torch.mps.driver_allocated_memory())
 
 
+def _mps_margin() -> float:
+    import torch
+
+    from .video_vae_mps_pertap import torch_version_tuple
+    return (
+        _MPS_MARGIN if torch_version_tuple(torch.__version__) >= (2, 15) else _MPS_MARGIN_TORCH_214
+    )
+
+
 def _mps_untiled_fits(vae: Any, z: Any) -> bool:
     if (os.environ.get(MPS_UNTILED_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -94,6 +108,8 @@ def _mps_untiled_fits(vae: Any, z: Any) -> bool:
     if coef is None or z.dim() != 5:
         return False
     batch, _, frames, height, width = (int(v) for v in z.shape)
+    if batch * height * width >= vae.__dict__.get(MPS_OOM_ATTR, float("inf")):
+        return False
     ratio = _ratio(vae)
     itemsize = max(2, int(z.element_size()))
     output = batch * 3 * ((frames - 1) * 4 + 1) * height * ratio * width * ratio * 4
@@ -102,7 +118,7 @@ def _mps_untiled_fits(vae: Any, z: Any) -> bool:
         free = _mps_free_bytes()
     except Exception:  # noqa: BLE001 - unreadable: keep the tiles
         return False
-    return need * _MPS_MARGIN + _MPS_MARGIN_BYTES <= free
+    return need * _mps_margin() + _MPS_MARGIN_BYTES <= free
 
 
 def tiled_decode(vae: Any, z: Any) -> Any:
@@ -155,6 +171,8 @@ def _mps_untiled(vae: Any, z: Any, stats: dict) -> Optional[Any]:
         from .diffusion_vae_oom import clear_partial_decode
 
         clear_partial_decode(vae, z)
+        px = int(z.shape[0]) * int(z.shape[-2]) * int(z.shape[-1])
+        vae.__dict__[MPS_OOM_ATTR] = min(px, vae.__dict__.get(MPS_OOM_ATTR, px))
         stats["mps_untiled_oom"] = stats.get("mps_untiled_oom", 0) + 1
         return None
     stats["mps_untiled"] = stats.get("mps_untiled", 0) + 1
@@ -241,6 +259,12 @@ def uninstall(vae: Any) -> None:
         vae.__dict__.pop("tiled_decode", None)
     else:
         vae.tiled_decode = own
-    for name in ("_unsloth_last_decode_tile", "_unsloth_wide_weights", STATS_ATTR, LOW_MEMORY_ATTR):
+    for name in (
+        "_unsloth_last_decode_tile",
+        "_unsloth_wide_weights",
+        STATS_ATTR,
+        LOW_MEMORY_ATTR,
+        MPS_OOM_ATTR,
+    ):
         vae.__dict__.pop(name, None)
     vae._unsloth_video_seamfree = False

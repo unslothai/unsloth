@@ -232,6 +232,11 @@ def test_mps_keeps_the_seam_free_tiles_when_untiled_does_not_fit_or_ooms(monkeyp
     monkeypatch.setattr(W, "_untiled", oom_once)
     assert torch.equal(_decode(vae, z, tiled = True), tiled)
     assert vae.__dict__[W.STATS_ATTR]["mps_untiled_oom"] == 1
+    # The size that ran out of memory is not retried untiled; a smaller one still is.
+    assert torch.equal(_decode(vae, z, tiled = True), tiled)
+    assert "mps_untiled" not in vae.__dict__[W.STATS_ATTR]
+    assert not W._mps_untiled_fits(vae, z)
+    assert W._mps_untiled_fits(vae, z[..., :-1, :])
 
 
 def test_mps_untiled_skips_low_memory_hv15_and_the_kill_switch(monkeypatch):
@@ -247,3 +252,18 @@ def test_mps_untiled_skips_low_memory_hv15_and_the_kill_switch(monkeypatch):
     monkeypatch.delenv(W.MPS_UNTILED_ENV)
     hv = _hv15()
     assert not W._mps_untiled_fits(hv, _latent(hv))
+
+
+def test_mps_untiled_headroom_follows_the_torch_version(monkeypatch):
+    vae = _wan21()
+    vae.enable_tiling()
+    z = _latent(vae)
+    assert W.install(vae)
+    batch, _, frames, h, w = z.shape
+    output = batch * 3 * ((frames - 1) * 4 + 1) * h * 8 * w * 8 * 4
+    need = W._MPS_UNTILED_BYTES_PER_LATENT_PIXEL[8] * batch * h * w + output
+    _on_mps(monkeypatch, int(need * 2 + W._MPS_MARGIN_BYTES))
+    monkeypatch.setattr(torch, "__version__", "2.15.0")
+    assert W._mps_untiled_fits(vae, z)
+    monkeypatch.setattr(torch, "__version__", "2.14.1")
+    assert not W._mps_untiled_fits(vae, z)
