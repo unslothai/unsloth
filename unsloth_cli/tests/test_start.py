@@ -10694,6 +10694,20 @@ def test_no_yolo_openclaw_leaves_fresh_config_untouched(fake_studio, tmp_path):
 OPENCLAW_APPROVAL_PLUGIN_REF = "${OPENCLAW_STATE_DIR}/unsloth-exec-approval.mjs"
 
 
+@pytest.mark.parametrize("plugins", [{"enabled": False}, {"deny": ["unsloth-exec-approval"]}])
+def test_openclaw_stops_if_approval_plugin_is_disabled(fake_studio, tmp_path, plugins):
+    path = tmp_path / "agents" / "openclaw" / "openclaw.json"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_text(json.dumps({"plugins": plugins}))
+    argv = ["openclaw", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, [*argv, "--yolo"]).exit_code == 0
+    before = path.read_bytes()
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 1
+    assert "cannot ask before running shell commands" in result.output
+    assert path.read_bytes() == before
+
+
 def test_write_openclaw_config_non_yolo_asks_before_exec(tmp_path):
     path = tmp_path / "openclaw.json"
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)

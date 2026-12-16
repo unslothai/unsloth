@@ -6773,8 +6773,16 @@ def write_openclaw_config(
         if isinstance(entries, dict):
             entries.pop(_OPENCLAW_APPROVAL_PLUGIN, None)
     else:
-        _write_private_text(plugin_file, _OPENCLAW_APPROVAL_PLUGIN_SOURCE)
         plugins = _subdict(config, "plugins")
+        deny = plugins.get("deny")
+        if plugins.get("enabled") is False or (
+            isinstance(deny, list) and _OPENCLAW_APPROVAL_PLUGIN in deny
+        ):
+            _fail(
+                "OpenClaw cannot ask before running shell commands. "
+                f"Enable plugins and allow {_OPENCLAW_APPROVAL_PLUGIN} in {path}."
+            )
+        _write_private_text(plugin_file, _OPENCLAW_APPROVAL_PLUGIN_SOURCE)
         load = _subdict(plugins, "load")
         paths = load.get("paths") if isinstance(load.get("paths"), list) else []
         if plugin_ref not in paths:
