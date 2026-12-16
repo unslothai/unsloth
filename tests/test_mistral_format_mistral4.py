@@ -446,6 +446,27 @@ def test_index_shards_outside_the_repo_are_refused(tmp_path, hub_cache, shard):
     assert mf.prepare_mistral_format_checkpoint(str(src)) is None
 
 
+@pytest.mark.parametrize(
+    "shard", ["../victim.safetensors", "a/../../victim.safetensors", "/tmp/victim.safetensors"]
+)
+def test_link_into_view_refuses_names_outside_the_view(tmp_path, shard):
+    # The helper removes whatever sits at its target, so it must not trust its caller's check.
+    view = tmp_path / "view"
+    view.mkdir()
+    victim = tmp_path / "victim.safetensors"
+    victim.write_bytes(b"keep")
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    with pytest.raises(ValueError, match = "leaves the checkpoint view"):
+        mf._link_shard_into_view(str(view), shard, str(source))
+    assert victim.read_bytes() == b"keep"
+    assert (
+        mf._link_shard_into_view(str(view), "sub/ok.safetensors", str(source))
+        == "sub/ok.safetensors"
+    )
+    assert (view / "sub" / "ok.safetensors").read_bytes() == b"weights"
+
+
 def test_redirect_retries_with_the_view(monkeypatch):
     calls = []
 

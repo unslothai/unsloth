@@ -471,6 +471,15 @@ def _link_shard_into_view(view, shard, source):
     """Expose `source` inside `view` as `shard` (relative); return the name the index should list."""
     name = os.path.normpath(str(shard)).replace(os.sep, "/")
     target = os.path.join(view, *name.split("/"))
+    # The caller already refuses absolute or parent-relative shard names; check again here, as this
+    # function removes whatever sits at `target`.
+    root = os.path.abspath(view)
+    if (
+        os.path.isabs(name)
+        or name.split("/")[0] in ("", ".", "..")
+        or os.path.commonpath([root, os.path.abspath(target)]) != root
+    ):
+        raise ValueError(f"Unsloth: shard name {shard!r} leaves the checkpoint view")
     if os.path.lexists(target):
         if os.path.realpath(target) == os.path.realpath(source):
             return name
