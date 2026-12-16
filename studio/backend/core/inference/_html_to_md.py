@@ -2020,12 +2020,11 @@ class _MarkdownRenderer(HTMLParser):
             self._prepare_table_start(tag)
 
         disclosure = _disclosure_targets(tag, attr_dict) if attr_dict else []
-        if (
-            disclosure
-            and not self._hidden_marks
-            and not (_is_hidden_element(attr_dict) if hidden is None else hidden)
+        if disclosure and (
+            self._hidden_marks or (_is_hidden_element(attr_dict) if hidden is None else hidden)
         ):
-            self._disclosure_panels.update(disclosure)
+            disclosure = []
+        self._disclosure_panels.update(disclosure)
         if tag in _SKIP_TAGS and not (
             (title_button and self._heading_marks)
             or (disclosure and not (self._heading_marks or self._in_table))

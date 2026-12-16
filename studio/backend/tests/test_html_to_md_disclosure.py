@@ -99,3 +99,13 @@ def test_menus_and_plain_buttons_stay_dropped():
 def test_hidden_trigger_does_not_reveal_its_panel(button, main_content):
     html = f'<main><p>{_INTRO}</p>{button}<div id="old" hidden><p>Old answer</p></div></main>'
     assert "Old answer" not in html_to_markdown(html, main_content = main_content)
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_unclosed_hidden_trigger_keeps_following_content(main_content):
+    html = (
+        f"<main><p>{_INTRO}</p>"
+        '<button hidden aria-expanded="false" aria-controls="a">Old<button>Next</button>'
+        "<p>After the buttons.</p></main>"
+    )
+    assert "After the buttons." in html_to_markdown(html, main_content = main_content)
