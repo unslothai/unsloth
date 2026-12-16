@@ -380,8 +380,9 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.match(picker, /Pick a model to create images\n/);
   assert.match(
     picker,
-    /\{loadedChoice \? <PickerSection>Loaded<\/PickerSection> : null\}/,
+    /\{loadedChoice \? <PickerSection icon=\{CheckmarkCircle02Icon\}>Loaded<\/PickerSection> : null\}/,
   );
+  assert.match(picker, /<PickerSection icon=\{Navigation05Icon\}>Discover<\/PickerSection>/);
   assert.match(picker, /choices\.filter\(\(c\) => !isLoaded\(c\)\)/);
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(

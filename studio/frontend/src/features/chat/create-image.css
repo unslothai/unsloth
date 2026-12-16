@@ -23,3 +23,115 @@
 		border-color: color-mix(in srgb, var(--foreground) 24%, transparent) !important;
 	}
 }
+
+/* Key hints under the list: one quiet line, divided off from the rows. */
+.create-image-hints {
+	display: flex;
+	align-items: center;
+	gap: calc(14px * var(--ui-space-scale, 1));
+	margin: calc(6px * var(--ui-space-scale, 1))
+		calc(2px * var(--ui-space-scale, 1)) 0;
+	padding: calc(9px * var(--ui-space-scale, 1))
+		calc(8px * var(--ui-space-scale, 1)) calc(11px * var(--ui-space-scale, 1));
+	border-top: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
+	font-size: calc(var(--plus-font, 13px) - 2px * var(--ui-space-scale, 1));
+	line-height: 1;
+	color: color-mix(in oklab, var(--foreground) 45%, transparent);
+	user-select: none;
+
+	& > span {
+		display: inline-flex;
+		align-items: center;
+		gap: calc(5px * var(--ui-space-scale, 1));
+	}
+
+	& kbd {
+		display: inline-grid;
+		place-items: center;
+		min-width: calc(18px * var(--ui-space-scale, 1));
+		height: calc(18px * var(--ui-space-scale, 1));
+		padding-inline: calc(5px * var(--ui-space-scale, 1));
+		border-radius: calc(5px * var(--ui-space-scale, 1));
+		font-family: inherit;
+		font-size: 0.92em;
+		font-weight: 500;
+		color: color-mix(in oklab, var(--foreground) 62%, transparent);
+		background: color-mix(in oklab, var(--foreground) 5%, transparent);
+		box-shadow: inset 0 -1px 0
+			color-mix(in oklab, var(--foreground) 9%, transparent);
+	}
+}
+
+/* Leaves the menu for the Images page: a filled pill with the arrow of Settings' page buttons. */
+.create-image-open-page {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: calc(5px * var(--ui-space-scale, 1));
+	height: calc(26px * var(--ui-space-scale, 1));
+	margin: calc(-4px * var(--ui-space-scale, 1)) 0 calc(-4px * var(--ui-space-scale, 1)) auto;
+	padding-inline: calc(10px * var(--ui-space-scale, 1)) calc(7px * var(--ui-space-scale, 1));
+	border-radius: 9999px;
+	translate: 0 calc(2px * var(--ui-space-scale, 1));
+	font-size: calc(var(--plus-font, 13px) - 1px * var(--ui-space-scale, 1));
+	font-weight: 500;
+	color: color-mix(in oklab, var(--foreground) 78%, transparent);
+	background: color-mix(in oklab, var(--foreground) 6%, transparent);
+	transition: background-color 120ms, color 120ms;
+
+	&:hover {
+		color: var(--foreground);
+		background: color-mix(in oklab, var(--foreground) 10%, transparent);
+	}
+
+	&:focus-visible {
+		outline: none;
+		box-shadow: 0 0 0 2px var(--ring-soft);
+	}
+
+	& svg {
+		width: calc(14px * var(--ui-space-scale, 1));
+		height: calc(14px * var(--ui-space-scale, 1));
+	}
+
+	& svg:last-child {
+		width: calc(14px * var(--ui-space-scale, 1));
+		height: calc(14px * var(--ui-space-scale, 1));
+		translate: 0 1px;
+		transition: translate 120ms;
+	}
+
+	&:hover svg:last-child {
+		translate: 2px 1px;
+	}
+}
+
+/* No sticky headings here, so the top edge gets the fade the foot has (data-more-above). */
+.create-image-top-fade {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	height: 0;
+
+	&::after {
+		content: "";
+		position: absolute;
+		inset-inline: calc(-8px * var(--ui-space-scale, 1));
+		top: calc(-3px * var(--ui-space-scale, 1));
+		height: calc(32px * var(--ui-space-scale, 1));
+		background: linear-gradient(
+			to top,
+			transparent 0,
+			color-mix(in oklab, var(--plus-bg) 22%, transparent) 30%,
+			color-mix(in oklab, var(--plus-bg) 60%, transparent) 60%,
+			color-mix(in oklab, var(--plus-bg) 92%, transparent) 88%,
+			var(--plus-bg)
+		);
+		opacity: 0;
+		transition: opacity 160ms ease-out;
+		pointer-events: none;
+	}
+}
+.composer-plus-menu[data-more-above] .create-image-top-fade::after {
+	opacity: 1;
+}
