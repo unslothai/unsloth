@@ -508,6 +508,34 @@ def test_link_into_view_keeps_a_hard_link_and_replaces_a_stale_entry(tmp_path, m
     monkeypatch.setattr(mf.os, "symlink", real_symlink)
 
 
+def test_link_into_view_leaves_no_temp_link_when_another_rank_linked_first(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    real_samefile = os.path.samefile
+    seen = []
+
+    def racing_samefile(a, b):
+        # The other rank links the shard right after this rank's first check.
+        if not seen:
+            seen.append(1)
+            os.link(source, view / "shard.safetensors")
+            return False
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(mf.os.path, "samefile", racing_samefile)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert sorted(os.listdir(view)) == ["shard.safetensors"]
+
+
 def test_redirect_retries_with_the_view(monkeypatch):
     calls = []
 

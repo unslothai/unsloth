@@ -496,12 +496,23 @@ def _link_shard_into_view(view, shard, source):
         try:
             make(link_source, link)
             os.replace(link, target)
-            return name
         except OSError:
-            try:
+            pass
+        else:
+            # rename(2) onto a hard link of the same file is a no-op that leaves `link` behind.
+            if os.path.lexists(link):
                 os.remove(link)
-            except OSError:
-                pass
+            return name
+        try:
+            os.remove(link)
+        except OSError:
+            pass
+    try:
+        # Another rank may hold the target open (Windows refuses the replace) after linking it.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
     return source
 
 
