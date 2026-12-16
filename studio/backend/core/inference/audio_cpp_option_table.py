@@ -427,6 +427,8 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                     "max_tokens": None,
                     "text_chunk_size": 8192,
                 },
+                # Only Base cloning reads these; CustomVoice and VoiceDesign refuse a request with them.
+                hidden = {"speak": frozenset({"text_conditioning_mode", "x_vector_only_mode"})},
                 sources = {
                     "temperature": "model_params.json qwen3_tts",
                     "top_k": "model_params.json qwen3_tts",
