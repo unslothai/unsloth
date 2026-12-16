@@ -109,7 +109,6 @@ _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
 
 def _prequant_stands_in(model_id: str) -> bool:
     from core.inference.diffusion_prequant import cached_prequant_stands_in
-
     return cached_prequant_stands_in(model_id)
 
 

@@ -37,7 +37,10 @@ def probes(monkeypatch):
         inventory_scan, "snapshot_pipeline_missing_denoiser", lambda path: state["missing_denoiser"]
     )
     fam = SimpleNamespace(
-        prequant_repos = (("int8", "unsloth/Z-Image-Turbo-FP8"), ("fp8", "unsloth/Z-Image-Turbo-FP8")),
+        prequant_repos = (
+            ("int8", "unsloth/Z-Image-Turbo-FP8"),
+            ("fp8", "unsloth/Z-Image-Turbo-FP8"),
+        ),
         prequant_variant_repos = (),
     )
     monkeypatch.setattr(families, "detect_family", lambda repo_id, override = None: fam)
@@ -102,7 +105,11 @@ def test_stands_in_is_false_for_an_unknown_family(probes, monkeypatch):
 
 @pytest.mark.parametrize(
     "module",
-    ["hub/services/models/cache_inventory.py", "hub/services/models/local_inventory.py", "routes/models.py"],
+    [
+        "hub/services/models/cache_inventory.py",
+        "hub/services/models/local_inventory.py",
+        "routes/models.py",
+    ],
 )
 def test_every_listing_lets_a_cached_prequant_stand_in_for_the_denoiser(module):
     """A Fast download's base is listed complete, so the pickers show it on device and the Hub offers no resume."""
@@ -116,7 +123,9 @@ def test_stands_in_tries_only_the_schemes_the_family_publishes(probes, monkeypat
     monkeypatch.setattr(
         families,
         "detect_family",
-        lambda repo_id, override = None: SimpleNamespace(prequant_repos = (), prequant_variant_repos = ()),
+        lambda repo_id, override = None: SimpleNamespace(
+            prequant_repos = (), prequant_variant_repos = ()
+        ),
     )
     assert prequant.cached_prequant_stands_in(BASE) is False
     assert probes["schemes"] == []

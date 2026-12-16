@@ -108,7 +108,6 @@ _LOCAL_SIZE_IDENTITY_PREFIX = "size:"
 
 def _prequant_stands_in(repo_id: str) -> bool:
     from core.inference.diffusion_prequant import cached_prequant_stands_in
-
     return cached_prequant_stands_in(repo_id)
 
 

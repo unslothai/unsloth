@@ -124,7 +124,9 @@ def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
         from core.inference.diffusion_prequant import cached_prequant_stands_in
         from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
 
-        if snapshot_pipeline_missing_denoiser(Path(pick.model_path)) and cached_prequant_stands_in(pick.model_id):
+        if snapshot_pipeline_missing_denoiser(Path(pick.model_path)) and cached_prequant_stands_in(
+            pick.model_id
+        ):
             return MediaModelPick(pick.model_id, pick.model_id, None, "pipeline")
     except Exception as exc:  # noqa: BLE001 -- a failed probe keeps the pick as resolved
         logger.debug("media auto-switch: prequant probe for %s failed: %s", pick.model_id, exc)
