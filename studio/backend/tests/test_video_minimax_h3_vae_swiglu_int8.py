@@ -266,11 +266,12 @@ def test_fused_int8_ready_arms_producer(monkeypatch):
     monkeypatch.setattr(gemm, "device_config", lambda idx: (64, 64))
     monkeypatch.setattr(cq, "rotquant_device_config", lambda idx: (64, 64))
     monkeypatch.setattr(cq, "_arm_producer", lambda idx: armed.append(idx) or True)
-    monkeypatch.delitem(H._FUSED_DEVICES, 9, raising = False)
+    monkeypatch.setattr(H, "_FUSED_DEVICES", {})
 
     assert H._fused_int8_ready(9) is True
     assert armed == [9]
 
-    # Kill switch skips arming producer while keeping _fused_int8_ready True
     armed.clear()
     monkeypatch.setenv(H.H3_VAE_INT8_SWIGLU_ENV, "0")
+    assert H._fused_int8_ready(9) is True
+    assert armed == []
