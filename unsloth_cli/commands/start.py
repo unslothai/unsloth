@@ -6332,6 +6332,8 @@ def _remember_start(base: str, entry: dict) -> None:
         "cwd": os.getcwd(),
         "resident": None if model else entry["id"],
     }
+    if agent == "hermes" and last["kept"]:
+        last["hermes_source"] = ctx.meta.get("hermes_source")
     try:
         _write_private_json(_last_start_path(), last)
     except OSError:
@@ -6373,6 +6375,8 @@ def _start_group(
     model = ["--model", last["model"]] if last.get("model") else []
     if not model and isinstance(last.get("resident"), str):
         ctx.meta["unsloth_resume_resident"] = last["resident"]
+    if agent == "hermes" and isinstance(last.get("hermes_source"), str):
+        ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
     argv = [*model, *args, *_CONTINUE_ARGS[agent]]
     workspace = last.get("cwd")
     caller = None
@@ -7189,6 +7193,9 @@ def _hermes_mcp_servers(home: Path) -> Optional[dict]:
 
 
 def _hermes_source_home(home: Path) -> Optional[tuple]:
+    resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
+    if resumed and os.path.isabs(resumed):
+        return Path(resumed), resumed, None
     home_key = home.resolve(strict = False)
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
@@ -7244,45 +7251,56 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
     )
 
 
-def _move_new_hermes_files(target: Path, entry: Path) -> None:
-    for child in list(target.iterdir()):
-        if os.path.lexists(entry / child.name):
-            continue
-        # A relative link outside the moved tree would resolve against the new home.
+def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
+    # Plan both destinations before moving anything. A link can point at a sibling
+    # that will be backed up instead of moving into the native home.
+    children = list(target.iterdir())
+    moving = {child.name for child in children if not os.path.lexists(entry / child.name)}
+    root = target.resolve()
+    rewrites = []
+    for child in children:
         links = [child] if child.is_symlink() else child.rglob("*")
         for link in links:
-            if not link.is_symlink() or link.readlink().is_absolute():
+            if not link.is_symlink():
                 continue
             referent = link.resolve(strict = False)
-            if referent.is_relative_to(child):
-                continue
-            with tempfile.TemporaryDirectory(dir = link.parent) as stage:
-                replacement = Path(stage) / "link"
-                replacement.symlink_to(referent, target_is_directory = link.is_dir())
-                replacement.replace(link)
-        shutil.move(str(child), str(entry / child.name))
+            if referent.is_relative_to(root):
+                relative = referent.relative_to(root)
+                if relative.parts:
+                    referent = (entry if relative.parts[0] in moving else backup) / relative
+            if link.readlink() != referent:
+                rewrites.append((link, referent, link.is_dir()))
+    for link, referent, is_dir in rewrites:
+        with tempfile.TemporaryDirectory(dir = link.parent) as stage:
+            replacement = Path(stage) / "link"
+            replacement.symlink_to(referent, target_is_directory = is_dir)
+            replacement.replace(link)
+    for name in moving:
+        shutil.move(str(target / name), str(entry / name))
 
 
-def _adopt_hermes_entry(target: Path, entry: Path) -> None:
-    # A session home saved before these links: hand its own files to the user's Hermes home.
-    if not os.path.lexists(entry):
-        shutil.move(str(target), str(entry))
-        return
-    if target.is_dir() and entry.is_dir():
-        _move_new_hermes_files(target, entry)
-        if not any(target.iterdir()):
-            target.rmdir()
-            return
-    elif target.is_file() and entry.is_file() and filecmp.cmp(target, entry, shallow = False):
-        target.unlink()
-        return
-    _backup_hermes_entry(target, entry)
-
-
-def _backup_hermes_entry(target: Path, entry: Path) -> None:
+def _backup_hermes_entry(
+    target: Path,
+    entry: Path,
+    *,
+    adopt = False,
+) -> None:
     backup, n = target.with_name(f"{target.name}.unsloth-old"), 1
     while os.path.lexists(backup):
-        backup, n = target.with_name(f"{target.name}.unsloth-old{n}"), n + 1
+        backup = target.with_name(f"{target.name}.unsloth-old{n}")
+        n += 1
+    if adopt:
+        if not os.path.lexists(entry):
+            shutil.move(str(target), str(entry))
+            return
+        if target.is_dir() and entry.is_dir():
+            _move_new_hermes_files(target, entry, backup)
+            if not any(target.iterdir()):
+                target.rmdir()
+                return
+        elif target.is_file() and entry.is_file() and filecmp.cmp(target, entry, shallow = False):
+            target.unlink()
+            return
     target.rename(backup)
     typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
 
@@ -7315,7 +7333,7 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
             if not _create_directory_junction(entry, link):
                 raise
         if os.path.lexists(target):
-            _adopt_hermes_entry(target, entry)
+            _backup_hermes_entry(target, entry, adopt = True)
         link.rename(target)
 
 
@@ -7329,7 +7347,7 @@ def _hermes_session_home(home: Path) -> Path:
     if previous is None:
         origin = _hermes_mcp_manifest(home)[0]
         if origin is not None:
-            previous = str(_hermes_user_home(origin).resolve(strict = False))
+            previous = str(_hermes_user_home(origin, follow_profile = False).resolve(strict = False))
     if isinstance(previous, str) and Path(previous) != source:
         suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
         home = home.with_name(f"hermes-{suffix}")
@@ -7337,7 +7355,7 @@ def _hermes_session_home(home: Path) -> Path:
     return home
 
 
-def _link_hermes_user_files(home: Path) -> None:
+def _link_hermes_user_files(home: Path) -> Optional[Path]:
     found = _hermes_source_home(home)
     if found is None:
         return
@@ -7354,7 +7372,7 @@ def _link_hermes_user_files(home: Path) -> None:
             if entry == target.resolve(strict = False):
                 continue
             if target.is_symlink() or _is_junction(target):
-                _remove_overlay_entry(target)
+                _backup_hermes_entry(target, entry)
             elif name in state and os.path.lexists(target):
                 unchanged = False
                 with contextlib.suppress(OSError):
@@ -7368,7 +7386,7 @@ def _link_hermes_user_files(home: Path) -> None:
                 _link_hermes_memories(target, entry)
                 continue
             if os.path.lexists(target):
-                _adopt_hermes_entry(target, entry)
+                _backup_hermes_entry(target, entry, adopt = True)
             if not entry.exists():
                 continue
             if not _link_codex_entry(entry, target):
@@ -7378,6 +7396,7 @@ def _link_hermes_user_files(home: Path) -> None:
         except OSError as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
     _write_private_json(manifest, state)
+    return source
 
 
 def _hermes_env_key(line: str) -> str:
@@ -8736,7 +8755,7 @@ def _openclaw_app_target(max_tokens: Optional[int] = None) -> _AppTarget:
     return _AppTarget("openclaw", "OpenClaw app", path, updates)
 
 
-def _hermes_user_home(configured: str = "") -> Path:
+def _hermes_user_home(configured: str = "", *, follow_profile: bool = True) -> Path:
     if configured:
         home = Path(configured).expanduser()
         if home.parent.name == "profiles":
@@ -8747,6 +8766,8 @@ def _hermes_user_home(configured: str = "") -> Path:
         home = (Path(local) if local else Path.home() / "AppData" / "Local") / "hermes"
     else:
         home = Path.home() / ".hermes"
+    if not follow_profile:
+        return home
     try:
         profile = (home / "active_profile").read_text(encoding = "utf-8").strip()
     except OSError:
@@ -9930,7 +9951,9 @@ def hermes(
                 server_options.request_body(),
                 keep_mcp_servers = True,
             )
-            _link_hermes_user_files(home)
+            source = _link_hermes_user_files(home)
+            if source is not None:
+                ctx.meta["hermes_source"] = str(source)
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 

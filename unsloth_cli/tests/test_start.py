@@ -8720,6 +8720,82 @@ def test_hermes_preserves_relative_links_in_saved_directories(fake_studio, tmp_p
     assert (home / "skills" / "nested" / "SKILL.md").read_text() == "saved skill"
 
 
+def test_hermes_legacy_origin_does_not_inherit_the_current_profile(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    root = tmp_path / "source"
+    profile = root / "profiles" / "new"
+    profile.mkdir(parents = True)
+    (root / "active_profile").write_text("new")
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    (home / "memories" / "USER.md").write_text("previous profile")
+    (home / start._HERMES_MCP_MANIFEST).write_text(json.dumps({"origin": str(root), "servers": []}))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert not (profile / "memories" / "USER.md").exists()
+    assert (home / "memories" / "USER.md").read_text() == "previous profile"
+
+
+def test_hermes_migrated_link_tracks_backed_up_memory(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes" / "memories"
+    saved.mkdir(parents = True)
+    (saved / "MEMORY.md").write_text("legacy memory")
+    try:
+        (saved / "USER.md").symlink_to("MEMORY.md")
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (user / "memories" / "USER.md").read_text() == "legacy memory"
+    assert (saved / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+
+
+def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    saved.mkdir(parents = True)
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "USER.md").write_text("saved memory")
+    try:
+        (saved / "memories").symlink_to(store, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (saved / "memories.unsloth-old").resolve() == store.resolve()
+    assert (store / "USER.md").read_text() == "saved memory"
+
+
+def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    homes = []
+
+    def launch(command, env, **kwargs):
+        homes.append(Path(env["HERMES_HOME"]))
+        return 0
+
+    monkeypatch.setattr(start, "_launch", launch)
+    for profile, argv in (
+        ("default", ["hermes", "--persist"]),
+        ("work", ["hermes", "--persist"]),
+        ("default", ["--continue"]),
+    ):
+        (root / "active_profile").write_text(profile)
+        result = CliRunner().invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+    assert homes[0] != homes[1] == homes[2]
+    assert (homes[2] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
+
+
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
