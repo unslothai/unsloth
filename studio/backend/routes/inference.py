@@ -9107,18 +9107,35 @@ def _monitor_usage(
                     timings = timings,
                 )
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
+    cached_prompt_tokens_val = None
+    if isinstance(usage, dict):
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
+        if isinstance(details, dict):
+            cached_prompt_tokens_val = details.get("cached_tokens")
+    if cached_prompt_tokens_val is None and isinstance(timings, dict):
+        cached_prompt_tokens_val = timings.get("cache_n")
     if isinstance(usage, dict) and usage:
         details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
-            included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
+            included_cache_hits = (
+                details.get("cached_tokens")
+                if isinstance(details, dict)
+                else cached_prompt_tokens_val
+            ),
             included_cache_writes = cache_writes(usage),
             included_hour_cache_writes = hour_cache_writes(usage),
             largest_prompt_tokens = usage.get("largest_prompt_tokens"),
             fast = usage.get("speed") == "fast",
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
+            context_length = context_length,
+        )
+    elif cached_prompt_tokens_val is not None:
+        api_monitor.set_usage(
+            monitor_id,
+            included_cache_hits = cached_prompt_tokens_val,
             context_length = context_length,
         )
     tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = predicted_n = None
@@ -27532,6 +27549,25 @@ async def get_api_monitor(
             else {}
         ),
     }
+
+
+@studio_router.get("/monitor/history")
+async def get_api_monitor_history(
+    days: int = 30,
+    tz_offset_minutes: int = 0,
+    tz_name: str = "",
+    current_subject: str = Depends(get_current_subject),
+):
+    """Return multi-day persisted API token usage, cache hit rates, and per-model breakdown."""
+    from storage.api_usage_db import summarize_api_usage
+
+    return await asyncio.to_thread(
+        summarize_api_usage,
+        days,
+        subject = current_subject,
+        tz_offset_minutes = tz_offset_minutes,
+        tz_name = tz_name,
+    )
 
 
 @studio_router.get("/sampling-defaults")

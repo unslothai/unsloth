@@ -14,7 +14,9 @@ import uuid
 from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Callable, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from storage.studio_db import get_connection, is_sqlite_busy_error
 from utils.account_context import AccountContext, current_account, run_as
@@ -53,6 +55,7 @@ class ApiUsageReceipt:
     completion_tokens: int
     total_tokens: int
     created_at: int
+    cached_tokens: Optional[int] = None
     kind: str = "request"
     via_api_key: bool = True
     cached_tokens: Optional[int] = None
@@ -280,6 +283,9 @@ def record_api_usage(receipt: ApiUsageReceipt) -> bool:
     counts = (receipt.prompt_tokens, receipt.completion_tokens, receipt.total_tokens)
     if not all(_valid_token_count(value) for value in counts) or not any(counts):
         return False
+    if receipt.cached_tokens is not None and not _valid_token_count(receipt.cached_tokens):
+        return False
+        return False
     if (
         not isinstance(receipt.created_at, int)
         or isinstance(receipt.created_at, bool)
@@ -425,3 +431,137 @@ def release_api_usage_writer(lease: str) -> None:
                     _writer = None
                 _writer_stopping = False
                 _writer_condition.notify_all()
+
+
+_MAX_SUMMARY_DAYS = 365
+_MAX_TZ_OFFSET_MINUTES = 14 * 60
+
+
+def _resolve_usage_zone(tz_name: str, tz_offset_minutes: int):
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    clamped = max(-_MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), _MAX_TZ_OFFSET_MINUTES))
+    return timezone(timedelta(minutes = clamped))
+
+
+def _cache_hit_rate(cached: int, prompt: int) -> float:
+    if prompt <= 0 or cached <= 0:
+        return 0.0
+    return round(min(1.0, cached / prompt), 4)
+
+
+def summarize_api_usage(
+    days: int = 30,
+    *,
+    subject: str = "",
+    tz_offset_minutes: int = 0,
+    tz_name: str = "",
+) -> dict:
+    """Aggregate multi-day API usage, cache hit rate, and per-model totals from api_usage_events."""
+    days = max(1, min(int(days), _MAX_SUMMARY_DAYS))
+    subject_key = canonical_api_subject(subject)
+    zone = _resolve_usage_zone(tz_name, tz_offset_minutes)
+    today = datetime.now(zone).date()
+    start_day = today - timedelta(days = days - 1)
+
+    daily_map: dict = {}
+    for offset in range(days):
+        day = start_day + timedelta(days = offset)
+        daily_map[day] = {
+            "date": day.isoformat(),
+            "requests": 0,
+            "promptTokens": 0,
+            "cachedTokens": 0,
+            "completionTokens": 0,
+            "totalTokens": 0,
+        }
+
+    models_map: dict[str, dict] = {}
+    totals_requests = 0
+    totals_prompt = 0
+    totals_cached = 0
+    totals_completion = 0
+    totals_total = 0
+
+    if subject_key:
+        start_ms = int(datetime.combine(start_day, datetime.min.time(), tzinfo = zone).timestamp() * 1000)
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT model, prompt_tokens, completion_tokens, total_tokens, cached_tokens, created_at
+                FROM api_usage_events
+                WHERE subject = ? AND created_at >= ?
+                ORDER BY created_at
+                """,
+                (subject_key, start_ms),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        for row in rows:
+            created_at = int(row["created_at"] or 0)
+            day = datetime.fromtimestamp(created_at / 1000.0, tz = zone).date()
+            if day < start_day or day > today:
+                continue
+            prompt = int(row["prompt_tokens"] or 0)
+            completion = int(row["completion_tokens"] or 0)
+            total = int(row["total_tokens"] or 0)
+            cached = int(row["cached_tokens"] or 0)
+
+            totals_requests += 1
+            totals_prompt += prompt
+            totals_cached += cached
+            totals_completion += completion
+            totals_total += total
+
+            bucket = daily_map[day]
+            bucket["requests"] += 1
+            bucket["promptTokens"] += prompt
+            bucket["cachedTokens"] += cached
+            bucket["completionTokens"] += completion
+            bucket["totalTokens"] += total
+
+            model_id = str(row["model"] or "default")
+            model_bucket = models_map.setdefault(
+                model_id,
+                {
+                    "model": model_id,
+                    "requests": 0,
+                    "promptTokens": 0,
+                    "cachedTokens": 0,
+                    "completionTokens": 0,
+                    "totalTokens": 0,
+                },
+            )
+            model_bucket["requests"] += 1
+            model_bucket["promptTokens"] += prompt
+            model_bucket["cachedTokens"] += cached
+            model_bucket["completionTokens"] += completion
+            model_bucket["totalTokens"] += total
+
+    daily = [
+        {**bucket, "cacheHitRate": _cache_hit_rate(bucket["cachedTokens"], bucket["promptTokens"])}
+        for bucket in daily_map.values()
+    ]
+    models = [
+        {**bucket, "cacheHitRate": _cache_hit_rate(bucket["cachedTokens"], bucket["promptTokens"])}
+        for bucket in sorted(models_map.values(), key = lambda item: item["totalTokens"], reverse = True)
+    ]
+
+    return {
+        "days": days,
+        "totals": {
+            "requests": totals_requests,
+            "promptTokens": totals_prompt,
+            "cachedTokens": totals_cached,
+            "completionTokens": totals_completion,
+            "totalTokens": totals_total,
+            "cacheHitRate": _cache_hit_rate(totals_cached, totals_prompt),
+        },
+        "daily": daily,
+        "models": models,
+    }

@@ -184,6 +184,7 @@ class _ApiUsageFold:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.total_tokens = 0
+        self.cached_tokens = 0
         self.by_day: dict[date, int] = {}
         self.requests_by_day: dict[date, int] = {}
         self.models: dict[str, dict[str, Any]] = {}
@@ -214,10 +215,12 @@ def _fold_api_usage(
         prompt_tokens = _as_int(row["prompt_tokens"])
         completion_tokens = _as_int(row["completion_tokens"])
         total_tokens = _as_int(row["total_tokens"])
+        cached_tokens = _as_int(row["cached_tokens"])
         fold.prompt_tokens += prompt_tokens
         fold.completion_tokens += completion_tokens
         # Keep the provider's total even when it differs from the input/output sum.
         fold.total_tokens += total_tokens
+        fold.cached_tokens += cached_tokens
         in_app = row["origin"] == APP
         if in_app:
             fold.app_prompt_tokens += prompt_tokens
@@ -1081,7 +1084,8 @@ def compute_profile_stats(
                 "apiCompletionTokens": api_fold.completion_tokens - api_fold.app_completion_tokens,
                 "apiTokens": api_fold.total_tokens - api_fold.app_tokens,
                 "appTokens": api_fold.app_tokens,
-                "cachedTokens": fold.cached_tokens,
+                "apiCachedTokens": api_fold.cached_tokens,
+                "cachedTokens": fold.cached_tokens + api_fold.cached_tokens,
                 "toolCalls": fold.tool_calls,
                 "attachments": fold.attachments,
                 "activeDays": len(past_days),
