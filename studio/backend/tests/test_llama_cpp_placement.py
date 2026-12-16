@@ -1557,6 +1557,9 @@ def _dsv41_spilled_backend(
         "supports_moe_cache_auto": True,
     }
     backend._mtp_draft_gpu_backend = lambda *args, **kwargs: "cuda"
+    # A desktop session holds some VRAM: free sits under the 31 GiB floor, the card's total does not.
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, 30_000, 32607)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, 30_000)]
     # MemTotal 241 GiB; MemAvailable at plan time sits under the 240 GiB floor.
     backend._host_memory_capacity_mib = lambda: 241 * 1024
     backend._available_system_memory_mib = lambda: available_gib * 1024
