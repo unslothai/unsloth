@@ -9,6 +9,7 @@ import {
   useSkillsCatalog,
 } from "@/features/chat";
 import { noteRecentSkills, useRecentSkills } from "@/features/chat/api/recent-skills";
+import { useSkillsSwitchStore } from "@/features/chat/stores/skills-switch-store";
 import { toast } from "@/lib/toast";
 import { Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -73,6 +74,8 @@ export function PlusSkillRows({
       key={`skill:${skill.name}`}
       onSelect={() => {
         noteRecentSkills([skill.name]);
+        // Off, the switch drops every skill tool, so the mention would load nothing.
+        if (useSkillsSwitchStore.getState().on === false) useSkillsSwitchStore.getState().setOn(true);
         if (!skill.enabled) {
           void setSkillEnabled(skill.name, true).catch((cause: unknown) =>
             toast.error(cause instanceof Error ? cause.message : String(cause)),

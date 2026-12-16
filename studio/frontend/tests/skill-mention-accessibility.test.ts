@@ -59,3 +59,9 @@ test("Tab picks the + menu's active row, as Enter does, only when there is one",
     /event\.key === "Tab" && !event\.shiftKey && \(current \|\| query\)\) \{[\s\S]*?\(current \?\? list\[0\]\)\?\.click\(\);/,
   );
 });
+
+test("picking a skill in the + menu turns the Skills switch back on", () => {
+  const rows = read("components/assistant-ui/plus-menu-skills.tsx");
+  const select = rows.slice(rows.indexOf("onSelect={() => {"), rows.indexOf("setText(next);"));
+  assert.match(select, /useSkillsSwitchStore\.getState\(\)\.on === false\) useSkillsSwitchStore\.getState\(\)\.setOn\(true\)/);
+});
