@@ -125,7 +125,7 @@ test("a nested block still being written shows its bar disabled, once", () => {
   assert.match(html, /data-code-block-actions="" data-disabled="true" data-language="bash"/);
 });
 
-test("a finished tilde, four-backtick or indented fence gets the bar too", () => {
+test("a finished tilde or four-backtick fence gets the bar too", () => {
   const settled = MARKDOWN_TEXT.slice(MARKDOWN_TEXT.indexOf("const settledFence ="));
   const branch = settled.slice(0, settled.indexOf("if (props.isIncomplete)"));
   assert.match(branch, /<CodeBlockActions\s*disabled=\{false\}\s*language=\{settledFence\.language\}\s*source=\{settledFence\.text\}/);
