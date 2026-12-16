@@ -258,7 +258,14 @@ def load_pretokenized_dataset(
         os.close(fd)
         try:
             _write_arrow(tokens_path, offsets, dtype, tmp_path, skip_empty_documents, chunk_tokens)
-            os.replace(tmp_path, out_path)
+            try:
+                os.replace(tmp_path, out_path)
+            except PermissionError:
+                # Windows refuses to replace a file another process has mapped: a concurrent
+                # conversion of the same inputs already finished, so keep its file.
+                if not os.path.isfile(out_path):
+                    raise
+                os.remove(tmp_path)
         except BaseException:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)

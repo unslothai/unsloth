@@ -176,6 +176,30 @@ def test_cache_is_reused_and_invalidated_on_change(tmp_path):
     assert changed["input_ids"][:] == [[7, 8, 9]]
 
 
+def test_concurrent_conversion_keeps_the_finished_file(tmp_path, monkeypatch):
+    # Windows: replacing a file another process has mapped raises PermissionError.
+    import shutil
+
+    tokens_path, offsets_path = _write(tmp_path, [[1, 2], [3]])
+
+    def racing_replace(src, dst):
+        shutil.copyfile(src, dst)
+        raise PermissionError(13, "Access is denied", dst)
+
+    monkeypatch.setattr(pretok.os, "replace", racing_replace)
+    dataset = _load(tmp_path, tokens_path, offsets_path)
+    assert dataset["input_ids"][:] == [[1, 2], [3]]
+    out_dir = Path(dataset.cache_files[0]["filename"]).parent
+    assert sorted(p.name for p in out_dir.iterdir()) == ["input_ids.arrow"]
+
+    monkeypatch.setattr(
+        pretok.os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError(13, "denied"))
+    )
+    with pytest.raises(PermissionError):
+        _load(tmp_path, tokens_path, offsets_path, cache_dir = tmp_path / "other")
+    assert not any((tmp_path / "other").rglob("*.arrow*"))
+
+
 def test_dataset_is_disk_backed(tmp_path):
     # Disk-backed, so packing / truncation maps write their caches to disk instead of host RAM.
     tokens_path, offsets_path = _write(tmp_path, [[1, 2], [3]])
