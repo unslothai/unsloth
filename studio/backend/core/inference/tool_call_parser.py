@@ -1587,10 +1587,7 @@ _STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip
 _STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
 
 
-# A command synopsis such as "COMMAND [ARGS]..." can be the first sentinel in
-# both strips. Keep that original sentinel for fallback, including its safe cut.
-# Default on under UNSLOTH_STUDIO_STREAM_SCAN_FAST; UNSLOTH_STUDIO_STREAM_PLAIN_ARGS=0
-# restores the full strip on every append after a standalone [ARGS].
+# Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
 _STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
 _PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
     "</tool_call",
@@ -1600,8 +1597,7 @@ _PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "ca
     _BLOCKED_BODY_MASK,
 )
 _PLAIN_ARGS_OVERLAP = max(map(len, _PLAIN_ARGS_OTHER)) - 1
-# Both rehearsal grammars require a name immediately before the bracket.
-# Any bare "call" could acquire a colon across arbitrarily much whitespace.
+# A name before [ARGS], or a bare "call" (its colon may follow any whitespace), can open a call.
 _PLAIN_ARGS_AMBIGUOUS = re.compile(r"(?<=[\w-])\[ARGS\]|call(?<!\wcall)")
 
 

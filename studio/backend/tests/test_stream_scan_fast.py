@@ -499,7 +499,6 @@ def _flags_in_child(env_updates):
     ],
 )
 def test_plain_args_default_on_and_switches(env, expected):
-    # Default on under the master switch; the per-fix switch and the master switch both disable it.
     assert _flags_in_child(env) == expected
 
 
@@ -539,7 +538,6 @@ def test_plain_args_kill_switch_and_master_off_match_shortcut(monkeypatch, gate)
         if master and enabled:
             assert display_checked == prep_checked == len(text)
         else:
-            # Kill switch or master switch off: never enters the shortcut.
             assert display_checked == prep_checked == -1
         results.append(out)
     assert all(r == results[0] for r in results)
@@ -564,14 +562,12 @@ def test_plain_args_real_call_after_synopsis(monkeypatch, gate, tail):
     _set_plain_args(monkeypatch, True)
     actual, display_checked, prep_checked = _plain_args_states(seq, gate)
     assert actual == expected
-    # The call falls back to the full strips for the rest of the turn.
     assert display_checked == prep_checked == -1
     for raw, (shown, _) in zip(seq, actual):
         assert shown == inference._strip_tool_xml_for_display(
             raw, auto_heal_tool_calls = True, enabled_tool_names = gate
         )
     if gate:
-        # An enabled tool's call is removed from the final display.
         assert actual[-1][0] != text
 
 
@@ -587,7 +583,6 @@ def test_plain_args_adjacent_word_falls_back(monkeypatch, gate, word):
     actual, display_checked, prep_checked = _plain_args_states(seq, gate)
     assert actual == expected
     assert display_checked == prep_checked == -1
-    # A word right before the bracket also disables the shortcut when it is the first [ARGS].
     assert parser._stream_plain_args_until(0, "Run " + word) == -1
     assert parser._stream_plain_args_until(0, "kt COMMAND [ARGS]...") == len("kt COMMAND [ARGS]...")
 
@@ -611,7 +606,6 @@ def test_plain_args_split_literal_across_deltas(monkeypatch, gate, tail):
     at = len(_SYNOPSIS) + len("see ")
     rng = random.Random(len(tail))
     seqs = []
-    # Every split point inside the literal, plus random multi-char deltas.
     for cut in range(at + 1, at + len(tail)):
         seqs.append([text[:at], text[:cut], text])
     for _ in range(20):
