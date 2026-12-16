@@ -1120,6 +1120,38 @@ _install_cpu_parallel_resume_guard()
 del _install_cpu_parallel_resume_guard
 
 
+def _install_cpu_ademamix_layout_record():
+    # Records the row absmax1 layout of CPU AdEMAMix 8-bit checkpoints, so a CUDA resume does not read it as flat.
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    save = getattr(Trainer, "_save_optimizer_and_scheduler", None)
+    if save is None or getattr(save, "_unsloth_cpu_layout_record", False):
+        return
+
+    @functools.wraps(save)
+    def _save_optimizer_and_scheduler(self, *args, **kwargs):
+        inner = getattr(self, "optimizer", None)
+        if inner is not None:
+            inner = _import_without_triton("models.portable_resume")._inner(inner)
+        register = getattr(inner, "register_state_dict_post_hook", None)
+        if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
+            return save(self, *args, **kwargs)
+        handle = register(_import_without_triton("models.fsdp2_bnb_optim").ademamix_layout_hook)
+        try:
+            return save(self, *args, **kwargs)
+        finally:
+            handle.remove()
+
+    _save_optimizer_and_scheduler._unsloth_cpu_layout_record = True
+    Trainer._save_optimizer_and_scheduler = _save_optimizer_and_scheduler
+
+
+_install_cpu_ademamix_layout_record()
+del _install_cpu_ademamix_layout_record
+
+
 def _checkpoint_lora_is_float32(checkpoint):
     path = os.path.join(checkpoint, "adapter_model.safetensors")
     if not os.path.isfile(path):
