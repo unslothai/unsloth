@@ -24,6 +24,7 @@ import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 import {
+  AtIcon,
   Attachment01Icon,
   Cancel01Icon,
   CodeIcon,
@@ -33,7 +34,6 @@ import {
   LibrariesIcon,
   McpServerIcon,
   PlusSignIcon,
-  Search01Icon,
   SparklesIcon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
@@ -93,12 +93,12 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-const featureIcon = (icon: typeof Search01Icon) => (
+const featureIcon = (icon: typeof AtIcon) => (
   <HugeiconsIcon icon={icon} strokeWidth={1.9} className="size-4" />
 );
 
 const FEATURES = [
-  { icon: featureIcon(Search01Icon), label: "Type to search any feature" },
+  { icon: featureIcon(AtIcon), label: "Type @ to search any feature" },
   {
     icon: featureIcon(DragDropVerticalIcon),
     label: "Show, hide and reorder items",
@@ -313,7 +313,7 @@ const HERO_ROWS = [
   {
     icon: InternetIcon,
     labelKey: "settings.chat.menu.webSearch",
-    description: "Find real-time news, info and sources",
+    description: "Search the live web",
     active: true,
   },
   {
