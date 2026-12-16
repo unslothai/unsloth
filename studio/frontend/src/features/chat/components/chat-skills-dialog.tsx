@@ -38,6 +38,7 @@ import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -766,10 +767,13 @@ export function ChatSkillsDialog({
                 ) : null}
                 {view.kind === "new" ? (
                   <>
-                    <Button type="button" variant="ghost" disabled={creating} onClick={goLibrary}>
-                      {t("common.cancel")}
-                    </Button>
-                    <Button variant="secondary" type="submit" form="skill-new-form" disabled={creating || !canCreate}>
+                    <Button
+                      variant="dark"
+                      size="lg"
+                      type="submit"
+                      form="skill-new-form"
+                      disabled={creating || !canCreate}
+                    >
                       <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
                       {creating ? <Spinner /> : null}
                       {t("skills.create")}
@@ -785,6 +789,7 @@ export function ChatSkillsDialog({
                       aria-label={t("skills.delete", { name: selected.name })}
                       className="text-destructive hover:text-destructive"
                     >
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={2} data-icon="inline-start" />
                       {t("common.delete")}
                     </Button>
                     <Button
@@ -795,7 +800,13 @@ export function ChatSkillsDialog({
                     >
                       {t("skills.revert")}
                     </Button>
-                    <Button type="submit" form="skill-edit-form" disabled={pending !== null || !canSave}>
+                    <Button
+                      variant="dark"
+                      size="lg"
+                      type="submit"
+                      form="skill-edit-form"
+                      disabled={pending !== null || !canSave}
+                    >
                       {pending !== null ? <Spinner /> : null}
                       {t("skills.save")}
                     </Button>
