@@ -34,6 +34,14 @@ const LLAMA = [
   "unsloth/Llama-3.2-1B-Instruct-GGUF",
   "unsloth/Llama-3.2-3B-Instruct-GGUF",
 ];
+const GEMMA = [
+  "unsloth/gemma-4-26B-A4B-it-GGUF",
+  "unsloth/gemma-4-E2B-it-GGUF",
+  "unsloth/gemma-4-26B-A4B-it",
+  "unsloth/gemma-3-27b-it-GGUF",
+  "unsloth/gemma-2-9b-it-bnb-4bit",
+  "unsloth/gemma-2-it-GGUF",
+];
 const GENERAL = [
   "thinkingmachines/Inkling",
   ...Array.from({ length: 400 }, (_, i) => `org/Inkling-${i}`),
@@ -44,7 +52,8 @@ const GENERAL = [
 function fakeHub() {
   const fetchWithTimeout = async (input: string) => {
     const url = new URL(input);
-    const unsloth = url.searchParams.get("search") === "llama 3.2" ? LLAMA : UNSLOTH;
+    const search = url.searchParams.get("search");
+    const unsloth = search === "llama 3.2" ? LLAMA : search === "gemma 2" ? GEMMA : UNSLOTH;
     const names =
       url.searchParams.get("author") !== "unsloth"
         ? GENERAL
@@ -179,4 +188,9 @@ test("a family search floats Unsloth's GGUFs past the org's other uploads of it"
 test("a GGUF-hiding family search keeps the org's own order", async () => {
   const ids = await shown("llama 3.2", { excludeGguf: true });
   assert.deepEqual(ids.slice(0, 3), LLAMA.slice(0, 3));
+});
+
+test("a family search puts that family's GGUF ahead of the Hub's looser matches", async () => {
+  const ids = await shown("gemma 2", { sortBy: "trendingScore" });
+  assert.equal(ids[0], "unsloth/gemma-2-it-GGUF");
 });

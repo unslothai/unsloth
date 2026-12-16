@@ -232,7 +232,7 @@ test("the Unsloth pass asks the Hub for the three rows it reads, unless a filter
   assert.deepEqual(
     hub.requests.map((r) => [kind(r), r.url.searchParams.get("limit")]),
     [
-      ["gguf", "3"],
+      ["gguf", "20"],
       ["unsloth", "3"],
       ["general", "192"],
     ],

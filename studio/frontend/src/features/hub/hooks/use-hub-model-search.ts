@@ -31,7 +31,11 @@ import {
 } from "../lib/provider-search";
 import { fetchWithTimeout } from "../lib/network";
 import { LruMap } from "../lib/lru-map";
-import { modelSearchText, parseOwnerSearchQuery } from "../lib/search-text";
+import {
+  modelSearchText,
+  normalizeForSearch,
+  parseOwnerSearchQuery,
+} from "../lib/search-text";
 import {
   type UnslothSupport,
   type UnslothSupportStatus,
@@ -390,7 +394,7 @@ async function* mergedModelIterator(
     query.trim() && POPULARITY_SORTS.has(sortBy) ? UNSLOTH_QUERY_PREFETCH : UNSLOTH_PREFETCH;
   // Unfiltered phase 1 reads at most `limit` rows; avoids the Hub's default 500 (megabytes).
   // Slots go to rows the list shows: the org's top hits are often GGUFs a training search hides.
-  const unslothListing = (rows: number, sort: HfSortKey, tags?: string[]) =>
+  const unslothListing = (sort: HfSortKey, rows?: number, tags?: string[]) =>
     prefetchListing(
       (listingSignal) =>
         mergeTaskIterators(
@@ -411,23 +415,38 @@ async function* mergedModelIterator(
                 parameterFilter,
                 keepUnslothRow ? UNSLOTH_FILTER_REJECT_LIMIT : undefined,
               ),
-              ...(filterPriority || parameterFilter || keepUnslothRow ? {} : { limit: rows }),
+              ...(rows ? { limit: rows } : {}),
               ...common,
             }) as AsyncGenerator<unknown>,
           listingSignal,
         ),
       signal,
     );
-  // Matching GGUFs lead the head; older releases all trend at zero, so those rank by downloads.
-  const lanes: [ReturnType<typeof prefetchListing>, number][] = [];
+  const lanes: [AsyncGenerator<unknown>, number, () => void][] = [];
   if (query.trim() && !keepUnslothRow) {
-    const ggufSort = sortBy === "fresh" || sortBy === "trendingScore" ? "downloads" : sortBy;
-    lanes.push([
-      unslothListing(UNSLOTH_QUERY_PREFETCH, ggufSort, ["gguf"]),
-      UNSLOTH_QUERY_PREFETCH,
-    ]);
+    // Old releases all trend at zero, and "gemma 2" also finds gemma-4-26B: family names first.
+    const ggufs = unslothListing(
+      sortBy === "fresh" || sortBy === "trendingScore" ? "downloads" : sortBy,
+      UNSLOTH_PREFETCH,
+      ["gguf"],
+    );
+    const family = normalizeForSearch(query);
+    const named = (model: unknown) =>
+      normalizeForSearch((model as { name?: string }).name ?? "").includes(family)
+        ? 0
+        : 1;
+    const ranked = async function* () {
+      const pool: unknown[] = [];
+      for await (const model of ggufs.read()) pool.push(model);
+      yield* pool.sort((a, b) => named(a) - named(b));
+    };
+    lanes.push([ranked(), UNSLOTH_QUERY_PREFETCH, ggufs.cancel]);
   }
-  lanes.push([unslothListing(limit, sortBy), limit]);
+  const head = unslothListing(
+    sortBy,
+    filterPriority || parameterFilter || keepUnslothRow ? undefined : limit,
+  );
+  lanes.push([head.read(), limit, head.cancel]);
   const general = prefetchListing(
     (generalSignal) =>
       mergeTaskIterators(
@@ -457,7 +476,7 @@ async function* mergedModelIterator(
     for (const [lane, cap] of lanes) {
       let count = 0;
       let rejected = 0;
-      for await (const model of filterPriority ? filterPriority(lane.read()) : lane.read()) {
+      for await (const model of filterPriority ? filterPriority(lane) : lane) {
         if (model === null) {
           yield null;
           if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
@@ -479,7 +498,7 @@ async function* mergedModelIterator(
     }
     phase1Done = true;
   } finally {
-    for (const [lane] of lanes) lane.cancel();
+    for (const [, , cancel] of lanes) cancel();
     // A failed Unsloth listing or a consumer that stops here never reads the general one.
     if (!phase1Done) general.cancel();
   }
