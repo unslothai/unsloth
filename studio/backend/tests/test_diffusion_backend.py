@@ -3837,6 +3837,43 @@ def test_single_file_load_reads_config_and_companions_from_the_mirror(
     assert status["base_repo"] == "black-forest-labs/FLUX.1-dev"
 
 
+@pytest.mark.parametrize("offline", [True, False])
+def test_krea_offline_assembly_keeps_the_resolved_snapshot(
+    fake_runtime, monkeypatch, tmp_path, offline
+):
+    from core.inference import diffusion as dmod
+
+    repo = "krea/Krea-2-Turbo"
+    mirror = "unsloth/Krea-2-Turbo"
+    diffusers = sys.modules["diffusers"]
+    diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.Krea2Transformer2DModel = _FakeTransformer
+    seen = {}
+
+    def encoder(fam, base, **kw):
+        seen["encoder"] = (base, kw["config_source"], kw["dense_source"])
+        return {}
+
+    def assemble(source, dtype, **kw):
+        seen["pipeline"] = source
+        return _FakePipe()
+
+    monkeypatch.setattr(dmod, "te_prequant_pipe_kwargs", encoder)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", assemble)
+    snapshot = str(tmp_path)
+    result = DiffusionBackend().load_pipeline(
+        repo,
+        model_kind = "pipeline",
+        local_files_only = offline,
+        _base_local_dir = snapshot,
+        _fetch_base = mirror,
+    )
+    expected = snapshot if offline else None
+    assert seen["encoder"] == (mirror, expected, expected or (mirror if offline else None))
+    assert seen["pipeline"] == (expected or mirror)
+    assert result["repo_id"] == repo
+
+
 def test_pipeline_kind_assembles_krea_and_ideogram_from_the_mirror(fake_runtime, monkeypatch):
     """Both per-component loaders fetch EVERY component from the id handed to them, so a gated
     pipeline pick must arrive already swapped."""

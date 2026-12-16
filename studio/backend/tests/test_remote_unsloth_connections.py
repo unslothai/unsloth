@@ -242,6 +242,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
     assert _route(monkeypatch, remote, enabled_tools = ["python", "generate_video"]) == "local"
     assert _route(monkeypatch, remote, enabled_tools = ["python"]) == "remote"
+    # Create image's generate_image is this machine's Unsloth tools MCP server, which the peer lacks.
+    assert _route(monkeypatch, remote, mcp_enabled = True, create_image_server = "srv-1") == "local"
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):

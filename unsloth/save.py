@@ -5948,8 +5948,11 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._gguf_load import ADAPTER_GGUF_RECORD
+
     moved = []
-    for name in _LORA_ADAPTER_FILES:
+    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
+    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
@@ -8509,6 +8512,14 @@ def unsloth_generic_save(
     if save_method in ("merged_4bit_forced", "forced_merged_4bit"):
         save_method = "merged_4bit"
 
+    if (
+        not push_to_hub
+        and not _is_adapter_save_method(save_method)
+        and is_main_process
+        and _is_main_rank()
+    ):
+        _move_aside_lora_adapter(save_directory)
+
     # Full-finetuned models have no adapters to merge, so fall back to save_pretrained, mirroring the torchao and GGUF save paths.
     _is_peft = isinstance(model, PeftModel)
     if not _is_peft:
@@ -8750,7 +8761,12 @@ def unsloth_generic_save(
             if in_place and getattr(model.config, "quantization_config", None):
                 from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
                 streamed = merge_4bit_lora_layer_by_layer(model)
-            relative = nullcontext() if in_place else lora_relative_to_original_base(model)
+            # A GGUF merge base is the live (residual-init rewritten) base, not the original checkpoint.
+            relative = (
+                nullcontext()
+                if in_place or _gguf_resolver is not None
+                else lora_relative_to_original_base(model)
+            )
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),

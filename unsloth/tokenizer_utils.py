@@ -2032,7 +2032,7 @@ def check_tokenizer(
 
             # Sometimes the slow tokenizer does not work, e.g. Deepseek, but it can also fix things.
             try:
-                tokenizer = AutoTokenizer.from_pretrained(
+                reloaded = AutoTokenizer.from_pretrained(
                     model_name,
                     model_max_length = model_max_length,
                     padding_side = padding_side,
@@ -2043,6 +2043,9 @@ def check_tokenizer(
                     from_slow = True,
                     cache_dir = reload_cache_dir,
                 )
+                # transformers 4.52 hands back False, not a tokenizer, for a fast-only repo asked for use_fast = False.
+                if hasattr(reloaded, "added_tokens_decoder"):
+                    tokenizer = reloaded
             except Exception:
                 # No usable slow tokenizer (fast-only repos on transformers 4.x): repair the one we have.
                 pass

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
+import os
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -229,7 +230,8 @@ def template_system_turn(
             try:
                 prefix = _render_probe(template, [], catalog, kwargs)
             except Exception:
-                prefix = ""
+                # A template that reads messages[0] cannot render no chat: take what both renders open with.
+                prefix = os.path.commonprefix([bare, head])
         # what the template writes before any message, like BOS or GLM's [gMASK]<sop>, is no turn.
         fixed = len(prefix) if bare.startswith(prefix) and head.startswith(prefix) else 0
         if fixed and _is_whitespace_normalized_substring(bare[fixed:], without_system[fixed:]):
