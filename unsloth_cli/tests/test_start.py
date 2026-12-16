@@ -8777,8 +8777,16 @@ def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monke
     assert (store / "USER.md").read_text() == "saved memory"
 
 
+@pytest.mark.parametrize(
+    "first_args",
+    [
+        ["--continue"],
+        ["hermes", "--persist", "--resume", "session-id"],
+        ["hermes", "--persist", "--continue"],
+    ],
+)
 def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
-    fake_studio, tmp_path, monkeypatch
+    fake_studio, tmp_path, monkeypatch, first_args
 ):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -8802,8 +8810,8 @@ def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
         return 0
 
     monkeypatch.setattr(start, "_launch", record_home)
-    for _ in range(2):
-        result = CliRunner().invoke(start.start_app, ["--continue"])
+    for args in (first_args, ["--continue"]):
+        result = CliRunner().invoke(start.start_app, args)
         assert result.exit_code == 0, result.output
         assert homes[-1] == saved
         assert (homes[-1] / "state.db").read_bytes() == b"saved session"
@@ -8960,7 +8968,28 @@ def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
     assert (native / "personal" / "SKILL.md").read_text() == "complete skill"
 
 
-@pytest.mark.parametrize("native_link", [False, True])
+def test_hermes_keeps_a_soul_recreated_after_backup(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes" / "SOUL.md"
+    saved.parent.mkdir(parents = True)
+    saved.write_text("before")
+    backup = start._backup_hermes_entry
+
+    def recreate(target, entry, **kwargs):
+        backup(target, entry, **kwargs)
+        if target == saved:
+            saved.write_text("edited")
+
+    monkeypatch.setattr(start, "_backup_hermes_entry", recreate)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert saved.read_text() == "edited"
+    assert saved.with_name("SOUL.md.unsloth-old").read_text() == "before"
+    assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
+
+
+@pytest.mark.parametrize("native_link", [None, "file", "directory"])
 def test_hermes_keeps_linked_legacy_stores_readable(
     fake_studio, tmp_path, monkeypatch, native_link
 ):
@@ -8978,6 +9007,10 @@ def test_hermes_keeps_linked_legacy_stores_readable(
         link = home / "memories" / "USER.md"
     original.write_text("saved memory")
     try:
+        if native_link == "directory":
+            external = tmp_path / "external"
+            link.parent.rename(external)
+            link.parent.symlink_to(external, target_is_directory = True)
         link.symlink_to(original if native_link else "../skills/personal/USER.md")
     except OSError:
         pytest.skip("needs symlink privilege")

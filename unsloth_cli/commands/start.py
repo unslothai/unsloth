@@ -9,6 +9,7 @@ import contextlib
 import errno
 import functools
 import hashlib
+import itertools
 import http.client
 import json
 import math
@@ -808,15 +809,18 @@ def _npm_install_hint(
     return shlex.join(parts)
 
 
-def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
-    """Route resumed one-shot prompts through Hermes' session-aware chat command."""
-    has_resume = any(
+def _hermes_has_resume(args: list[str]) -> bool:
+    return any(
         arg in ("--resume", "-r", "--continue", "-c")
         or arg.startswith(("--resume=", "--continue="))
         or (len(arg) > 2 and arg.startswith(("-r", "-c")))
         for arg in args
     )
-    if not has_resume:
+
+
+def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
+    """Route resumed one-shot prompts through Hermes' session-aware chat command."""
+    if not _hermes_has_resume(args):
         return args
 
     rewritten = list(args)
@@ -7339,7 +7343,6 @@ def _hermes_session_home(home: Path, source: Path) -> Path:
     if isinstance(previous, str) and Path(previous) != source:
         suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
         home = home.with_name(f"hermes-{suffix}")
-        home.mkdir(parents = True, exist_ok = True, mode = 0o700)
     return home
 
 
@@ -7361,7 +7364,10 @@ def _hermes_linked_entries(home: Path, source: Path, state: dict) -> set[str]:
     for folder in (home, source):
         for name in _HERMES_USER_FILES:
             path = folder / name
-            paths = [path] if path.is_symlink() or _is_junction(path) else path.rglob("*")
+            # A linked native directory can itself contain links back into the saved home.
+            paths = path.rglob("*")
+            if path.is_symlink() or _is_junction(path):
+                paths = (path,) if folder == home else itertools.chain((path,), paths)
             for link in paths:
                 if not link.is_symlink() and not _is_junction(link):
                     continue
@@ -7375,6 +7381,29 @@ def _hermes_linked_entries(home: Path, source: Path, state: dict) -> set[str]:
                         if folder == home:
                             keep.add(name)
     return keep
+
+
+def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
+    # An editor may recreate the target after backup. Every fallback must
+    # create a new entry exclusively, and only our own copies get a digest.
+    try:
+        target.symlink_to(entry, target_is_directory = entry.is_dir())
+        return None
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+    if entry.is_dir():
+        if _create_directory_junction(entry, target):
+            return None
+        shutil.copytree(entry, target)
+        return _hermes_copy_digest(target)
+    with tempfile.TemporaryDirectory(dir = target.parent) as stage:
+        pending = Path(stage) / target.name
+        shutil.copy2(entry, pending)
+        digest = _hermes_copy_digest(pending)
+        os.link(pending, target)
+        return digest
 
 
 def _link_hermes_user_files(home: Path, source: Path) -> None:
@@ -7416,10 +7445,9 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
                 _backup_hermes_entry(target, entry, adopt = True)
             if not entry.exists():
                 continue
-            if not _link_codex_entry(entry, target):
-                raise OSError("no symlink or junction")
-            if not target.is_symlink() and not _is_junction(target):
-                state[name] = _hermes_copy_digest(target)
+            digest = _link_hermes_entry(entry, target)
+            if digest is not None:
+                state[name] = digest
         except OSError as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
     _write_private_json(manifest, state)
@@ -9976,8 +10004,22 @@ def hermes(
             if found is not None:
                 source, configured, built = found
                 source = source.resolve(strict = False)
-                found = (source, configured, built)
-                home = _hermes_session_home(home, source)
+                selected = _hermes_session_home(home, source)
+                if (
+                    selected != home
+                    and _hermes_has_resume(native_args)
+                    and not ctx.meta.get("unsloth_resume_hermes")
+                    and not (selected / "state.db").is_file()
+                    and (home / "state.db").is_file()
+                    and not (home / _HERMES_USER_FILES_MANIFEST).exists()
+                    and _hermes_mcp_manifest(home)[0] == configured
+                ):
+                    # Direct resume of a pre-profile session. Leave its files in place.
+                    found = None
+                else:
+                    found = (source, configured, built)
+                    home = selected
+                    home.mkdir(parents = True, exist_ok = True, mode = 0o700)
             write_hermes_config(
                 base,
                 entry,
