@@ -363,7 +363,7 @@ jobs:
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
 
-  # The shards only install transformers <=5.18.0, so 43 CP tests went stale on 4.57.6 + TRL 0.22 unnoticed (#20654).
+  # The shards only install the newest transformers, so 43 CP tests went stale on 4.57.6 + TRL 0.22 unnoticed (#20654).
   cp-floor-pins:
     name: CP tests at the floor pins (transformers 4.57.6, TRL 0.22.2, ${{ matrix.part }})
     runs-on: ubuntu-24.04
