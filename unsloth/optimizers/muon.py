@@ -4096,7 +4096,7 @@ def _distributed_world():
 
 
 def default_momentum_8bit(args, model):
-    """Default 8-bit momentum for single-process, single-device full finetuning on GPU (measured on Qwen3-0.6B/T4)."""
+    """Default 8-bit momentum for single-process, single-device full finetuning on CUDA or XPU (measured on Qwen3-0.6B/T4)."""
     if os.environ.get(_MUON_8BIT_DEFAULT_ENV, "").strip().lower() in _FALSE_VALUES + ("off",):
         return False
     if model is None or getattr(model, "peft_config", None):
@@ -4133,7 +4133,7 @@ def _sharded_launch(args):
 
 
 def _on_gpu(p):
-    return p.is_cuda
+    return p.device.type in ("cuda", "xpu")
 
 
 def resolve_momentum_8bit(
