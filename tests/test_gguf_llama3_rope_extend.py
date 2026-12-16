@@ -175,6 +175,56 @@ def test_cpu_route_keeps_native_llama3_past_the_window(tmp_path):
         pytest.skip(probe["True"]["error"])
 
 
+_GPU_PROBE = r"""
+import json, sys
+import torch
+from unsloth import FastLanguageModel
+from tests.test_gguf_packed_lora import gp
+
+ids = torch.randint(5, 512, (2, 96), generator = torch.Generator().manual_seed(321)).cuda()
+
+def run(folder, packed, msl, rope_scaling = None):
+    model, _ = FastLanguageModel.from_pretrained(
+        folder, gguf_file = "tiny.gguf", max_seq_length = msl, load_in_4bit = False, gguf_packed = packed,
+        dtype = torch.float32, rope_scaling = rope_scaling,
+    )
+    rotary = model.model.rotary_emb
+    rope = getattr(model.config, "rope_parameters", None) or getattr(model.config, "rope_scaling", None) or {}
+    row = {"inv_freq": rotary.inv_freq.float().cpu().tolist(), "window": model.config.max_position_embeddings,
+           "rope_type": rope.get("rope_type", rope.get("type")), "rotary": type(rotary).__name__}
+    model = FastLanguageModel.get_peft_model(model, r = 8, lora_alpha = 16, random_state = 3407,
+                                             target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"])
+    params = [p for p in model.parameters() if p.requires_grad]
+    torch.manual_seed(0)
+    for p in params:
+        if p.abs().sum() == 0:  # LoRA B starts at zero: give the first step a full gradient
+            p.data.normal_(0, 0.02)
+    start = torch.cat([p.detach().reshape(-1).float().cpu() for p in params])
+    opt = torch.optim.AdamW(params, lr = 5e-4)
+    for _ in range(2):
+        model(input_ids = ids, labels = ids).loss.backward()
+        opt.step()
+        opt.zero_grad()
+    end = torch.cat([p.detach().reshape(-1).float().cpu() for p in params])
+    row["update"] = (end - start).tolist()
+    del model, opt
+    torch.cuda.empty_cache()
+    return row
+
+out = {}
+for packed in (True, False):
+    if packed and gp.gguf_packed_supported() is not None:
+        continue
+    out[str(packed)] = {
+        "native": run(sys.argv[1], packed, 256),
+        "auto": run(sys.argv[1], packed, 512),
+        "linear": run(sys.argv[1], packed, 512, {"rope_type": "linear", "factor": 2.0}),
+        "plain": run(sys.argv[2], packed, 512),
+    }
+print("PROBE " + json.dumps(out))
+"""
+
+
 def test_gpu_route_keeps_native_llama3_past_the_window(tmp_path):
     from real_accelerator import has_real_cuda
 
@@ -183,71 +233,24 @@ def test_gpu_route_keeps_native_llama3_past_the_window(tmp_path):
     pytest.importorskip("gguf")
     base, factors = _fixture(tmp_path / "llama3")
     _fixture(tmp_path / "plain", with_freqs = False)
-    from unsloth import FastLanguageModel
-    from tests.test_gguf_packed_lora import gp
-
-    ids = torch.randint(5, 512, (2, 96), generator = torch.Generator().manual_seed(321)).cuda()
-
-    def run(
-        folder,
-        packed,
-        msl,
-        rope_scaling = None,
-    ):
-        model, _ = FastLanguageModel.from_pretrained(
-            str(folder),
-            gguf_file = "tiny.gguf",
-            max_seq_length = msl,
-            load_in_4bit = False,
-            gguf_packed = packed,
-            dtype = torch.float32,
-            rope_scaling = rope_scaling,
-        )
-        rotary = model.model.rotary_emb
-        rope = (
-            getattr(model.config, "rope_parameters", None)
-            or getattr(model.config, "rope_scaling", None)
-            or {}
-        )
-        row = {
-            "inv_freq": rotary.inv_freq.float().cpu().tolist(),
-            "window": model.config.max_position_embeddings,
-            "rope_type": rope.get("rope_type", rope.get("type")),
-            "rotary": type(rotary).__name__,
-        }
-        model = FastLanguageModel.get_peft_model(
-            model,
-            r = 8,
-            lora_alpha = 16,
-            random_state = 3407,
-            target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"],
-        )
-        params = [p for p in model.parameters() if p.requires_grad]
-        torch.manual_seed(0)
-        for p in params:
-            if p.abs().sum() == 0:
-                p.data.normal_(0, 0.02)
-        start = torch.cat([p.detach().reshape(-1).float().cpu() for p in params])
-        opt = torch.optim.AdamW(params, lr = 5e-4)
-        for _ in range(2):
-            model(input_ids = ids, labels = ids).loss.backward()
-            opt.step()
-            opt.zero_grad()
-        end = torch.cat([p.detach().reshape(-1).float().cpu() for p in params])
-        row["update"] = (end - start).tolist()
-        del model, opt
-        torch.cuda.empty_cache()
-        return row
-
-    for packed in (True, False):
-        if packed and gp.gguf_packed_supported() is not None:
-            continue
-        rows = {
-            "native": run(tmp_path / "llama3", packed, 256),
-            "auto": run(tmp_path / "llama3", packed, 512),
-            "linear": run(tmp_path / "llama3", packed, 512, {"rope_type": "linear", "factor": 2.0}),
-            "plain": run(tmp_path / "plain", packed, 512),
-        }
+    # A child process: FastLanguageModel patches transformers' Llama classes process wide, which would leak
+    # into every later test of this pytest run that builds a stock Llama.
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _GPU_PROBE, str(tmp_path / "llama3"), str(tmp_path / "plain")],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(ROOT),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-2000:] + out.stderr[-4000:]
+    assert probe, "no route ran"
+    for packed, rows in probe.items():
         # Linear scaling picks the position-dividing rotary class; native llama3 keeps the native one.
         assert rows["auto"]["rotary"] == rows["native"]["rotary"], rows["auto"]["rotary"]
         assert "Linear" not in rows["auto"]["rotary"], rows["auto"]["rotary"]
