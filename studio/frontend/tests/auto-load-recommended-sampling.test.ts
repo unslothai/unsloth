@@ -137,13 +137,14 @@ assert.equal(thinkWrites.flat().length, 3, "the GGUF, non-GGUF and bundled-defau
 
 const live = useChatRuntimeStore.getState;
 
-function thinkOnAutoLoad(index: number, modelId: string, response: object): boolean[] {
+function thinkOnAutoLoad(index: number, modelId: string, response: object, catalogId = modelId): boolean[] {
   return thinkWrites[index].map(
     (expr) =>
       compile(`return ${expr};`, {
         loadResp: response,
         loadedModelId: modelId,
         modelPath: modelId,
+        candidate: { id: catalogId },
         DEFAULT_CHAT_MODEL_REPO: modelId,
         autoLoadReasoningEnabled,
       }) as boolean,
@@ -211,6 +212,15 @@ test.beforeEach(() => {
   );
   live().setActivePreset("Default");
   live().setActivePresetSource("builtin-default");
+});
+
+test("a cached snapshot inherits the catalog Think pin unless the path has its own pin", () => {
+  const snapshot = "/cache/models--unsloth--Qwen3.5-4B-GGUF/snapshots/abc";
+  const load = { ...QWEN_LOAD, model: snapshot };
+  reasoningPin.persistReasoningEnabled(QWEN, true);
+  assert.deepEqual(thinkOnAutoLoad(0, snapshot, load, QWEN), [true, true]);
+  reasoningPin.persistReasoningEnabled(snapshot, false);
+  assert.deepEqual(thinkOnAutoLoad(0, snapshot, load, QWEN), [false, false]);
 });
 
 for (const [index, path] of ["a cached model", "the bundled default"].entries()) {

@@ -3182,13 +3182,17 @@ function autoLoadReasoningEnabled(
   loadResp: LoadModelResponse,
   modelId: string,
   loadPath = modelId,
+  catalogId?: string,
 ): boolean {
   const supportsReasoning = loadResp.supports_reasoning ?? false;
   return resolveReasoningEnabledOnLoad({
     reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
     supportsReasoning,
     supportsReasoningOff: reasoningCapsFromLoad(loadResp).supportsReasoningOff,
-    pinned: pinnedReasoningEnabled(loadPath) ?? pinnedReasoningEnabled(modelId),
+    pinned:
+      pinnedReasoningEnabled(loadPath) ??
+      pinnedReasoningEnabled(modelId) ??
+      pinnedReasoningEnabled(catalogId),
     reloadingSameModel: false,
     previousEnabled: false,
     reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
@@ -4253,7 +4257,12 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       // Self-gates on is_gguf (skips diffusion), so persists only for a real GGUF load.
       persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
       const loadedModelId = loadResp.model || modelPath;
-      const reasoningEnabled = autoLoadReasoningEnabled(loadResp, loadedModelId, modelPath);
+      const reasoningEnabled = autoLoadReasoningEnabled(
+        loadResp,
+        loadedModelId,
+        modelPath,
+        candidate.id,
+      );
       // The identity stays the backend's; the pin is recorded alongside it so a later reload finds the same directory.
       useChatRuntimeStore.setState({
         activeLoadId: modelPath === candidate.id ? null : modelPath,
