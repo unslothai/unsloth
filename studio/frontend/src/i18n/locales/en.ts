@@ -1119,6 +1119,7 @@ export const en = {
       characters: "Characters",
       monitor: "Monitor",
       assistants: "Assistants",
+      claw: "Claw",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
       videoDescription: "Generate videos",

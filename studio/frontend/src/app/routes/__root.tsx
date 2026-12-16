@@ -26,6 +26,12 @@ import {
   useIsAccountOwner,
 } from "@/features/auth";
 import type { ChatSearch } from "@/features/chat/chat-search";
+import {
+  ClawEventsMount,
+  type ChatSurface,
+  type ClawSearch,
+  validateClawSearch,
+} from "@/features/claw";
 import { loadChatPage, loadedChatPage } from "@/features/chat/load-chat-page";
 import {
   openFolderAsProject,
@@ -176,7 +182,12 @@ function RouteBoundary({
   );
 }
 
-type ChatPageProps = { search: ChatSearch; active: boolean };
+type ChatPageProps = {
+  search: ChatSearch;
+  active: boolean;
+  surface: ChatSurface;
+  clawSearch: ClawSearch;
+};
 type ChatPageAttemptProps = ChatPageProps & { onRetry: () => void };
 
 function ChatPageLoadFailure({
@@ -375,6 +386,7 @@ function CredentialBootstrapGate({
 const CHAT_ONLY_ALLOWED = new Set([
   "/",
   "/chat",
+  "/claw",
   "/projects",
   "/library",
   "/tasks",
@@ -466,7 +478,10 @@ function RootLayout() {
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const videoDisabled =
     videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining) !== undefined;
-  const isChatRoute = pathname === "/chat";
+  // The Claw window is the same persistent ChatPage on its claw surface.
+  const isClawRoute = pathname === "/claw";
+  const isChatRoute = pathname === "/chat" || isClawRoute;
+  const chatSurface: ChatSurface = isClawRoute ? "claw" : "chat";
   // The in-page titlebar, shared by Windows and Linux; the data-windows-* names predate Linux using it.
   const windowsTitlebar = shouldUseCustomWindowTitlebar();
   const windowsWallpaperPage = !isChatRoute && windowsTitlebar;
@@ -497,13 +512,27 @@ function RootLayout() {
   // Seed search only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});
   const [chatMounted, setChatMounted] = useState(isChatRoute);
-  if (isChatRoute && frozenChatSearch !== liveChatSearch) {
+  const onChatSurface = pathname === "/chat";
+  if (onChatSurface && frozenChatSearch !== liveChatSearch) {
     setFrozenChatSearch(liveChatSearch);
   }
   if (isChatRoute && !chatMounted) {
     setChatMounted(true);
   }
-  const chatSearch = isChatRoute ? liveChatSearch : frozenChatSearch;
+  // Each surface keeps its own: leaving /claw brings /chat back to its last thread.
+  const chatSearch = onChatSurface ? liveChatSearch : frozenChatSearch;
+  const rawConversation =
+    typeof rawSearch?.conversation === "string" ? rawSearch.conversation : undefined;
+  const rawPane = typeof rawSearch?.pane === "string" ? rawSearch.pane : undefined;
+  const liveClawSearch = useMemo<ClawSearch>(
+    () => validateClawSearch({ conversation: rawConversation, pane: rawPane }),
+    [rawConversation, rawPane],
+  );
+  const [frozenClawSearch, setFrozenClawSearch] = useState<ClawSearch>({});
+  if (isClawRoute && frozenClawSearch !== liveClawSearch) {
+    setFrozenClawSearch(liveClawSearch);
+  }
+  const clawSearch = isClawRoute ? liveClawSearch : frozenClawSearch;
   const shouldMountChat = isChatRoute || chatMounted;
 
   const isImagesRoute = pathname === "/images";
@@ -802,7 +831,12 @@ function RootLayout() {
                   }
                   inert={!isChatRoute || undefined}
                 >
-                  <ChatPageSlot search={chatSearch} active={isChatRoute} />
+                  <ChatPageSlot
+                    search={chatSearch}
+                    active={isChatRoute}
+                    surface={chatSurface}
+                    clawSearch={clawSearch}
+                  />
                 </div>
               )}
               {shouldMountImages && (
@@ -883,6 +917,7 @@ function RootLayout() {
       {/* These side-effect-only mounts stay last so they cannot shift existing React useId paths. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && isOwner && <ClawEventsMount />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
         <Suspense fallback={null}>

@@ -1673,6 +1673,8 @@ function scheduleGenerationRecovery(
           : [];
       });
 
+    // A run whose producer writes the reply itself (the claw): this view follows it, never saves.
+    let serverWrites = false;
     /** `running` is passed in: a stalled follow settles while the run is non-terminal. */
     const commit = async (
       nextMetadata: Record<string, unknown>,
@@ -1681,7 +1683,7 @@ function scheduleGenerationRecovery(
     ) => {
       currentMetadata = nextMetadata;
       const content = rebuild();
-      if (save) {
+      if (save && !serverWrites) {
         await saveStoredChatMessage({
           id: storedMessage.id,
           threadId,
@@ -1710,10 +1712,12 @@ function scheduleGenerationRecovery(
                   ...item,
                   message: {
                     ...item.message,
-                    content: recoveredContentToImport(
-                      item.message.content,
-                      content,
-                    ),
+                    // A producer that writes its own reply never saved a partial one, so this
+                    // rebuild replays the whole run: replace, or the server's row (loaded by
+                    // history meanwhile, tool cards under other ids) merges into duplicates.
+                    content: serverWrites
+                      ? content
+                      : recoveredContentToImport(item.message.content, content),
                     status: running
                       ? { type: "running" as const }
                       : restoredAssistantStatus({ custom: nextMetadata }),
@@ -1803,6 +1807,9 @@ function scheduleGenerationRecovery(
             ) {
               return;
             }
+            serverWrites =
+              (update.run.requestPayload as { contentWriter?: unknown } | undefined)
+                ?.contentWriter === "server";
             if (cursor === 0 && raw.length === 0) {
               const requestMessages = update.run.requestPayload.messages;
               const lastRequestMessage = Array.isArray(requestMessages)
@@ -2026,8 +2033,9 @@ function scheduleGenerationRecovery(
         followStalled = true;
       }
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
-        // Fence the run server-side, or create_run 409s Continue and the next message.
-        serverCancel();
+        // Fence the run server-side, or create_run 409s Continue and the next message. A run its
+        // producer writes (the claw) is that producer's to end: this view only stops following.
+        if (!serverWrites) serverCancel();
         // The follow hit its no-progress deadline; settle the reply, keeping replayed content.
         await commit(
           {
