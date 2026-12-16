@@ -60,5 +60,12 @@ def test_offloaded_bnb_resume_through_the_legacy_wrapper():
     groups._install_legacy_resume(optimizer)
     assert offload.offload_optimizer_state(optimizer, pin_memory = False) is not None
     optimizer.load_state_dict(saved)
+    states = [
+        v
+        for s in optimizer.state.values()
+        for v in s.values()
+        if torch.is_tensor(v) and v.numel() > 1
+    ]
+    assert states and all(v.device.type == "cpu" for v in states)
     w.grad = torch.randn_like(w)
     optimizer.step()
