@@ -209,8 +209,11 @@ _E2E = textwrap.dedent(
         model._unsloth_gradient_checkpointing = recorded
         model.enable_input_require_grads()
         layers = [m for m in model.modules() if type(m).__name__.endswith("DecoderLayer")]
+        # Count each layer's attention call, made inside the layer forward: transformers 5.27+ checkpoints the layer's
+        # `forward` rather than `__call__` (module hooks stay outside the checkpoint), so a hook on the layer itself
+        # no longer sees the backward recompute, while its submodules' hooks run on both passes on every version.
         for layer in layers:
-            layer.register_forward_pre_hook(lambda m, i: calls.__setitem__("fwd", calls["fwd"] + 1))
+            layer.self_attn.register_forward_pre_hook(lambda m, i: calls.__setitem__("fwd", calls["fwd"] + 1))
         dataset = Dataset.from_dict({"text": [f"hello world this is sentence number {i}" for i in range(8)]})
         assign_gc = config_kwargs.pop("_assign_gc", None)
         kwargs = dict(output_dir = os.environ["E2E_OUT"], per_device_train_batch_size = 2, max_steps = 2,
