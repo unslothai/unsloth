@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import torch
 import contextlib
 import math
@@ -5355,6 +5356,7 @@ class FastLlamaModel:
         return model, tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -5366,7 +5368,8 @@ class FastLlamaModel:
         layers_pattern = None,
         finetune_last_n_layers = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,  # not used anymore
         use_rslora = False,
         modules_to_save = None,
@@ -5451,7 +5454,8 @@ class FastLlamaModel:
             # checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS apply to full finetuning too.
             skip_checkpointing(model, checkpoint_skip_layers)
             return model
-        transformers_set_seed(random_state)
+        if random_state is not None:
+            transformers_set_seed(random_state)
 
         max_seq = getattr(model, "max_seq_length", 512)
         dtype = model.get_input_embeddings().weight.dtype
@@ -5817,6 +5821,7 @@ class FastLlamaModel:
         _moe_module_targets = get_moe_target_modules(model, target_modules)
 
         # Auto-detect MoE models and populate target_parameters for expert layers.
+        _user_target_parameters = target_parameters is not None
         if target_parameters is None:
             target_parameters = get_moe_target_parameters(
                 model,
@@ -5863,8 +5868,12 @@ class FastLlamaModel:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
 
+        from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
+
+        final_modules, target_parameters = drop_blocked_expert_targets(
+            model, final_modules, target_parameters, kwargs, user_given = _user_target_parameters
+        )
         validate_init_target_parameters(init_lora_weights, target_parameters)
-        from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
         _rank_pattern, _alpha_pattern = cap_expert_lora_rank(

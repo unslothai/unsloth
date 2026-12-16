@@ -447,6 +447,12 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
+    # Margins that meet would crop to nothing (resized to black): keep the central pair.
+    if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
+        "UNSLOTH_H3_NONEMPTY_CROP", "1"
+    ) != "0":
+        left = min(left, (source_w - 1) // 2)
+        top = min(top, (source_h - 1) // 2)
     # Cropped first: a resize box would let LANCZOS read pixels beyond the crop.
     return image.crop((left, top, source_w - left, source_h - top)).resize(target, Image.LANCZOS)
 
@@ -508,7 +514,14 @@ def h3_denoiser_component(task: Optional[str]) -> str:
     )
 
 
-def fit_h3_reference_image(image: Any, *, width: int, height: int, policy: str) -> Any:
+def fit_h3_reference_image(
+    image: Any,
+    *,
+    width: int,
+    height: int,
+    policy: str,
+    guard_aspect: bool = False,
+) -> Any:
     """Scale a reference to its policy limit without changing its aspect ratio or upscaling."""
     from PIL import Image
 
@@ -522,7 +535,16 @@ def fit_h3_reference_image(image: Any, *, width: int, height: int, policy: str) 
     snap = lambda v: max(  # noqa: E731
         H3_CANVAS_MULTIPLE, round(v * scale / H3_CANVAS_MULTIPLE) * H3_CANVAS_MULTIPLE
     )
-    return image.resize((snap(source_w), snap(source_h)), Image.LANCZOS)
+    fitted_w, fitted_h = snap(source_w), snap(source_h)
+    # Diffusers checks the fitted image before its resize hook; independent grid rounding can break the 4:1 limit.
+    if (
+        guard_aspect
+        and max(source_w, source_h) <= H3_MAX_ASPECT_RATIO * min(source_w, source_h)
+        and os.environ.get("UNSLOTH_H3_REF_ASPECT_GUARD", "1") != "0"
+    ):
+        limit = H3_MAX_ASPECT_RATIO * min(fitted_w, fitted_h)
+        fitted_w, fitted_h = min(fitted_w, limit), min(fitted_h, limit)
+    return image.resize((fitted_w, fitted_h), Image.LANCZOS)
 
 
 @functools.lru_cache(maxsize = None)
@@ -1305,11 +1327,30 @@ def _decode_audio_stream(
     end_sample = math.floor(trim[1] * sample_rate + 1e-6) if trim else untrimmed_end_sample
     chunks = []
     source_total = 0
+    # Untrimmed: keep pauses between packets as silence, never leading silence.
+    keep_gaps = (
+        trim is None
+        and untrimmed_duration_seconds is None
+        and os.environ.get("UNSLOTH_H3_AUDIO_GAPS", "1") != "0"
+    )
+    previous_end = None
+    tick = max(1, math.ceil(float(stream.time_base or 0) * sample_rate)) if keep_gaps else 0
 
     def _take(resampled: Any) -> bool:
-        nonlocal source_total
+        nonlocal source_total, previous_end
         block = resampled.to_ndarray().reshape(-1, channels)
-        block_start = source_total
+        gap = 0
+        if keep_gaps:
+            timestamp = _frame_timestamp_seconds(resampled)
+            if timestamp is None:
+                previous_end = None
+            else:
+                position = round(timestamp * sample_rate)
+                # Adjacent stamps can round in opposite directions by half a source tick each.
+                if previous_end is not None and position - previous_end > tick:
+                    gap = position - previous_end
+                previous_end = position + block.shape[0]
+        block_start = source_total + gap
         block_end = block_start + block.shape[0]
         source_total = block_end
         if trim is None and untrimmed_duration_seconds is None and source_total > max_samples:
@@ -1317,6 +1358,8 @@ def _decode_audio_stream(
                 f"MiniMax-H3 reference audio runs up to {H3_REF_VIDEO_MAX_SECONDS:g} seconds; "
                 f"this one is longer. Trim it first."
             )
+        if gap:  # After the duration check: a huge timestamp jump must not allocate.
+            chunks.append(np.zeros((gap, channels), dtype = "float32"))
         take_start = max(block_start, start_sample)
         take_end = min(block_end, end_sample) if end_sample is not None else block_end
         if take_start < take_end:

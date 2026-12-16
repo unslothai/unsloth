@@ -208,6 +208,21 @@ def test_negative_prompt_follows_the_model_family(supports):
     assert "Unsloth Studio" in schema["description"]
 
 
+def test_create_image_turn_adds_a_hint_but_does_not_force_the_tool():
+    from core.inference.chat_media_swap import request_image_model
+
+    plain = tool.generate_image_schema(STATUS)["function"]["description"]
+    assert "Create image" not in plain
+    token = request_image_model.set("org/public-model")
+    try:
+        hinted = tool.generate_image_schema(STATUS)["function"]["description"]
+    finally:
+        request_image_model.reset(token)
+    assert "The user turned on Create image" in hinted
+    assert "answer anything else in text" in hinted
+    assert "Create image" not in tool.generate_image_schema(STATUS)["function"]["description"]
+
+
 def test_managed_account_run_lands_in_its_own_gallery(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):

@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import {
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSubContent,
@@ -27,6 +28,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { plusSearchMatches } from "./plus-search-match";
 
 export function PlusItemText({
   label,
@@ -167,8 +169,18 @@ export function PlusSubContent({
   );
 }
 
-export function PlusMenuNoResults({ query }: { query: string }) {
-  return <div className="plus-menu-empty">No results for "{query}"</div>;
+export function PlusMenuGroup({ children }: { children: ReactNode }) {
+  return (
+    <DropdownMenuGroup className="plus-menu-group">{children}</DropdownMenuGroup>
+  );
+}
+
+export function usePlusCloseOnNoResults(noResults: boolean, close: () => void) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useLayoutEffect(() => {
+    if (noResults) closeRef.current();
+  }, [noResults]);
 }
 
 export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
@@ -196,19 +208,18 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
 export const PLUS_ITEM_DESCRIPTIONS = {
   uploadAudio: "Transcribe or ask about a clip",
   library: "Browse and search your files",
-  webSearch: "Find real-time news, info and sources",
+  webSearch: "Search the live web",
   tools: "Run code and call tools",
-  images: "Generate and edit images",
   createImage: "Visualize anything",
   deepResearch: "Get a detailed, cited report",
   chatWithFiles: "Ask questions about your docs",
-  browserUse: "Let the model drive a browser",
-  computerUse: "Let the model use your desktop",
+  browserUse: "Control the in-app browser",
+  computerUse: "Control your desktop",
   mcp: "Connect servers and plugins",
   skills: "Load agent skills when relevant",
   memory: "Remember things across chats",
-  enhancePrompt: "Rewrite your message before sending",
-  savedPrompts: "Insert a saved prompt or run a list",
+  enhancePrompt: "Polish your message",
+  savedPrompts: "Reuse prompts and lists",
   compareChat: "Two models side by side",
   exportChat: "JSONL, CSV, Markdown, HTML or PDF",
   projects: "Start a chat in a project",
@@ -224,7 +235,6 @@ export function plusOffText(label: string): string {
 const SEARCH_LABELS: Record<string, string> = {
   ...PLUS_ITEM_LABELS,
   uploadAudio: "Upload audio",
-  images: "Images",
   characters: "Chat with a character",
   assistants: "Assistant chat",
   permissions: "Tool permissions",
@@ -236,7 +246,6 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   library: "attach saved generated",
   webSearch: "internet browse google online",
   tools: "code python terminal run execute",
-  images: "picture image generate draw art",
   createImage: "picture image generate draw art visualize mcp",
   deepResearch: "research report sources",
   chatWithFiles: "rag documents pdf knowledge",
@@ -261,12 +270,8 @@ export function matchesPlusQuery(
   query: string,
   label?: string,
 ): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
-  const hay = [label, SEARCH_LABELS[key], SEARCH_KEYWORDS[key]]
-    .join(" ")
-    .toLowerCase();
-  return words.every((word) => hay.includes(word));
+  const hay = [label, SEARCH_LABELS[key], SEARCH_KEYWORDS[key]].join(" ");
+  return plusSearchMatches(hay, query, [label, SEARCH_LABELS[key]].join(" "));
 }
 
 // Rows shown under their Settings > Chat menu name, so a translated label is searchable too.
@@ -309,22 +314,59 @@ export function usePlusMenuSearch(
   setText: (text: string) => void,
   inputRef: RefObject<HTMLTextAreaElement | null>,
   onClose: () => void,
+  onOpenFromAt?: () => void,
 ) {
   const base = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const openFromAtRef = useRef(onOpenFromAt);
+  openFromAtRef.current = onOpenFromAt;
   const contentRef = useRef<HTMLDivElement>(null);
   // Held from a pick until the text moves again, so the picked row's onSelect still sees the search.
   const picked = useRef<string | null>(null);
+  const atBase = useRef<string | null>(null);
+  const atSeen = useRef(false);
   if (!open) {
     base.current = null;
     picked.current = null;
-  } else if (base.current === null || !text.startsWith(base.current))
+    atSeen.current = false;
+  } else if (atBase.current !== null) base.current = atBase.current;
+  else if (base.current === null || !text.startsWith(base.current))
     base.current = text;
   if (text !== base.current) picked.current = null;
+  const typed = open ? text.slice(base.current?.length ?? 0) : "";
+  const viaAt = open && atBase.current !== null;
+  if (viaAt && typed.startsWith("@")) atSeen.current = true;
+  const atGone =
+    viaAt &&
+    atSeen.current &&
+    picked.current === null &&
+    (!text.startsWith(atBase.current ?? "") || !typed.startsWith("@"));
   const query = open
-    ? (picked.current ?? text.slice(base.current?.length ?? 0).trim())
+    ? (picked.current ?? (viaAt ? typed.replace(/^@/, "") : typed).trim())
     : "";
+  useLayoutEffect(() => {
+    if (atGone) onCloseRef.current();
+  }, [atGone]);
+
+  // On the document: dictation remounts the textarea.
+  useEffect(() => {
+    if (open) return;
+    const onInput = (event: Event) => {
+      const input = inputRef.current;
+      if (!input || event.target !== input) return;
+      const { inputType, data, isComposing } = event as InputEvent;
+      if (inputType !== "insertText" || data !== "@" || isComposing) return;
+      const { value, selectionStart, selectionEnd } = input;
+      if (!openFromAtRef.current || selectionStart !== value.length || selectionEnd !== value.length) return;
+      const before = value.slice(0, -1);
+      if (before && !/\s$/.test(before)) return;
+      atBase.current = before;
+      openFromAtRef.current();
+    };
+    document.addEventListener("input", onInput, true);
+    return () => document.removeEventListener("input", onInput, true);
+  }, [open, inputRef]);
 
   const textRef = useRef(text);
   textRef.current = text;
@@ -365,6 +407,7 @@ export function usePlusMenuSearch(
   const reset = () => {
     base.current = null;
     picked.current = null;
+    atBase.current = null;
   };
 
   // Radix would move focus into the panel; the caret belongs in the composer.
@@ -426,6 +469,8 @@ export function usePlusMenuSearch(
         setActive(list[next]);
       } else if (event.key === "Enter" && !event.shiftKey) {
         (current ?? (query ? list[0] : undefined))?.click();
+      } else if (event.key === "Tab" && !event.shiftKey && (current || query)) {
+        (current ?? list[0])?.click();
       } else if (
         event.key === "ArrowRight" &&
         current?.getAttribute("data-slot") === "dropdown-menu-sub-trigger"
@@ -447,7 +492,8 @@ export function usePlusMenuSearch(
   const restoreDraft = useCallback(() => {
     const before = base.current;
     if (before === null || textRef.current === before) return;
-    picked.current = textRef.current.slice(before.length).trim();
+    const typed = textRef.current.slice(before.length);
+    picked.current = (atBase.current === null ? typed : typed.replace(/^@/, "")).trim();
     flushSync(() => setTextRef.current(before));
   }, []);
 
@@ -496,6 +542,7 @@ export function usePlusMenuSearch(
           viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight >
           1;
         content.toggleAttribute("data-more-below", below);
+        content.toggleAttribute("data-more-above", viewport.scrollTop > 1);
         content.toggleAttribute(
           "data-scrollable",
           viewport.scrollHeight > viewport.clientHeight + 1,
@@ -506,6 +553,7 @@ export function usePlusMenuSearch(
           ".plus-menu-section",
         );
         let sticky = false;
+        let next: HTMLElement | undefined;
         for (const heading of headings) {
           const stuck =
             viewport.scrollTop > 0 &&
@@ -514,9 +562,20 @@ export function usePlusMenuSearch(
           // The image picker's static labels scroll away, so they are never copied.
           if (getComputedStyle(heading).position !== "sticky") continue;
           sticky = true;
-          if (stuck) pinned = heading;
+          if (stuck) {
+            pinned = heading;
+            next = undefined;
+          } else next ??= heading;
         }
         content.toggleAttribute("data-plus-sections", sticky);
+        let push = 0;
+        if (pinned && next) {
+          const band =
+            pinned.offsetHeight +
+            (Number.parseFloat(getComputedStyle(pinned).top) || 0);
+          push = Math.max(0, band - (next.getBoundingClientRect().top - top));
+        }
+        content.style.setProperty("--plus-push", `${push}px`);
         const label = pinned?.textContent ?? undefined;
         if (content.dataset.plusHeading !== label) {
           if (label) content.dataset.plusHeading = label;
@@ -524,6 +583,11 @@ export function usePlusMenuSearch(
         }
       };
       update();
+      // WebKit without `overflow: clip`: the viewport bleeds past the foot.
+      const pin = () => {
+        if (content.scrollTop) content.scrollTop = 0;
+      };
+      content.addEventListener("scroll", pin, { passive: true });
       viewport.addEventListener("scroll", update, { passive: true });
       const observer = new ResizeObserver(update);
       observer.observe(viewport);
@@ -531,6 +595,7 @@ export function usePlusMenuSearch(
       const swapped = new MutationObserver(update);
       swapped.observe(viewport, { childList: true });
       detach = () => {
+        content.removeEventListener("scroll", pin);
         viewport.removeEventListener("scroll", update);
         observer.disconnect();
         swapped.disconnect();
@@ -549,7 +614,7 @@ export function usePlusMenuSearch(
 export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
-const PANEL_GAP = 5;
+const PANEL_GAP = 7;
 
 export interface PlusMenuPlacement {
   width: number;
@@ -623,7 +688,8 @@ export function usePlusMenuPlacement(
       window.removeEventListener("resize", update);
     };
   }, [anchorRef, side, open]);
-  return open ? placement : null;
+  // Kept while closed, or the exit animation runs at the default side and width.
+  return placement;
 }
 
 export function PlusMenuFooter() {

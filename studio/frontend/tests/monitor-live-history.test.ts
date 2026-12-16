@@ -25,6 +25,12 @@ import {
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
 
+// The summary's temperature unit follows the locale (US = °F); pin a Celsius one.
+Object.defineProperty(globalThis.navigator, "languages", {
+  configurable: true,
+  value: ["en-GB"],
+});
+
 function entry(overrides: Partial<ApiMonitorEntry> = {}): ApiMonitorEntry {
   return {
     id: "apireq_1",

@@ -561,14 +561,21 @@ GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 # the denoiser attribute holding the opt-in's pending probe (card key, device, dtype) until the first render
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
-# {(card index, flash load, native backend): INT8 won}
 _GFX1151_VIDEO_RACES: dict = {}
+
+
+def _video_race_layout(index: int) -> tuple:
+    """Read per call: flipping any of these re-races this card."""
+    return (_i8.vblk_enabled(), _i8.native_p_enabled(), (index, 128, "triton") in _i8._VBLK_BROKEN)
 
 
 def _video_race_won(ms: dict, flash: bool) -> bool:
     # The ROCm flash guard can reroute a length to native. Beat both when it can.
     incumbent = min(ms["native"], ms["flash"]) if flash else ms["native"]
     return 0 < ms["int8"] < 0.85 * incumbent
+
+
+_GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
 
 
 def install_gfx1151_video_auto(
@@ -618,7 +625,7 @@ def install_gfx1151_video_auto(
             return 0
         flash = "flash" in backends
         native = None if None in backends else "native"
-        key = (index, flash, native)
+        key = (index, flash, native) + _video_race_layout(index)
         # Windows opt-in: the accuracy check and the INT8 probe run at the first render's denoise
         # entry (run_gfx1151_video_probe), not at load. A failure there takes INT8 off for the load.
         deferred = windows and key not in _GFX1151_VIDEO_RACES
@@ -629,7 +636,7 @@ def install_gfx1151_video_auto(
                 check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
                 if not check.get("ok") or not (check.get("long") or {}).get("ok"):
                     return 0
-                # One race per card and incumbent per process: a reload reuses it
+                # One race per card, incumbent and kernel layout per process: a reload reuses it
                 if key not in _GFX1151_VIDEO_RACES:
                     q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
                     arms = {
@@ -667,6 +674,8 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
+        # finish_h3_int8_auto (or the deferred Windows probe) puts these back if INT8 is then taken off
+        transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
         if deferred:
             transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)
         installed = True
@@ -711,9 +720,12 @@ def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bo
         won = False
     _GFX1151_VIDEO_RACES[key] = won
     log.info("video.h3_attn: gfx1151 video Windows opt-in, race skipped, INT8 probe ok=%s", won)
+    stock = state.pop(_GFX1151_STOCK_ATTR, {})
     if not won:
         remove_int8_exact_start(transformer)
         _i8.remove_int8_attention(transformer)
+        for m, proc in stock.items():
+            m.set_processor(proc)
         log.warning(
             "video.h3_attn: gfx1151 video Windows INT8 probe failed, INT8 attention off for this load"
         )
@@ -985,6 +997,10 @@ def finish_h3_int8_auto(
         if not install_int8_exact_start(transformer, pipe, steps, logger = logger):
             raise RuntimeError("no INT8 attention processor took it")
         reason = f"{_i8.resolved_entry(policy, status_pipe)[2]}, the first {int(steps)} denoise steps on 16-bit attention"
+        state = getattr(transformer, "__dict__", {})
+        # A pending Windows probe may still take INT8 off at the first render: keep the stock processors for it.
+        if GFX1151_WIN_PROBE_ATTR not in state:
+            state.pop(_GFX1151_STOCK_ATTR, None)
         return modules, reason
     except Exception as exc:  # noqa: BLE001 -- back to 16-bit attention
         try:
@@ -992,6 +1008,8 @@ def finish_h3_int8_auto(
         except Exception:  # noqa: BLE001
             pass
         _i8.remove_int8_attention(transformer)
+        for m, proc in getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, {}).items():
+            m.set_processor(proc)
         if logger is not None:
             logger.warning(
                 "video.h3_attn: INT8 attention exact start failed, INT8 attention off: %s", exc

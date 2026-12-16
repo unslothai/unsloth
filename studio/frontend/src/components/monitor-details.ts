@@ -2,6 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { GpuDevice } from "../hooks/use-system.ts";
+import {
+  getTemperatureUnit,
+  type TemperatureUnit,
+} from "../lib/temperature-unit.ts";
 
 export const MONITOR_DETAIL_METRICS = [
   "gpuLoad",
@@ -147,8 +151,24 @@ export function temperatureLevel(celsius: number): UsageLevel {
   return "ok";
 }
 
-export function formatTemperature(celsius: number): string {
-  return `${Math.round(celsius)}°C`;
+export function temperatureValue(
+  celsius: number,
+  unit: TemperatureUnit = getTemperatureUnit(),
+): number {
+  return Math.round(unit === "F" ? (celsius * 9) / 5 + 32 : celsius);
+}
+
+export function temperatureSuffix(
+  unit: TemperatureUnit = getTemperatureUnit(),
+): string {
+  return unit === "F" ? "°F" : "°C";
+}
+
+export function formatTemperature(
+  celsius: number,
+  unit: TemperatureUnit = getTemperatureUnit(),
+): string {
+  return `${temperatureValue(celsius, unit)}${temperatureSuffix(unit)}`;
 }
 
 // An idle Apple GPU really draws under 1 W; "0 W" reads as a broken sensor, so keep a decimal there.

@@ -744,8 +744,12 @@ def _traced_base_weight(base_layer, x):
     if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
         return None
     weight = getattr(base_layer, "weight", None)
-    if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
-        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight.
+    if (
+        type(weight) in (torch.Tensor, torch.nn.Parameter)
+        and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and not hasattr(base_layer, "W_q")
+    ):
+        # Exact types (HQQ's W_q, torchao/bnb subclasses are out); float only (packed int4/fp8 are plain Parameters).
         return weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is None or type(quant_state) is list:
@@ -760,6 +764,34 @@ def _traced_base_weight(base_layer, x):
     if not O._eligible(base_layer, x, weight, quant_state):
         return None
     return U.fast_dequantize(weight, quant_state)
+
+
+def _pad_mm_slices(base_result):
+    """True when Inductor's pad_mm would pad this output's columns (16-bit: multiples of 8, float32: of 4)."""
+    if not isinstance(base_result, torch.Tensor) or base_result.dim() == 0:
+        return False
+    align = 4 if base_result.dtype == torch.float32 else 8
+    return int(base_result.shape[-1]) % align != 0
+
+
+def _graph_break_is_fatal_now():
+    # fullgraph=True / error_on_graph_break on the tracing root; unknown (no tracer API) counts as fatal.
+    try:
+        from torch._dynamo.symbolic_convert import InstructionTranslator
+        tx = InstructionTranslator.current_tx()
+    except Exception:
+        return True
+    if tx is None:
+        return True
+    return bool(getattr(tx, "one_graph", True)) or bool(getattr(tx, "error_on_graph_break", False))
+
+
+# Evaluated at trace time (Dynamo cannot trace the tracer lookup); fullgraph is fixed per compile call.
+_graph_break_is_fatal = (
+    torch.compiler.assume_constant_result(_graph_break_is_fatal_now)
+    if hasattr(torch.compiler, "assume_constant_result")
+    else _graph_break_is_fatal_now
+)
 
 
 def patch_peft_dora_factored_norm():
@@ -791,6 +823,27 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
+        if (
+            base_result is not None
+            and torch.compiler.is_compiling()
+            and _pad_mm_slices(base_result)
+            and not _graph_break_is_fatal()
+        ):
+            # Inductor's pad_mm pads this layer's output columns and hands back a strided slice, which the
+            # combine saves for backward. With dynamic shapes the compiled backward then asserts that slice's
+            # stride from the first traced length (e.g. Qwen4's 4-wide block_inject_weight on a T4:
+            # "expected size 2==2, stride 376==512"). Run this layer eagerly so the slice leaves the graph;
+            # a fullgraph=True compile keeps it traced, since the break would be Unsupported there.
+            return _eager_dora_forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         lora_A_weight = getattr(lora_A, "weight", None)
         lora_B_weight = getattr(lora_B, "weight", None)
         weight = None
@@ -867,6 +920,8 @@ def patch_peft_dora_factored_norm():
         return _dora_combine(
             magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
         )
+
+    _eager_dora_forward = torch.compiler.disable(dora_forward)
 
     dora_forward._unsloth_factored_norm = True
     dora_forward._unsloth_original = forward

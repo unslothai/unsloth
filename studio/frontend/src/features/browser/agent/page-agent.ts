@@ -13,10 +13,10 @@ export type AgentCommand =
   | { op: "click"; ref: string; directLinks: boolean; x?: number; y?: number; expect?: string }
   | { op: "locate"; ref: string; scroll: boolean }
   | { op: "pointer"; phase: "down" | "move" | "up" | "cancel"; x: number; y: number; expect?: string }
-  | { op: "type"; ref: string; text: string; submit: boolean }
+  | { op: "type"; ref: string; text: string }
   | { op: "select"; ref: string; value: string }
   | { op: "scroll"; direction: "up" | "down"; ref?: string }
-  | { op: "press"; key: string }
+  | { op: "press"; key: string; ref?: string }
   | { op: "evaluate"; id: string; doc: string; script: string }
   | { op: "evaluated"; id: string }
   | { op: "status" };
@@ -118,6 +118,11 @@ export function installPageAgent(): PageAgent {
   const NOT_TEXT = new Set([...BUTTON_INPUTS, "checkbox", "radio", "range", "file", "color", "hidden"]);
   const EDITABLE_TAGS = new Set(["input", "textarea"]);
   const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End"]);
+  // Draft.js and other older editors read keyCode, not key.
+  const KEY_CODES: Record<string, number> = {
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46,
+  };
 
   class AgentError extends Error {}
   const refs = new WeakMap<Element, number>();
@@ -822,7 +827,7 @@ export function installPageAgent(): PageAgent {
    *  in tree order (form.elements leaves out <input type=image>). */
   const defaultButton = (form: HTMLFormElement | null) =>
     form
-      ? (Array.from(document.querySelectorAll("button, input")).find(
+      ? (Array.from((form.getRootNode() as Document | ShadowRoot).querySelectorAll("button, input")).find(
           (node) => (node as HTMLInputElement).form === form && isSubmitter(node),
         ) as HTMLButtonElement | HTMLInputElement | undefined)
       : undefined;
@@ -1364,10 +1369,25 @@ export function installPageAgent(): PageAgent {
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
+  // Lexical and Slate apply only a beforeinput they cancel; execCommand fires one only in WebKit.
+  const edit = (el: Element, inputType: string, data: string | null, command: () => boolean): boolean => {
+    const selection = window.getSelection();
+    const targetRanges = selection?.rangeCount ? [new StaticRange(selection.getRangeAt(0))] : [];
+    if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data, targetRanges }))) return true;
+    const drop = (event: Event) => event.stopImmediatePropagation();
+    window.addEventListener("beforeinput", drop, true);
+    try {
+      return command();
+    } finally {
+      window.removeEventListener("beforeinput", drop, true);
+    }
+  };
+
   const key = (target: Element, name: string): boolean => {
     const codes: Record<string, string> = { " ": "Space", Space: "Space" };
     const keyName = name === "Space" ? " " : name;
-    const init = { key: keyName, code: codes[name] ?? name, bubbles: true, cancelable: true, composed: true };
+    const keyCode = KEY_CODES[name] ?? 0;
+    const init = { key: keyName, code: codes[name] ?? name, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true };
     const down = target.dispatchEvent(new KeyboardEvent("keydown", init));
     if (down && keyName === "Enter") target.dispatchEvent(new KeyboardEvent("keypress", { ...init, charCode: 13, keyCode: 13 }));
     target.dispatchEvent(new KeyboardEvent("keyup", init));
@@ -1404,36 +1424,55 @@ export function installPageAgent(): PageAgent {
     }
   };
 
+  // Also on the target's root: submit and invalid do not leave a shadow root.
+  const watch = (on: Node, act: () => void): Set<string> => {
+    const seen = new Set<string>();
+    const mark = (event: Event) => seen.add(event.type);
+    const types = ["submit", "click", "invalid"];
+    const at = [window, on.getRootNode()];
+    at.forEach((where) => types.forEach((type) => where.addEventListener(type, mark, true)));
+    try {
+      act();
+    } finally {
+      at.forEach((where) => types.forEach((type) => where.removeEventListener(type, mark, true)));
+    }
+    return seen;
+  };
+  const sentOr = (seen: Set<string>, otherwise: Record<string, unknown>): Record<string, unknown> =>
+    seen.has("submit")
+      ? { ok: true, note: "Submitted the form." }
+      : seen.has("invalid")
+        ? { ok: false, error: "the form did not send: a field is empty or invalid; snapshot to see which." }
+        : otherwise;
+
   const press = (name: string, on?: Element): Record<string, unknown> => {
     const active = on ?? (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
     const target = active ?? document.body ?? document.documentElement;
     // WebKit acts on a synthetic keypress (implicit submit, a button's click), and so may the page's
     // own key handler: acting again would send the form or click the button twice.
-    let acted = false;
-    let submitted = false;
-    const mark = (event: Event) => {
-      acted = true;
-      if (event.type === "submit") submitted = true;
-    };
-    window.addEventListener("submit", mark, true);
-    window.addEventListener("click", mark, true);
-    let proceed: boolean;
-    try {
+    let proceed = false;
+    const seen = watch(target, () => {
       proceed = key(target, name);
-    } finally {
-      window.removeEventListener("submit", mark, true);
-      window.removeEventListener("click", mark, true);
-    }
-    if (!proceed || acted) return submitted ? { ok: true, note: "Submitted the form." } : { ok: true };
+    });
+    if (!proceed || seen.has("submit") || seen.has("click")) return sentOr(seen, { ok: true });
     const tag = target.tagName.toLowerCase();
     if (name === "Enter") {
       const field = target as HTMLInputElement;
       const inputType = tag === "input" ? (field.type || "text").toLowerCase() : "";
       // Only a text field sends its form on Enter, the case the panel gates as a submit.
       if (tag === "input" && field.form && !NOT_TEXT.has(inputType)) {
-        // With the button describe() gated, so its formaction and formmethod apply here too.
-        field.form.requestSubmit(defaultButton(field.form) ?? null);
-        return { ok: true, note: "Submitted the form." };
+        // As a real Enter: a click on the button describe() gated, so the page's click handlers run too.
+        const form = field.form;
+        const button = defaultButton(form);
+        if (button?.matches(":disabled")) {
+          return { ok: false, error: "Enter did not send the form: its submit button is disabled; snapshot to see what it still needs." };
+        }
+        const fields = Array.from(form.elements).filter((node) => node instanceof HTMLInputElement && TEXT_INPUTS.has(node.type));
+        if (!button && fields.length > 1) {
+          return { ok: false, error: "Enter does not send a form with several fields and no submit button; click the control that sends it." };
+        }
+        const pressed = watch(form, () => (button ? button.click() : form.requestSubmit()));
+        return sentOr(pressed, { ok: true, note: "Pressed the form's submit button." });
       }
       if (tag === "button" || tag === "a" || BUTTON_INPUTS.has(inputType)) (target as HTMLElement).click();
       // A synthetic Enter inserts no line break.
@@ -1445,7 +1484,7 @@ export function installPageAgent(): PageAgent {
         setValue(area, `${area.value.slice(0, start)}\n${area.value.slice(end)}`);
         area.setSelectionRange?.(start + 1, start + 1);
       } else if ((target as HTMLElement).isContentEditable) {
-        if (!document.execCommand("insertParagraph")) document.execCommand("insertText", false, "\n");
+        edit(target, "insertParagraph", null, () => document.execCommand("insertParagraph") || document.execCommand("insertText", false, "\n"));
       }
     } else if (name === "Space" && (tag === "button" || (tag === "input" && ["checkbox", "radio"].includes((target as HTMLInputElement).type)))) {
       (target as HTMLElement).click();
@@ -1458,7 +1497,8 @@ export function installPageAgent(): PageAgent {
       setValue(field, field.value.slice(0, from) + field.value.slice(to));
       field.setSelectionRange?.(from, from);
     } else if ((name === "Backspace" || name === "Delete") && (target as HTMLElement).isContentEditable) {
-      document.execCommand(name === "Backspace" ? "delete" : "forwardDelete");
+      const backward = name === "Backspace";
+      edit(target, backward ? "deleteContentBackward" : "deleteContentForward", null, () => document.execCommand(backward ? "delete" : "forwardDelete"));
     } else if (CARET_KEYS.has(name) && (tag === "input" || tag === "textarea")) {
       // A synthetic key doesn't move the caret, so move it as the key would on one line.
       const field = target as HTMLInputElement;
@@ -1491,7 +1531,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true };
   };
 
-  const type = (ref: string, text: string, submit: boolean): Record<string, unknown> => {
+  const type = (ref: string, text: string): Record<string, unknown> => {
     const el = lookup(ref);
     el.scrollIntoView({ block: "center" });
     (el as HTMLElement).focus?.({ preventScroll: true });
@@ -1518,12 +1558,29 @@ export function installPageAgent(): PageAgent {
       range.selectNodeContents(el);
       selection?.removeAllRanges();
       selection?.addRange(range);
-      if (!document.execCommand("insertText", false, text)) el.textContent = text;
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      document.dispatchEvent(new Event("selectionchange"));
+      const insert = () => {
+        // Draft.js takes text from textInput, and WebKit inserts it itself.
+        const textInput = document.createEvent("TextEvent");
+        textInput.initTextEvent("textInput", true, true, window, text);
+        let inserted = false;
+        const mark = () => (inserted = true);
+        window.addEventListener("input", mark, true);
+        try {
+          inserted = !el.dispatchEvent(textInput) || inserted;
+        } finally {
+          window.removeEventListener("input", mark, true);
+        }
+        return inserted || document.execCommand("insertText", false, text);
+      };
+      if (!edit(el, "insertText", text, insert)) {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      }
     } else {
       return { ok: false, error: `${ref} is not a text field.` };
     }
-    return submit ? press("Enter", el) : { ok: true };
+    return { ok: true };
   };
 
   const findOption = (select: HTMLSelectElement, value: string): HTMLOptionElement | undefined => {
@@ -1646,14 +1703,17 @@ export function installPageAgent(): PageAgent {
           return compileAndEvaluate(String(command.id ?? ""), command.doc, String(command.script ?? ""));
         case "evaluated":
           return evaluated(String(command.id ?? ""));
+        case "focus":
+          (lookup(ref) as HTMLElement).focus?.({ preventScroll: true });
+          return { ok: true };
         case "type":
-          return inOwnTab(() => type(ref, String(command.text ?? ""), command.submit === true));
+          return inOwnTab(() => type(ref, String(command.text ?? "")));
         case "select":
           return inOwnTab(() => choose(ref, String(command.value ?? "")));
         case "scroll":
           return scrollPage(String(command.direction ?? "down"), ref || undefined);
         case "press":
-          return inOwnTab(() => press(String(command.key ?? "")));
+          return inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined));
         case "mask":
           return mask(command.on === true);
         default:

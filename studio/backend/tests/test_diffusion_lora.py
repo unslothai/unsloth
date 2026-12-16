@@ -1487,3 +1487,35 @@ def test_lora_loader_check_exceptions_hold():
             cls = getattr(diffusers, fam.pipeline_class, None)
             if cls is not None:
                 assert hasattr(cls, "load_lora_weights"), fam.name
+
+
+def test_planned_bare_repo_adapter_loads_from_the_original_cache(tmp_path, monkeypatch):
+    # The planner can see the default Hub cache after a change of the Models directory.
+    repo = "owner/adapter"
+    filename = "style.safetensors"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / filename).write_bytes(b"adapter")
+    monkeypatch.setattr(dl, "_catalog_by_id", lambda: {})
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: types.SimpleNamespace(hub_cache = tmp_path / "new"),
+    )
+
+    def snapshot(repo_id, *, cache_dir, local_files_only, **kwargs):
+        assert repo_id == repo and local_files_only
+        if cache_dir is not None:
+            raise FileNotFoundError(repo)
+        return str(old)
+
+    def cached(repo_id, name, token, **kwargs):
+        assert kwargs["local_files_only"] and kwargs["reuse_other_cache_root"]
+        assert repo_id == repo and name == filename
+        return str(old / name)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", snapshot)
+    monkeypatch.setattr(dl, "hf_hub_download_with_xet_fallback", cached)
+    monkeypatch.setattr("huggingface_hub.HfApi.list_repo_files", lambda *a, **kw: [filename])
+    plan = dl.lora_plan_files([(repo, 1)], family = None, hf_token = None)
+    assert plan == {repo: [filename]}
+    assert dl.resolve_one(repo, 1, local_files_only = True).path == str(old / filename)
