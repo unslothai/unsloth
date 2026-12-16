@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""A bfloat16 full finetune trains its norms in float32 and saves them as float32. Reloading the checkpoint loads
+everything in bfloat16 first, so the norm updates (smaller than half a bfloat16 step near 1.0) were rounded away
+and the reloaded model's logits differed from the trained one. The loader now keeps those float32 tensors."""
+
+import ast
+import pathlib
+
+import pytest
+import torch
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_TRAINED_NORM = 1.0 - 3e-4  # one Adam-sized step off 1.0: rounds back to 1.0 in bfloat16
+
+
+def _restore():
+    """The helper loaded from source: `import unsloth` needs a GPU, the helper does not."""
+    import importlib.util
+
+    path = _ROOT / "unsloth" / "models" / "_fp32_checkpoint_restore.py"
+    spec = importlib.util.spec_from_file_location("_unsloth_fp32_checkpoint_restore", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.restore_float32_checkpoint_weights
+
+
+def _save_full_finetune(tmp_path):
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        max_position_embeddings = 64,
+    )
+    model = LlamaForCausalLM(config).to(torch.bfloat16)
+    norms = {}
+    for name, p in model.named_parameters():
+        if "norm" in name:
+            p.data = torch.full_like(p, _TRAINED_NORM, dtype = torch.float32)
+            p.data[0] = 1.0 + 7e-4
+            norms[name] = p.detach().clone()
+    model.config.torch_dtype = torch.bfloat16
+    model.save_pretrained(tmp_path)
+    return norms
+
+
+def _load_bf16(path):
+    from transformers import AutoModelForCausalLM
+    try:
+        return AutoModelForCausalLM.from_pretrained(path, dtype = torch.bfloat16)
+    except TypeError:
+        return AutoModelForCausalLM.from_pretrained(path, torch_dtype = torch.bfloat16)
+
+
+def test_restore_keeps_saved_float32_norms(tmp_path):
+    restore_float32_checkpoint_weights = _restore()
+
+    norms = _save_full_finetune(tmp_path)
+    model = _load_bf16(tmp_path)
+    params = dict(model.named_parameters())
+    # What the bug looked like: the plain 16-bit load rounds every trained norm.
+    assert all(params[n].dtype == torch.bfloat16 for n in norms)
+    assert not torch.equal(params[next(iter(norms))].float(), next(iter(norms.values())))
+
+    n = restore_float32_checkpoint_weights(model, str(tmp_path), full_finetuning = True)
+    assert n == len(norms)
+    params = dict(model.named_parameters())
+    for name, saved in norms.items():
+        assert params[name].dtype == torch.float32
+        assert torch.equal(params[name], saved), name
+    # Only the norms: bfloat16 mixed precision keeps every other weight in bfloat16.
+    assert {p.dtype for n, p in params.items() if n not in norms} == {torch.bfloat16}
+
+
+def test_restore_is_full_finetuning_only(tmp_path):
+    restore_float32_checkpoint_weights = _restore()
+
+    norms = _save_full_finetune(tmp_path)
+    model = _load_bf16(tmp_path)
+    assert restore_float32_checkpoint_weights(model, str(tmp_path), full_finetuning = False) == 0
+    params = dict(model.named_parameters())
+    assert all(params[n].dtype == torch.bfloat16 for n in norms)
+
+
+def test_restore_keeps_tied_parameter_identity(tmp_path):
+    restore_float32_checkpoint_weights = _restore()
+
+    _save_full_finetune(tmp_path)
+    model = _load_bf16(tmp_path)
+    before = {n: id(p) for n, p in model.named_parameters()}
+    restore_float32_checkpoint_weights(model, str(tmp_path), full_finetuning = True)
+    assert {n: id(p) for n, p in model.named_parameters()} == before
+
+
+def test_loader_restores_before_post_patch():
+    """FastBaseModel.from_pretrained must restore before post_patch_model, whose training preparation upcasts
+    the rounded norms in place and would hide the loss."""
+    src = (_ROOT / "unsloth" / "models" / "vision.py").read_text(encoding = "utf-8")
+    tree = ast.parse(src)
+    fn = next(
+        n
+        for c in ast.walk(tree)
+        if isinstance(c, ast.ClassDef) and c.name == "FastBaseModel"
+        for n in c.body
+        if isinstance(n, ast.FunctionDef) and n.name == "from_pretrained"
+    )
+    calls = [
+        (
+            n.lineno,
+            n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None),
+        )
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call)
+    ]
+    restore = [ln for ln, name in calls if name == "restore_float32_checkpoint_weights"]
+    post = [ln for ln, name in calls if name == "post_patch_model"]
+    assert restore and post and min(restore) < min(post)
+
+
+@pytest.mark.skipif(
+    not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+    reason = "needs a bfloat16 CUDA GPU (the float16 path saves a float32 config)",
+)
+def test_full_finetune_reload_is_exact(tmp_path):
+    from unsloth import FastLanguageModel
+
+    norms = _save_full_finetune(tmp_path)
+    model, _ = FastLanguageModel.from_pretrained(
+        str(tmp_path),
+        max_seq_length = 64,
+        full_finetuning = True,
+        load_in_4bit = False,
+        load_in_16bit = True,
+    )
+    params = {n.replace("base_model.model.", ""): p for n, p in model.named_parameters()}
+    for name, saved in norms.items():
+        p = params[name]
+        assert p.dtype == torch.float32, name
+        assert torch.equal(p.detach().cpu(), saved), (
+            name,
+            (p.detach().cpu() - saved).abs().max().item(),
+        )

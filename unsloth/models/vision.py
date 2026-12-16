@@ -6748,6 +6748,19 @@ class FastBaseModel:
             if trust_remote_code
             else None
         )
+        # A 16-bit load rounds the float32 norms a full finetune saved; post_patch_model would only upcast the rounded value.
+        if full_finetuning and not fast_inference:
+            from ._fp32_checkpoint_restore import restore_float32_checkpoint_weights
+            restore_float32_checkpoint_weights(
+                model,
+                model_name,
+                full_finetuning,
+                float32_mixed_precision = float32_mixed_precision,
+                revision = kwargs.get("revision"),
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                token = token,
+            )
         model = FastBaseModel.post_patch_model(
             model,
             use_gradient_checkpointing = use_gradient_checkpointing,
