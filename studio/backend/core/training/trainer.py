@@ -445,6 +445,17 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
         )
 
 
+def _without_unpaired_prompt(dataset):
+    """Drop prompt/chosen/rejected from text datasets that TRL mishandles; keep messages, or TRL adds a second BOS."""
+    if dataset is None:
+        return dataset
+    columns = resolve_column_names(dataset)
+    if "text" not in columns or {"completion", "input_ids"} & set(columns):
+        return dataset
+    unused = [c for c in ("prompt", "chosen", "rejected") if c in columns]
+    return dataset.remove_columns(unused) if unused else dataset
+
+
 # Marks an omitted mode, which keeps the loaded one; a literal default would overwrite it.
 _UNSET = object()
 
@@ -5632,15 +5643,19 @@ class UnslothTrainer:
                     if raw_text_mode and config_args.get("packing", False):
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")
+                    train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
+                    if not online_decision.enabled:
+                        train_dataset = _without_unpaired_prompt(train_dataset)
+                        sft_eval_dataset = _without_unpaired_prompt(eval_dataset)
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": dataset["dataset"],
+                        "train_dataset": train_dataset,
                         "data_collator": data_collator,
                         "args": sft_args,
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = eval_dataset
+                        trainer_kwargs["eval_dataset"] = sft_eval_dataset
                     self.trainer = SFTTrainer(**trainer_kwargs)
                 # Restore the full processor so checkpoints include preprocessor_config.json (GGUF export).
                 if sft_tokenizer is not self.tokenizer:

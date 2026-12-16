@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -124,14 +125,17 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
 
   return (
     <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
-      <BackLink />
+      <BackLink assistant={Boolean(character.assistant)} />
       <div className="mt-5 grid gap-8 md:grid-cols-[minmax(0,300px)_1fr] lg:gap-12">
         <div className="md:sticky md:top-8 md:self-start">
           <Portrait
             subject={character}
             variant="card"
             label={t("characters.actions.viewPicture")}
-            className="aspect-[2/3] w-full max-w-75 rounded-[28px] shadow-[0_24px_48px_-28px_rgb(0_0_0/0.55)] max-md:mx-auto max-md:max-w-60"
+            className={cn(
+              character.assistant ? "aspect-square" : "aspect-[2/3]",
+              "w-full max-w-75 rounded-[28px] shadow-[0_24px_48px_-28px_rgb(0_0_0/0.55)] max-md:mx-auto max-md:max-w-60",
+            )}
             onClick={character.hasAvatar ? () => viewAvatar("character", character.id, character.name, character.avatarRev) : undefined}
           />
         </div>
@@ -193,7 +197,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
                 character={character}
                 align="start"
                 onDuplicated={(copy) => void navigate({ to: "/characters/$characterId", params: { characterId: copy.id } })}
-                onDeleted={() => void navigate({ to: "/characters" })}
+                onDeleted={() => void navigate({ to: character.assistant ? "/assistants" : "/characters" })}
                 trigger={
                   <Button variant="ghost" size="icon" className="rounded-full" aria-label={t("characters.moreActions", { name: character.name })}>
                     <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-icon" />
@@ -209,19 +213,27 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
                 <ActionText text={greeting} />
               </p>
               <p className="mt-2 text-ui-12 text-muted-foreground">
+                {character.assistant ? (
+                  character.assistant.starters.length === 1
+                    ? t("characters.assistants.startersOne")
+                    : t("characters.assistants.startersMany", { count: character.assistant.starters.length })
+                ) : (
+                  <>
                 {greetingsCount === 1
                   ? t("characters.profile.greetingsOne")
                   : t("characters.profile.greetingsMany", { count: greetingsCount })}
                 {loreCount
                   ? ` · ${loreCount === 1 ? t("characters.profile.lorebookEntriesOne") : t("characters.profile.lorebookEntriesMany", { count: loreCount })}`
                   : ""}
+                  </>
+                )}
               </p>
             </section>
           ) : null}
 
           <section className="flex flex-col gap-2">
             <h2 className="text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-              {t("characters.profile.creatorNotes")}
+              {character.assistant ? t("characters.assistants.about") : t("characters.profile.creatorNotes")}
             </h2>
             {character.creatorNotes.trim() ? (
               <>
@@ -307,15 +319,15 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   );
 }
 
-function BackLink() {
+function BackLink({ assistant = false }: { assistant?: boolean }) {
   const t = useT();
   return (
     <Link
-      to="/characters"
+      to={assistant ? "/assistants" : "/characters"}
       className="inline-flex items-center gap-1.5 rounded-full text-ui-14 font-medium text-muted-foreground transition-colors hover:text-foreground"
     >
       <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
-      {t("characters.allCharacters")}
+      {assistant ? t("characters.assistants.allAssistants") : t("characters.allCharacters")}
     </Link>
   );
 }

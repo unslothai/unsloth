@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export {
+  assetLabel,
+  formatDownloadBytes,
   clearDownloadTransportCapabilitiesCache,
   DOWNLOAD_KIND,
   DownloadProgressBar,
@@ -78,6 +80,7 @@ export {
   addScanFolder,
   buildCachedInventoryRow,
   buildLocalInventoryRows,
+  checkCheckpointUpdate,
   dedupeSameSourceHubCacheRows,
   defaultCapabilities,
   deleteCachedDataset,

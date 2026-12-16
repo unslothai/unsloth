@@ -239,7 +239,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openKeyboardShortcuts", "Mod+Slash"),
 ];
 
-export type ShortcutGroupId = "composer" | "chat" | "navigation" | "app";
+export type ShortcutGroupId = "chat" | "voice" | "navigation" | "browsers" | "other";
 
 export interface ShortcutGroup {
   id: ShortcutGroupId;
@@ -257,61 +257,57 @@ function group(id: ShortcutGroupId, ids: ShortcutId[]): ShortcutGroup {
 
 /** Sections of the shortcuts tab. Display only: SHORTCUT_DEFS order still owns contested chords. */
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
-  group("composer", [
+  group("chat", [
     "sendMessage",
+    "newChat",
+    "newTemporaryChat",
+    "newStandaloneChat",
+    "forkChat",
     "queueMessage",
     "steerMessage",
     "stopGeneration",
-    "cycleReasoningEffort",
-    "decreaseReasoningEffort",
-    "increaseReasoningEffort",
-    "startDictation",
     "attachFiles",
-    "openComposerMenu",
-    "openModelPicker",
-    "openProjectPicker",
-    "approveToolRequest",
-    "declineToolRequest",
-  ]),
-  group("chat", [
-    "archiveChat",
-    "deleteSelectedChats",
+    "openChatFiles",
+    "copyChatAsMarkdown",
+    "copySessionId",
     "renameChat",
     "togglePinChat",
     "markChatUnread",
     "clearAllUnreads",
-    "forkChat",
-    "copyChatAsMarkdown",
-    "copySessionId",
-    "findInPage",
+    "archiveChat",
+    "deleteSelectedChats",
     "selectAllChats",
     "clearChatSelection",
+    "openModelPicker",
+    "cycleReasoningEffort",
+    "increaseReasoningEffort",
+    "decreaseReasoningEffort",
+    "openComposerMenu",
+    "openProjectPicker",
+    "approveToolRequest",
+    "declineToolRequest",
   ]),
+  group("voice", ["startDictation"]),
   group("navigation", [
+    "toggleSidebar",
+    "openCommandPalette",
+    "searchChats",
+    "findInPage",
     "nextChat",
     "previousChat",
+    "nextChatNeedingAttention",
     "nextRecentlyViewedChat",
     "previousRecentlyViewedChat",
-    "nextChatNeedingAttention",
     ...RECENT_SLOT_DEFS.map((d) => d.id),
     ...WORKSPACE_IDS,
   ]),
-  group("app", [
-    "newChat",
-    "newTemporaryChat",
-    "newStandaloneChat",
-    "searchChats",
-    "openCommandPalette",
-    "toggleSidebar",
-    "openKeyboardShortcuts",
-    "openSettings",
-    "newBrowserTab",
-    "toggleBrowserFullView",
-    "toggleEditorPreview",
-    "toggleApiMonitor",
-    "openMcpServers",
-    "openChatFiles",
+  group("browsers", ["newBrowserTab", "toggleBrowserFullView", "toggleEditorPreview"]),
+  group("other", [
     "logOut",
+    "toggleApiMonitor",
+    "openSettings",
+    "openKeyboardShortcuts",
+    "openMcpServers",
   ]),
 ];
 

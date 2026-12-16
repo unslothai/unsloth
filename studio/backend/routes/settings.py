@@ -247,6 +247,7 @@ from utils.lan_access_settings import (
     save_lan_access_addresses,
     save_lan_access_port,
     set_lan_access_auto_start,
+    restart_lan_access,
     start_lan_access,
     stop_lan_access,
 )
@@ -255,6 +256,7 @@ from utils.remote_access_settings import (
     remote_access_status,
     set_remote_access_allowed,
     set_remote_access_auto_start,
+    restart_remote_access,
     start_remote_access,
     stop_remote_access,
 )
@@ -2844,13 +2846,47 @@ def _bare_model_id(model_id: str) -> Optional[str]:
     return split[0] if split is not None else None
 
 
+def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> Optional[str]:
+    """The picked file's key when this folder quant's load reads that file's row (with the row stored
+    under ``ignoring`` set aside), else None: any row of the folder's own is read first."""
+    from utils.openai_auto_switch_settings import (
+        folder_quant_fallback_key,
+        get_model_override,
+        override_lookup_candidates,
+        split_quant_suffix,
+    )
+
+    import os
+
+    from core.inference.model_ids import hf_cache_repo_id
+
+    split = split_quant_suffix(model_id)
+    # ``sub/model-Q4_K_M`` has no quant suffix; a real ``M:Q6_K.gguf`` file is not a folder selector.
+    if split is None and not os.path.lexists(model_id):
+        split = model_id.rpartition(":")[::2]
+    if not split or not all(split):
+        return None
+    folder, variant = split
+    file_id = folder_quant_fallback_key(folder, variant)
+    if not file_id or not get_model_override(file_id):
+        return None
+    for key in (
+        *override_lookup_candidates(folder, hf_cache_repo_id(folder), variant),
+        *cached_repo_alias_keys(model_id),
+    ):
+        if (resolve_model_override_key(key) or key) != ignoring and get_model_override(key):
+            return None
+    return file_id
+
+
 def _fallback_supplies_extra_args(model_id: str, target_id: str) -> bool:
-    """A quant's cleared flags only stick if it has its own row; the bare repo row is the fallback."""
+    """A quant's cleared flags only stick if it has its own row, or a fallback row's flags apply."""
     from utils.openai_auto_switch_settings import get_model_override
 
     for candidate in (
         _bare_model_id(model_id),
         _legacy_standalone_gguf_key(model_id),
+        _folder_fallback_file_key(model_id, ignoring = target_id),
     ):
         if (
             candidate
@@ -2872,6 +2908,7 @@ def _fallback_supplies_reasoning_flag(model_id: str, target_id: str) -> bool:
     for candidate in (
         _bare_model_id(model_id),
         _legacy_standalone_gguf_key(model_id),
+        _folder_fallback_file_key(model_id, ignoring = target_id),
     ):
         if not candidate or candidate == target_id:
             continue
@@ -3069,6 +3106,10 @@ def update_openai_auto_switch_override(
                     if legacy_id:
                         requested_extra_args = get_model_override(legacy_id).get("llama_extra_args")
                 if requested_extra_args is None:
+                    file_id = _folder_fallback_file_key(payload.model_id)
+                    if file_id:
+                        requested_extra_args = get_model_override(file_id).get("llama_extra_args")
+                if requested_extra_args is None:
                     # Cached repo's other spelling is retired by this save; its flags have nowhere else to live.
                     for alias_id in cached_repo_alias_keys(payload.model_id):
                         requested_extra_args = get_model_override(alias_id).get("llama_extra_args")
@@ -3129,6 +3170,7 @@ def update_openai_auto_switch_override(
                 _bare_model_id(payload.model_id),
                 _legacy_standalone_gguf_key(payload.model_id),
                 *cached_repo_alias_keys(payload.model_id),
+                _folder_fallback_file_key(payload.model_id),
             ):
                 if _candidate and _candidate not in _alias_ids:
                     _alias_ids.append(_candidate)
@@ -4614,6 +4656,20 @@ def start_remote_access_route(
     return response
 
 
+@_owner_settings_router.post("/remote-access/restart", response_model = RemoteAccessResponse)
+def restart_remote_access_route(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    try:
+        response = RemoteAccessResponse(**restart_remote_access(request.app.state))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    logger.info("settings.remote_access_restart_requested subject=%s", current_subject)
+    return response
+
+
 @_owner_settings_router.post("/remote-access/stop", response_model = RemoteAccessResponse)
 def stop_remote_access_route(
     request: Request,
@@ -4745,6 +4801,20 @@ def start_lan_access_route(
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     logger.info("settings.lan_access_start_requested subject=%s", current_subject)
+    return response
+
+
+@_owner_settings_router.post("/lan-access/restart", response_model = LanAccessResponse)
+def restart_lan_access_route(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> LanAccessResponse:
+    try:
+        response = LanAccessResponse(**restart_lan_access(request.app))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    logger.info("settings.lan_access_restart_requested subject=%s", current_subject)
     return response
 
 
@@ -5348,6 +5418,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "translate": False,
     "characters": False,
     "monitor": False,
+    "assistants": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5394,6 +5465,7 @@ SidebarNavItemId = Literal[
     "translate",
     "characters",
     "monitor",
+    "assistants",
 ]
 
 
@@ -5635,6 +5707,7 @@ class BrowserPrefsPayload(BaseModel):
     askBeforeDownloading: Optional[bool] = None
     askBeforeProgramDownloads: Optional[bool] = None
     annotationScreenshots: Optional[Literal["always", "never"]] = None
+    blockAds: Optional[bool] = None
 
 
 _DisplayVisibility = Literal["collapsed", "auto", "expanded"]
@@ -5668,6 +5741,7 @@ class ChatPrefsPayload(BaseModel):
 
 _PlusMenuId = Annotated[str, Field(max_length = 64)]
 _PinnedId = Annotated[str, Field(max_length = 256)]
+_PlusMenuHeading = Annotated[str, Field(max_length = 40)]
 
 
 class PlusMenuPrefsPayload(BaseModel):
@@ -5675,8 +5749,12 @@ class PlusMenuPrefsPayload(BaseModel):
 
     pins: Optional[dict[_PlusMenuId, bool]] = Field(None, max_length = 64)
     order: Optional[list[_PlusMenuId]] = Field(None, max_length = 64)
+    headingLabels: Optional[dict[_PlusMenuId, _PlusMenuHeading]] = Field(None, max_length = 32)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    showDescriptions: Optional[bool] = None
+    # Share of the composer's width; the client clamps to the same range.
+    widthPercent: Optional[int] = Field(None, ge = 40, le = 100)
     # Default-layout generation; a client upgrades a record saved on an older one.
     layout: Optional[int] = Field(None, ge = 1, le = 1000)
 
@@ -6812,9 +6890,16 @@ def get_learned_memory(
 ):
     from core import chat_memory
     from storage import studio_db
+
+    thread = studio_db.get_chat_thread(thread_id) if thread_id else None
+    # The chat's own project when a chat is named: Settings may be showing another project's memories.
+    project_mode = chat_memory.project_mode(
+        (thread or {}).get("projectId") if thread_id else project_id
+    )
     return {
         **chat_memory.read(project_id),
         "enabled": chat_memory.enabled(),
+        "project_mode": project_mode,
         "thread_enabled": not studio_db.get_app_setting("memory_disabled:" + thread_id, False)
         if thread_id
         else True,

@@ -2597,14 +2597,18 @@ def test_the_memory_watchdog_also_stops_a_child_in_its_own_session(tmp_path):
         tools._memory_watchdog(proc, 100 * 1024 * 1024, tools._capture_process_group(proc), 0.1)
         proc.wait(timeout = 20)
         child_pid = int(pid_file.read_text())
+
+        def stopped():
+            # The child can exit between a pid_exists() check and the Process() lookup; gone counts as stopped.
+            try:
+                return psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return True
+
         deadline = time.time() + 10
-        while psutil.pid_exists(child_pid) and time.time() < deadline:
-            if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
-                break
+        while not stopped() and time.time() < deadline:
             time.sleep(0.1)
-        assert not psutil.pid_exists(child_pid) or (
-            psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
-        )
+        assert stopped()
     finally:
         if proc.poll() is None:
             proc.kill()

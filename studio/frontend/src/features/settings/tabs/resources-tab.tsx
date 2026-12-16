@@ -8,6 +8,7 @@ import {
   gpuTelemetryRows,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
@@ -308,6 +309,7 @@ type GpuPhysicalInventory = SystemGpuInfo & {
 
 export function ResourcesTab() {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   const navigate = useNavigate();
   const isOwner = useIsAccountOwner();
   const liveUpdates = useSettingsPanelPrefsStore((s) => s.resourcesLiveUpdates);
@@ -1193,7 +1195,7 @@ export function ResourcesTab() {
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
                 : null,
               telemetry?.temperatureC != null
-                ? formatTemperature(telemetry.temperatureC)
+                ? formatTemperature(telemetry.temperatureC, temperatureUnit)
                 : null,
               telemetry?.powerDrawW != null
                 ? formatPower(telemetry.powerDrawW, telemetry.powerLimitW)

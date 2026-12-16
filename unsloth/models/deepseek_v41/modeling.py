@@ -1274,6 +1274,25 @@ def compute_hash_multipliers(layer_ids, max_ngram_size, compressed_vocab_size):
     return torch.stack(rows)
 
 
+# Rust's char::is_whitespace, which Strip uses; str.isspace also takes U+001C..U+001F.
+_RUST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def _engram_normalize(text):
+    import re
+    import unicodedata
+
+    text = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
+    # StripAccents drops combining marks; Lowercase maps each char alone (no final sigma).
+    text = "".join(c.lower() for c in text if unicodedata.category(c)[0] != "M")
+    text = re.sub(r"[ \t\r\n]+", " ", text)
+    text = "\ue000" if text == " " else text
+    return text.strip(_RUST_WHITESPACE).replace("\ue000", " ")
+
+
 def build_compressed_token_map(tokenizer):
     """engram.py:17-61 verbatim: tokens that normalize alike share one compressed id."""
     from tokenizers import Regex, normalizers
@@ -1291,6 +1310,8 @@ def build_compressed_token_map(tokenizer):
             normalizers.Replace(sentinel, " "),
         ]
     )
+    # tokenizers 1.x components cannot run alone: the same steps in Python.
+    normalize = getattr(normalizer, "normalize_str", None) or _engram_normalize
     backend = tokenizer.backend_tokenizer
     key_to_new, lookup = {}, [0] * len(tokenizer)
     for token_id in range(len(tokenizer)):
@@ -1298,7 +1319,7 @@ def build_compressed_token_map(tokenizer):
         if "\ufffd" in text:
             key = backend.id_to_token(token_id)
         else:
-            normalized = normalizer.normalize_str(text)
+            normalized = normalize(text)
             key = normalized if normalized else text
         new_id = key_to_new.get(key)
         if new_id is None:

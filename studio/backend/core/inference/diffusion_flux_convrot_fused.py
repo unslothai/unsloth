@@ -288,8 +288,14 @@ def _has(fn: Any, key: str) -> bool:
 
 def _rotated(lin: Any) -> bool:
     """``lin`` is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a native int8 Linear on
-    the ROCm RDNA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
+    the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
     if _gemm.rdna_native_rotated(lin):
+        return True
+    if (
+        not _thread_compiling()
+        and _gemm.cuda_native_rotated(lin)
+        and _gemm.cuda_native_shared_rotq_on()
+    ):
         return True
     rec = _gemm._swapped_rec(lin)
     return rec is not None and bool(rec[2]) and rec[1] == 256
@@ -1155,14 +1161,20 @@ def _rotated_count(transformer: Any) -> int:
     return n
 
 
+def _cuda_native_allowed() -> bool:
+    # Offloaded weights sit on the host here, so the current card decides
+    return _gemm.cuda_native_shared_rotq_on()
+
+
 def _rotated_linears(transformer: Any) -> int:
-    """ConvRot (group 256) Linears, swapped or not, plus native RDNA W8A8 int8 Linears."""
     from .diffusion_convrot import is_rotated_linear
+    cuda_ok = _cuda_native_allowed()
     return sum(
         1
         for m in transformer.modules()
         if (is_rotated_linear(m) and int(getattr(m, "convrot_groupsize", 0) or 0) == 256)
         or _gemm.rdna_native_rotated(m)
+        or (cuda_ok and _gemm.cuda_native_rotated(m))
     )
 
 
@@ -1241,6 +1253,11 @@ def install(transformer: Any, logger: Any = None) -> dict:
         else:
             result["patches"] = _install_patches(logger)
         native = sum(1 for m in transformer.modules() if _gemm.rdna_native_rotated(m))
+        cuda_native = (
+            sum(1 for m in transformer.modules() if _gemm.cuda_native_rotated(m))
+            if _cuda_native_allowed()
+            else 0
+        )
         if native:
             result["rdna_native"] = native
             if logger is not None:
@@ -1249,7 +1266,15 @@ def install(transformer: Any, logger: Any = None) -> dict:
                     "rotation + act quant per block",
                     native,
                 )
-        if native == result["rotated"]:
+        if cuda_native:
+            result["cuda_native"] = cuda_native
+            if logger is not None:
+                logger.info(
+                    "diffusion.flux_convrot_fused: %d native int8 Linears on the eager NVIDIA W8A8 kernels share one "
+                    "rotation + act quant per block",
+                    cuda_native,
+                )
+        if native + cuda_native == result["rotated"]:
             return result
         from .diffusion_int8_fused import resident_cuda_cards, run_on_first_call
 
@@ -1264,21 +1289,30 @@ def install(transformer: Any, logger: Any = None) -> dict:
 
 
 def install_eager_rdna(transformer: Any, logger: Any = None) -> dict:
-    """``install`` at load for FLUX.3 whose ConvRot Linears are all native RDNA W8A8 (nothing to arm), so eager
-    forwards share the Q / K / V (+ MLP in) rotq; bit-identical. Swapped Linears wait for the compile path."""
+    """``install`` at load for FLUX.3 when all ConvRot Linears are native (nothing to arm); bit-identical."""
     if flux_convrot_fused_disabled():
         uninstall()
         return {}
     if transformer is None or type(transformer).__name__ != "Flux3Transformer2DModel":
         return {}
     native = sum(1 for m in transformer.modules() if _gemm.rdna_native_rotated(m))
-    if not native or native != _rotated_linears(transformer):
+    cuda_native = (
+        sum(1 for m in transformer.modules() if _gemm.cuda_native_rotated(m))
+        if _cuda_native_allowed()
+        else 0
+    )
+    if not (native + cuda_native) or (native + cuda_native) != _rotated_linears(transformer):
         return {}
     result = install(transformer, logger)
     patches = result.get("patches") or {}
     if not any(patches.values()):
         return {}
-    return {"rdna_native": native, "patches": patches}
+    out: dict = {"patches": patches}
+    if native:
+        out["rdna_native"] = native
+    if cuda_native:
+        out["cuda_native"] = cuda_native
+    return out
 
 
 def uninstall() -> None:

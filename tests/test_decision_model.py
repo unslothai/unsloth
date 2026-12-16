@@ -328,6 +328,38 @@ def test_lora_freezes_a_16_bit_encoder_and_trains_the_head_in_fp32(checkpoint):
         FastDecisionModel.get_peft_model(model)
 
 
+def test_lora_init_leaves_the_rng_unless_random_state_is_set(checkpoint):
+    import random
+
+    import numpy as np
+
+    def load():
+        model, _ = FastDecisionModel.from_pretrained(
+            str(checkpoint), use_gradient_checkpointing = False
+        )
+        return model
+
+    def adapters(model, **kwargs):
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, **kwargs)
+        return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_A" in n}
+
+    def state():
+        return np.random.get_state()[1].copy(), random.getstate()
+
+    model = load()
+    random.seed(1)
+    np.random.seed(1)
+    torch.manual_seed(1)
+    before = state()
+    adapters(model)
+    after = state()
+    # LoRA init draws only from torch, so a moved numpy or python RNG means a reseed (#14327).
+    assert np.array_equal(after[0], before[0]) and after[1] == before[1]
+
+    first, second = adapters(load(), random_state = 3407), adapters(load(), random_state = 3407)
+    assert first and all(torch.equal(first[n], second[n]) for n in first)
+
+
 @pytest.mark.parametrize("lora", [True, False])
 def test_head_learning_rate_and_weight_decay(checkpoint, tmp_path, lora):
     model, tokenizer = FastDecisionModel.from_pretrained(
@@ -1924,15 +1956,17 @@ def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path
         str(checkpoint), full_finetuning = True, use_gradient_checkpointing = True
     )
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(4)], tokenizer, model)
-    layer = model.encoder.layers[0]
+    # Spy on the attention inside the layer: transformers >= 5.27 checkpoints the layer class's own forward, so the
+    # recompute never goes through an instance-level layer.forward.
+    attn = model.encoder.layers[0].attn
     cudnn = []
-    forward = layer.forward
+    forward = attn.forward
 
     def spy(*args, **kwargs):
         cudnn.append(torch.backends.cuda.cudnn_sdp_enabled())
         return forward(*args, **kwargs)
 
-    layer.forward = spy
+    attn.forward = spy
     trainer = DecisionTrainer(
         model = model, args = _args(tmp_path), train_dataset = items, processing_class = tokenizer
     )
@@ -1941,7 +1975,7 @@ def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path
         k: v.to(device) for k, v in DecisionDataCollator(tokenizer.pad_token_id)(items).items()
     }
     trainer.accelerator.backward(trainer.compute_loss(model, batch))
-    assert len(cudnn) == 2 and not any(cudnn)
+    assert len(cudnn) == 2 and not any(cudnn)  # the forward and its recompute
 
 
 def test_logits_batch_similar_lengths_and_keep_the_callers_order(checkpoint):

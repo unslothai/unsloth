@@ -563,6 +563,8 @@ export async function adoptResidentModel(props: any): Promise<void> {
   const selection = "pick";
   const modelId: string = props.modelId;
   const loadPath: string = props.modelId;
+  // loadPathForEngine keeps loadPath off Strata.
+  const adoptPath: string = loadPath;
   const selectedCheckpoint: string | null = state.params?.checkpoint ?? null;
   const previousGgufVariant: string | null = state.activeGgufVariant ?? null;
   const pendingConfig: any = undefined;

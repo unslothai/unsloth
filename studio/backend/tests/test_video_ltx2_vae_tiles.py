@@ -404,3 +404,140 @@ def test_unbudgeted_decode_never_bands(monkeypatch):
     with torch.no_grad():
         out = vt._decode_tiles(vae, z, None, False, 16, 16, False)
     assert out.dtype == torch.bfloat16
+
+
+def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch):
+    import core.inference.diffusion_memory as dm
+    import core.inference.host_pinning as hp
+
+    vae = _ltx_vae()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    vae._unsloth_vae_fused_installed = 1
+    monkeypatch.setattr(vt, "_itemsize", lambda _vae: 2)
+    monkeypatch.setattr(vt, "frame_chunked", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "_final_stage_chunks", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "chunk_workspace_mib", lambda *a, **k: 403.2)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: True)
+    monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    monkeypatch.delenv(U.UNTILED_ENV, raising = False)
+
+    cuda_dev = torch.device("cuda", 0)
+
+    class _Z:
+        def __init__(self, shape, device):
+            self.shape = shape
+            self.device = device
+
+    z_704 = _Z((1, 128, 31, 22, 40), cuda_dev)
+    tile_banded = vt.plan_tiles(vae, z_704, free = int(7.5 * GIB))
+    assert tile_banded == (22, 24)
+    assert len(vt.tile_starts(22, tile_banded[0])) * len(vt.tile_starts(40, tile_banded[1])) == 2
+
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    tile_full = vt.plan_tiles(vae, z_704, free = int(7.5 * GIB))
+    assert tile_full == (22, 19)
+    assert len(vt.tile_starts(22, tile_full[0])) * len(vt.tile_starts(40, tile_full[1])) == 3
+
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    z_1088 = _Z((1, 128, 31, 34, 60), cuda_dev)
+    t_b, ok_b = vt._plan(vae, z_1088, free = 9 * GIB)
+    tiles_b = len(vt.tile_starts(34, t_b[0])) * len(vt.tile_starts(60, t_b[1]))
+    assert ok_b and tiles_b <= 8
+    price_banded = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 9 * 1024, device = cuda_dev
+    )
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    t_f, ok_f = vt._plan(vae, z_1088, free = 9 * GIB)
+    tiles_f = len(vt.tile_starts(34, t_f[0])) * len(vt.tile_starts(60, t_f[1]))
+    assert ok_f and tiles_f >= 18 and tiles_b * 2 <= tiles_f
+    price_full = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 9 * 1024, device = cuda_dev
+    )
+    assert price_banded is not None and price_full is not None
+    # 6 GiB on 1920x1088x241: bands reach only the floor tile, so admission prices it as main.
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    price_6g_banded = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 6 * 1024, device = cuda_dev
+    )
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    price_6g_full = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 6 * 1024, device = cuda_dev
+    )
+    assert price_6g_banded is not None and price_6g_full is not None
+    assert price_6g_banded == price_6g_full
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    price_20g_banded = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 20 * 1024, device = cuda_dev
+    )
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    price_20g_full = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 20 * 1024, device = cuda_dev
+    )
+    assert price_20g_banded is not None and price_20g_full is not None
+    assert price_20g_full > price_20g_banded + 2500
+
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    assert vt.plan_tiles(
+        vae, _Z((1, 128, 31, 22, 40), torch.device("cpu")), free = int(7.5 * GIB)
+    ) == (22, 19)
+    monkeypatch.setenv(vt.BANDED_OUTPUT_ENV, "0")
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+    monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: True)
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: False)
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+
+
+def test_band_pricing_counts_last_band_beside_full_clip_output():
+    band, peak = vt._band_accum_and_handoff(1, 241, 34, 60, 34, 19, 32, 2)
+    full = 2 * 3 * 241 * 34 * 32 * 60 * 32
+    assert band == 4 * 3 * 241 * 34 * 32 * 19 * 32
+    assert peak >= band + full
+
+
+def test_banded_pricing_keeps_a_reserved_memory_margin(monkeypatch):
+    import core.inference.diffusion_memory as dm
+    import core.inference.host_pinning as hp
+
+    vae = _ltx_vae()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    vae._unsloth_vae_fused_installed = 1
+    monkeypatch.setattr(vt, "_itemsize", lambda _vae: 2)
+    monkeypatch.setattr(vt, "frame_chunked", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "_final_stage_chunks", lambda *a, **k: True)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: True)
+    for env in (vt.BANDED_OUTPUT_ENV, vt.BANDED_PRICE_ENV, U.UNTILED_ENV):
+        monkeypatch.delenv(env, raising = False)
+
+    class _Z:
+        shape = (1, 128, 31, 22, 40)
+        device = torch.device("cuda", 0)
+
+    assert vt._BANDED_RESERVE_MARGIN_BYTES >= 256 * 2**20
+    tile = vt.plan_tiles(vae, _Z(), free = 6 * GIB)
+    th, tw = tile
+    band, handoff = vt._band_accum_and_handoff(1, 241, 22, 40, th, tw, 32, 2)
+    need = vt.tile_bytes(241, th, tw, 1, 2, True, True) * vt._MARGIN + vt._MARGIN_BYTES
+    assert max(need + band, handoff) + vt._BANDED_RESERVE_MARGIN_BYTES <= 6 * GIB
+    assert tile == (22, 16)
+    monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 0)
+    assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (22, 19)
+    monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 256 * 2**20)
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (16, 19)
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    z_1088 = _Z()
+    z_1088.shape = (1, 128, 31, 34, 60)
+    banded_plan = vt._plan(vae, z_1088, free = 6 * GIB)
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    assert banded_plan == vt._plan(vae, z_1088, free = 6 * GIB) == ((16, 16), False)

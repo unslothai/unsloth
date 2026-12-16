@@ -1315,6 +1315,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
         "tool_protocol_active",
         "response_format",
         "reasoning_is_extracted",
+        "forced_tools",
     ):
         if gated in cmd and _backend_declares(backend, gated):
             gen_kwargs[gated] = cmd[gated]
@@ -2166,6 +2167,19 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
                 audio_kwargs["speak"] = True
             if cmd.get("tools") is not None:
                 audio_kwargs["tools"] = cmd["tools"]
+            for name in (
+                "enable_thinking",
+                "reasoning_effort",
+                "preserve_thinking",
+                "presence_penalty",
+                "frequency_penalty",
+                "seed",
+                "logit_bias",
+            ):
+                if name in cmd and _backend_declares(
+                    backend, name, "generate_audio_input_response"
+                ):
+                    audio_kwargs[name] = cmd[name]
             generator = backend.generate_audio_input_response(**audio_kwargs, **extra_audio_kwargs)
 
         logger.info("Starting audio input generation for request_id=%s", request_id)
