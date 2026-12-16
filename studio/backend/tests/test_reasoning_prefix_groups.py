@@ -60,3 +60,18 @@ def test_plain_toggle_in_the_system_block_splits_on_and_off():
     assert flags["reasoning_style"] == "enable_thinking"
     groups = flags["reasoning_prefix_groups"]
     assert groups["on"] != groups["off"]
+
+
+_EFFORT_WITH_OFF_ALIAS = _EFFORT_AT_START.replace(
+    "{%- if enable_thinking",
+    "{%- if reasoning_effort not in ['off', 'low', 'medium', 'high'] %}"
+    "{{ raise_exception('bad effort') }}{%- endif %}{%- if enable_thinking",
+    1,
+).replace("['low', 'medium', 'high'] #}", "['off', 'low', 'medium', 'high'] #}")
+
+
+def test_validated_off_alias_still_reports_groups():
+    flags = detect_reasoning_flags(_EFFORT_WITH_OFF_ALIAS, "unsloth/GLM-5.2-GGUF", log_level = "debug")
+    groups = flags["reasoning_prefix_groups"]
+    assert groups is not None
+    assert groups["off"] == groups["medium"] != groups["high"]

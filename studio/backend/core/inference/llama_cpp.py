@@ -6914,7 +6914,8 @@ def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Option
 
     options: dict = {}
     if style == "enable_thinking_effort":
-        options["off"] = {"enable_thinking": False}
+        off = _template_off_alias(template)
+        options["off"] = {"enable_thinking": False, **({"reasoning_effort": off} if off else {})}
         for level in levels:
             options[level] = {"enable_thinking": True, "reasoning_effort": level}
     elif style == "reasoning_effort":
