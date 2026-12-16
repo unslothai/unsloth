@@ -176,6 +176,8 @@ test("defaults follow ComfyUI's official templates for the same model", () => {
     ["stabilityai/sdxl-turbo", { steps: 1, guidance: 0 }],
     ["unsloth/sdxl-turbo", { steps: 1, guidance: 0 }],
     ["ideogram-ai/ideogram-4-fp8", { steps: 20, guidance: 7 }],
+    ["ideogram-ai/Ideogram-4.6-dev", { steps: 12, guidance: 1 }],
+    ["ideogram-ai/Ideogram-4.6-dev-nf4", { steps: 12, guidance: 1 }],
   ] as const) {
     assert.deepEqual(defaultsFor(id), want, id);
   }
