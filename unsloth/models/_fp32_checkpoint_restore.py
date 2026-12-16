@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Full finetuning keeps some weights in float32 (norms under bfloat16 mixed precision, every weight under
-float16 / float32 mixed precision), and save_pretrained writes them as float32. A 16-bit load rounds those
-tensors first and the training preparation only upcasts the rounded value, so a reloaded full finetune lost
-every norm update smaller than half a bfloat16 step. This re-reads such tensors from the checkpoint."""
 
 import json
 import os
@@ -37,7 +33,6 @@ def _checkpoint_files(
     cache_dir = None,
     token = None,
 ):
-    """Local safetensors files of a checkpoint that is already on disk; never downloads."""
     if not isinstance(model_name, str):
         return []
     sub = subfolder or ""
@@ -75,8 +70,6 @@ def _checkpoint_files(
     return [single] if single is not None else []
 
 
-# Wrapper names a composite model adds or drops between its saved keys and its parameter names
-# (legacy "language_model.model.*" vs "model.language_model.*", "vision_tower.vision_model.*" vs "model.vision_tower.*").
 _WRAPPER_TOKENS = frozenset(("model", "language_model", "vision_model"))
 
 
@@ -85,8 +78,6 @@ def _canonical(name):
 
 
 def _match_keys(names, keys):
-    """Parameter name -> checkpoint key: exact, else one key sharing the trailing components, else one key with the
-    same name once wrapper prefixes are dropped (only if no other parameter or key has that name)."""
     keys = set(keys)
     by_tail = {}
     for k in keys:
@@ -126,8 +117,6 @@ def restore_float32_checkpoint_weights(
     cache_dir = None,
     token = None,
 ):
-    """Copy float32 checkpoint tensors over 16-bit loaded parameters that full finetuning holds in float32.
-    Returns how many parameters were restored."""
     if (
         not full_finetuning
         or os.environ.get("UNSLOTH_DISABLE_FLOAT32_CHECKPOINT_RESTORE", "0") == "1"

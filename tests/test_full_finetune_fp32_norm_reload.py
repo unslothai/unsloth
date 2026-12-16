@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A bfloat16 full finetune trains its norms in float32 and saves them as float32. Reloading the checkpoint loads
-everything in bfloat16 first, so the norm updates (smaller than half a bfloat16 step near 1.0) were rounded away
-and the reloaded model's logits differed from the trained one. The loader now keeps those float32 tensors."""
 
 import ast
 import pathlib
@@ -64,7 +61,6 @@ def test_restore_keeps_saved_float32_norms(tmp_path):
     norms = _save_full_finetune(tmp_path)
     model = _load_bf16(tmp_path)
     params = dict(model.named_parameters())
-    # What the bug looked like: the plain 16-bit load rounds every trained norm.
     assert all(params[n].dtype == torch.bfloat16 for n in norms)
     assert not torch.equal(params[next(iter(norms))].float(), next(iter(norms.values())))
 
@@ -74,7 +70,6 @@ def test_restore_keeps_saved_float32_norms(tmp_path):
     for name, saved in norms.items():
         assert params[name].dtype == torch.float32
         assert torch.equal(params[name], saved), name
-    # Only the norms: bfloat16 mixed precision keeps every other weight in bfloat16.
     assert {p.dtype for n, p in params.items() if n not in norms} == {torch.bfloat16}
 
 
@@ -99,8 +94,6 @@ def test_restore_keeps_tied_parameter_identity(tmp_path):
 
 
 def test_loader_restores_before_post_patch():
-    """FastBaseModel.from_pretrained must restore before post_patch_model, whose training preparation upcasts
-    the rounded norms in place and would hide the loss."""
     src = (_ROOT / "unsloth" / "models" / "vision.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     fn = next(
@@ -149,8 +142,6 @@ def test_full_finetune_reload_is_exact(tmp_path):
 
 
 def test_restore_matches_composite_model_saved_keys(tmp_path):
-    """A vision language model saves legacy keys (language_model.model.*, vision_tower.vision_model.*) that differ
-    from its parameter names; every norm must still be found."""
     from transformers import (
         CLIPVisionConfig,
         LlamaConfig,
@@ -220,8 +211,6 @@ def test_match_keys_refuses_ambiguous_names():
 
 
 def test_loader_skips_restore_for_other_weight_files():
-    """variant / gguf_file / use_safetensors = False pick other weight files than the default safetensors the
-    helper reads, so the loader must not restore from it."""
     src = (_ROOT / "unsloth" / "models" / "vision.py").read_text(encoding = "utf-8")
     i = src.index("restore_float32_checkpoint_weights(")
     gate = src[src.rindex("if (", 0, i) : i]

@@ -6748,7 +6748,7 @@ class FastBaseModel:
             if trust_remote_code
             else None
         )
-        # A 16-bit load rounds the float32 norms a full finetune saved; post_patch_model would only upcast the rounded value.
+        # Restore before post_patch_model, which would upcast the norms a 16-bit load already rounded.
         # The helper reads only the default safetensors: skip loads that selected other weight files.
         if (
             full_finetuning
