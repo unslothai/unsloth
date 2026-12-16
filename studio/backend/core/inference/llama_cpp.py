@@ -2483,7 +2483,8 @@ def _archive_and_recall(
             )
 
         def assemble(blocks: dict[str, dict]):
-            room = min(budget, _kept_recall_cap())
+            retained_room = _kept_recall_cap()
+            room = min(budget, retained_room)
             pinned = {index for index in attached if keys[index] in blocks}
             earlier = [
                 index
@@ -2491,8 +2492,9 @@ def _archive_and_recall(
                 if index != newest and index not in pinned and keys[index] in blocks
             ]
             if keep_sent:
-                sent = sum(blocks[keys[index]]["cost"] for index in (*earlier, *pinned))
-                room = min(budget, _kept_recall_cap() - sent)
+                # Only replayed blocks must fit under the retention cap.
+                retained_room -= sum(blocks[keys[i]]["cost"] for i in pinned)
+                room = min(budget, retained_room - sum(blocks[keys[i]]["cost"] for i in earlier))
             found = None
             if newest is not None and newest not in pinned:
                 reused = blocks.get(keys[newest])
@@ -2504,17 +2506,18 @@ def _archive_and_recall(
                         False,
                     )
                 elif force_recall and keep_sent:
-                    found = lookup(room)
-                    # A fixed boundary can run out of prompt room before hitting the recall cap.
-                    if found is None and earlier:
-                        pinned_cost = sum(blocks[keys[index]]["cost"] for index in pinned)
-                        retry = min(
-                            replacement_budget_tokens or budget, _kept_recall_cap() - pinned_cost
-                        )
-                        if retry > room:
-                            found = lookup(retry)
-                            if found is not None:
-                                earlier = []
+                    available = room if earlier else budget
+                    found = lookup(available)
+                    # A small reserve can leave less than one passage even on the first lookup.
+                    retry = (
+                        replacement_budget_tokens
+                        if replacement_budget_tokens is not None
+                        else budget
+                    )
+                    if found is None and retry > available:
+                        found = lookup(retry)
+                        if found is not None:
+                            earlier = []
                 elif force_recall:
                     # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
@@ -2532,7 +2535,11 @@ def _archive_and_recall(
                 candidate, recall, cost, _ = found
                 updated = candidate["conversation"]
                 room -= cost or 0
-                if recall.get("prefix") and cost is not None:
+                if (
+                    recall.get("prefix")
+                    and cost is not None
+                    and (not keep_sent or cost <= retained_room)
+                ):
                     kept[keys[newest]] = {
                         "prefix": recall["prefix"],
                         "cost": cost,

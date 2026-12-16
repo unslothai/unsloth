@@ -1352,6 +1352,34 @@ def test_a_saved_summary_reclaims_prompt_room_for_fresh_recall(
     assert estimate_messages_tokens_conservative(sent["messages"]) <= tokens + 20
 
 
+@pytest.mark.parametrize("reserve, ratio", [(0, None), (8, None), (0, 0.9), (8, 0.9)])
+def test_a_small_recall_reserve_does_not_disable_fresh_lookup(
+    rag_home, rag_conn, stub_embeddings, monkeypatch, reserve, ratio
+):
+    from core.rag import config as rag_config
+
+    _client_stays(monkeypatch)
+    monkeypatch.setattr(rag_config, "CONVERSATION_RECALL_RESERVE_TOKENS", reserve)
+    thread = f"thread-summary-small-reserve-{reserve}-{ratio}"
+    chat = _recall_chat(thread)
+    for turn in range(2):
+        _, summaries, [sent] = _bodies(
+            _SummarisingHandler,
+            messages = chat,
+            thread_id = thread,
+            max_tool_calls_per_message = 0,
+            compaction_headroom_ratio = ratio,
+            **_SMALL_TRIGGER,
+        )
+        assert len(summaries) == (1 if turn == 0 else 0)
+        assert "055 794 3321" in sent["messages"][-1]["content"]
+        chat = [
+            *chat,
+            {"role": "assistant", "content": "Let me check."},
+            {"role": "user", "content": "Which number is on the cardiology report?"},
+        ]
+
+
 def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
