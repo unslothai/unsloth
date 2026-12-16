@@ -124,6 +124,10 @@ def test_unset_optimizer_settings_keep_the_trainer_defaults(trainer, tmp_path, m
 
 
 def test_explicit_grad_norm_overrides_the_vision_default(trainer, tmp_path, monkeypatch):
+    collator = types.ModuleType("unsloth.trainer")
+    collator.UnslothVisionDataCollator = MagicMock()
+    monkeypatch.setitem(sys.modules, "unsloth.trainer", collator)
+    monkeypatch.setattr(tmod, "FastVisionModel", MagicMock(), raising = False)
     trainer.is_vlm = True
     assert _sft_config_args(trainer, tmp_path, monkeypatch)["max_grad_norm"] == 0.3
     trainer.is_vlm = True

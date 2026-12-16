@@ -1741,6 +1741,9 @@ def _build_sft_trainer(
                     if not self.loss_scale.unscale_(member.slot, member.params):
                         self.skipped.add(member.slot)
                 self.lr_scheduler.skip = self.skipped
+            # args keep 1.0 for a requested 0 so Trainer still calls this hook; 0 means no clipping.
+            if config.get("max_grad_norm") == 0:
+                max_norm = float("inf")
             self.member_norms = clip_grad_norm_per_adapter_(self.model, max_norm).float().cpu()
             return self.member_norms.norm()
 

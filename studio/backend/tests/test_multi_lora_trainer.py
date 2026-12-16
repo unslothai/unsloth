@@ -470,6 +470,20 @@ def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
     assert b == pytest.approx([float(n[1]) for _, n in seen])
 
 
+def test_max_grad_norm_zero_turns_batched_clipping_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    seen = []
+    real = ml.clip_grad_norm_per_adapter_
+
+    def spy(model, max_norm):
+        seen.append(max_norm)
+        return real(model, max_norm)
+
+    monkeypatch.setattr(ml, "clip_grad_norm_per_adapter_", spy)
+    _run(monkeypatch, MEMBERS[:2], max_grad_norm = 0.0)
+    assert seen and all(max_norm == float("inf") for max_norm in seen)
+
+
 def test_each_member_keeps_its_own_weight_decay_and_warmup(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     members = [
