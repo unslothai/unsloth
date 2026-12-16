@@ -2,8 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Flags sync once per optimizer step, never per module. Under reentrant checkpointing, backward
-covers only the non-checkpointed parts; inside compiled regions only forward outputs are checked, and a
-torch checkpoint inside a fullgraph region rejects the hooks' side effects.
+covers only the non-checkpointed parts. Gradients inside a compiled region are checked once an eager hook
+runs after it (not under a whole-model compile); a torch checkpoint inside a fullgraph region rejects the
+hooks' side effects. Sharded (DTensor) outputs are checked per rank, without a collective.
 """
 
 import os
@@ -68,6 +69,7 @@ class NonFiniteTracker:
         self.handles = []
         self.forward_events = []
         self.backward_events = []
+        self.pending_grad_hooks = []
         self.root_depth = 0
         self.reported = False
         self.report = None
@@ -88,6 +90,7 @@ class NonFiniteTracker:
         self.root_depth += 1
 
     def _root_post(self, module, args, output):
+        self._flush_pending()
         # The root's own output last: a loss computed in the root (fused CE, no lm_head call) has no child.
         if self.root_depth == 1 and not self.reported and self.model.training:
             tensor = _first_tensor(output)
@@ -98,6 +101,7 @@ class NonFiniteTracker:
 
     def _make_hook(self, name, is_leaf):
         def hook(module, args, output):
+            self._flush_pending()
             if self.reported or self.root_depth == 0 or not self.model.training:
                 return
             tensor = _first_tensor(output)
@@ -107,22 +111,31 @@ class NonFiniteTracker:
             if flag is None:
                 return
             self.forward_events.append((name, is_leaf, flag))
-            # A grad hook registered while traced breaks fullgraph; compiled regions check gradients at their boundary.
-            if (
-                self.check_backward
-                and not is_leaf
-                and tensor.requires_grad
-                and not torch.compiler.is_compiling()
-            ):
-                events = self.backward_events
-
-                def grad_hook(grad):
-                    if grad is not None and grad.is_floating_point():
-                        events.append((name, _nonfinite_flag(grad)))
-
-                tensor.register_hook(grad_hook)
+            if self.check_backward and not is_leaf and tensor.requires_grad:
+                if torch.compiler.is_compiling():
+                    # A grad hook registered while traced breaks fullgraph; the next eager hook registers it on
+                    # the real output, which the replayed append hands over.
+                    self.pending_grad_hooks.append((name, tensor))
+                else:
+                    self._add_grad_hook(name, tensor)
 
         return hook
+
+    def _add_grad_hook(self, name, tensor):
+        events = self.backward_events
+
+        def grad_hook(grad):
+            if grad is not None and grad.is_floating_point():
+                events.append((name, _nonfinite_flag(grad)))
+
+        tensor.register_hook(grad_hook)
+
+    def _flush_pending(self):
+        if torch.compiler.is_compiling() or not self.pending_grad_hooks:
+            return
+        pending, self.pending_grad_hooks = self.pending_grad_hooks, []
+        for name, tensor in pending:
+            self._add_grad_hook(name, tensor)
 
     @staticmethod
     def _first_true(flags):
@@ -136,6 +149,7 @@ class NonFiniteTracker:
     def resolve(self, step):
         forward_events, self.forward_events = self.forward_events, []
         backward_events, self.backward_events = self.backward_events, []
+        self.pending_grad_hooks = []
         if self.reported:
             return None
         report = None
@@ -172,7 +186,7 @@ class NonFiniteTracker:
         what = "output" if report["phase"] == "forward" else "output gradient"
         rank = ""
         if torch.distributed.is_available() and torch.distributed.is_initialized():
-            rank = f" (rank {torch.distributed.get_rank()}, sharded outputs checked locally)"
+            rank = f" (rank {torch.distributed.get_rank()})"
         message = (
             f"Unsloth: step {step}{rank}: first non-finite {what} (NaN/Inf) came from "
             f"`{report['module']}`{leaf}. Set {_ENV}=0 to turn this check off."
@@ -189,7 +203,7 @@ class NonFiniteTracker:
         for handle in self.handles:
             handle.remove()
         self.handles = []
-        self.forward_events, self.backward_events = [], []
+        self.forward_events, self.backward_events, self.pending_grad_hooks = [], [], []
 
 
 def install_nonfinite_debug(trainer, mode = None):

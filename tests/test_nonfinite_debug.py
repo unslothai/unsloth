@@ -369,3 +369,39 @@ def test_whole_model_compile_names_the_module(fullgraph):
     with pytest.raises(FloatingPointError, match = r"`0` \(first leaf: 0\.0\)"):
         tracker.resolve(step = 2)
     torch._dynamo.reset()
+
+
+class _NaNGrad(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad * float("nan")
+
+
+class _NaNGradLeaf(torch.nn.Module):
+    def forward(self, x):
+        return _NaNGrad.apply(x)
+
+
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_backward_nonfinite_inside_compiled_region_is_named(fullgraph):
+    torch._dynamo.reset()
+    block = torch.nn.Sequential(
+        torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()),
+        _NaNGradLeaf(),
+        torch.nn.Linear(8, 2),
+    )
+    model = torch.nn.Sequential(torch.nn.Linear(8, 8), block).train()
+    tracker = nfd.NonFiniteTracker(model)
+    block.forward = torch.compile(block.forward, backend = "eager", fullgraph = fullgraph)
+    model(torch.randn(3, 8)).sum().backward()
+    assert tracker.resolve(step = 1) == {
+        "phase": "backward",
+        "step": 1,
+        "module": "1.0",
+        "leaf": None,
+    }
+    torch._dynamo.reset()
