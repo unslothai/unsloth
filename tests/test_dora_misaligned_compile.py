@@ -11,6 +11,7 @@ import sys
 import pytest
 import torch
 import torch.nn.functional as F
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PATH = os.path.join(_ROOT, "unsloth", "kernels", "dora.py")
@@ -105,7 +106,7 @@ def test_misaligned_layer_stays_traced_under_fullgraph(monkeypatch):
     torch.testing.assert_close(traced, eager)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "Inductor pad_mm on CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "Inductor pad_mm on CUDA")
 def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     peft, mod = _load(monkeypatch)
     torch.manual_seed(0)
