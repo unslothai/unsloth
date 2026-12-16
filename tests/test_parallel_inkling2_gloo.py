@@ -248,6 +248,16 @@ def _case(
     return {"refused": None}
 
 
+_DEVICE_ROUTE_ENV = (
+    "CUDA_VISIBLE_DEVICES",
+    "UNSLOTH_DISABLE_CPU_FALLBACK",
+    "UNSLOTH_ALLOW_CPU",
+    "UNSLOTH_FORCE_CPU",
+    "UNSLOTH_IS_PRESENT",
+    "UNSLOTH_ZOO_DISABLE_GPU_INIT",
+)
+
+
 def _worker(rank, world, port, tmp, kwargs):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -268,7 +278,12 @@ def _worker(rank, world, port, tmp, kwargs):
     try:
         res = _case(rank, world, **kwargs)
     except Exception as exc:
-        res = {"error": f"{type(exc).__name__}: {exc}"[:600]}
+        import traceback
+
+        # The innermost frames and the device route variables, so a rank's refusal names its cause.
+        route = {k: os.environ.get(k) for k in _DEVICE_ROUTE_ENV}
+        frames = "".join(traceback.format_exc().splitlines(keepends = True)[-12:])
+        res = {"error": f"{type(exc).__name__}: {exc}"[:600] + f"\n{route}\n{frames}"}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
     dist.destroy_process_group()
 
