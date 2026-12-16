@@ -783,7 +783,10 @@ test("nested macros stay within the limit and linear when left open or unknown",
   const deep = `${"{{unknown:".repeat(16_000)}x${"}}".repeat(16_000)}`;
   const started = Date.now();
   assert.equal(applyMacros(deep, ctx), deep);
+  applyMacros(`${"{{roll:".repeat(4_000)}1${"}}".repeat(4_000)}`, { ...ctx, limit: 200_000 });
+  applyMacros(`${"{{reverse:".repeat(1_000)}${"a".repeat(80_000)}${"}}".repeat(1_000)}`, ctx);
   assert.ok(Date.now() - started < 1000);
+  assert.equal(applyMacros(`${"{{random::".repeat(10)}{{user}}${"}}".repeat(10)}`, ctx), "Pat");
 });
 
 test("names that read like macros are inserted as written", () => {

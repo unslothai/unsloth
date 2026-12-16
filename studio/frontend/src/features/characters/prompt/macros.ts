@@ -44,6 +44,8 @@ function choices(body: string): string[] {
 // TRIM marks {{trim}}, REF wraps a nested macro's index; both are stripped from input so nothing fakes them.
 const TRIM = "\u0000";
 const REF = "\u0001";
+// Real cards nest a few levels; past this, braces stay literal so a hostile card cannot cost work per level.
+const MAX_DEPTH = 16;
 const TOKENS = /\{\{(?!\{)|\}\}|<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>/gi;
 
 export function applyMacros(text: string, context: MacroContext): string {
@@ -68,6 +70,7 @@ export function applyMacros(text: string, context: MacroContext): string {
   const source = literal(text);
   const frames = [""];
   let from = 0;
+  let literalDepth = 0;
   const close = (value: () => string) => {
     const top = frames.length === 1;
     const room = limit - frames[0].length - (top ? 0 : pending);
@@ -85,9 +88,15 @@ export function applyMacros(text: string, context: MacroContext): string {
     frames[frames.length - 1] += source.slice(from, match.index);
     from = match.index + match[0].length;
     if (match[0] === "{{") {
-      frames.push("");
+      if (frames.length > MAX_DEPTH) {
+        frames[frames.length - 1] += "{{";
+        literalDepth += 1;
+      } else frames.push("");
     } else if (match[0] !== "}}") {
       close(() => expand(match[0], undefined));
+    } else if (literalDepth > 0) {
+      frames[frames.length - 1] += "}}";
+      literalDepth -= 1;
     } else if (frames.length > 1) {
       const inner = frames.pop() as string;
       close(() => expand(`{{${inner}}}`, inner));
