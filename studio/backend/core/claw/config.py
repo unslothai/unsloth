@@ -35,6 +35,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "owner_chat_id": None,
         "bot_username": "",
     },
+    # Tool calls one chat reply may make before the model must answer (Studio Chat's default).
+    "chat": {"max_tool_calls": 50},
     "jobs": {"max_parallel": 2, "default_timeout_s": 900},
     "heartbeat": {"enabled": False, "every_minutes": 30},
 }

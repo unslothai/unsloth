@@ -259,6 +259,28 @@ async def test_an_answer_written_before_the_last_tool_call_is_sent(claw):
 
 
 @pytest.mark.asyncio
+async def test_chat_tool_call_limit_comes_from_the_config(claw):
+    """chat.max_tool_calls sets how many tool calls a reply may make; jobs keep Studio's default."""
+    service, script, fake = claw
+    from core.claw import jobs
+
+    fake.inject_text("one")
+    await _sent(fake, 0)
+    assert script.calls[-1]["extra"]["max_tool_calls_per_message"] == 50
+    for value, sent in ((200, 200), (0, 1), (99999, 9999), ("many", 50)):
+        service.config["chat"] = {"max_tool_calls": value}
+        seq = len(fake.sent)
+        fake.inject_text("again")
+        await _sent(fake, seq)
+        assert script.calls[-1]["extra"]["max_tool_calls_per_message"] == sent, value
+    jobs.manage({"action": "add", "name": "probe", "schedule": "every 2h", "goal": "x"}, "UTC")
+    _run_job(service, "probe")
+    await _job_finished(service, "probe", 1)
+    job_call = next(c for c in script.calls if c["kind"] != "chat")
+    assert "max_tool_calls_per_message" not in job_call["extra"]
+
+
+@pytest.mark.asyncio
 async def test_text_before_a_tool_call_goes_out_before_the_turn_ends(claw):
     """The owner reads what the model said before a tool call while the call still runs."""
     service, script, fake = claw
@@ -447,6 +469,7 @@ async def test_permanent_failure_notice_then_retry(claw):
     out = await _sent(fake, 0)
     assert out[0]["text"].startswith("[claw] Could not answer (failed): template error")
     assert out[0].get("parse_mode") is None
+    await _wait_sent_all()  # the notice leaves the outbox just after Telegram has it
     script.reply = lambda messages, context, thread: "second try works"
     seq = len(fake.sent)
     fake.inject_text("/retry")

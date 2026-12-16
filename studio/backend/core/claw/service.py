@@ -23,6 +23,7 @@ from loggers import get_logger
 
 from core.claw import config as claw_config
 from core.claw import jobs, memory, prompt, store, workspace
+from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling, run_turn
 from core.claw.tools import OUTBOX_DIR, ClawContext
 
@@ -1232,6 +1233,7 @@ class ClawService:
                 "thread_id": thread_id,
                 # With thread_id it keys Studio's file history, so Rewind restores what tools changed.
                 "user_message_id": queued[-1]["id"],
+                "max_tool_calls_per_message": self._chat_tool_calls(),
                 "session_id": workspace.session_id(),
                 # Compacted as Chat does with auto-compaction on: the server's policy, at the limit.
                 "context_overflow": "truncate_oldest",
@@ -1241,6 +1243,14 @@ class ClawService:
             claw_context = context,
             on_text = self._live_text,
         )
+
+    def _chat_tool_calls(self) -> int:
+        """chat.max_tool_calls, 1 to 9999 (Studio's "Max"); 0 would turn the claw's tools off."""
+        value = (self.config.get("chat") or {}).get("max_tool_calls")
+        try:
+            return max(1, min(9999, int(value)))
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 
     def _live_text(self, text: str) -> None:
         """A text the model wrote before a tool call goes out now as its own message, as Hermes
