@@ -168,6 +168,11 @@ const TEXT_DIFFUSION_LM_TAGS = new Set([
 const TEXT_DIFFUSION_LM_ID_RE =
   /(?:^|[-_/])(?:llada|dream[-_]v\d|diffucoder|sdar[-_]\d|diffusiongemma|nemotron[-_]labs[-_]diffusion)/;
 
+/** A text-diffusion LM by its repo id; such models train only with their own denoising objective. */
+export function isTextDiffusionModelId(modelId: string | null | undefined): boolean {
+  return !!modelId && TEXT_DIFFUSION_LM_ID_RE.test(modelId.toLowerCase());
+}
+
 const CODE_TAGS = new Set([
   "code",
   "code-generation",
