@@ -7306,7 +7306,7 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
         link.rename(target)
 
 
-def _link_hermes_user_files(home: Path) -> None:
+def _link_hermes_user_files(home: Path, legacy_origin: Optional[str]) -> None:
     found = _hermes_source_home(home)
     if found is None:
         return
@@ -7314,6 +7314,8 @@ def _link_hermes_user_files(home: Path) -> None:
     state = _read_json_object(manifest) or {}
     source = found[0].resolve(strict = False)
     previous = state.get("source")
+    if previous is None and legacy_origin is not None:
+        previous = str(_hermes_user_home(legacy_origin).resolve(strict = False))
     switched = isinstance(previous, str) and Path(previous) != source
     state["source"] = str(source)
     for name in _HERMES_USER_FILES:
@@ -9894,6 +9896,8 @@ def hermes(
         return
     with _session_config("hermes", launch, persist = persist) as home:
         # HERMES_HOME relocates hermes' whole home dir (config.yaml, sessions, state) like CODEX_HOME; only memories, SOUL.md and skills link back to the user's.
+        # Older sessions recorded their origin only in the MCP manifest rewritten below.
+        legacy_origin = _hermes_mcp_manifest(home)[0]
         write_hermes_config(
             base,
             entry,
@@ -9901,7 +9905,7 @@ def hermes(
             server_options.request_body(),
             keep_mcp_servers = True,
         )
-        _link_hermes_user_files(home)
+        _link_hermes_user_files(home, legacy_origin)
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 

@@ -8642,6 +8642,37 @@ def test_hermes_session_created_soul_stays_with_its_profile(
         assert (user / "SOUL.md").read_text() == "session personality\n"
 
 
+@pytest.mark.parametrize("switch_profile", [False, True])
+def test_hermes_migrates_legacy_session_only_to_its_original_home(
+    fake_studio, tmp_path, monkeypatch, switch_profile
+):
+    pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    source.mkdir()
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    (home / "skills" / "personal").mkdir(parents = True)
+    (home / start._HERMES_MCP_MANIFEST).write_text(
+        json.dumps({"origin": str(source), "servers": [], "env": []})
+    )
+    files = ("SOUL.md", "memories/USER.md", "skills/personal/SKILL.md")
+    for name in files:
+        (home / name).write_text("first profile")
+    current = tmp_path / "other" if switch_profile else source
+    current.mkdir(exist_ok = True)
+    monkeypatch.setenv("HERMES_HOME", str(current))
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    for name in files:
+        if switch_profile:
+            assert not (current / name).exists()
+            root, *rest = Path(name).parts
+            assert home.joinpath(root + ".unsloth-old", *rest).read_text() == "first profile"
+        else:
+            assert (source / name).read_text() == "first profile"
+
+
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
