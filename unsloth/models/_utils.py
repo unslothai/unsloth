@@ -14620,18 +14620,19 @@ def skip_checkpointing(model, layers = 0):
             )
             layers = "auto" if quiet else 0
     if layers != "auto":
-        # An explicit value replaces an earlier "auto" planner or keep count on the same model.
+        # An explicit value replaces an earlier "auto" planner on the same model.
         planner = getattr(model, "_unsloth_auto_skip", None)
         if planner is not None:
             planner.remove()
             planner.unmark()
-        previous = getattr(model, "_unsloth_kept_layers", None)
-        if previous:
-            layer_list = find_decoder_layers(model)
-            for i in previous:
-                if 0 <= i < len(layer_list):
-                    layer_list[i].__dict__.pop("_unsloth_skip_checkpoint", None)
-            model._unsloth_kept_layers = []
+    # Any new value, "auto" included, replaces an earlier keep count (UNSLOTH_GC_KEEP_LAYERS at load).
+    previous = getattr(model, "_unsloth_kept_layers", None)
+    if previous:
+        layer_list = find_decoder_layers(model)
+        for i in previous:
+            if 0 <= i < len(layer_list):
+                layer_list[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+        model._unsloth_kept_layers = []
     if not layers:
         return []
     if layers == "auto":

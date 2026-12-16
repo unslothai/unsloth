@@ -60,7 +60,9 @@ def test_full_finetuning_without_the_variable_marks_nothing_at_load(monkeypatch)
     assert not any(_prepared_full_finetuning_model(monkeypatch, None))
 
 
-@pytest.mark.parametrize("keep, explicit, expected", [("max", 1, 1), ("1", 3, 3), ("2", 0, 2)])
+@pytest.mark.parametrize(
+    "keep, explicit, expected", [("max", 1, 1), ("1", 3, 3), ("2", 0, 2), ("max", "auto", 0)]
+)
 def test_explicit_keep_count_replaces_the_load_time_selection(
     monkeypatch, keep, explicit, expected
 ):
