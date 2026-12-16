@@ -736,7 +736,9 @@ def test_hermes_reparent_and_image_upgrade_land_in_same_sync(home, tmp_path):
     image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
     msg1 = next(r for r in rows.values() if r["content"] == [{"type": "text", "text": "Hi"}])
     msg3 = next(
-        r for r in rows.values() if r["content"] == [image, {"type": "text", "text": "What is wrong here?"}]
+        r
+        for r in rows.values()
+        if r["content"] == [image, {"type": "text", "text": "What is wrong here?"}]
     )
     assert msg3["parentId"] == msg1["id"]
     assert run_import(hermes.SOURCE).messages == 0
