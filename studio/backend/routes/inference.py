@@ -2107,6 +2107,18 @@ def _openai_admission_status_sse(
 
 # A server-side tool still running, unlike a stall keep-alive: durable runs renew their lease on it.
 _OPENAI_TOOL_HEARTBEAT_SSE = ": tool-heartbeat\n\n"
+# Frames a server-side tool sends while it runs: the model is idle, so its slot stays parked.
+_WHILE_TOOL_RUNS = frozenset(
+    {
+        "heartbeat",
+        "tool_output",
+        "tool_args",
+        "tool_model_note",
+        "tool_approved",
+        "status",
+        "tool_end",
+    }
+)
 # Prefill advancing with nothing to stream; renews the lease like the tool heartbeat.
 _OPENAI_PREFILL_PROGRESS_SSE = ": prefill-progress\n\n"
 _OPENAI_LLAMA_ADMISSION_POLL_S = 0.25
@@ -37962,8 +37974,10 @@ async def produce_openai_chat_completions(
                 gen = None
                 next_task = None
                 stream_completed = False
-                # A call parked on approval gives its slot back, else unanswered prompts hold every slot.
+                # A call parked on approval or a running tool gives its slot back, else unanswered
+                # prompts and long tools hold every slot while the model idles.
                 _parked = False
+                _tools_running = 0
 
                 _reclaim_task = None
                 _reclaim_stop = asyncio.Event()
@@ -38160,14 +38174,20 @@ async def produce_openai_chat_completions(
                             _tool_decode_finished = True
                             break
 
-                        # Anything after the gated tool_start is the answer, except the context meter sent before the wait.
+                        if event["type"] == "tool_start":
+                            _tools_running += 1
+                        elif event["type"] == "tool_end":
+                            _tools_running = max(0, _tools_running - 1)
+                        # The slot is taken back for the model's next turn: not while a tool of
+                        # this round still runs, and not for the context meter sent before a wait.
                         if not (
-                            (event["type"] == "tool_start" and event.get("awaiting_confirmation"))
+                            event["type"] == "tool_start"
                             or event["type"] == "context_usage"
                             or (
                                 event["type"] == "skill_load"
                                 and event.get("status") == "awaiting_approval"
                             )
+                            or (_tools_running and event["type"] in _WHILE_TOOL_RUNS)
                         ):
                             resume_before_next = True
 
@@ -38228,8 +38248,9 @@ async def produce_openai_chat_completions(
                                     yield chunk
                                 prev_text = ""
                                 reasoning_extractor = _new_chat_reasoning_extractor()
-                                # Yielded just before the loop blocks on the user.
-                                await _park_admission(bool(event.get("awaiting_confirmation")))
+                                # Yielded just before the loop blocks on the user or the tool:
+                                # either way the model idles, so another chat may use the slot.
+                                await _park_admission(True)
                                 approval_flush_pending = bool(event.get("awaiting_confirmation"))
                             if _ui_events:
                                 yield f"data: {json.dumps(event)}\n\n"

@@ -119,3 +119,79 @@ def test_context_meter_before_the_wait_does_not_take_the_slot_back(monkeypatch, 
     )
     # The answer (status / tool_end) takes the slot back.
     assert "unpark" in lease_log[wait:], lease_log
+
+
+def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, lease_log):
+    """No approval asked: the model idles while the tool runs, so another chat may use the slot.
+    The slot comes back only when the round's last tool ends, before the model writes again."""
+
+    class _Backend(FakeLlamaCppBackend):
+        supports_tools = True
+        context_length = 8192
+        base_url = "http://tool-run-park"
+        effective_parallel_slots = 2
+
+        def count_chat_tokens(self, *args, **kwargs):
+            return 20
+
+        def _request_reasoning_kwargs(self, *args, **kwargs):
+            return {}
+
+        def generate_chat_completion_with_tools(self, **kwargs):
+            for call in ("call_1", "call_2"):
+                yield {
+                    "type": "tool_start",
+                    "tool_name": "terminal",
+                    "tool_call_id": call,
+                    "arguments": {"command": "sleep 60"},
+                }
+            lease_log.append("tools-running")
+            yield {"type": "heartbeat"}
+            yield {"type": "tool_output", "tool_call_id": "call_1", "text": "partial"}
+            yield {"type": "status", "text": "Running terminal"}
+            yield {
+                "type": "tool_end",
+                "tool_name": "terminal",
+                "tool_call_id": "call_1",
+                "result": "a",
+            }
+            lease_log.append("one-tool-left")
+            yield {
+                "type": "tool_end",
+                "tool_name": "terminal",
+                "tool_call_id": "call_2",
+                "result": "b",
+            }
+            lease_log.append("model-writes")
+            yield {"type": "content", "text": "done"}
+            yield {"type": "metadata", "finish_reason": "stop"}
+
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: _Backend())
+    monkeypatch.setattr(inference_route, "_effective_enable_tools", lambda payload: True)
+
+    async def _select(payload, **_kwargs):
+        return [{"type": "function", "function": {"name": "terminal"}}]
+
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select)
+    app = FastAPI()
+    app.include_router(inference_route.router)
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    response = TestClient(app).post(
+        "/chat/completions",
+        json = {
+            "messages": [{"role": "user", "content": "run it"}],
+            "stream": True,
+            "enable_tools": True,
+        },
+        headers = {"X-Unsloth-Events": "1"},
+    )
+    assert response.status_code == 200, response.text
+    running, left, writes = (
+        lease_log.index(mark) for mark in ("tools-running", "one-tool-left", "model-writes")
+    )
+    assert lease_log[:running] == ["park"], lease_log
+    assert "unpark" not in lease_log[running:left], "taken back while a tool ran: " + repr(
+        lease_log
+    )
+    # Retaken once the last tool ends, before the model writes again.
+    assert lease_log[left:writes] == ["one-tool-left", "unpark"], lease_log
