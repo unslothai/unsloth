@@ -5,8 +5,8 @@
 
 With ``prefix_seg_info`` present, each wrapped attention module's interface lookup is pointed at
 the shared-prefix flex kernel for that call; HF still computes q / k / v. The wrapper raises if the
-kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families also
-need ``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1``.
+kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families are on
+by default on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces off / on).
 """
 
 from __future__ import annotations
@@ -30,14 +30,27 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
-# Opt-in until a GRPO step-time A/B shows a win: UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1.
+# MoE families (Qwen3-MoE). Unset: on for NVIDIA CUDA, where GRPO steps measured faster (L4 -25.6%, A100 -13% on
+# Qwen3-30B-A3B layer shapes); ROCm and other devices keep it off until measured there.
+# UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0 turns it off everywhere, =1 turns it on on any device.
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
 # Set once every decoder layer routes prefix_seg_info; lifts the GRPO gates' MoE exclusion.
 MOE_OK_ATTR = "_unsloth_prefix_grouper_moe_ok"
 
 
+def _moe_default_on() -> bool:
+    # Unsloth's device type when loaded ("hip" on ROCm), else torch's view of the same.
+    device_type = getattr(sys.modules.get("unsloth.device_type"), "DEVICE_TYPE", None)
+    if device_type is not None:
+        return device_type == "cuda"
+    return torch.cuda.is_available() and getattr(torch.version, "hip", None) is None
+
+
 def moe_opt_in() -> bool:
-    return os.environ.get(MOE_ENV, "0").lower() not in ("0", "false", "no", "off", "")
+    raw = os.environ.get(MOE_ENV, "").strip().lower()
+    if raw == "":
+        return _moe_default_on()
+    return raw not in ("0", "false", "no", "off")
 
 
 def lfm2_opt_in() -> bool:

@@ -329,6 +329,26 @@ def test_moe_needs_opt_in(monkeypatch):
     assert not getattr(model, pghf.MOE_OK_ATTR, False)
 
 
+@pytest.mark.parametrize(
+    "device_type, expected", [("cuda", True), ("hip", False), ("xpu", False), ("cpu", False)]
+)
+def test_moe_default_on_nvidia_cuda_only(monkeypatch, device_type, expected):
+    """Unset: on for NVIDIA CUDA (where the GRPO step A/B was measured), off on ROCm and other devices."""
+    monkeypatch.delenv(pghf.MOE_ENV, raising = False)
+    monkeypatch.setitem(
+        sys.modules, "unsloth.device_type", types.SimpleNamespace(DEVICE_TYPE = device_type)
+    )
+    assert pghf.moe_opt_in() is expected
+    model = _model(_config())
+    assert pg.prefix_seg_info_applied(model) is expected
+    assert bool(getattr(model, pghf.MOE_OK_ATTR, False)) is expected
+    # Explicit values win on every device.
+    monkeypatch.setenv(pghf.MOE_ENV, "1")
+    assert pghf.moe_opt_in() is True
+    monkeypatch.setenv(pghf.MOE_ENV, "0")
+    assert pghf.moe_opt_in() is False
+
+
 def test_routing_replay_keeps_it_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
     model = _model(_config())
