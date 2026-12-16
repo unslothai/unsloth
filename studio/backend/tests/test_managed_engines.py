@@ -3386,6 +3386,23 @@ def test_driver_libcuda_comes_from_the_driver_library_path(tmp_path, monkeypatch
     assert install._driver_libcuda() is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "shell script ldconfig")
+def test_driver_libcuda_survives_undecodable_loader_cache(tmp_path, monkeypatch):
+    driver = tmp_path / "driver"
+    driver.mkdir()
+    (driver / "libcuda.so.1").touch()
+    ldconfig = tmp_path / "ldconfig"
+    ldconfig.write_bytes(
+        b"#!/bin/sh\nprintf '\\tlibfoo\\351.so (libc6,x86-64) => /opt/caf\\351/libfoo.so\\n"
+        b"\\tlibcuda.so.1 (libc6,x86-64) => " + str(driver).encode() + b"/libcuda.so.1\\n'\n"
+    )
+    ldconfig.chmod(0o755)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "")
+    monkeypatch.setattr(install, "_LIBCUDA_DIRS", ())
+    monkeypatch.setattr(install.shutil, "which", lambda _: str(ldconfig))
+    assert install._driver_libcuda() == driver / "libcuda.so.1"
+
+
 @_LOCAL_ENGINE_HOST
 def test_no_driver_leaves_no_libcuda_stub(tmp_path, monkeypatch):
     env = tmp_path / "env"
