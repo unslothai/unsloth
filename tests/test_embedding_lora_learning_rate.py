@@ -21,7 +21,11 @@ _ROOT = Path(__file__).resolve().parents[1]
 peft = pytest.importorskip("peft")
 
 
-def _lora_llama(targets, tie = False):
+def _lora_llama(
+    targets,
+    tie = False,
+    dora = False,
+):
     import torch
     import transformers as t
 
@@ -37,7 +41,7 @@ def _lora_llama(targets, tie = False):
             tie_word_embeddings = tie,
         )
     )
-    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets)
+    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, use_dora = dora)
     return peft.get_peft_model(model, config)
 
 
@@ -84,6 +88,21 @@ def test_gpu_optimizer_groups_give_embedding_lora_factors_the_embedding_rate(
             assert lr == 2e-3, (name, lr)
         elif ".lora_B." in name:
             assert lr == 2e-3 * (ratio or 1.0), (name, lr)
+
+
+def test_gpu_optimizer_groups_give_embedding_dora_magnitude_the_embedding_rate():
+    # DoRA's magnitude also scales the lookup, so embedding_learning_rate = 0 must freeze it too.
+    import torch
+    from unsloth.trainer import _create_unsloth_optimizer
+
+    model = _lora_llama(["q_proj", "v_proj", "model.embed_tokens"], dora = True)
+    optimizer = _create_unsloth_optimizer(
+        model, torch.optim.AdamW, {"lr": 2e-3}, embedding_lr = 0.0, loraplus_lr_ratio = 4.0
+    )
+    rates = _rates(model, optimizer)
+    embed = {n: lr for n, lr in rates.items() if ".embed_tokens." in n}
+    assert len(embed) == 3 and set(embed.values()) == {0.0}, embed
+    assert {lr for n, lr in rates.items() if "q_proj.lora_magnitude_vector" in n} == {2e-3}
 
 
 def test_gpu_optimizer_groups_leave_embedding_lora_alone_without_embedding_rate():
