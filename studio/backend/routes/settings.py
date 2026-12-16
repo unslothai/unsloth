@@ -2856,16 +2856,23 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
         split_quant_suffix,
     )
 
-    # A path-qualified selector (``sub/model-Q4_K_M``) is no quant suffix; the folder probe vets it.
-    split = split_quant_suffix(model_id) or model_id.rpartition(":")[::2]
-    if not all(split):
+    import os
+
+    from core.inference.model_ids import hf_cache_repo_id
+
+    split = split_quant_suffix(model_id)
+    # A path-qualified selector (``sub/model-Q4_K_M``) has no quant suffix, but a real
+    # ``/models/M:Q6_K.gguf`` file is not a folder selector.
+    if split is None and not os.path.lexists(model_id):
+        split = model_id.rpartition(":")[::2]
+    if not split or not all(split):
         return None
     folder, variant = split
     file_id = folder_quant_fallback_key(folder, variant)
     if not file_id or not get_model_override(file_id):
         return None
     for key in (
-        *override_lookup_candidates(folder, None, variant),
+        *override_lookup_candidates(folder, hf_cache_repo_id(folder), variant),
         *cached_repo_alias_keys(model_id),
     ):
         if (resolve_model_override_key(key) or key) != ignoring and get_model_override(key):

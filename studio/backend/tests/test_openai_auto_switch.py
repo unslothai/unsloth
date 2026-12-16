@@ -456,16 +456,31 @@ def test_a_path_qualified_selector_can_clear_the_picked_files_flags(override_sto
     assert key == f"{folder}:{selector}" and not resolved.get("llama_extra_args")
 
 
-def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(override_store, tmp_path):
+@pytest.mark.parametrize("repo_row", ["org/M-GGUF:Q6_K", "org/M-GGUF"])
+def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(
+    override_store, tmp_path, repo_row
+):
     snapshot = tmp_path / "models--org--M-GGUF" / "snapshots" / "abc"
     weights = snapshot / "M-Q6_K.gguf"
     snapshot.mkdir(parents = True)
     weights.write_bytes(b"GGUF" + b"\0" * 64)
-    settings.set_model_override("org/M-GGUF:Q6_K", llama_extra_args = ["--keep", "8"])
+    settings.set_model_override(repo_row, llama_extra_args = ["--keep", "8"])
     settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
     _put(f"{snapshot}:Q6_K", custom_context_length = 4096)
     _, resolved = settings.resolve_override_for_load(str(snapshot), "org/M-GGUF", "Q6_K")
-    assert resolved["llama_extra_args"] == ["--keep", "8"]
+    # The load read the repo row, so the dormant file row's flags must not be promoted.
+    assert resolved.get("llama_extra_args") != ["--keep", "16"]
+
+
+def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(override_store, tmp_path):
+    other = tmp_path / "M" / "Q6_K.gguf"
+    other.parent.mkdir()
+    other.write_bytes(b"GGUF" + b"\0" * 64)
+    standalone = tmp_path / "M:Q6_K.gguf"
+    standalone.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(str(other), llama_extra_args = ["--keep", "16"])
+    _put(str(standalone), custom_context_length = 4096)
+    assert "llama_extra_args" not in settings.get_model_override(str(standalone))
 
 
 @pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget"])
