@@ -1073,6 +1073,22 @@ def _cpu_ulysses_collate(collator, examples):
     # Module-level, not a closure: the partial over it must pickle for spawn DataLoader workers.
     from .utils.packing import _mask_padding_free_boundary_labels
 
+    if not collator.padding_free:
+        # pack_dataset rows keep seq_lengths with packing=False; the collator is shared with eval, so copy, don't mutate.
+        if "seq_lengths" not in examples[0]:
+            return type(collator).torch_call(collator, examples)
+        from dataclasses import replace
+        from unsloth_zoo.cpu.trainer import cpu_packing_supported
+
+        # Stale seq_lengths (truncate_dataset or in-collator truncation) would misplace boundaries: use the plain path.
+        limit = getattr(collator, "max_length", None)
+        if not cpu_packing_supported() or any(
+            sum(row["seq_lengths"]) != len(row["input_ids"])
+            or (limit is not None and len(row["input_ids"]) > limit)
+            for row in examples
+        ):
+            return type(collator).torch_call(collator, examples)
+        collator = replace(collator, padding_free = True)
     batch = type(collator).torch_call(collator, examples)
     if "seq_lengths" in examples[0]:
         lengths = [n for row in examples for n in row["seq_lengths"]]
@@ -1321,7 +1337,14 @@ def _install_cpu_context_parallel():
         if config is not None:
             for key, value in cp.items():
                 setattr(config, key, value)
-        return original_init(self, *args, **kwargs)
+        result = original_init(self, *args, **kwargs)
+        # TRL's to_dict() rebuild drops these non-dataclass fields: restore them on self.args before the CP manager.
+        resolved = getattr(self, "args", None)
+        if config is not None and resolved is not None and resolved is not config:
+            for key in cp_keys:
+                if hasattr(config, key):
+                    setattr(resolved, key, getattr(config, key))
+        return result
 
     @functools.wraps(original_init)
     def __init__(self, *args, **kwargs):
@@ -1366,7 +1389,7 @@ def _install_cpu_context_parallel():
             bfd = getattr(config, "packing", False) and getattr(
                 config, "packing_strategy", None
             ) in ("bfd", "bfd_split")
-            if bfd or getattr(collator, "padding_free", False):
+            if ulysses or bfd or getattr(collator, "padding_free", False):
                 try:
                     from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
                 except ImportError:
@@ -1378,7 +1401,8 @@ def _install_cpu_context_parallel():
                 ):
                     if ulysses:
                         # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
-                        collator.padding_free = True
+                        if bfd:
+                            collator.padding_free = True
                         collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
                     else:
                         router = _load_by_file(
