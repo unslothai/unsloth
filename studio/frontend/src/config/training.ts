@@ -160,6 +160,75 @@ export const CPT_LORA_HYPERPARAMS = {
   loraVariant: "rslora",
 } as const;
 
+// The answer format every Unsloth GRPO notebook puts in the system prompt; the default rewards grade it.
+export const GRPO_DEFAULT_SYSTEM_PROMPT =
+  "Respond in the following format:\n<reasoning>\n...\n</reasoning>\n<answer>\n...\n</answer>";
+
+// Matches SYSTEM_PROMPT in studio/backend/core/training/rl_format.py (Qwen3 (4B) GRPO notebook).
+// The notebooks' pre fine-tune length; the backend's WARMUP_MIN_SEQ_LENGTH is the context floor.
+export const GRPO_FORMAT_WARMUP_STEPS = 100;
+export const GRPO_FORMAT_WARMUP_MIN_CONTEXT = 2048;
+
+/** True when a LoRA run's KL term would pull back toward the model before the warm-up: its
+ * reference is the adapter switched off, which the warm-up never touched. */
+export function grpoWarmupFightsKl(config: {
+  grpoReasoningFormat: boolean;
+  grpoFormatWarmupSteps: number;
+  rlBeta: number | null;
+  trainingMethod: string;
+}): boolean {
+  return (
+    config.grpoReasoningFormat &&
+    config.grpoFormatWarmupSteps > 0 &&
+    (config.rlBeta ?? 0) > 0 &&
+    config.trainingMethod !== "full"
+  );
+}
+
+/** Matches warmup_completion_floor in rl_format.py: its answers fit half the context. */
+export function grpoWarmupCompletionFloor(contextLength: number): number {
+  return Math.floor(Math.max(contextLength || 2048, 64) / 2);
+}
+
+export const GRPO_REASONING_SYSTEM_PROMPT =
+  "You are given a problem.\nThink about the problem and provide your working out.\nPlace it between <start_working_out> and <end_working_out>.\nThen, provide your solution between <SOLUTION></SOLUTION>";
+
+export const GRPO_DEFAULT_REWARDS = [
+  { name: "strict-xml-format", weight: 1 },
+  { name: "exact-answer", weight: 1 },
+];
+
+export const GRPO_REASONING_REWARDS = [
+  { name: "solution-format", weight: 1 },
+  { name: "solution-numeric", weight: 1 },
+];
+
+// Kept out of DEFAULT_HYPERPARAMS so the advanced-settings summary does not count them.
+export const DEFAULT_RL_SETTINGS = {
+  trainingObjective: "sft" as import("@/types/training").TrainingObjective,
+  rlBeta: null as number | null,
+  rlMaxPromptLength: null as number | null,
+  rlRoleMapping: {} as Record<string, string>,
+  grpoNumGenerations: 4,
+  grpoMaxCompletionLength: null as number | null,
+  grpoTemperature: 1.0,
+  grpoSystemPrompt: GRPO_DEFAULT_SYSTEM_PROMPT,
+  grpoEnableThinking: false,
+  grpoVariant: "dapo" as import("@/types/training").GrpoVariant,
+  grpoMaskTruncatedCompletions: false,
+  grpoEpsilonHigh: null as number | null,
+  grpoReasoningFormat: false,
+  grpoFormatWarmupSteps: 0,
+  grpoPythonRewardIsolation:
+    "required" as import("@/types/training").GrpoPythonRewardIsolation,
+  grpoRewards: [
+    ...GRPO_DEFAULT_REWARDS,
+  ] as import("@/types/training").GrpoRewardSelection[],
+};
+
+// Learning rates the TRL notebooks use for each objective; SFT keeps the method default.
+export const RL_LEARNING_RATES = { dpo: 5e-6, orpo: 8e-6, grpo: 5e-6 } as const;
+
 export const DEFAULT_HYPERPARAMS = {
   epochs: 3,
   contextLength: 2048,
