@@ -59,41 +59,32 @@
 	}
 }
 
-/* Leaves the menu for the Images page: a filled pill with the arrow of Settings' page buttons. */
-.create-image-open-page {
-	display: inline-flex;
-	flex-shrink: 0;
-	align-items: center;
-	gap: calc(5px * var(--ui-space-scale, 1));
-	height: calc(26px * var(--ui-space-scale, 1));
-	margin: calc(-4px * var(--ui-space-scale, 1)) 0 calc(-4px * var(--ui-space-scale, 1)) auto;
-	padding-inline: calc(10px * var(--ui-space-scale, 1)) calc(7px * var(--ui-space-scale, 1));
-	border-radius: 9999px;
-	translate: 0 calc(2px * var(--ui-space-scale, 1));
-	font-size: calc(var(--plus-font, 13px) - 1px * var(--ui-space-scale, 1));
-	font-weight: 500;
-	color: color-mix(in oklab, var(--foreground) 78%, transparent);
-	background: color-mix(in oklab, var(--foreground) 6%, transparent);
-	transition: background-color 120ms, color 120ms;
-
-	&:hover {
-		color: var(--foreground);
-		background: color-mix(in oklab, var(--foreground) 10%, transparent);
+/* Leaves the menu for the Images page. A menu item, so base-layer !important beats the row rules. */
+@layer base {
+	.unsloth-plus-menu .create-image-open-page {
+		flex-shrink: 0 !important;
+		gap: calc(5px * var(--ui-space-scale, 1)) !important;
+		height: calc(26px * var(--ui-space-scale, 1)) !important;
+		min-height: 0 !important;
+		margin: calc(-4px * var(--ui-space-scale, 1)) 0 calc(-4px * var(--ui-space-scale, 1)) auto !important;
+		padding: 0 calc(7px * var(--ui-space-scale, 1)) 0 calc(10px * var(--ui-space-scale, 1)) !important;
+		border-radius: 9999px !important;
+		translate: 0 calc(2px * var(--ui-space-scale, 1));
+		font-size: calc(var(--plus-font, 13px) - 1px * var(--ui-space-scale, 1)) !important;
+		font-weight: 500;
+		color: color-mix(in oklab, var(--foreground) 78%, transparent) !important;
+		background: color-mix(in oklab, var(--foreground) 6%, transparent) !important;
 	}
-
-	&:focus-visible {
-		outline: none;
-		box-shadow: 0 0 0 2px var(--ring-soft);
+	.unsloth-plus-menu .create-image-open-page:is(:hover, :focus, [data-highlighted], [data-plus-active]) {
+		color: var(--foreground) !important;
+		background: color-mix(in oklab, var(--foreground) 10%, transparent) !important;
 	}
-
-	& svg {
-		width: calc(14px * var(--ui-space-scale, 1));
-		height: calc(14px * var(--ui-space-scale, 1));
+	.unsloth-plus-menu .create-image-open-page svg {
+		width: calc(14px * var(--ui-space-scale, 1)) !important;
+		height: calc(14px * var(--ui-space-scale, 1)) !important;
+		color: inherit !important;
 	}
-
-	& svg:last-child {
-		width: calc(14px * var(--ui-space-scale, 1));
-		height: calc(14px * var(--ui-space-scale, 1));
+	.unsloth-plus-menu .create-image-open-page svg:last-child {
 		translate: 0 1px;
 	}
 }

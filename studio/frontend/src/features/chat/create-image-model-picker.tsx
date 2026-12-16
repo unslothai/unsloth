@@ -485,19 +485,18 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         <span className="text-[calc(var(--plus-font)-1px*var(--plus-s))]">
           Pick a model to create images
         </span>
-        <button
-          type="button"
+        {/* A menu item, not a button, so the arrow keys and Enter reach it. */}
+        <DropdownMenuItem
           title="Open the Images page"
-          onClick={() => {
-            afterPlusPanelCloses(() => void navigate({ to: "/images" }));
-            onClose();
-          }}
+          onSelect={() =>
+            afterPlusPanelCloses(() => void navigate({ to: "/images" }))
+          }
           className="create-image-open-page"
         >
           <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} />
           Images
           <ArrowRightIcon strokeWidth={1.75} />
-        </button>
+        </DropdownMenuItem>
       </div>
       {loadedChoice ? <PickerSection icon={CheckmarkCircle02Icon}>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}
