@@ -1265,3 +1265,41 @@ def test_research_handoff_is_bound_to_armed_generation():
     request.researchSettings = {"inferenceRequest": {"api_key": "must not be saved"}}
     with pytest.raises(HTTPException, match = "Invalid research"):
         _sanitize_request(request)
+
+
+@pytest.mark.parametrize("armed", [True, False])
+def test_stop_after_completion_only_fences_a_pending_research_handoff(chat_home, armed):
+    from storage import research_runs_db
+
+    request = _request()
+    if armed:
+        request["research_handoff"] = {"inferenceRequest": {"model": "local"}}
+    _create(request = request)
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    event = {
+        "type": "tool_end",
+        "tool_name": "deep_research",
+        "result": "Deep Research has started",
+    }
+    runs_db.finish_run(
+        "run-1",
+        worker_token = token,
+        status = "completed",
+        pending_events = [("chunk", {"_toolEvent": event})] if armed else [],
+    )
+    stopped = runs_db.request_cancel("run-1", "alice")
+    assert stopped["status"] == "completed"
+    assert stopped["cancelRequested"] is armed
+    if armed:
+        with pytest.raises(research_runs_db.ResearchConflictError):
+            research_runs_db.create_run(
+                run_id = "late-follower",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = "user-1",
+                assistant_message_id = "assistant-1",
+                recovered_generation_id = "run-1",
+                config = {},
+            )
+        assert not research_runs_db.has_thread_claim("thread-1")

@@ -135,8 +135,11 @@ export class ChatGenerationStalledError extends Error {
 export class ChatGenerationApiError extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  readonly unsupportedResearchSettings: boolean;
+
+  constructor(message: string, status: number, unsupportedResearchSettings = false) {
     super(message);
+    this.unsupportedResearchSettings = unsupportedResearchSettings;
     this.name = "ChatGenerationApiError";
     this.status = status;
   }
@@ -157,6 +160,7 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
+    (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "Credentials cannot be persisted") ||
@@ -184,10 +188,17 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
+    // Older run schemas forbid the new top-level envelope. Other 422s still need attention.
+    const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
         `Chat generation request failed (${response.status})`,
       response.status,
+      response.status === 422 &&
+        issue?.type === "extra_forbidden" &&
+        issue.loc?.length === 2 &&
+        issue.loc[0] === "body" &&
+        issue.loc[1] === "researchSettings",
     );
   }
   return body as T;

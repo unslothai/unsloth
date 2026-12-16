@@ -967,6 +967,20 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             conn.commit()
             return None
         status = row["status"]
+        # The completed chat can still owe a research run. Its bind transaction
+        # checks cancel_requested under the same write lock, even from a second tab.
+        if (
+            status == "completed"
+            and not row["cancel_requested"]
+            and _loads(row["request_json"], {}).get("research_handoff")
+        ):
+            conn.execute(
+                "UPDATE chat_generation_runs SET cancel_requested=1, updated_at=? WHERE id=?",
+                (now_ms(), run_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
             return _run_from_row(row)
