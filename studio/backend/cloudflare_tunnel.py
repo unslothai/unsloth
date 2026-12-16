@@ -70,6 +70,22 @@ _EDGE_WAIT_MAX = 15.0
 # A network that blocks the edge blocks every attempt, so stop spending the wait.
 _EDGE_MAX_UNREACHABLE = 2
 
+# Why the last probe on this thread did not see Studio, so a failed verification can say why.
+_probe_detail = threading.local()
+
+
+def _note_probe(detail: str) -> None:
+    _probe_detail.text = detail
+
+
+def _last_probe() -> str:
+    return getattr(_probe_detail, "text", None) or "no probe ran"
+
+
+def _describe_error(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
 
 def _windows_hidden_kwargs() -> dict:
     """Suppress a child console window on Windows; no-op elsewhere."""
@@ -399,15 +415,20 @@ def _probe_edge(
                 response = http.client.HTTPResponse(tls, method = "GET")
                 response.begin()
                 body = response.read(_PUBLIC_PROBE_READ_LIMIT)
-    except Exception:
+    except Exception as exc:
+        _note_probe(f"edge {address} unreachable ({_describe_error(exc)})")
         return None
-    return _is_studio_health(body)
+    if _is_studio_health(body):
+        return True
+    _note_probe(f"edge {address} answered HTTP {response.status} without Studio's health reply")
+    return False
 
 
 def _verify_through_edge(host: str, deadline: float) -> bool:
     """Edge match is by SNI; error 1033 and proxy pages both answer, so only the marker ends the wait."""
     addresses = _edge_addresses()
     if not addresses:
+        _note_probe(f"could not resolve {_EDGE_HOST}")
         return False
     deadline = min(deadline, time.monotonic() + _EDGE_WAIT_MAX)
     unreachable = 0
@@ -435,9 +456,12 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
 
     deadline = time.monotonic() + timeout
     host = urlsplit(url).hostname
+    edge_detail = "skipped, the URL has no hostname"
     if host:
+        _note_probe("")
         if _verify_through_edge(host, deadline):
             return True
+        edge_detail = _last_probe()
         # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
@@ -450,10 +474,18 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
                 body = response.read(_PUBLIC_PROBE_READ_LIMIT)
             if _is_studio_health(body):
                 return True
-        except Exception:
-            pass
+            hostname_detail = f"HTTP {response.status} without Studio's health reply"
+        except Exception as exc:
+            hostname_detail = _describe_error(exc)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            logging.getLogger(__name__).warning(
+                "Cloudflare URL %s did not verify within %.0fs: edge probe: %s; hostname probe: %s",
+                url,
+                timeout,
+                edge_detail,
+                hostname_detail,
+            )
             return False
         time.sleep(min(_PUBLIC_PROBE_RETRY_DELAY, remaining))
 
