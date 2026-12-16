@@ -145,3 +145,14 @@ def test_native_table_wrapped_by_an_aria_grid_keeps_its_columns(roles):
     )
     out = html_to_markdown(page, main_content = True)
     assert "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n" in out
+
+
+@pytest.mark.parametrize("ignored", ["<template><table></table></template>", "<table hidden></table>"])
+def test_ignored_native_table_does_not_end_the_aria_grid(ignored):
+    page = (
+        f'<main>{_INTRO}<div role="grid"><div role="row"><div role="columnheader">Plan</div>'
+        f'<div role="columnheader">Price</div></div>{ignored}<div role="row">'
+        f'<div role="gridcell">Basic</div><div role="gridcell">$5</div></div></div>{_INTRO}</main>'
+    )
+    out = html_to_markdown(page, main_content = True)
+    assert "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n" in out

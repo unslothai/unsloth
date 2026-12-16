@@ -1938,7 +1938,6 @@ class _MarkdownRenderer(HTMLParser):
         tables = self._open_at.get("table")
         target = tables[-1] if tables else -1
         if self._aria_table_at and self._aria_table_at[-1][0] > target:
-            self._release_aria_wrappers(target)
             return False
         if target < 0:
             return True
@@ -2218,6 +2217,13 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag == "table":
+            if not part:
+                self._release_aria_wrappers(
+                    max(
+                        (i for i, t in enumerate(self._open_tags[:-1]) if t == "table"),
+                        default = -1,
+                    )
+                )
             self._start_table()
 
         elif tag == "tr":
