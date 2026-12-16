@@ -5601,6 +5601,17 @@ class PersonalizationAppearance(BaseModel):
         "wasabi",
         "yuzu",
         "trick-or-treat",
+        "evergreen",
+        "santa-hat",
+        "candy-cane",
+        "gingerbread",
+        "tinsel",
+        "wrapped",
+        "snowfall",
+        "glacier",
+        "northern-lights",
+        "frost-night",
+        "fireside",
     ] = "standard"
     language: Optional[str] = Field(None, max_length = 20)
     customization: PersonalizationCustomization = Field(
