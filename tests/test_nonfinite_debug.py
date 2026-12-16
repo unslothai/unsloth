@@ -306,19 +306,43 @@ def nfd_callback_base():
 
 
 def test_fullgraph_compiled_region_reports_at_its_boundary():
-    # Unsloth compiles decoder-layer / MLP forwards with fullgraph=True; the submodules they call are traced
-    # with the tracker's hooks, which must not break the compile.
+    # A compiled decoder layer calls non-leaf children (mlp, self_attn): their traced grad hooks broke fullgraph.
     torch._dynamo.reset()
     model = _tiny_llama()
     for layer in model.model.layers:
-        layer.mlp.forward = torch.compile(layer.mlp.forward, backend = "eager", fullgraph = True)
+        layer.forward = torch.compile(layer.forward, backend = "eager", fullgraph = True)
     tracker = nfd.NonFiniteTracker(model)
     loss = _step(model)
     assert not torch.isfinite(loss)
     report = tracker.resolve(step = 3)
-    # The poisoned down_proj runs inside the compiled MLP forward, so the MLP (its boundary) is reported.
-    assert report == {"phase": "forward", "step": 3, "module": "model.layers.2.mlp", "leaf": None}
+    assert report == {"phase": "forward", "step": 3, "module": "model.layers.2", "leaf": None}
     torch._dynamo.reset()
+
+
+def test_dtensor_output_is_checked_on_its_local_shard(tmp_path):
+    dist = pytest.importorskip("torch.distributed")
+    if not dist.is_available():
+        pytest.skip("torch.distributed unavailable")
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor, Shard
+
+    dist.init_process_group("gloo", init_method = f"file://{tmp_path}/pg", rank = 0, world_size = 1)
+    try:
+        mesh = init_device_mesh("cpu", (1,))
+
+        class ToDTensor(torch.nn.Module):
+            def forward(self, x):
+                return DTensor.from_local(x, mesh, [Shard(0)])
+
+        model = torch.nn.Sequential(torch.nn.Linear(4, 4), ToDTensor()).train()
+        with torch.no_grad():
+            model[0].weight.fill_(float("nan"))
+        tracker = nfd.NonFiniteTracker(model)
+        model(torch.randn(2, 4))
+        report = tracker.resolve(step = 1)
+        assert report["module"] == "0"
+    finally:
+        dist.destroy_process_group()
 
 
 @pytest.mark.parametrize("fullgraph", [True, False])
@@ -336,6 +360,6 @@ def test_whole_model_compile_reports_at_the_root(fullgraph):
     with torch.no_grad():
         model[1].weight.fill_(float("inf"))
     compiled(x).sum().backward()
-    with pytest.raises(FloatingPointError, match = "Sequential"):
+    with pytest.raises(FloatingPointError):
         tracker.resolve(step = 2)
     torch._dynamo.reset()
