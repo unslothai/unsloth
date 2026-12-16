@@ -4,13 +4,11 @@
 export const DEFAULT_DESKTOP_PORT = 8888;
 
 export interface DesktopPortStatus {
-  /** null is Auto. */
   port: number | null;
   envOverride: string | null;
   restartRequired: boolean;
 }
 
-/** Empty is Auto; the shell also refuses ports whose fallback range browsers block. */
 export function parseDesktopPort(text: string): number | null | undefined {
   const value = text.trim();
   if (!value) return null;

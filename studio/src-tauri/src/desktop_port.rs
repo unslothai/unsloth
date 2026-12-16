@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 pub(crate) const PORT_ENV: &str = "UNSLOTH_DESKTOP_PORT";
-/// Settings > Desktop app port, in the app config folder; read once at launch.
 pub(crate) const SETTING_FILE: &str = "desktop-port-v1";
 static LAUNCH_SAVED_PORT: OnceLock<Option<u16>> = OnceLock::new();
 // Fetch forbids these HTTP ports: https://fetch.spec.whatwg.org/#port-blocking
@@ -39,7 +38,6 @@ pub(crate) fn is_allowed(port: u16) -> bool {
         && fallback_ports(port).all(|candidate| !BROWSER_BLOCKED_PORTS.contains(&candidate))
 }
 
-/// Missing, unreadable or invalid reads as unset.
 pub(crate) fn read_saved_port(config_dir: &Path) -> Option<u16> {
     let text = std::fs::read_to_string(config_dir.join(SETTING_FILE)).ok()?;
     text.trim()
@@ -56,7 +54,6 @@ pub(crate) fn launch_saved_port() -> Option<u16> {
     LAUNCH_SAVED_PORT.get().copied().flatten()
 }
 
-/// The environment variable wins, so scripted launches keep their port.
 fn env_or_saved(value: Option<&OsStr>, saved: Option<u16>) -> Result<Option<u16>, String> {
     Ok(configured_port(value)?.or(saved))
 }

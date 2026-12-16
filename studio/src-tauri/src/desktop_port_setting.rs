@@ -10,7 +10,6 @@ use tauri::Manager;
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPortStatus {
-    /// None is Auto (8888).
     port: Option<u16>,
     env_override: Option<String>,
     restart_required: bool,
@@ -62,7 +61,7 @@ pub fn get_desktop_port(app: tauri::AppHandle) -> Result<DesktopPortStatus, Stri
     ))
 }
 
-/// None goes back to Auto. Applies on the next launch, like the environment variable.
+/// Applies on the next launch, like the environment variable.
 #[tauri::command]
 pub fn set_desktop_port(
     app: tauri::AppHandle,
