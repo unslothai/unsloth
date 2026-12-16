@@ -21,8 +21,7 @@ _FIX = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_ma
 
 @pytest.fixture(autouse = True)
 def _restore_mixer_classes(monkeypatch):
-    # The patch rewrites the mixer classes' forward / __setattr__ and gates the fused kernels in their
-    # modeling modules, bound to this file's private module copy; later test files expect stock ones.
+    # Undo the patch's class and module edits so later test files see stock mixers.
     classes = [modeling.FalconMambaMixer]
     try:
         from transformers.models.jamba import modeling_jamba as jamba
@@ -31,7 +30,7 @@ def _restore_mixer_classes(monkeypatch):
     if jamba is not None:
         classes.append(jamba.JambaMambaMixer)
     for cls in classes:
-        # On a class, monkeypatch undoes an inherited attribute (__setattr__) by deleting the class entry.
+        # Not a no-op for inherited attrs: undo deletes the class entry, restoring inheritance.
         for name in ("forward", "__setattr__"):
             monkeypatch.setattr(cls, name, getattr(cls, name))
         module = sys.modules[cls.__module__]
