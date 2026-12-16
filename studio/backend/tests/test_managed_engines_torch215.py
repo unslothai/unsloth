@@ -184,3 +184,11 @@ def test_release_finder_reads_every_committed_lock_and_starts_from_the_newest_to
     # A torch minor whose newest release is not the locked one still reports its lock.
     assert ("0.30.0", "2.13.0", "vllm-linux-cu130-torch213") in locked["vllm"]["2.13"]
     assert finder.newest_template("sglang").name == "sglang-linux-cu130-torch214.in"
+
+
+def test_the_drafted_row_omits_exactly_what_the_lock_excludes():
+    finder = _releases_script()
+    omit = finder.excluded(install._REQUIREMENTS / "sglang-linux-cu130-torch214.excludes")
+    # The committed SGLang 1.0.0 row omits the same packages its lock was compiled without.
+    row = next(r for r in install.PROFILES["sglang"]["releases"] if r["version"] == "1.0.0")
+    assert set(omit) == set(row["omit"]) and "cuda-tile" in omit

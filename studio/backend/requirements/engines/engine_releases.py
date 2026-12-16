@@ -148,6 +148,14 @@ def draft_in(template: str, engine: str, version: str, torch: str, pins: dict[st
     return "\n".join(lines) + "\n"
 
 
+def excluded(path: Path) -> tuple[str, ...]:
+    """The package names of an `.excludes` file, in order, comments and blank lines skipped."""
+    lines = (
+        line.split("#", 1)[0].strip() for line in path.read_text(encoding = "utf-8").splitlines()
+    )
+    return tuple(line for line in lines if line)
+
+
 def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool) -> None:
     candidates = {
         v: p
@@ -206,6 +214,8 @@ def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool)
     row = {"version": version, "torch": torch, "lock": stem}
     if cuda != "cu130":
         row["cuda"] = cuda
+    # The install check must skip exactly what the compile excluded, else it reports them missing.
+    row["omit"] = excluded(HERE / f"{stem}.excludes")
     if overrides:
         row["overrides"] = ("torch",)
     print(
