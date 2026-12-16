@@ -3449,6 +3449,17 @@ def test_a_late_correction_survives_merging_a_full_checkpoint():
     assert items[-1] == fresh[-1]
 
 
+def test_retry_without_the_opening_defers_repeats_across_both_blocks():
+    prior = ["Use 2024.", "EUR.", "Use 2026 instead."]
+    prior.extend(f"Plot sales for {month}." for month in ("May", "June", "July"))
+    fresh = [f"Plot sales for {month}." for month in ("September", "November", "December")]
+    fresh.append("Generate the report.")
+    items = checkpoint._recap(prior + fresh, max_tokens = 66, max_items = 8, carried = len(prior))
+    assert prior[0] not in items
+    assert prior[2] in items
+    assert items[-2:] == fresh[-2:]
+
+
 def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction():
     """reserve_oldest covers a session that states the task once then sends only increments; the
     pair must not regress, since newest-first alone carries no task statement."""

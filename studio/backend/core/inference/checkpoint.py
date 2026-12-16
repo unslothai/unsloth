@@ -244,17 +244,21 @@ def _pick(
 
     # A repeated request costs one slot and one token charge, just as in _walk.
     latest = set(newest_position.values())
-    recent = _recent_first([i for i in plain if i > unit[-1] and i in latest], [])
+
+    def _after(index: int) -> list[int]:
+        # On retry, rank fresh and carried requests together so repeats spanning both still count.
+        return _recent_first([i for i in plain if i > index and i in latest], [])
+
+    recent = _after(unit[-1])
     if reserve_leading:
         # The newest fresh request can complete a series in the prior block.
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
-    fallback = recent + list(reversed(unit[1:]))
     # If the two highest-priority requests fit individually but not together,
     # avoid spending the remaining budget on a potentially stale opening.
     if len(unit) > 1 and len(recent) > 1:
         newest, previous = (entries[i] for i in recent[:2])
         if newest and previous and newest[1] + previous[1] > max_tokens:
-            return _walk(fallback)
+            return _walk(_after(unit[0]))
     chosen = _walk(recent[:1] + spend + recent[1:])
     if len(unit) < 2:
         return chosen
@@ -268,7 +272,7 @@ def _pick(
         # Missing units over budget: opening is usually the only fit; dropping it buys nothing.
         return chosen
     # Whole or nothing: half a unit carries the abandoned request without its correction.
-    return _walk(fallback) or chosen
+    return _walk(_after(unit[0])) or chosen
 
 
 def _select_items(
