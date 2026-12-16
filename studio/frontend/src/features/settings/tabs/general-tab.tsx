@@ -90,6 +90,7 @@ import {
 } from "@/features/hub";
 import { DownloadSpeedLimitRow } from "../components/download-speed-limit-row";
 import { DownloadTransportRow } from "../components/download-transport-row";
+import { DesktopPortRow } from "../components/desktop-port-row";
 import { HubSettingsSection } from "../components/hub-settings-section";
 import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
@@ -771,6 +772,7 @@ export function GeneralTab() {
               />
             </SettingsRow>
           ) : null}
+          <DesktopPortRow />
         </SettingsSection>
       ) : null}
 

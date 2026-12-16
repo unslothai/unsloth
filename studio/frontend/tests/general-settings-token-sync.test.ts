@@ -210,6 +210,7 @@ function generalTab(initialToken: string) {
     },
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
+    "../components/desktop-port-row": componentStub,
     "../components/desktop-repair-control": componentStub,
     "../components/desktop-update-control": componentStub,
     "../components/documents-rag-section": componentStub,
