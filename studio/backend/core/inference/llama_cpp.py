@@ -1792,6 +1792,34 @@ def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> lis
     return compaction_transcript.link_in_block(messages, path) if path else messages
 
 
+def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> list[dict]:
+    """``conversation`` as a ``keep_sent`` recall resends it, each turn with the block it was sent
+    with; the same list when no block applies."""
+    if not thread_id or not _stored_recall_prefixes(thread_id):
+        return conversation
+    try:
+        from core.rag import conversation_archive
+
+        if not conversation_archive.enabled():
+            return conversation
+        # The blocks are keyed on the prompt with the transcript link `_archive_and_recall` adds.
+        linked = (
+            _with_transcript_link(conversation, thread_id)
+            if conversation_archive.can_archive(thread_id)
+            else conversation
+        )
+        _, keys, attached, blocks = _sticky_recall_state(thread_id, linked)
+        resent = conversation
+        for index, key in keys.items():
+            if key in blocks and index not in attached:
+                if resent is conversation:
+                    resent = list(conversation)
+                resent[index] = _prefix_user_text(resent[index], blocks[key]["prefix"])
+        return resent
+    except Exception:  # noqa: BLE001 -- unreadable blocks count as none
+        return conversation
+
+
 def _records_boundary(truncation: dict) -> bool:
     """Not the fits flag: a rescued fit still evicts, and skipping the save compacts silently. Saving is not replaying: sticky logic declines fits-false records."""
     return bool(truncation.get("fits")) or bool(truncation.get("dropped_messages"))
@@ -2385,9 +2413,12 @@ def _archive_and_recall(
     cancel_check: Optional[Callable[[], bool]] = None,
     background: bool = False,
     query_messages: Optional[list[dict]] = None,
+    keep_sent: bool = False,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
-    ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question."""
+    ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
+    ``keep_sent`` resends every block a turn was sent with and recalls only into the room they leave:
+    the caller priced them (`_with_sent_recall`), so the budget is for new passages alone."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2460,16 +2491,21 @@ def _archive_and_recall(
                 for index in sorted(keys)
                 if index != newest and index not in pinned and keys[index] in blocks
             ]
+            if keep_sent:
+                sent = sum(blocks[keys[index]]["cost"] for index in (*earlier, *pinned))
+                room = min(budget, _kept_recall_cap() - sent)
             found = None
             if newest is not None and newest not in pinned:
                 reused = blocks.get(keys[newest])
-                if reused is not None and reused["cost"] <= room:
+                if reused is not None and (keep_sent or reused["cost"] <= room):
                     found = (
                         _inject_recall(conversation, reused, "inline"),
                         reused,
                         reused["cost"],
                         False,
                     )
+                elif force_recall and keep_sent:
+                    found = lookup(room)
                 elif force_recall:
                     # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
@@ -2497,7 +2533,7 @@ def _archive_and_recall(
                 kept[keys[index]] = blocks[keys[index]]
             for index in earlier:
                 block = blocks[keys[index]]
-                if block["cost"] > room:
+                if block["cost"] > room and not keep_sent:
                     continue
                 room -= block["cost"]
                 if updated is conversation:
@@ -2507,7 +2543,13 @@ def _archive_and_recall(
             return found, kept, updated
 
         found, kept, updated = assemble(blocks)
-        if blocks and updated is not conversation and count_tokens is not None and budget > 0:
+        if (
+            not keep_sent
+            and blocks
+            and updated is not conversation
+            and count_tokens is not None
+            and budget > 0
+        ):
             try:
                 over = count_tokens(updated) - count_tokens(conversation) > budget
             except Exception:

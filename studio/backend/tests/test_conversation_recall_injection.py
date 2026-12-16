@@ -1788,6 +1788,35 @@ def test_kept_recall_blocks_stay_inside_the_recall_budget(sticky):
     assert "passage about and who wrote it" in _text(second[-1])
 
 
+def test_keep_sent_resends_every_block_and_recalls_only_into_the_room_left(sticky):
+    first = sticky(_summarised(("user", "what rhymed with pelican")))["conversation"]
+    plain = _summarised(
+        ("user", "what rhymed with pelican"),
+        ("assistant", "belly can"),
+        ("user", "and who wrote it"),
+    )
+
+    def send(budget):
+        return llama_cpp._archive_and_recall(
+            plain,
+            plain,
+            thread_id = THREAD,
+            style = "inline",
+            recall_done = False,
+            recall_budget_tokens = budget,
+            count_tokens = _chars,
+            keep_sent = True,
+        )["conversation"]
+
+    # The caller priced the sent block, so a budget with no room for it still resends it.
+    full = send(10)
+    assert full[: len(first)] == first
+    assert "passage about and who wrote it" not in _text(full[-1])
+    roomy = send(100_000)
+    assert roomy[: len(first)] == first
+    assert "passage about and who wrote it" in _text(roomy[-1])
+
+
 def test_a_new_summary_drops_the_kept_recall_blocks(sticky):
     sticky(_summarised(("user", "what rhymed with pelican")))
     turns = (("user", "what rhymed with pelican"), ("assistant", "belly can"), ("user", "who"))

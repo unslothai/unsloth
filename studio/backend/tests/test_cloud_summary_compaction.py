@@ -1281,6 +1281,46 @@ def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offere
     assert sent3["messages"][: len(sent2["messages"])] == sent2["messages"]
 
 
+def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    """Every turn recalls inline here, and a provider caches the prompt it read: a turn keeps the
+    block it was sent with, so each prompt only grows until the next summary."""
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-resent"
+    chat = _recall_chat(thread)
+    _, [_], _ = _bodies(
+        _SummarisingHandler,
+        messages = chat,
+        thread_id = thread,
+        max_tool_calls_per_message = 0,
+        **_SMALL_TRIGGER,
+    )
+    sent = []
+    for turn in range(12):
+        chat = [
+            *chat,
+            {"role": "assistant", "content": f"Answer {turn}. " + "word " * 150},
+            {"role": "user", "content": f"What else did the report say, part {turn}?"},
+        ]
+        _, summaries, [body] = _bodies(
+            _SummarisingHandler,
+            messages = chat,
+            thread_id = thread,
+            max_tool_calls_per_message = 0,
+            **_SMALL_TRIGGER,
+        )
+        if summaries:
+            break
+        sent.append(body["messages"])
+    assert len(sent) >= 3
+    for before, after in zip(sent, sent[1:]):
+        assert "<recalled_conversation>" in json.dumps(before)
+        assert after[: len(before)] == before
+    # The blocks the turns keep bring the next summary on, rather than one being dropped.
+    assert summaries
+
+
 def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
