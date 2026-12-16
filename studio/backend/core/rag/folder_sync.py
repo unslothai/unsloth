@@ -1621,6 +1621,7 @@ def _failure_signature(metadata: dict) -> list:
 
 
 def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, dict]:
+    """Return cached failures that should still be skipped for an unchanged file."""
     try:
         stored = json.loads(folder.get("failed_files") or "{}")
     except ValueError:
