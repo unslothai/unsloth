@@ -502,7 +502,7 @@
 
 /* Standard light only: a hairline over a softened drop shadow and a faint halo. */
 :root:not([data-palette], .dark) {
-	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.028), 0 2px 8px -2px rgba(0, 0, 0, 0.11), 0 4px 20px rgba(0, 0, 0, 0.03);
+	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.028), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
 }
 
 /* SF Pro can't be bundled; Inter stays as the fallback. */
@@ -5653,21 +5653,28 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	padding-right: calc(4px * var(--ui-space-scale, 1));
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: 16px;
+	/* 1px + 8px thumb + 12px: the thumb sits well inside the rounded edge. */
+	width: 21px;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
 	/* Clear the settings button, including the viewport’s negative bottom margin. */
-	margin-block: calc(11px * var(--plus-s)) calc(54px * var(--plus-s));
+	margin-block: calc(15px * var(--plus-s)) calc(54px * var(--plus-s));
 	background: transparent;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	border-inline: 4px solid transparent;
-	/* The inline borders subtract 4px only from the horizontal radius. */
-	border-radius: 8px / 4px;
-	background: rgb(99 99 99 / calc(0.16 * var(--contrast-wash-gain, 1))) padding-box;
+	border-style: solid;
+	border-color: transparent;
+	border-width: 0 12px 0 1px;
+	/* Each side's border comes off that side's horizontal radius, leaving a 4px pill. */
+	border-radius: 5px 16px 16px 5px / 4px;
+	background: rgb(99 99 99 / calc(0.15 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
+}
+/* Safari and Firefox skip the ::-webkit-scrollbar rules above and draw the global 54% grey otherwise. */
+.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
+	scrollbar-color: rgb(99 99 99 / 0.15) transparent;
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {
