@@ -318,14 +318,21 @@ def test_fullgraph_compiled_region_reports_at_its_boundary():
     torch._dynamo.reset()
 
 
-def test_whole_model_fullgraph_compile_with_the_tracker():
+@pytest.mark.parametrize("fullgraph", [True, False])
+def test_whole_model_compile_reports_at_the_root(fullgraph):
     torch._dynamo.reset()
     model = torch.nn.Sequential(
         torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), torch.nn.Linear(8, 2)
     ).train()
-    nfd.NonFiniteTracker(model)
-    compiled = torch.compile(model, backend = "eager", fullgraph = True, dynamic = True)
+    tracker = nfd.NonFiniteTracker(model, mode = "raise")
+    compiled = torch.compile(model, backend = "eager", fullgraph = fullgraph, dynamic = True)
     x = torch.randn(3, 8, requires_grad = True)
     compiled(x).sum().backward()
     assert x.grad is not None
+    assert tracker.resolve(step = 1) is None
+    with torch.no_grad():
+        model[1].weight.fill_(float("inf"))
+    compiled(x).sum().backward()
+    with pytest.raises(FloatingPointError, match = "Sequential"):
+        tracker.resolve(step = 2)
     torch._dynamo.reset()

@@ -83,16 +83,11 @@ class NonFiniteTracker:
             is_leaf = next(module.children(), None) is None
             self.handles.append(module.register_forward_hook(self._make_hook(name, is_leaf)))
 
-    # Inside a compiled region the hooks are traced: Python state updates there break fullgraph, so compiled
-    # regions report at their boundary.
+    # Root hooks record even when traced: a whole-model compile then still reports at the root.
     def _root_pre(self, module, args):
-        if torch.compiler.is_compiling():
-            return
         self.root_depth += 1
 
     def _root_post(self, module, args, output):
-        if torch.compiler.is_compiling():
-            return
         # The root's own output last: a loss computed in the root (fused CE, no lm_head call) has no child.
         if self.root_depth == 1 and not self.reported and self.model.training:
             tensor = _first_tensor(output)
@@ -103,6 +98,7 @@ class NonFiniteTracker:
 
     def _make_hook(self, name, is_leaf):
         def hook(module, args, output):
+            # Traced child hooks (grad hooks, checkpoint regions) break fullgraph: compiled regions report at their boundary.
             if torch.compiler.is_compiling():
                 return
             if self.reported or self.root_depth == 0 or not self.model.training:
