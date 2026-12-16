@@ -579,6 +579,8 @@ _FULL_WEIGHT_DELETE_PATTERNS = [
 ]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
+# compressed_method of a QAT run's export in its trained scheme (models.export.QAT_EXPORT_METHOD).
+QAT_EXPORT_METHOD = "qat"
 _WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
 
 
@@ -1334,6 +1336,7 @@ class ExportBackend:
             self._gpu_cache_dirty = True
             self.diffusion_lm_profile = None
             self._gguf_base = None
+            self._qat_export_applied = False
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1882,6 +1885,125 @@ class ExportBackend:
         except Exception as e:
             logger.warning(f"Could not write export metadata: {e}")
 
+    def _export_qat_torchao(
+        self,
+        save_directory: str,
+        *,
+        push_to_hub: bool,
+        repo_id: Optional[str],
+        hf_token: HfTokenArg,
+        private: bool,
+        qat_scheme: Optional[str],
+        qat_distill = None,
+    ) -> Tuple[bool, str, Optional[str]]:
+        """Quantize a QAT-LoRA checkpoint in the scheme it trained with, as Core does after training:
+        QAT is applied again the way get_peft_model applies it, then save_pretrained_torchao merges
+        in 16-bit and quantizes the merge with the QAT config into '<save_directory>-torchao'."""
+        if not qat_scheme:
+            return False, "No trained QAT scheme was found for this checkpoint.", None
+        if getattr(self, "_qat_export_applied", False):
+            return False, "This model was already exported with QAT. Load it again first.", None
+        if _IS_MLX:
+            return False, "QAT (torchao) export is not supported on macOS/MLX.", None
+        if _torchao_runtime_unavailable():
+            return False, "QAT export needs torchao, which could not be loaded.", None
+        _old_torchao = _torchao_too_old()
+        if _old_torchao:
+            return (
+                False,
+                f"QAT export needs torchao 0.15 or newer, but torchao {_old_torchao} is installed.",
+                None,
+            )
+        if not self.is_peft:
+            return False, "QAT export in the trained scheme is available for LoRA runs only.", None
+        if any(
+            type(m).__name__ in ("Linear4bit", "Linear8bitLt") for m in self.current_model.modules()
+        ):
+            return (
+                False,
+                "QAT export needs the checkpoint loaded on its 16-bit base, not in 4-bit.",
+                None,
+            )
+        if not save_directory and not push_to_hub:
+            return False, "Choose a folder to save the QAT export to.", None
+        refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+        if refusal:
+            return False, refusal, None
+        if push_to_hub:
+            hf_token = _hub_push_token(hf_token)
+            if not repo_id or not hf_token:
+                return False, "Repository ID and Hugging Face token required for Hub upload", None
+        output_path: Optional[str] = None
+        try:
+            from unsloth.models._qat_distill import set_qat_distill
+            from unsloth.models._utils import _prepare_model_for_qat
+
+            saved_locally = bool(save_directory)
+            with contextlib.ExitStack() as stack:
+                if saved_locally:
+                    save_directory = str(resolve_export_write_dir(save_directory))
+                    final_dir = f"{save_directory}-torchao"
+                    if push_to_hub and not _dir_is_fresh(final_dir):
+                        return (
+                            False,
+                            f"{final_dir} already holds files; choose an empty folder to upload a "
+                            "QAT export from.",
+                            None,
+                        )
+                    ensure_dir(Path(save_directory).parent)
+                else:
+                    staged = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
+                    )
+                    save_directory = os.path.join(staged, "model")
+                    final_dir = f"{save_directory}-torchao"
+                # Same steps and order as get_peft_model(qat_scheme = ...) in unsloth/models/llama.py.
+                logger.info(f"Applying QAT scheme '{qat_scheme}' for the export")
+                # Re-applying QAT rounds the frozen base in place: no other export may use this load.
+                self._qat_export_applied = True
+                set_qat_distill(self.current_model, qat_distill)
+                self.current_model = _prepare_model_for_qat(
+                    self.current_model, qat_scheme, lora_default = "auto"
+                )
+                # Same credential handling as the merged export: an explicit token or the no-ambient sentinel.
+                token_kw = (
+                    {"token": hf_token}
+                    if (hf_token or is_anonymous(hf_token))
+                    and _supports_kwarg(self.current_model.save_pretrained_torchao, "token")
+                    else {}
+                )
+                self.current_model.save_pretrained_torchao(
+                    save_directory, self.current_tokenizer, **token_kw
+                )
+                if not Path(final_dir).is_dir():
+                    raise RuntimeError("QAT export did not produce its output folder")
+                self._write_export_metadata(final_dir)
+                if saved_locally:
+                    output_path = str(Path(final_dir).resolve())
+                    self._local_export_path = output_path
+                if push_to_hub:
+                    hf_api = HfApi(token = hf_token)
+                    repo_url = hf_api.create_repo(repo_id, private = private, exist_ok = True)
+                    repo_id = getattr(repo_url, "repo_id", repo_id)
+                    if private:
+                        _ensure_hub_repo_private(hf_api, repo_id)
+                    hf_api.upload_folder(
+                        folder_path = final_dir,
+                        repo_id = repo_id,
+                        repo_type = "model",
+                        ignore_patterns = _HUB_UPLOAD_IGNORE,
+                        delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
+                    )
+                    logger.info(f"Model pushed successfully to {repo_id}")
+            logger.info(f"QAT export ({qat_scheme}) saved to {final_dir}")
+            return True, f"Model exported in its trained QAT scheme ({qat_scheme})", output_path
+        except Exception as e:
+            logger.error(f"Error exporting in the trained QAT scheme: {e}")
+            import traceback
+
+            logger.error(traceback.format_exc())
+            return False, f"Export failed: {str(e)}", None
+
     def export_merged_model(
         self,
         save_directory: str,
@@ -1892,6 +2014,8 @@ class ExportBackend:
         private: bool = False,
         compressed_method: Optional[str] = None,
         install_missing_dependencies: bool = False,
+        qat_scheme: Optional[str] = None,
+        qat_distill = None,
     ) -> Tuple[bool, str, Optional[str]]:
         """Export a merged model; compressed_method (fp8, w8a8, nvfp4 and others) overrides format_type, resolved via unsloth.save COMPRESSED_EXPORT_SCHEMES"""
         if self.decision is not None:
@@ -1903,6 +2027,16 @@ class ExportBackend:
         refusal = self._diffusion_refusal("merged")
         if refusal:
             return False, refusal, None
+        if compressed_method == QAT_EXPORT_METHOD:
+            return self._export_qat_torchao(
+                save_directory,
+                push_to_hub = push_to_hub,
+                repo_id = repo_id,
+                hf_token = hf_token,
+                private = private,
+                qat_scheme = qat_scheme,
+                qat_distill = qat_distill,
+            )
 
         # save_pretrained_merged is a no-op merge for non-PEFT base models, so one path covers both.
 

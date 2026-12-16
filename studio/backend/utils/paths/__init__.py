@@ -6,6 +6,7 @@
 from .path_utils import (
     normalize_path,
     is_local_path,
+    is_unfinished_hf_local_dir,
     is_model_cached,
     get_cache_path,
     resolve_cached_repo_id_case,
@@ -64,6 +65,7 @@ _REEXPORTED = (documents_root, project_workspaces_root, resolve_export_write_dir
 __all__ = [
     "normalize_path",
     "is_local_path",
+    "is_unfinished_hf_local_dir",
     "is_model_cached",
     "get_cache_path",
     "resolve_cached_repo_id_case",

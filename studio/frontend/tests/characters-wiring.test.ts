@@ -151,7 +151,7 @@ test("a token count rebuilds its character run after a card, persona or scene ed
 
 test("Use as persona swaps the card's {{char}} and {{user}}, so the persona describes itself", () => {
   const actions = read("features/characters/actions.ts");
-  assert.match(actions, /description: applyNameMacros\(character\.description, "\{\{user\}\}", "\{\{char\}\}"\)/);
+  assert.match(actions, /description: applyNameMacros\(character\.description\.replace\(\/<CHAR>\/gi, "\{\{char\}\}"\), "\{\{user\}\}", "\{\{char\}\}"\)/);
 });
 
 test("a card import batch stops when the signed-in account changes", () => {

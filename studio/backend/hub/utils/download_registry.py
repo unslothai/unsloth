@@ -1106,6 +1106,7 @@ class DownloadMetadata:
     # GGUF variant jobs: the standalone Engram table fetched in place of the quant's own, so a
     # retry, a transport fallback and an adopting client fetch the same files.
     engram_precision: Optional[str] = None
+    claimed_at: float = 0.0
 
 
 @dataclass(frozen = True)
@@ -1561,6 +1562,7 @@ class DownloadRegistry:
                     engram_precision = (
                         (engram_precision or None) if engram_precision is not _UNSET else None
                     ),
+                    claimed_at = time.time(),
                 )
                 if cancel_marker_transport is not None:
                     self._cancel_marker_transports[key] = cancel_marker_transport

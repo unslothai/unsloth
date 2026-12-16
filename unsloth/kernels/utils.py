@@ -576,12 +576,13 @@ def get_lora_parameters(proj):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
+        # Kernels assume 128 x 128: tag other block sizes and multi-row one-column grids (else read as per-row).
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
-        and getattr(W_quant, "ndim", 0) == 2
-        and W_quant.shape[1] == 1
-        and W_quant.numel() > 1
+        and (
+            list(base_layer.block_size) != [128, 128]
+            or (getattr(W_quant, "ndim", 0) == 2 and W_quant.shape[1] == 1 and W_quant.numel() > 1)
+        )
     ):
         W.block_size = getattr(base_layer, "block_size", None) or [128, 128]
         # A decompressed compressed-tensors layer keeps quant_method == "fp8" while its weight is back to
@@ -651,12 +652,13 @@ def get_lora_parameters_bias(proj, _master = False):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
+        # Kernels assume 128 x 128: tag other block sizes and multi-row one-column grids (else read as per-row).
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
-        and getattr(W_quant, "ndim", 0) == 2
-        and W_quant.shape[1] == 1
-        and W_quant.numel() > 1
+        and (
+            list(base_layer.block_size) != [128, 128]
+            or (getattr(W_quant, "ndim", 0) == 2 and W_quant.shape[1] == 1 and W_quant.numel() > 1)
+        )
     ):
         W.block_size = getattr(base_layer, "block_size", None) or [128, 128]
         # A decompressed compressed-tensors layer keeps quant_method fp8 but has no quant state.
@@ -875,9 +877,23 @@ def _nf4_kernels_failed(error):
     return True
 
 
+def _inference_mode_unless_traced(f):
+    """inference_mode, except while compiling with grad on: AOT can't trace an inference-mode region and a
+    dequant saved for backward can't be an inference tensor."""
+    inference = torch.inference_mode()(f)
+
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        if torch.compiler.is_compiling() and torch.is_grad_enabled():
+            return f(*args, **kwargs)
+        return inference(*args, **kwargs)
+
+    return wrapper
+
+
 if DEVICE_TYPE == "xpu" and HAS_XPU_STREAM:
 
-    @torch.inference_mode
+    @_inference_mode_unless_traced
     def fast_dequantize(
         W,
         quant_state = None,
@@ -1153,7 +1169,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
 
 else:
 
-    @torch.inference_mode
+    @_inference_mode_unless_traced
     def fast_dequantize(
         W,
         quant_state = None,
@@ -1935,8 +1951,10 @@ def _gemv_rows(
     quant_state,
     out,
     max_rows = None,
+    bias = None,
 ):
     """One gemv_nf4_rows launch for 2.._GEMV_MAX_ROWS decode rows (#2798); None = dequantize.
+    bias (_fusable_bias): added to the fp32 sums in the kernel, before the cast.
     max_rows (the bitsandbytes stand-in, _shim_rows_linear): that row cap instead of the per-arch one, and
     programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program)."""
     M = X.shape[0]
@@ -1973,6 +1991,7 @@ def _gemv_rows(
             and plan[2] is X.dtype
             and X.data_ptr() & 15 == plan[3]
             and X.numel() == M * plan[7]
+            and plan[8] == (-1 if bias is None else bias.data_ptr() & 15)
             and (
                 plan[4] == plan[6]
                 if out is None
@@ -1989,7 +2008,7 @@ def _gemv_rows(
             if out is None:
                 out = torch_empty((M, 1, plan[6]), dtype = X.dtype, device = X.device)
             try:
-                if plan[5](X, out):
+                if plan[5](X, out, bias):
                     return out
             except Exception:
                 pass
@@ -2019,8 +2038,8 @@ def _gemv_rows(
         if out is None:
             out = torch_empty((M, 1, shape[0]), dtype = X.dtype, device = X.device)
         if not eager or out.data_ptr() & 15:
-            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows)
-        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows)
+            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows, bias = bias)
+        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows, bias = bias)
         if rerun is not None:
             _rows_plans(quant_state)[M] = _NF4Plan(
                 [
@@ -2032,6 +2051,7 @@ def _gemv_rows(
                     rerun,
                     int(shape[0]),
                     int(shape[1]),
+                    -1 if bias is None else bias.data_ptr() & 15,
                 ]
             )
         return out
@@ -2156,13 +2176,29 @@ def _add_bias(out, bias):
     return out if bias is None else out + bias
 
 
+def _fusable_bias(X, bias, N):
+    """bias when the rows GEMV can add it to its fp32 sums (one rounding, as F.linear), else None."""
+    if (
+        bias is None
+        or not isinstance(bias, torch_Tensor)
+        or bias.dtype is not X.dtype
+        or bias.device != X.device
+        or bias.shape != (N,)
+        or not bias.is_contiguous()
+        or (bias.requires_grad and torch.is_grad_enabled())
+    ):
+        return None
+    return bias
+
+
 def _shim_rows_linear(
     X,
     W,
     quant_state,
     bias = None,
 ):
-    """X @ dequant(W).T + bias as (M, 1, N), or None; GEMV rounds before adding the bias."""
+    """X @ dequant(W).T + bias as (M, 1, N), or None. The GEMV adds a bias in X's dtype in fp32 before the
+    cast; any other bias is added after it."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
@@ -2184,18 +2220,26 @@ def _shim_rows_linear(
     if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X, W)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
-    # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4), so a bias-cancelled fp16 sum can still be inf.
+    # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4); the kernel adds the bias before rounding.
     if M <= 4:
         if not gemv_ok:
             return None
         # The rows GEMV reads the weight once for up to 4 rows: fastest there on T4 and L4. Under torch.compile
         # a dynamic batch runs max_rows rows per program, so 1 or 2 rows ask for 2 (a guard on the batch).
-        out = _gemv_rows(X.reshape(M, 1, K), W, quant_state, None, max_rows = 2 if M <= 2 else 4)
+        gemv_bias = _fusable_bias(X, bias, N)
+        out = _gemv_rows(
+            X.reshape(M, 1, K),
+            W,
+            quant_state,
+            None,
+            max_rows = 2 if M <= 2 else 4,
+            bias = gemv_bias,
+        )
         if out is None:
             return None
         if not compiling:
             SHIM_ROWS_STATS["gemv"] += 1
-        return _add_bias(out, bias)
+        return out if gemv_bias is not None else _add_bias(out, bias)
     fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
     mma_ok = False
     if _SHIM_MMA:
@@ -2239,12 +2283,15 @@ def _shim_rows_linear(
     # ran faster with every projection on it than with the small ones dequantizing); more rows dequantize.
     if M > _SHIM_ROWS_MAX or not gemv_ok:
         return None
-    out = _gemv_rows(X.reshape(M, 1, K), W, quant_state, None, max_rows = _SHIM_ROWS_MAX)
+    gemv_bias = _fusable_bias(X, bias, N)
+    out = _gemv_rows(
+        X.reshape(M, 1, K), W, quant_state, None, max_rows = _SHIM_ROWS_MAX, bias = gemv_bias
+    )
     if out is None:
         return None
     if not compiling:
         SHIM_ROWS_STATS["gemv"] += 1
-    return _add_bias(out, bias)
+    return out if gemv_bias is not None else _add_bias(out, bias)
 
 
 class _NF4Plans(dict):
@@ -2272,6 +2319,7 @@ try:
     # Fused optimizers (AdamW(fused = True), the transformers default on torch >= 2.8) update
     # parameters without bumping _version, so the LoRA cast cache also keys on optimizer steps.
     from torch.optim.optimizer import register_optimizer_step_post_hook
+    _count_optimizer_step._unsloth_step_observer = True
     register_optimizer_step_post_hook(_count_optimizer_step)
 except Exception:
     pass

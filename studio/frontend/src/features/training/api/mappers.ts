@@ -4,6 +4,7 @@
 import {
   isRawTextDatasetFormat,
   toBackendTrainingType,
+  trainingTakesContextLength,
 } from "../lib/training-methods";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
@@ -148,12 +149,31 @@ export function int8FullFinetuningSupported(
   );
 }
 
+export function clampQatDistill(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** QAT distillation needs a QAT scheme and a LoRA run (the adapter-off base is the teacher). */
+export function qatDistillAllowed(
+  config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme">,
+): boolean {
+  return config.qatScheme !== "none" && config.trainingMethod !== "full";
+}
+
+function qatDistillActive(
+  config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme" | "qatDistill">,
+): boolean {
+  return qatDistillAllowed(config) && clampQatDistill(config.qatDistill) > 0;
+}
+
 export function lowPrecisionPayload(
   config: Pick<
     TrainingConfigState,
     | "trainingMethod"
     | "loraBasePrecision"
     | "qatScheme"
+    | "qatDistill"
     | "fullFinetuningPrecision"
     | "isEmbeddingModel"
     | "isAudioModel"
@@ -165,12 +185,16 @@ export function lowPrecisionPayload(
   cpuTrainingHost = false,
 ): Pick<
   TrainingStartRequest,
-  "lora_base_precision" | "qat_scheme" | "full_finetuning_precision"
+  | "lora_base_precision"
+  | "qat_scheme"
+  | "qat_distill"
+  | "full_finetuning_precision"
 > {
   if (!lowPrecisionSupported(config, system, cpuTrainingHost)) {
     return {
       lora_base_precision: "default",
       qat_scheme: null,
+      qat_distill: null,
       full_finetuning_precision: "default",
     };
   }
@@ -183,14 +207,19 @@ export function lowPrecisionPayload(
   )
     ? config.fullFinetuningPrecision
     : "default";
+  const qatScheme =
+    precision === "default" &&
+    fullPrecision === "default" &&
+    config.qatScheme !== "none"
+      ? config.qatScheme
+      : null;
   return {
     lora_base_precision: precision,
-    qat_scheme:
-      precision === "default" &&
-      fullPrecision === "default" &&
-      config.qatScheme !== "none"
-        ? config.qatScheme
-        : null,
+    qat_scheme: qatScheme,
+    // null (not 0) when off keeps today's request: the backend then defers to UNSLOTH_QAT_DISTILL.
+    qat_distill: qatDistillActive({ ...config, qatScheme: qatScheme ?? "none" })
+      ? clampQatDistill(config.qatDistill)
+      : null,
     full_finetuning_precision: fullPrecision,
   };
 }
@@ -366,8 +395,12 @@ export function buildTrainingStartPayload(
       trainingLoadsIn4Bit({ ...config, trainingMethod }) &&
       lowPrecision.lora_base_precision === "default" &&
       lowPrecision.qat_scheme === null,
-    // Hidden for decision runs: Laya always trains at 1024 tokens, Clef and LLMs at the recipe's length.
-    max_seq_length: isDecision && !hasLlmBackbone ? 1024 : config.contextLength,
+    max_seq_length: trainingTakesContextLength(
+      config.modelType,
+      config.decisionLayout,
+    )
+      ? config.contextLength
+      : 1024,
     vision_image_size:
       config.isVisionModel && config.isDatasetImage === true && !isDeepseekOcr
         ? config.visionImageSize

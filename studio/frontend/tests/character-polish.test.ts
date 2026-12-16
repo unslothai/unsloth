@@ -7,9 +7,10 @@ import test from "node:test";
 
 const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
 
-test("the sleep dialog keeps one height, lists times without arrow bands and names the time zone", () => {
+test("the sleep dialog fits each month's weeks, lists times without arrow bands and names the time zone", () => {
   const dialog = read("features/chat/components/sleep-until-dialog.tsx");
-  assert.match(dialog, /showOutsideDays=\{false\}[\s\S]*?fixedWeeks/);
+  assert.match(dialog, /showOutsideDays=\{false\}/);
+  assert.doesNotMatch(dialog, /fixedWeeks/);
   assert.match(dialog, /<SelectContent\s+scrollButtons=\{false\}/);
   assert.match(dialog, /`\$\{timeFormat\.format\(until\)\} \$\{zone\}`/);
   const select = read("components/ui/select.tsx");
@@ -53,7 +54,7 @@ test("Settings has a Characters page wired to the character preferences", () => 
     assert.match(tab, new RegExp(`toggle\\("${key}"`), key);
   }
   for (const key of ["loreScanDepth", "loreBudget"]) assert.match(tab, new RegExp(`number\\("${key}"`), key);
-  assert.match(read("features/characters/chat-runtime.ts"), /const options = characterPromptOptions\(\);[\s\S]*shapeReplayMessage\(.*recorded, options\)/);
+  assert.match(read("features/characters/chat-runtime.ts"), /const options = characterPromptOptions\(\);[\s\S]*const cleanup = cleanupFor\(built\.assistant, options\);\s*return shapeReplayMessage\(.*recorded, cleanup\)/);
   assert.match(read("features/characters/chat/write-my-reply.ts"), /options: characterPromptOptions\(\)/);
   assert.match(read("features/characters/components/character-card.tsx"), /square \? "aspect-square" : "aspect-\[2\/3\]"/);
   assert.match(read("features/characters/chat/message-parts.tsx"), /\{portraits \? portrait : null\}/);
@@ -82,8 +83,9 @@ test("API page: info glyph before the chevron, hover-only hints, and a per-reque
   assert.match(read("features/chat/api/chat-api.ts"), /\/api\/inference\/monitor\/\$\{encodeURIComponent\(id\)\}`, \{\s*method: "DELETE"/);
 });
 
-test("Settings marks the Characters tab as New", () => {
-  assert.match(read("features/settings/settings-dialog.tsx"), /labelKey: "settings\.tabs\.characters",\s*icon: MaskTheater02Icon,\s*badgeKey: "shell\.navigation\.newBadge",/);
+test("neither Settings nor the sidebar marks Characters as New", () => {
+  assert.match(read("features/settings/settings-dialog.tsx"), /labelKey: "settings\.tabs\.characters",\s*icon: MaskTheater02Icon,\s*\},/);
+  assert.doesNotMatch(read("components/app-sidebar.tsx"), /shell\.navigation\.characters"\),\s*badge:/);
 });
 
 test("the Characters page has a settings button beside Select that opens Settings > Characters", () => {

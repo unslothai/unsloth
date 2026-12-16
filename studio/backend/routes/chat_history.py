@@ -60,6 +60,7 @@ from storage.studio_db import (
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
     record_clear_operation_reap_scope,
+    reclaim_free_space,
     unreaped_clear_operation_image_ids,
     count_chat_threads,
     count_forks_for_message,
@@ -158,6 +159,7 @@ class ChatThreadSettings(BaseModel):
     ] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -340,6 +342,9 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+ProjectMemoryMode = Literal["default", "project_only", "off"]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
@@ -354,6 +359,8 @@ class ChatProject(BaseModel):
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
     sandboxWorkingFolder: bool = False
+    # Default: personal and project facts; project_only: this project's facts only; off: none.
+    memoryMode: ProjectMemoryMode = "default"
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -435,6 +442,7 @@ class ChatProjectPatch(BaseModel):
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     sandboxWorkingFolder: Optional[bool] = None
+    memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -665,6 +673,7 @@ class ChatSettingsPayload(BaseModel):
     reasoningEnabled: Optional[bool] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -1161,6 +1170,7 @@ async def delete_threads(
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
 
 
@@ -1468,6 +1478,7 @@ def delete_attachment(
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Attachment not found")
     chat_originals.sweep()
+    reclaim_free_space()
     return {"ok": True}
 
 
@@ -1612,7 +1623,14 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
+    for field in (
+        "name",
+        "archived",
+        "sandboxWorkingFolder",
+        "memoryMode",
+        "createdAt",
+        "updatedAt",
+    ):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.
@@ -1903,6 +1921,7 @@ async def delete_project(
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
         from core.inference.tools import (
             finish_workspace_delete_when_idle,
@@ -2528,6 +2547,7 @@ async def clear_history(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
     )
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     # delete_files off by default, as in DELETE /threads: the files are the user's.
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
     # Reap uses the original clear's snapshot so a replay can't reach newer chats' images.
@@ -2811,10 +2831,37 @@ def export_history(
 
 
 @router.get("/memory-context")
-def get_memory_context(
+async def get_memory_context(
+    request: Request,
     thread_id: str,
-    context_length: int = Query(4096, ge = 1, le = 10000000),
+    context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
+    provider_type: Optional[str] = Query(None, max_length = 64),
+    provider_id: Optional[str] = Query(None, max_length = 256),
+    model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
+    compaction_percent: Optional[int] = Query(None, ge = 10, le = 100),
+    context_window: Optional[int] = Query(None, ge = 1, le = 10000000),
 ):
-    from core.chat_memory import context
-    return context(thread_id, context_length)
+    from core.chat_memory import context, thread_context
+
+    # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
+    window = None
+    if (provider_type or provider_id) and await run_in_threadpool(thread_context, thread_id):
+        from routes.inference import connection_memory_window
+        window = await run_in_threadpool(
+            connection_memory_window, provider_type, provider_id, model
+        )
+        if window is None and provider_id and model:
+            from routes.inference import served_memory_window
+            from routes.providers import chat_served_window
+            window = await served_memory_window(
+                provider_type,
+                context_window,
+                context_length,
+                compaction_percent / 100 if compaction_percent else None,
+                lambda: chat_served_window(provider_id, model, thread_id, request),
+            )
+    requested = context_length or window or 4096
+    return await run_in_threadpool(
+        context, thread_id, min(requested, window) if window else requested
+    )

@@ -554,3 +554,24 @@ def test_trainer_precheck_refuses_a_prebuilt_muon_under_ep(clean_env, monkeypatc
         {"args": args, "optimizers": (torch.optim.AdamW(params), None)},
         model,
     )
+
+
+@pytest.mark.parametrize("name", ["AsyncGRPO", "AsyncDistillation"])
+def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
+    # TRL's async trainers always sync a vLLM server but have no use_vllm, so the vLLM rules missed them.
+    trainer = type(f"{name}Trainer", (), {})
+    config = type(f"{name}Config", (), {"packing": False})
+    for cls, args in ((trainer, types.SimpleNamespace(packing = False)), (None, config())):
+        query = caps.query_from(_ep_layout(), cls, _meta("qwen3_moe"), args)
+        assert query.vllm and not query.vllm_ep, query
+        with pytest.raises(NotImplementedError, match = "ep x vLLM"):
+            caps.check_layout(_ep_layout(), cls, _meta("qwen3_moe"), args)
+        tp = ParallelLayout(2, 1, 2, False)
+        query = caps.query_from(tp, cls, _meta("llama"), args)
+        assert query.tp == 2 and query.vllm and not query.vllm_tp, query
+        with pytest.raises(NotImplementedError, match = "pp / tp x vLLM"):
+            caps.check(query, cells = False)
+    plain = caps.query_from(
+        _ep_layout(), None, _meta("qwen3_moe"), types.SimpleNamespace(packing = False)
+    )
+    assert not plain.vllm

@@ -982,3 +982,30 @@ def test_a_first_install_runs_and_the_runtime_is_found_after(run_env, managed, m
     assert "--accelerator" not in run_env.calls["cmd"]
     assert aupd.chained_phase_plan()["skip_reason"] == "up_to_date"
     assert aupd.get_installed_audio_cpp_version() == _LATEST
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_arm64_update_size_counts_only_cufft_beside_llama_cpps_runtime(
+    managed, monkeypatch, tmp_path, shared
+):
+    monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(aupd.platform, "machine", lambda: "arm64")
+    installer = aupd._installer()
+    monkeypatch.setattr(installer, "torch_provides_cuda_runtime", lambda _major: False)
+    names = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
+    for name in names if shared else names[:1]:
+        (tmp_path / name).write_bytes(b"dll")
+    monkeypatch.setattr(installer, "_llama_cpp_install", lambda: (13, tmp_path))
+    _write_record(
+        managed.tree,
+        asset = "audio-v0.9.0-unsloth.1-bin-windows-arm64-cuda13.zip",
+        accelerator = "cuda",
+        accelerator_request = "cuda",
+    )
+    managed.state.assets = {
+        f"audio-{_LATEST}-bin-windows-arm64-cuda13.zip": 100_000_000,
+        f"audio-{_LATEST}-cudart-windows-arm64-cuda13.zip": 300_000_000,
+        f"audio-{_LATEST}-cufft-windows-arm64-cuda13.zip": 150_000_000,
+    }
+    size = aupd.chained_phase_plan()["status"]["update_size_bytes"]
+    assert size == (250_000_000 if shared else 400_000_000)

@@ -263,7 +263,7 @@ import {
 import {
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
-  stagedDownloadRepoId,
+  stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
   routedImageFilename,
@@ -314,6 +314,7 @@ import {
   familyPresetsWithin,
   inputImageWord,
   matchSizeChoosable,
+  matchSizeOmitted,
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
@@ -445,6 +446,14 @@ import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, loraRelo
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
+import {
+  JSON_CAPTION_GUIDE_URL,
+  JSON_CAPTION_HINT,
+  JSON_CAPTION_INVALID_HINT,
+  JSON_CAPTION_UNFILLED_HINT,
+  jsonCaptionNote,
+  jsonCaptionTemplate,
+} from "./lib/json-caption";
 import {
   AUTOMATIC_SCHEDULE,
   DEFAULT_SAMPLER,
@@ -2563,6 +2572,7 @@ export function ImagesPage({
   // An INT8 / FP8 build that did not bake this selection: Generate reloads with it first instead of a refused run.
   const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
+  const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
   const prevLoraFamilyRef = useRef<string | null | undefined>(undefined);
   const bakedLorasOnLoad = useRef(false);
   useEffect(() => {
@@ -4806,8 +4816,8 @@ export function ImagesPage({
           } else {
             pendingLoadEntries.current = entries;
             const pending = pendingStagedLoad.current;
-            // The plan names the repo actually downloaded, which the catalog may not know (a gated row's mirror).
-            const downloadName = stagedDownloadRepoId(entries, opts.displayRepoId ?? repoId);
+            // Keep companion downloads tied to the pick even when hosted in a different repo.
+            const downloadName = stagedDownloadLabel(entries, opts.displayRepoId ?? repoId);
             if (downloadOnlyPlans.current.length === 0 && pending) {
               stagedPlan.current = { token: pending.token };
               pickToast.setPhase(pickToastId, "downloading", stage(entries), downloadName);
@@ -5943,6 +5953,7 @@ export function ImagesPage({
     const sent = unifiedEditRun ? editSize : fitSize(width, height, sizeLimits);
     const w = sent.width;
     const h = sent.height;
+    const omitSize = unifiedEditRun && editSizing === "source" && matchSizeOmitted(loadedFamily);
     if (!unifiedEditRun || editSizing === "custom") {
       if (w !== width) setWidth(w);
       if (h !== height) setHeight(h);
@@ -5969,8 +5980,8 @@ export function ImagesPage({
         prompt: prompt.trim(),
         // Only send a negative prompt when guidance uses it, so the recipe does not record one the model ignored.
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
-        width: w,
-        height: h,
+        width: omitSize ? undefined : w,
+        height: omitSize ? undefined : h,
         steps,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
@@ -6203,7 +6214,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions]);
+  }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
 
   // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
   const handleCancelGenerate = useCallback(async () => {
@@ -6577,7 +6588,7 @@ export function ImagesPage({
       )}
       <AdvancedSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default lets the model choose, which on Qwen-Image 2.1 means its hosted FP8 encoder (8.75 GB rather than 16.3); pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder. FP8 (storage) supports CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
@@ -7482,6 +7493,38 @@ export function ImagesPage({
                 }}
               />
             </Field>
+            {jsonNote && (
+              <div
+                data-testid="json-caption-note"
+                className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+              >
+                <p>
+                  {jsonNote === "invalid"
+                    ? JSON_CAPTION_INVALID_HINT
+                    : jsonNote === "unfilled"
+                      ? JSON_CAPTION_UNFILLED_HINT
+                      : JSON_CAPTION_HINT}{" "}
+                  <a
+                    href={JSON_CAPTION_GUIDE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    Prompting guide
+                  </a>
+                </p>
+                {jsonNote === "plain" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="text-xs"
+                    onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
+                  >
+                    Use JSON template
+                  </Button>
+                )}
+              </div>
+            )}
             {upsamplerCapability.supported && (
               <EnhancePromptControls
                 enabled={enhanceOn}

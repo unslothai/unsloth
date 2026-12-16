@@ -22,6 +22,12 @@ from core.inference.engine_specs import Command, Launch, ServerEngine
 FIXTURE = Path(__file__).parent / "fixtures" / "fake_engine_server.py"
 
 
+@pytest.fixture(autouse = True)
+def _no_search_beyond_the_test_cache(monkeypatch):
+    from core.inference import model_cache_search
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: None)
+
+
 class FakeEngine(ServerEngine):
     id = "fakeengine"
     name = "Fake Engine"
@@ -202,6 +208,54 @@ def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_pat
         assert len(seen) == 3
     finally:
         engine.stop()
+
+
+@pytest.mark.parametrize(
+    ("picks", "requested", "launched", "served"),
+    [(True, 0, 0, 65536), (True, 32768, 32768, 32768), (False, 0, 4096, 4096)],
+)
+def test_only_an_engine_that_picks_its_own_window_launches_auto_without_one(
+    fake, monkeypatch, tmp_path, launch_env, picks, requested, launched, served
+):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    contexts, polls = [], []
+    command = fake.command
+
+    def served_context(health, get):
+        polls.append(health)
+        return 65536 if len(polls) >= 3 else 0
+
+    monkeypatch.setattr(fake, "picks_context", picks)
+    monkeypatch.setattr(
+        fake, "command", lambda launch: contexts.append(launch.context) or command(launch)
+    )
+    monkeypatch.setattr(fake, "served_context", served_context)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+    try:
+        engine.start("m", requested, [0], launch_env, model_path = str(tmp_path))
+        assert contexts == [launched] and engine.context == served
+        assert len(polls) == (3 if launched == 0 else 0)
+    finally:
+        engine.stop()
+
+
+def test_an_auto_launch_that_never_names_its_window_fails_soon_after_loading(
+    fake, monkeypatch, tmp_path, launch_env
+):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    monkeypatch.setattr(fake, "picks_context", True)
+    monkeypatch.setattr(managed_engine, "UNSIZED_READY_S", 0.5)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+
+    with pytest.raises(RuntimeError, match = "did not report its context window"):
+        engine.start("m", 0, [0], launch_env, model_path = str(tmp_path))
+    assert not engine.alive()
 
 
 def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path, launch_env):
@@ -947,6 +1001,26 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     )
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_picks_its_own_window_only_when_studio_names_none(tmp_path, monkeypatch, system):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"), context = 0)
+
+    assert strata.picks_context and "--context" not in strata.command(launch).argv
+    launch.context = 65536
+    argv = strata.command(launch).argv
+    assert argv[argv.index("--context") + 1] == 65536
+
+    health = {"status": "ok", "service": "strata", "loaded": True}
+    assert strata.served_context({**health, "max_context": 262144}, None) == 262144
+    assert strata.served_context({**health, "max_context": 0}, None) == 0
+    assert strata.served_context(health, None) == 0
+    assert strata.served_context(None, None) == 0
+
+
 def test_tool_call_arguments_reach_an_engine_as_a_json_string():
     from core.inference.engine_transport import engine_messages
 
@@ -1168,22 +1242,27 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
         "legacy-profile",
         "legacy-other-build",
         "no-hardlinks",
+        "other-location",
+        "hash-fallback",
         "file",
         "folder",
     ],
 )
 def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, build):
-    from core.inference import engine_strata, managed_engine
+    from core.inference import engine_strata, managed_engine, model_cache_search
     from core.inference.managed_engine import ManagedEngine
     from utils import hf_cache_settings
 
     repo = "unsloth/Qwen4-35B-A3B-GGUF"
     filename = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
     cache = tmp_path / "custom models" / "hub"
-    snapshots = cache / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots"
+    other = tmp_path / "scan folder"
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: find(other))
+    home = other if source == "other-location" else cache
+    snapshots = home / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots"
     first = snapshots / ("a" * 40) / filename
     first.parent.mkdir(parents = True)
-    first.write_bytes(b"wrong" if source == "wrong-hash" else b"part1")
+    first.write_bytes(b"wrong" if source in ("wrong-hash", "hash-fallback") else b"part1")
     second = first.with_name(first.name.replace("-00001-", "-00002-"))
     if source == "split-revisions":
         second = snapshots / ("b" * 40) / build / second.name
@@ -1197,6 +1276,11 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     monkeypatch.setattr(engine_strata, "_READER", (reader, 3, sha(b"img")))
     if source in ("root-reader", "wrong-reader"):
         (first.parent.parent / reader).write_bytes(b"img" if source == "root-reader" else b"bad")
+    if source == "hash-fallback":
+        for shard, content in ((first, b"part1"), (second, b"part2")):
+            copy = other / shard.relative_to(cache)
+            copy.parent.mkdir(parents = True, exist_ok = True)
+            copy.write_bytes(content)
     if source == "no-hardlinks":
 
         def unsupported(*args):
@@ -1267,6 +1351,13 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         return
     data = cache / ".unsloth-strata"
     assert argv[argv.index("--data-dir") + 1] == str(data)
+    if source == "hash-fallback":
+        fallback = other / first.relative_to(cache)
+        assert argv[argv.index("--model") + 1] == build
+        folder = data / "models" / "qwen4-35b-a3b"
+        assert (folder / first.name).samefile(fallback)
+        assert (folder / table).samefile(second)
+        return
     if source in ("file", "folder"):
         assert argv[argv.index("--model-path") + 1] == model_path
         assert "--model" not in argv
@@ -1287,6 +1378,97 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         assert (folder / reader).samefile(first.parent.parent / reader)
     else:
         assert not (folder / reader).exists()
+
+
+def _strata_copy(
+    hub,
+    build,
+    first = b"part1",
+    second = b"part2",
+):
+    snapshot = hub / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
+    shard = snapshot / build / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    shard.parent.mkdir(parents = True)
+    shard.write_bytes(first)
+    if second is not None:
+        shard.with_name(shard.name.replace("-00001-", "-00002-")).write_bytes(second)
+    return snapshot
+
+
+@pytest.mark.parametrize(
+    "case", ["complete", "bad-active-hash", "missing-shard", "unfinished", "late-answer"]
+)
+def test_strata_takes_only_a_finished_complete_answer_from_other_locations(
+    tmp_path, monkeypatch, case
+):
+    # late-answer: a check that ran past its budget cannot add a copy afterwards.
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    sha = lambda content: hashlib.sha256(content).hexdigest()
+    monkeypatch.setitem(engine_strata._QWEN4_SHARDS, build, (5, sha(b"part1")))
+    monkeypatch.setattr(engine_strata, "_TABLE", (engine_strata._TABLE[0], 5, sha(b"part2")))
+    cache, other = tmp_path / "active", tmp_path / "scan folder"
+    cache.mkdir()
+    if case == "bad-active-hash":
+        _strata_copy(cache, build, first = b"wrong")
+    snapshot = _strata_copy(other, build, second = None if case == "missing-shard" else b"part2")
+    if case == "unfinished":
+        monkeypatch.setattr(
+            "hub.utils.gguf_sources.cached_gguf_source_partial", lambda repo, quant, snap: True
+        )
+    checked = []
+
+    def search(repo, check):
+        for location in (cache, other):
+            checked.append(check(location))
+            if checked[-1] is not None:
+                return None if case == "late-answer" else checked[-1]
+        return None
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", search)
+    gguf_file = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    data = cache / ".unsloth-strata"
+    folder = data / "models" / "qwen4-35b-a3b"
+    reused = engine_strata._reuse_catalog_files(launch, gguf_file, build, data)
+    assert checked[0] is None
+    if case in ("complete", "bad-active-hash"):
+        assert reused and (folder / Path(gguf_file).name).samefile(snapshot / gguf_file)
+    else:
+        assert checked[-1] == (snapshot if case == "late-answer" else None)
+        assert not (folder / Path(gguf_file).name).exists()
+
+
+def test_strata_searches_other_locations_only_for_missing_shards(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    sha = lambda content: hashlib.sha256(content).hexdigest()
+    monkeypatch.setitem(engine_strata._QWEN4_SHARDS, build, (5, sha(b"part1")))
+    monkeypatch.setattr(engine_strata, "_TABLE", (engine_strata._TABLE[0], 5, sha(b"part2")))
+    cache = tmp_path / "active"
+    _strata_copy(cache, build)
+    monkeypatch.setattr(
+        model_cache_search,
+        "find_in_hub_caches",
+        lambda repo, check: pytest.fail("searched although the active cache had both shards"),
+    )
+    gguf_file = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._reuse_catalog_files(launch, gguf_file, build, cache / ".unsloth-strata")
+
+
+def test_strata_selects_the_catalog_for_the_repo_id_in_any_case(tmp_path):
+    from core.inference import engine_strata
+
+    build = "UD-Q4_K_XL"
+    filename = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    assert engine_strata.qwen4_catalog_build("unsloth/qwen4-35b-a3b-gguf", filename) == build
+    assert engine_strata.qwen4_catalog_build("someone/Qwen4-35B-A3B-GGUF", filename) is None
+    assert engine_strata.is_qwen4_catalog_selection("UNSLOTH/QWEN4-35B-A3B-GGUF", "ud-q4_k_xl")
+    assert not engine_strata.is_qwen4_catalog_selection(engine_strata.QWEN4_REPO, "UD-IQ1_S")
+    assert not engine_strata.is_qwen4_catalog_selection(engine_strata.QWEN4_REPO, None)
 
 
 def test_strata_cancel_verification_leaves_no_catalog_file(tmp_path):

@@ -287,6 +287,12 @@ export function ExportPage() {
   );
   // Only where the full install brings export: without a GPU it trains on CPU and still cannot export.
   const offerFullInstall = canUpgrade && hardware.exportUnsupportedReason === "no_torch";
+  // A LoRA checkpoint of a Studio QAT run exports in the scheme it trained with.
+  const qatScheme =
+    sourceMode === "checkpoint"
+      ? (models.find((m) => m.name === selectedModelIdx && m.peft_type)
+          ?.qat_scheme ?? null)
+      : null;
   const availableFormats = useMemo<MergedFormatOption[]>(
     () =>
       MERGED_FORMATS.filter((f) => {
@@ -294,9 +300,15 @@ export function ExportPage() {
         // torchao is hidden on NVIDIA, macOS/MLX and where torchao cannot load.
         if (f.backend === "torchao")
           return !hasNvidia && !isMacHost && !torchaoUnavailable;
+        if (f.backend === "qat")
+          return qatScheme != null && !isMacHost && !torchaoUnavailable;
         return true;
-      }),
-    [hasNvidia, isMacHost, torchaoUnavailable],
+      }).map((f) =>
+        f.backend === "qat" && qatScheme
+          ? { ...f, label: `${f.label} (${qatScheme})` }
+          : f,
+      ),
+    [hasNvidia, isMacHost, torchaoUnavailable, qatScheme],
   );
   const toggleFormat = useCallback((value: string) => {
     setSelectedFormats((prev) =>
@@ -886,7 +898,11 @@ export function ExportPage() {
     !isMacHost;
 
   // REAP prunes the full model before a merged or full-model GGUF export (torch backends only).
+  // REAP merges the adapter, which the trained QAT scheme export needs kept.
+  const qatSelected =
+    exportMethod === "merged" && selectedFormats.includes("qat");
   const reapMethodApplies =
+    !qatSelected &&
     !isMacHost &&
     !isDecision &&
     !exportUnsupported &&

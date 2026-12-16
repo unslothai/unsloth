@@ -513,6 +513,7 @@ def _case_train(
     optim = "adamw_torch",
     lr = 1e-2,
     weights_changed = False,
+    fp32 = False,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -752,7 +753,7 @@ def _case_train(
     if sft_cp:
         args.context_parallel_size = cp
         args.context_parallel_backend = "ulysses"
-    if device != "cpu":
+    if device != "cpu" or fp32:
         # Pure fp32 like the CPU reference. SFTConfig defaults to bf16 = True, and Unsloth's trainer turns
         # bf16 = fp16 = False on a float32 model into bf16 autocast on a bf16 GPU, so both flags alone are not
         # enough: the stamp below is the per-model "train this one in float32" switch the trainer honours.
@@ -997,6 +998,9 @@ def _case_train(
         if hasattr(cpm, "_forward_functions")
         else None,
         "router_aux_scale": getattr(manager, "router_aux_scale", None),
+        # The optimizer tier auto_fit picked (optimizers/auto_fit.py), and whether it steps inside backward.
+        "auto_fit_tier": trainer.__dict__.get("_unsloth_auto_fit_tier"),
+        "in_backward": bool(trainer.__dict__.get("_unsloth_updates_in_backward", False)),
     }
     if weights_changed:
         res.update(_weights_changed(trainer, ckpt, dtype))

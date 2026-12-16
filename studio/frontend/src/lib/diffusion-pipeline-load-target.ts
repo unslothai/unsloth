@@ -14,6 +14,20 @@ export function diffusionPipelineLoadTarget(
     : { repoId: model, source: meta.source, onDevice: meta.source === "local" };
 }
 
+export function needsOnlyAssets(entries: readonly { checkpoint?: boolean }[]): boolean {
+  return entries.length > 0 && entries.every((entry) => entry.checkpoint === false);
+}
+
+/** Companion-only downloads are named after the selected model, whichever repos they come from. */
+export function stagedDownloadLabel(
+  entries: readonly { repoId: string; bytes: number; checkpoint?: boolean }[],
+  selected: string,
+): string {
+  return needsOnlyAssets(entries)
+    ? `required files for ${selected}`
+    : stagedDownloadRepoId(entries, selected);
+}
+
 /** The repo a staged pick downloads, for its toast. A vendor id is fetched from its unsloth mirror, so the plan's
  *  entries name the repo actually downloaded: the picked repo when it is fetched itself, else the checkpoint's
  *  repo, else the largest download. */

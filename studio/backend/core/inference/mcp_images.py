@@ -58,10 +58,14 @@ def stepped_keep(
 
 
 def is_image_tool(name: str) -> bool:
-    # "Read": Claude Code's file reader, whose images the frontend replays only for imported chats.
-    return name in ("view_image", "browser_screenshot", "computer", "Read") or name.startswith(
-        MCP_TOOL_PREFIX
-    )
+    # Claude Code's "Read" and Pi's "read": file readers the frontend replays only for imported chats.
+    return name in (
+        "view_image",
+        "browser_screenshot",
+        "computer",
+        "Read",
+        "read",
+    ) or name.startswith(MCP_TOOL_PREFIX)
 
 
 # The tool loop's own notes, which results saved before #11367 carry after the array (#11358).

@@ -6,6 +6,7 @@ import {
   engineDisplayName,
   engineForModel,
   ggufOnManagedEngine,
+  loadPathForEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -647,7 +648,8 @@ function publishLoadedModels(
     const prev = known.get(checkpoint);
     const quant =
       quants?.[i] ?? (id === statusId ? (statusQuant ?? null) : prev?.quant);
-    return prev && prev.quant === quant && prev.checkpoint === checkpoint
+    // An API request can rename a resident without reloading it.
+    return prev && prev.id === id && prev.quant === quant && prev.checkpoint === checkpoint
       ? prev
       : { id, quant, checkpoint };
   });
@@ -1616,13 +1618,14 @@ export function useChatModelRuntime() {
         const managedFlags = residentStatus
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
+        const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
         // Hoisted to run twice: another tab can swap the resident model during the awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
           residentModelMatchesPick(status, {
             id: modelId,
-            loadPath,
+            loadPath: adoptPath,
             ggufVariant,
           }) &&
           // Do not skip /load while the audio probe is pending, or audio stays undetected.
@@ -1714,7 +1717,7 @@ export function useChatModelRuntime() {
               useChatRuntimeStore.getState().activeGgufVariant;
             // Adopt this pick's own pin, or Apply would reload an earlier resident.
             useChatRuntimeStore.setState({
-              activeLoadId: loadPath === modelId ? null : loadPath,
+              activeLoadId: adoptPath === modelId ? null : adoptPath,
             });
             useChatRuntimeStore
               .getState()
@@ -2004,6 +2007,8 @@ export function useChatModelRuntime() {
           engineKvCacheDtype: "auto",
           engineSeed: null,
           engineGpuMemoryUtilization: null,
+          engineMtp: "auto",
+          engineParallelRequests: null,
           loadIn4bit: true,
         });
       }
@@ -2437,7 +2442,11 @@ export function useChatModelRuntime() {
               loadChatTemplateOverride?.trim() ? loadChatTemplateOverride : null;
             // Build lazily: validation, the engine offer and consent update these values.
             const loadRequest = (): LoadModelRequest => ({
-              model_path: loadPath,
+              model_path: loadPathForEngine(
+                engineForModel(loadEngineFields.engine, isGguf),
+                modelId,
+                loadPath,
+              ),
               ...loadEngineFields,
               engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
@@ -2701,7 +2710,8 @@ export function useChatModelRuntime() {
               chatModelLifecycleGate.markLoading(lifecycleLease);
             }
             // Bind the request ID before the POST so an early cancel lands as a backend tombstone.
-            loadRun.loadAttemptPath = loadPath;
+            const loadedPath = loadRequest().model_path;
+            loadRun.loadAttemptPath = loadedPath;
 
             progressEngramPrecision = loadRequest().engram_precision ?? null;
             const loadResponse = await loadModel({
@@ -2962,7 +2972,7 @@ export function useChatModelRuntime() {
               mmprojFallbackReason: loadResponse.mmproj_fallback_reason ?? null,
               loadedIsDiffusion: loadResponse.is_diffusion ?? false,
               activeModelIsLocal: loadResponse.is_local_model ?? false,
-              activeLoadId: loadPath === modelId ? null : loadPath,
+              activeLoadId: loadedPath === modelId ? null : loadedPath,
               activeNativePathToken: nativePathToken ?? null,
               activeNativePathExpiresAtMs: nativePathToken
                 ? nativePathExpiresAtMs
@@ -3877,6 +3887,7 @@ export function useChatModelRuntime() {
           force_reload: reload?.forceReload === true,
           force_cancel_active: stopDecision.forceCancelActive,
           load_request_id: loadRun.requestId,
+          alongside: useChatRuntimeStore.getState().keepModelsLoaded,
         });
         if (signal.aborted) return;
         const status = await getInferenceStatus();

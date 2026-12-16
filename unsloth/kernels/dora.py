@@ -396,6 +396,7 @@ _NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
 if _NORM_CACHE:
     try:
         from torch.optim.optimizer import register_optimizer_step_post_hook
+        _count_optimizer_step._unsloth_step_observer = True
         register_optimizer_step_post_hook(_count_optimizer_step)
     except Exception:
         _NORM_CACHE = False
@@ -743,8 +744,12 @@ def _traced_base_weight(base_layer, x):
     if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
         return None
     weight = getattr(base_layer, "weight", None)
-    if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
-        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight.
+    if (
+        type(weight) in (torch.Tensor, torch.nn.Parameter)
+        and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and not hasattr(base_layer, "W_q")
+    ):
+        # Exact types (HQQ's W_q, torchao/bnb subclasses are out); float only (packed int4/fp8 are plain Parameters).
         return weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is None or type(quant_state) is list:
