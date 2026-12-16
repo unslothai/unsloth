@@ -3060,6 +3060,8 @@ def test_vllm_drafter_retry_respects_an_external_stop(isolated, monkeypatch):
 @pytest.fixture
 def kernel_host(monkeypatch):
     rows = [["580.82.07", "8.0"]]
+    # Studio on the torch 2.13 fallback (its vLLM lock has a kernel wheel), whatever torch runs pytest.
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.13.0+cu130"})
     monkeypatch.setattr(install.sys, "platform", "linux")
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
@@ -3228,7 +3230,9 @@ def test_a_kernel_wheel_that_cannot_be_removed_keeps_the_active_environment(
     assert [p.name for p in marker.parent.iterdir() if p.is_dir()] == ["env-prior"]
 
 
-def test_no_gpu_probe_without_a_kernel_wheel(kernel_host, monkeypatch):
+@pytest.mark.parametrize("studio_torch", ["2.13.0+cu130", "2.14.1+cu130"])
+def test_no_gpu_probe_without_a_kernel_wheel(kernel_host, monkeypatch, studio_torch):
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": studio_torch})
     probes = []
     monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: probes.append(gpu_id))
     monkeypatch.setattr(install.platform, "machine", lambda: "aarch64")

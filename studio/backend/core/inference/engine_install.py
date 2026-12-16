@@ -258,7 +258,8 @@ def _driver_admits(release: dict) -> bool:
     """False when a GPU here would JIT the release's PTX on a driver too old for its CUDA. An
     unknown driver admits: an install asks support_reason first, which waits for the probe."""
     gate = release.get("ptx_driver")
-    if not gate:
+    # Only a Linux x86_64 host installs these locks; elsewhere status polls must not probe the GPU.
+    if not gate or sys.platform != "linux" or platform.machine() != "x86_64":
         return True
     rows = _driver_rows(None, wait = False)
     if rows is _PENDING or not rows:
