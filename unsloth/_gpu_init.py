@@ -1078,6 +1078,13 @@ from unsloth_zoo.rl_environments import (
     launch_openenv,
 )
 
+# After training, plain model(...) calls compute like the saved checkpoint (no leftover accelerate autocast).
+try:
+    from ._accelerate_amp_scope import install_accelerate_amp_scope
+    install_accelerate_amp_scope()
+except Exception:
+    pass
+
 # Skipped under UNSLOTH_ALLOW_CPU=1 (CPU-only CI): rebinding trl.SFTTrainer.__init__ changes
 # inspect.getsource() and corrupts downstream drift detectors.
 if os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1":
