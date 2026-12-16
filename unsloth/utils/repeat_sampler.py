@@ -15,7 +15,6 @@ __all__ = [
 
 
 def install_npr_checkpointing(trainer):
-    """Save GRPO's pass history and RepeatSampler stream alongside Trainer RNG state."""
     import json
     from pathlib import Path
 
@@ -30,8 +29,6 @@ def install_npr_checkpointing(trainer):
         result = save_rng(output_dir, *args, **kwargs)
         snapshot = getattr(trainer, "_unsloth_npr_epoch", None)
         if trainer.args.should_save and snapshot is not None:
-            # Only a mid-epoch restart must reconstruct the original permutation
-            # before Trainer skips batches. Refills consume extra permutations.
             replay = bool(trainer.state.epoch % 1)
             rng = None
             epoch_solved, generator, start_rng = snapshot

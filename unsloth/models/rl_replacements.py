@@ -8862,9 +8862,6 @@ def _unsloth_grpo_npr_settings():
 
 
 def _unsloth_grpo_npr_key(row):
-    """Stable identity of a dataset row for No-Positive-Resampling: the prompt, scalar and structured columns
-    (an answer tells apart tasks sharing a prompt) and a content hash of every image / array in the row.
-    Media are a set, so TRL's singular `image` -> `images` normalisation keeps the key."""
     import hashlib
 
     if not isinstance(row, dict):
@@ -8900,13 +8897,11 @@ def _unsloth_grpo_npr_key(row):
         if name != "prompt" and isinstance(value, (str, int, float, bool)):
             scalars.append((name, value))
         elif name not in ("prompt", "image", "images") and isinstance(value, (dict, list, tuple)):
-            # Reward functions also receive nested rubrics, test cases and lists of accepted answers.
-            # Tag the encoding so it cannot collide with a literal string containing the same JSON.
             import json
             try:
                 encoded = json.dumps(value, sort_keys = True, separators = (",", ":"))
             except (TypeError, ValueError):
-                pass  # Opaque objects have no stable repr. Media are still hashed by visit below.
+                pass  # Opaque objects have no stable repr; visit below still hashes their media.
             else:
                 scalars.append((name, "json", encoded))
         visit(value)

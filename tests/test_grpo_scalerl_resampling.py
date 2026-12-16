@@ -182,7 +182,6 @@ def test_npr_resume_after_refill(monkeypatch, tmp_path, epoch):
     R._unsloth_grpo_npr_record(t, "train", keys, rewards)
     current = list(sampler)
     assert set(current) == {4, 5, 6, 7}
-    # One more prompt becomes solved while this epoch is already in progress.
     key = R._unsloth_grpo_npr_key(data[current[0]])
     R._unsloth_grpo_npr_record(t, "train", [key, key], rewards[:2])
     t._save_rng_state(tmp_path)
