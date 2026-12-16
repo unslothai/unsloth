@@ -95,3 +95,22 @@ def test_screen_reader_hidden_corner_cell_keeps_the_header_aligned(table):
     assert (
         "|  | Free | Starter |\n| --- | --- | --- |\n| Editable boards | 3 | Unlimited |\n" in out
     )
+
+
+def test_anchor_cells_and_rows_keep_their_links():
+    page = (
+        "<html><head><title>Plans</title></head><body><main><h1>Plans</h1>"
+        f'{_INTRO}<div role="grid"><div role="row"><span role="columnheader">Plan</span>'
+        '<span role="columnheader">Price</span></div><div role="row">'
+        '<a role="gridcell" href="https://example.com/starter">Starter</a>'
+        '<span role="gridcell">$5</span></div><a role="row" href="https://example.com/pro">'
+        '<span role="gridcell">Pro</span><span role="gridcell">$20</span></a></div>'
+        f"{_INTRO}</main></body></html>"
+    )
+    for out in (
+        html_to_markdown(page, main_content = True),
+        html_to_markdown(page),
+        _render_page(("html", "https://example.com/plans", page), 20000),
+    ):
+        assert "| [Starter](https://example.com/starter) | $5 |\n" in out
+        assert "| [Pro](https://example.com/pro) | $20 |\n" in out

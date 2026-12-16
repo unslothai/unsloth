@@ -1193,6 +1193,7 @@ class _MarkdownRenderer(HTMLParser):
 
         self._in_table: bool = False
         self._aria_table_at: list[tuple[int, str]] = []
+        self._row_link: str | None = None
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
         self._in_cell: bool = False
@@ -2103,8 +2104,11 @@ class _MarkdownRenderer(HTMLParser):
             if label:
                 self._emit(f"\n\n**{label}**\n\n")
 
+        anchor_href = None
         if part:
             self._aria_table_at.append((len(self._open_tags) - 1, part))
+            if tag == "a":
+                anchor_href = attr_dict.get("href")
             tag = part
             attr_dict = {
                 "colspan": attr_dict.get("aria-colspan"),
@@ -2116,14 +2120,7 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("\n\n" + "#" * level + " ")
 
         elif tag == "a":
-            self._link_href = attr_dict.get("href")
-            self._link_text_parts = []
-            self._link_heading_parts = []
-            self._in_link = True
-            self._link_depth = len(self._open_tags) - 1
-            self._link_seq += 1
-            self._link_header_chars = 0
-            self._link_open_state = self._link_output_state()
+            self._start_link(attr_dict.get("href"))
 
         elif tag in _INLINE_EMPHASIS and not self._in_pre:
             self._emit(_INLINE_EMPHASIS[tag])
@@ -2203,6 +2200,8 @@ class _MarkdownRenderer(HTMLParser):
             self._finish_cell()
             self._finish_row()
             self._in_row = True
+            # a row anchor links its first cell, as Markdown cannot link a whole row
+            self._row_link = anchor_href
 
         elif tag in ("thead", "tbody", "tfoot"):
             self._finish_cell()
@@ -2220,9 +2219,23 @@ class _MarkdownRenderer(HTMLParser):
             self._cell_rowspan = _span_attr(attr_dict, "rowspan") or 65534
             if tag == "th":
                 self._row_has_th = True
+            row_href, self._row_link = self._row_link, None
+            anchor_href = anchor_href or row_href
+            if anchor_href is not None:
+                self._start_link(anchor_href)
 
         elif tag == "img":
             return
+
+    def _start_link(self, href: str | None) -> None:
+        self._link_href = href
+        self._link_text_parts = []
+        self._link_heading_parts = []
+        self._in_link = True
+        self._link_depth = len(self._open_tags) - 1
+        self._link_seq += 1
+        self._link_header_chars = 0
+        self._link_open_state = self._link_output_state()
 
     def handle_endtag(self, tag: str) -> None:
         if self._record is not None:
@@ -2353,9 +2366,11 @@ class _MarkdownRenderer(HTMLParser):
             self._emit("`")
 
         elif tag in ("th", "td"):
+            self._finish_link_closed_at(len(self._open_tags))
             self._finish_cell()
 
         elif tag == "tr":
+            self._row_link = None
             self._finish_cell()
             self._finish_row()
 
