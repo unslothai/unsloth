@@ -781,6 +781,24 @@ async def test_a_heartbeat_paused_by_failures_stays_paused_until_turned_on(claw)
 
 
 @pytest.mark.asyncio
+async def test_a_new_heartbeat_cadence_counts_from_its_next_run(claw):
+    """every_minutes changed in claw.json: the run after the next one is a full new interval
+    later, not on the old cadence's anchor."""
+    service, script, fake = claw
+    from core.claw.service import _following_run
+
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, 0)
+    job = store.get_job("heartbeat")
+    store.update_job(job["id"], anchorAt = job["nextRunAt"] + 20 * 60_000)  # an old 30 min cadence
+    service.config["heartbeat"]["every_minutes"] = 60
+    service._sync_heartbeat_job()
+    job = store.get_job("heartbeat")
+    assert job["anchorAt"] == job["nextRunAt"]
+    assert _following_run(job) - job["nextRunAt"] == 60 * 60_000
+
+
+@pytest.mark.asyncio
 async def test_timeout_does_not_kill_the_lane(claw):
     """2026-12-12: a timed-out turn left its event set, the retry hit Studio's gate with it, and
     the CancelledError ended the chat lane; nothing was answered after that."""

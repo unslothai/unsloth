@@ -1381,13 +1381,13 @@ class ClawService:
         fields: dict[str, Any] = {"enabled": enabled}
         if enabled and not job["enabled"]:
             fields["consecutiveFailures"] = 0
-        if job["schedule"] != schedule:
+        if job["schedule"] != schedule or (enabled and not job["nextRunAt"]):
             from core.claw.schedule_text import next_run_ms
             fields["schedule"] = schedule
-            fields["nextRunAt"] = next_run_ms(schedule, self.timezone, store.now_ms())
-        elif enabled and not job["nextRunAt"]:
-            from core.claw.schedule_text import next_run_ms
-            fields["nextRunAt"] = next_run_ms(schedule, self.timezone, store.now_ms())
+            # The cadence counts from here, as a job's schedule update does, not the old anchor.
+            fields["nextRunAt"] = fields["anchorAt"] = next_run_ms(
+                schedule, self.timezone, store.now_ms()
+            )
         store.update_job(job["id"], **fields)
 
     async def _jobs_loop(self) -> None:
