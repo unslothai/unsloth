@@ -139,6 +139,9 @@ vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch
 same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
 so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
 install check accepts the overridden pin only for that package.
+FlashInfer 0.7 publishes its prebuilt kernels as one wheel per GPU architecture, which
+`flashinfer-kernels.json` does not describe yet, so the vLLM 0.35.0 environment compiles
+FlashInfer's kernels on its first launch, as before prebuilt kernels were installed.
 
 The engines cannot share Unsloth's site-packages: they pin Transformers and other
 packages at versions Unsloth does not use, and they conflict with each other. They

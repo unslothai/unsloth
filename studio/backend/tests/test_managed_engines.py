@@ -2722,15 +2722,16 @@ def test_an_audio_model_that_also_reads_images_is_refused_as_audio():
 
 @_LOCAL_ENGINE_HOST
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
-def test_wsl_installs_the_newest_release_and_prices_the_distro(isolated, monkeypatch, engine):
+def test_wsl_installs_the_fallback_release_and_prices_the_distro(isolated, monkeypatch, engine):
     from core.inference import wsl_host
 
     studio_with_engine_torch(monkeypatch, engine)
     monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.11.0+cu130"})
     local = install.profile(engine)["version"]
     monkeypatch.setattr(wsl_host, "active", lambda: True)
-    newest = install.PROFILES[engine]["releases"][0]
-    assert install.profile(engine)["version"] == newest["version"] != local
+    fallback = install._fallback_release(install.PROFILES[engine]["releases"])
+    assert fallback["torch"] == "2.13.0"
+    assert install.profile(engine)["version"] == fallback["version"] != local
     sizes = install._compat_file(engine)["sizes"]
     omit = set(install.profile(engine)["omit"])
     complete = sum(size or 0 for name, size in sizes.items() if name not in omit)
@@ -3066,6 +3067,11 @@ def kernel_host(monkeypatch):
     return rows
 
 
+# FlashInfer 0.7.x ships its kernel cache as per-arch wheels (flashinfer_jit_cache_sm89, ...) that
+# flashinfer-kernels.json does not describe; these locks keep the JIT path on first launch.
+_JIT_ONLY_LOCKS = {"vllm-linux-cu130-torch214"}
+
+
 def test_every_vllm_lock_has_its_flashinfer_kernel_wheel(kernel_host, monkeypatch):
     table = json.loads(install._FLASHINFER_KERNELS.read_text(encoding = "utf-8"))
     for engine, entry in install.PROFILES.items():
@@ -3073,7 +3079,7 @@ def test_every_vllm_lock_has_its_flashinfer_kernel_wheel(kernel_host, monkeypatc
             monkeypatch.setattr(install, "_release", lambda engine, release = release: release)
             version = install._pins(engine)["flashinfer-python"][0]
             wheel = install.flashinfer_kernel_wheel(engine)
-            if engine != "vllm":
+            if engine != "vllm" or release["lock"] in _JIT_ONLY_LOCKS:
                 assert wheel is None, release["lock"]
                 continue
             assert wheel == table[f"{version}+cu130"]["x86_64"], release["lock"]
