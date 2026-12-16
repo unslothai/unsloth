@@ -15509,8 +15509,7 @@ def set_mcp_server_scope(
 
 
 def _mcp_run_selects(server: dict) -> bool:
-    # A scheduled task's own pick outranks the chat on/off switch, except on managed integrations,
-    # where that switch records consent (and Blender's hosted/local mode).
+    # Not for managed integrations: their on/off switch records consent (and Blender's hosted/local mode).
     return (
         _MCP_ALLOW_DISABLED.get()
         and server["id"] in (_MCP_SERVER_IDS.get() or ())
