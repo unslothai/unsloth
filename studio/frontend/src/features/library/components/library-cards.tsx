@@ -210,7 +210,8 @@ function PlayButton({ item }: { item: LibraryItem }) {
   );
 }
 
-export function ItemCard({ item }: { item: LibraryItem }) {
+/** `menu={false}` drops the actions menu where the card only picks (the composer's Library picker). */
+export function ItemCard({ item, menu = true }: { item: LibraryItem; menu?: boolean }) {
   const locale = useLocale();
   useTimeFormat();
   const actions = useLibraryActions();
@@ -227,11 +228,13 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       onOpen={() => actions.openItem(item)}
       control={playable ? <PlayButton item={item} /> : undefined}
       menu={
-        <LibraryActionsMenu
-          target={{ kind: "item", item }}
-          variant="overlay"
-          className={thumb ? GLASS_CONTROL : undefined}
-        />
+        menu ? (
+          <LibraryActionsMenu
+            target={{ kind: "item", item }}
+            variant="overlay"
+            className={thumb ? GLASS_CONTROL : undefined}
+          />
+        ) : null
       }
       glass={thumb}
       className={thumb ? cn("relative bg-muted", CARD_SHADOW) : CARD_SURFACE}

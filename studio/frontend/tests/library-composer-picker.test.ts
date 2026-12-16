@@ -66,6 +66,8 @@ function pickerHarness({
     useLayoutEffect: effect,
   };
   const aui = { composer: () => ({ getState: () => ({ isEditing: true }), addAttachment: add }) };
+  // The list view: its rows are the cmdk items these tests pick.
+  (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => "list", setItem: () => {} };
   const { LibraryAttachmentPicker } = loadWithStubs<{
     LibraryAttachmentPicker: (props: { onClose: () => void }) => StubElement;
   }>(new URL("../src/components/assistant-ui/library-attachment-picker.tsx", import.meta.url), {
@@ -82,12 +84,13 @@ function pickerHarness({
         sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 1 }] }),
       libraryItemFile: read,
       fileKind: () => "document",
-      KIND_ICONS: { document: "FileIcon" },
-      KIND_ICON_CLASS: {},
       LibraryFileTooLarge: class extends Error {},
     },
     "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
+    "@hugeicons/core-free-icons": { GridViewIcon: "GridViewIcon", LeftToRightListBulletIcon: "ListIcon" },
+    "@/features/library/components/library-cards": { ItemCard: "ItemCard", ItemTile: "ItemTile", Masonry: "Masonry" },
+    "@/features/library/actions-context": { LibraryActionsProvider: "LibraryActionsProvider" },
     "@/lib/audio-utils": {},
     "@/lib/video-utils": {},
     "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },

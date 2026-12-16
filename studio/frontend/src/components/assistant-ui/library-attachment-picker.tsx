@@ -31,8 +31,6 @@ import {
   createLibraryComposerAttachment,
   fileKind,
   getLibrary,
-  KIND_ICON_CLASS,
-  KIND_ICONS,
   libraryItemFile,
   LibraryAttachmentTargetContext,
   LibraryFileTooLarge,
@@ -43,18 +41,35 @@ import { MAX_VIDEO_SIZE } from "@/lib/video-utils";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { GridViewIcon, LeftToRightListBulletIcon } from "@hugeicons/core-free-icons";
+import { LibraryActionsProvider, type LibraryActions } from "@/features/library/actions-context";
+import { ItemCard, ItemTile, Masonry } from "@/features/library/components/library-cards";
 
+// Date and time apart, joined by a comma: the combined format reads "Dec 12 at 3:32 PM" in English.
 function fileTime(ts: number, locale: string): string {
   if (!Number.isFinite(ts)) return "";
   const date = new Date(ts);
-  return new Intl.DateTimeFormat(locale, {
+  const day = new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-    hour: "numeric",
-    minute: "2-digit",
   }).format(date);
+  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+  return `${day}, ${time}`;
 }
+
+const VIEW_KEY = "unsloth_library_picker_view";
+type PickerView = "grid" | "list";
+
+function readView(): PickerView {
+  try {
+    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+const noop = () => {};
 
 function attachmentLimit(item: LibraryItem): number {
   const kind = fileKind(item);
@@ -85,6 +100,16 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<PickerView>(readView);
+  const toggleView = () => {
+    const next = view === "grid" ? "list" : "grid";
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Storage blocked: the choice lasts until the picker closes.
+    }
+  };
   const valid = useCallback(
     () =>
       mounted.current &&
@@ -163,6 +188,21 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
     }
   };
 
+  // The Library's cards open through these actions; here opening a card attaches it.
+  const pickActions: LibraryActions = {
+    folders: [],
+    openItem: (item) => void select(item),
+    openFolder: noop,
+    chatAbout: noop,
+    editImage: noop,
+    toggleFavorite: noop,
+    download: noop,
+    rename: noop,
+    moveTo: noop,
+    moveToNewFolder: noop,
+    remove: noop,
+  };
+
   return (
     <Dialog
       open
@@ -170,7 +210,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
         if (!open) onClose();
       }}
     >
-      <DialogContent className="flex max-h-[min(85dvh,46rem)] flex-col gap-5 sm:max-w-2xl">
+      <DialogContent className="flex max-h-[min(85dvh,46rem)] flex-col gap-5 rounded-[20px] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Add from Library</DialogTitle>
           <DialogDescription className="sr-only">
@@ -181,12 +221,29 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
           shouldFilter={false}
           className="flex min-h-0 flex-1 flex-col bg-transparent [&_[data-slot=command-input-wrapper]]:pb-3 [&_[data-slot=input-group]]:h-11 [&_[data-slot=input-group]]:rounded-full [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:border-border [&_[data-slot=input-group]]:bg-transparent [&_[data-slot=input-group]]:px-1.5 [&_[data-slot=command-input]]:text-ui-15"
         >
-          <CommandInput
-            placeholder="Search Library"
-            value={query}
-            onValueChange={setQuery}
-            disabled={pending}
-          />
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <CommandInput
+                placeholder="Search Library"
+                value={query}
+                onValueChange={setQuery}
+                disabled={pending}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={toggleView}
+              aria-label={view === "grid" ? t("library.toolbar.listView") : t("library.toolbar.gridView")}
+              title={view === "grid" ? t("library.toolbar.list") : t("library.toolbar.grid")}
+              className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <HugeiconsIcon
+                icon={view === "grid" ? LeftToRightListBulletIcon : GridViewIcon}
+                strokeWidth={1.75}
+                className="size-5"
+              />
+            </button>
+          </div>
           <CommandList aria-label="Library files" className="max-h-none min-h-0 flex-1 scroll-py-2">
             {loading || pending ? (
               <Spinner
@@ -194,14 +251,24 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                 label={pending ? "Attaching file" : "Loading Library"}
               />
             ) : null}
-            {!loading && !pending ? (
+            {/* On results, not cmdk's empty state: grid cards are not cmdk items. */}
+            {!loading && !pending && results.length === 0 ? (
               <CommandEmpty className="py-10 text-center text-ui-14 text-muted-foreground">
                 {query.trim() ? `No results for "${query.trim()}"` : "Files you save or generate show up here."}
               </CommandEmpty>
             ) : null}
-            {results.map((item) => {
-              const kind = fileKind(item);
-              return (
+            {view === "grid" ? (
+              <div className="p-1">
+                <LibraryActionsProvider value={pickActions}>
+                  <Masonry
+                    items={results}
+                    getKey={(item) => item.id}
+                    render={(item) => <ItemCard item={item} menu={false} />}
+                  />
+                </LibraryActionsProvider>
+              </div>
+            ) : (
+              results.map((item) => (
                 <CommandItem
                   key={item.id}
                   value={item.id}
@@ -211,13 +278,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                   }}
                   className="relative gap-3.5 rounded-xl px-3 py-2.5 after:pointer-events-none after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border/60 last:after:hidden data-selected:after:hidden"
                 >
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/80">
-                    <HugeiconsIcon
-                      icon={KIND_ICONS[kind]}
-                      strokeWidth={1.75}
-                      className={cn("size-[calc(18px*var(--ui-space-scale,1))]", KIND_ICON_CLASS[kind])}
-                    />
-                  </span>
+                  <ItemTile item={item} />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate text-ui-15 text-foreground">{item.name}</span>
                     <span className="truncate text-ui-13 text-muted-foreground">
@@ -226,8 +287,8 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                     </span>
                   </span>
                 </CommandItem>
-              );
-            })}
+              ))
+            )}
           </CommandList>
         </Command>
         {error ? (
