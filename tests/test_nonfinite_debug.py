@@ -306,7 +306,7 @@ def nfd_callback_base():
 
 
 def test_fullgraph_compiled_region_reports_at_its_boundary():
-    # A compiled decoder layer calls non-leaf children (mlp, self_attn): their traced grad hooks broke fullgraph.
+    # A compiled decoder layer calls non-leaf children (mlp, self_attn): grad hooks registered there broke fullgraph.
     torch._dynamo.reset()
     model = _tiny_llama()
     for layer in model.model.layers:
@@ -315,18 +315,24 @@ def test_fullgraph_compiled_region_reports_at_its_boundary():
     loss = _step(model)
     assert not torch.isfinite(loss)
     report = tracker.resolve(step = 3)
-    assert report == {"phase": "forward", "step": 3, "module": "model.layers.2", "leaf": None}
+    assert report == {
+        "phase": "forward",
+        "step": 3,
+        "module": "model.layers.2.mlp",
+        "leaf": "model.layers.2.mlp.down_proj",
+    }
     torch._dynamo.reset()
 
 
 def test_dtensor_output_is_checked_on_its_local_shard(tmp_path):
-    dist = pytest.importorskip("torch.distributed")
-    if not dist.is_available():
-        pytest.skip("torch.distributed unavailable")
+    dist = torch.distributed
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch.distributed with gloo unavailable")
+    pytest.importorskip("torch.distributed.tensor")
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor, Shard
 
-    dist.init_process_group("gloo", init_method = f"file://{tmp_path}/pg", rank = 0, world_size = 1)
+    dist.init_process_group("gloo", init_method = (tmp_path / "pg").as_uri(), rank = 0, world_size = 1)
     try:
         mesh = init_device_mesh("cpu", (1,))
 
@@ -346,7 +352,7 @@ def test_dtensor_output_is_checked_on_its_local_shard(tmp_path):
 
 
 @pytest.mark.parametrize("fullgraph", [True, False])
-def test_whole_model_compile_reports_at_the_root(fullgraph):
+def test_whole_model_compile_names_the_module(fullgraph):
     torch._dynamo.reset()
     model = torch.nn.Sequential(
         torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), torch.nn.Linear(8, 2)
@@ -358,8 +364,8 @@ def test_whole_model_compile_reports_at_the_root(fullgraph):
     assert x.grad is not None
     assert tracker.resolve(step = 1) is None
     with torch.no_grad():
-        model[1].weight.fill_(float("inf"))
+        model[0][0].weight.fill_(float("inf"))
     compiled(x).sum().backward()
-    with pytest.raises(FloatingPointError):
+    with pytest.raises(FloatingPointError, match = r"`0` \(first leaf: 0\.0\)"):
         tracker.resolve(step = 2)
     torch._dynamo.reset()

@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Flags sync once per optimizer step, never per module. Under reentrant checkpointing, backward
-covers only the non-checkpointed parts; compiled regions report at their boundary.
+covers only the non-checkpointed parts; inside compiled regions only forward outputs are checked, and a
+torch checkpoint inside a fullgraph region rejects the hooks' side effects.
 """
 
 import os
@@ -83,7 +84,6 @@ class NonFiniteTracker:
             is_leaf = next(module.children(), None) is None
             self.handles.append(module.register_forward_hook(self._make_hook(name, is_leaf)))
 
-    # Root hooks record even when traced: a whole-model compile then still reports at the root.
     def _root_pre(self, module, args):
         self.root_depth += 1
 
@@ -98,9 +98,6 @@ class NonFiniteTracker:
 
     def _make_hook(self, name, is_leaf):
         def hook(module, args, output):
-            # Traced child hooks (grad hooks, checkpoint regions) break fullgraph: compiled regions report at their boundary.
-            if torch.compiler.is_compiling():
-                return
             if self.reported or self.root_depth == 0 or not self.model.training:
                 return
             tensor = _first_tensor(output)
@@ -110,7 +107,13 @@ class NonFiniteTracker:
             if flag is None:
                 return
             self.forward_events.append((name, is_leaf, flag))
-            if self.check_backward and not is_leaf and tensor.requires_grad:
+            # A grad hook registered while traced breaks fullgraph; compiled regions check gradients at their boundary.
+            if (
+                self.check_backward
+                and not is_leaf
+                and tensor.requires_grad
+                and not torch.compiler.is_compiling()
+            ):
                 events = self.backward_events
 
                 def grad_hook(grad):
@@ -167,8 +170,11 @@ class NonFiniteTracker:
         self.report = report
         leaf = f" (first leaf: {report['leaf']})" if report["leaf"] else ""
         what = "output" if report["phase"] == "forward" else "output gradient"
+        rank = ""
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            rank = f" (rank {torch.distributed.get_rank()}, sharded outputs checked locally)"
         message = (
-            f"Unsloth: step {step}: first non-finite {what} (NaN/Inf) came from "
+            f"Unsloth: step {step}{rank}: first non-finite {what} (NaN/Inf) came from "
             f"`{report['module']}`{leaf}. Set {_ENV}=0 to turn this check off."
         )
         if self.mode == "raise":
