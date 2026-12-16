@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import logging
 import copy
 
@@ -3316,6 +3317,7 @@ class FastSentenceTransformer(FastModel):
         return st_model
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -3429,7 +3431,7 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed the adapter init like FastModel.get_peft_model; None keeps the caller's RNG (#14327).
+                # Seed like FastModel.get_peft_model; an omitted seed arrives here as 3407 + call count.
                 if random_state is not None:
                     from transformers import set_seed as transformers_set_seed
                     transformers_set_seed(random_state)
