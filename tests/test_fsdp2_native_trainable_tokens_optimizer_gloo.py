@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Regression: FSDP2 optimizer build must not merge sharded PEFT token rows ("mixed torch.Tensor and DTensor")."""
 
 from __future__ import annotations
 

@@ -1202,7 +1202,6 @@ def _embedding_weight_ids(model):
     ids = set()
 
     def add_weight(module):
-        # Token adapter .weight is a merged copy, not the stepped param; merging fails outside FSDP2 forward.
         if getattr(module, "token_adapter", None) is not None:
             return
         weight = getattr(module, "weight", None)
@@ -1217,7 +1216,6 @@ def _embedding_weight_ids(model):
                 add_weight(getattr(owner, getter)())
             except Exception:
                 continue
-        # Transformers 4.x can return None despite having an lm_head.
         add_weight(getattr(owner, "lm_head", None))
     return ids
 

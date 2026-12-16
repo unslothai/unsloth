@@ -1556,7 +1556,6 @@ def _embedding_weight_ids(model):
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
                 module = getattr(owner, getter)()
-                # PEFT token rows have their own IDs. Reading .weight would merge sharded rows.
                 weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             except Exception:
                 continue
