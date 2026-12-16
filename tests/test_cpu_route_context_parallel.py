@@ -165,10 +165,19 @@ cfg = trl.SFTConfig(
     report_to = "none", logging_steps = 1, save_strategy = "no", dataset_num_proc = 1,
     max_length = 32, padding_free = False, ddp_find_unused_parameters = False,
 )
+kwargs = {}
 if MODE == "config":
     cfg.context_parallel_size = 2
     cfg.context_parallel_backend = "ulysses"
-trainer = trl.SFTTrainer(model = model, args = cfg, train_dataset = ds, processing_class = tok)
+elif MODE == "training_arguments":
+    # Plain TrainingArguments: TRL rebuilds an SFTConfig from to_dict(), the CP keywords must survive that.
+    import transformers
+    cfg = transformers.TrainingArguments(
+        output_dir = OUT, max_steps = 2, per_device_train_batch_size = 2, learning_rate = 1e-3,
+        report_to = "none", logging_steps = 1, save_strategy = "no", ddp_find_unused_parameters = False,
+    )
+    kwargs = {"context_parallel_size": 2, "context_parallel_backend": "ulysses"}
+trainer = trl.SFTTrainer(model = model, args = cfg, train_dataset = ds, processing_class = tok, **kwargs)
 manager = getattr(trainer, "_context_parallel_manager", None)
 trainer.train()
 losses = [h["loss"] for h in trainer.state.log_history if "loss" in h]
@@ -185,7 +194,7 @@ def _free_port():
     return free_port()
 
 
-@pytest.mark.parametrize("mode", ["config", "env"])
+@pytest.mark.parametrize("mode", ["config", "env", "training_arguments"])
 def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
     pytest.importorskip("trl")
     port = _free_port()

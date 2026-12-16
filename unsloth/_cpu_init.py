@@ -1316,7 +1316,15 @@ def _install_cpu_context_parallel():
         if config is not None:
             for key, value in cp.items():
                 setattr(config, key, value)
-        return original_init(self, *args, **kwargs)
+        result = original_init(self, *args, **kwargs)
+        # TRL rebuilds plain TrainingArguments via to_dict(), dropping these non-dataclass
+        # fields. Restore them on the actual SFTConfig before the CP manager is created.
+        resolved = getattr(self, "args", None)
+        if config is not None and resolved is not None and resolved is not config:
+            for key in cp_keys:
+                if hasattr(config, key):
+                    setattr(resolved, key, getattr(config, key))
+        return result
 
     @functools.wraps(original_init)
     def __init__(self, *args, **kwargs):
