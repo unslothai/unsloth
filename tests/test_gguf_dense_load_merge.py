@@ -106,3 +106,41 @@ def test_models_not_loaded_from_a_gguf_keep_the_checkpoint_merge(tmp_path):
     model = _dense_lora(tmp_path, record = False)
     with gp.gguf_dense_base_for_merge(model, tmp_path / "merged") as resolver:
         assert resolver is None
+
+
+@pytest.mark.parametrize("init", ["pissa", "olora"])
+def test_residual_init_on_a_dense_gguf_load_exports_the_trained_weights(
+    tmp_path, monkeypatch, init
+):
+    # PiSSA / OLoRA rewrote the live base to W - D0. The merge reads that live base, so it must add the plain
+    # adapter delta, not the delta relative to the original checkpoint (which would subtract D0 twice).
+    from transformers import AutoModelForCausalLM
+    from safetensors.torch import load_file
+    from unsloth.models._utils import snapshot_residual_lora_init
+    from unsloth.save import unsloth_generic_save
+
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "cpu")
+    _new_gguf_path()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path, gguf_file = "tiny.gguf", dtype = torch.float32
+    )
+    gp._remember_gguf_load(model, "tiny.gguf")
+    config = peft.LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = ["q_proj", "down_proj"], init_lora_weights = init
+    )
+    model = peft.get_peft_model(model, config)
+    snapshot_residual_lora_init(model, init)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_B" in name:
+                param.add_(torch.randn_like(param) * 0.05)
+    expected = _expected(model)
+    out = tmp_path / "merged"
+    unsloth_generic_save(model, None, str(out), save_method = "merged_16bit", dtype = torch.float32)
+    tensors = {}
+    for f in out.glob("*.safetensors"):
+        tensors.update(load_file(f))
+    for name in ("model.layers.0.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.weight"):
+        torch.testing.assert_close(tensors[name], expected[name], rtol = 0, atol = 1e-4)

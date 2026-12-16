@@ -6547,8 +6547,8 @@ def gguf_dense_base_for_merge(
     dtype = None,
 ):
     """Yields a merge-base resolver pointing at a temporary dequantized copy of the base, or None when the model
-    is neither a packed GGUF model nor a dense GGUF load (whose 16-bit weights exist only in memory). The copy sits beside `save_directory` and is removed afterwards. `dtype`: the
-    copy's dtype (default the compute dtype); a float32 export decodes the blocks in float32."""
+    is neither a packed GGUF model nor a dense GGUF load. The copy sits beside `save_directory` and is removed
+    afterwards. `dtype`: the copy's dtype (default the compute dtype); a float32 export decodes the blocks in float32."""
     dense = not is_gguf_packed_model(model)
     if dense and not is_gguf_dense_load(model):
         yield None
