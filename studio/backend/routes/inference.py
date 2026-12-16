@@ -38174,10 +38174,11 @@ async def produce_openai_chat_completions(
                             _tool_decode_finished = True
                             break
 
-                        # A provisional card opens while the model still writes the call's
-                        # arguments: only the start that runs the tool releases the slot.
-                        running_start = event["type"] == "tool_start" and not (
-                            (event.get("provenance") or {}).get("provisional")
+                        # The argument preview opens while the model still writes the call:
+                        # only the start that runs (or gates) the tool releases the slot. The real
+                        # start keeps the provisional provenance, which cannot tell them apart.
+                        running_start = event["type"] == "tool_start" and not event.get(
+                            "argument_preview"
                         )
                         if running_start:
                             _tools_running.add(event.get("tool_call_id"))

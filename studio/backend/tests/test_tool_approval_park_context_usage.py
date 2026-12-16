@@ -138,14 +138,17 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
             return {}
 
         def generate_chat_completion_with_tools(self, **kwargs):
-            # A provisional card while the model still writes the arguments, then the real start.
-            yield {
-                "type": "tool_start",
-                "tool_name": "terminal",
-                "tool_call_id": "call_1",
-                "arguments": {},
-                "provenance": {"provisional": True},
-            }
+            # Argument previews while the model still writes, then the real starts, which keep
+            # the provisional provenance of a previewed call.
+            for call in ("call_1", "call_2"):
+                yield {
+                    "type": "tool_start",
+                    "tool_name": "terminal",
+                    "tool_call_id": call,
+                    "arguments": {},
+                    "provenance": {"provisional": True},
+                    "argument_preview": True,
+                }
             lease_log.append("writing-arguments")
             for call in ("call_1", "call_2"):
                 yield {
@@ -153,6 +156,7 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
                     "tool_name": "terminal",
                     "tool_call_id": call,
                     "arguments": {"command": "sleep 60"},
+                    "provenance": {"provisional": True},
                 }
             lease_log.append("tools-running")
             yield {"type": "heartbeat"}
