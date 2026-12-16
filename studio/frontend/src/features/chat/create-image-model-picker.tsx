@@ -92,8 +92,8 @@ function PickerSection({
 function OnDeviceDot() {
   return (
     <span
-      aria-label="On device"
-      title="On device"
+      aria-label="Model file on device. Additional files may be needed."
+      title="Model file on device. Additional files may be needed."
       className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success"
     />
   );
@@ -498,7 +498,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       </div>
       {loadedChoice ? <PickerSection icon={CheckmarkCircle02Icon}>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}
-      {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>On device</PickerSection> : null}
+      {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>Model files on device</PickerSection> : null}
       {rows(onDevice, true)}
       <PickerSection icon={Navigation05Icon}>Discover models</PickerSection>
       {rows(recommended, false)}
