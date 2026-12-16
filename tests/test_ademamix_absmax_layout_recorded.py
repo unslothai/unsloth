@@ -211,3 +211,15 @@ def test_row_checkpoint_is_requantized_for_a_flat_kernel(mods, monkeypatch):
     torch.testing.assert_close(out[1], dense[1], rtol = 0, atol = 0)
     torch.testing.assert_close(out[0, :4096], dense[0, :4096], rtol = 0, atol = 0)
     torch.testing.assert_close(out[0, 4096:], dense[0, 4096:], rtol = 0.02, atol = 0)
+
+
+def test_a_failed_probe_is_not_recorded(mods, monkeypatch):
+    bo, _ = mods
+    _, opt, _ = _flat_checkpoint()
+    monkeypatch.setattr(bo, "_ADEMAMIX_PROBE_FAILED", {"cpu"})
+    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: True)
+    handle = opt.register_state_dict_post_hook(bo.ademamix_layout_hook)
+    try:
+        assert KEY not in opt.state_dict()
+    finally:
+        handle.remove()

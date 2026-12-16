@@ -203,7 +203,12 @@ def _ademamix_flat_absmax(device_type):
         flat = opt.state[p]["absmax1"].reshape(-1).float().cpu()
         return bool(flat[3] == 0 and flat[2] != 0)
     except Exception:
+        _ADEMAMIX_PROBE_FAILED.add(device_type)
         return True
+
+
+# Device types whose layout probe failed: their "flat" is a guess, never recorded in a checkpoint.
+_ADEMAMIX_PROBE_FAILED = set()
 
 
 def _ademamix_second_offset(n, blocks, device):
@@ -225,6 +230,8 @@ def ademamix_layout_hook(optimizer, state_dict):
         for p in g["params"]
     }
     flat = {bool(_ademamix_flat_absmax(kind)) for kind in kinds}
+    if kinds & _ADEMAMIX_PROBE_FAILED:
+        return state_dict
     # Parameters stepped by both kernels get no record: the loader infers each tensor's layout instead.
     if len(flat) == 1:
         state_dict[ADEMAMIX_FLAT_KEY] = flat.pop()
