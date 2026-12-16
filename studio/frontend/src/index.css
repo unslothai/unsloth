@@ -3128,7 +3128,7 @@ html[data-chat-font] .aui-root {
 		font-weight: 400 !important;
 	}
 
-	/* Every dropdown/menu/select/popover: borderless, the composer's shadow in light (toasts share it),
+	/* Every dropdown/menu/select/popover: borderless, chatbox shadow in light,
 	   none in dark. !important so it also overrides the bespoke menu shadows. */
 	[data-slot="dropdown-menu-content"],
 	[data-slot="dropdown-menu-sub-content"],
