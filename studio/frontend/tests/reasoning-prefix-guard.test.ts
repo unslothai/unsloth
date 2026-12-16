@@ -140,3 +140,41 @@ test("the dialog names effort changes as reasoning effort", async () => {
   assert.equal(useReasoningPrefixGuardStore.getState().pending?.subject, "thinking");
   useReasoningPrefixGuardStore.setState({ pending: null });
 });
+
+test("an unknown launch effort asks before a long chat changes effort", async () => {
+  useChatRuntimeStore.setState({
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    supportsReasoningOff: false,
+    reasoningEnabled: false,
+    reasoningEffort: "low",
+    reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffortDefault: null,
+    reasoningPrefixGroups: { low: 0, medium: 1, high: 2 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  let applied = 0;
+  guardReasoningChange({ enabled: true, effort: "low" }, () => applied++);
+  await tick();
+  assert.equal(applied, 0);
+  assert.ok(useReasoningPrefixGuardStore.getState().pending);
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});
+
+test("a pending change carries the chat and model it belongs to", async () => {
+  useChatRuntimeStore.setState({
+    activeThreadId: "thread-a",
+    supportsReasoningOff: true,
+    reasoningEnabled: false,
+    reasoningPrefixGroups: { off: 0, on: 1 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  guardReasoningChange({ enabled: true }, () => {});
+  await tick();
+  const { reasoningScope } = await import("../src/features/chat/lib/reasoning-prefix-guard.ts");
+  assert.equal(
+    useReasoningPrefixGuardStore.getState().pending?.origin,
+    reasoningScope(useChatRuntimeStore.getState()),
+  );
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});
