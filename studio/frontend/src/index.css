@@ -368,7 +368,6 @@
 	--chart-3: oklch(0.7014 0.1193 197.5897);
 	--chart-4: oklch(0.6926 0.1112 346.5775);
 	--chart-5: oklch(0.7497 0.1003 85.0057);
-	/* Grey sidebar against the white page; the tone difference is the separator. */
 	--sidebar-base: #f9f8f8;
 	--sidebar-foreground-base: oklch(0.1281 0 0);
 	--sidebar-primary: #17b88b;
@@ -499,12 +498,10 @@
 	--icon-btn-inset: calc((2rem * var(--ui-space-scale, 1) - var(--icon-size)) / 2);
 }
 
-/* Standard light only: the grey sidebar already separates, so its seam stays a hairline. */
 :root:not([data-palette], .dark) {
 	--sidebar-edge-ink: 6%;
 }
-/* The seam is one device pixel on Retina. Chromium snaps both a 0.5px border and a 0.5px box
-   up to a CSS pixel, so a 1px layer paints only its outer half; gradients raster per device pixel. */
+/* Half-pixel gradient, not a 0.5px border: Chromium snaps 0.5px borders/boxes up to 1 CSS px. */
 :root:not([data-palette], .dark) [data-slot="sidebar"] [data-sidebar="sidebar"] {
 	border-right-width: 0;
 }
