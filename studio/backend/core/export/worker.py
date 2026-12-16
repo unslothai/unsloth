@@ -822,6 +822,9 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     if sys.platform == "win32":
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
+    elif sys.platform.startswith("linux"):
+        from core._linux_cc import ensure_linux_c_compiler
+        ensure_linux_c_compiler(logger)
 
     # Before transformers / unsloth_zoo: real torchao via unsloth's shim on Windows ROCm, else the stub.
     from core._torchao_stub import install_torchao_windows_rocm_real_or_stub
