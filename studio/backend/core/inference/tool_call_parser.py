@@ -215,7 +215,7 @@ _HAND_BACK = re.compile(
     r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+(?:(?:for|on)\s+you\b|(?:until|till)\s+you\b|(?:for|on)\s+"
     + _YOUR_INPUT
     + r")"
-    r"|(?:^\W*|[,;:]\s*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:let me know|tell me)\b(?!\s+(?:if|whether)\b)[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
+    r"|(?:^\W*|(?:[,;:—–]|\s-)\s*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:let me know|tell me)\b(?!\s+(?:if|whether)\b)[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
     r"|^\W*if\s+(?:you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to|(?=\s*,))|you(?:['’]re|\s+are)\s+(?:ok(?:ay)?|happy|fine|good)"
     r"|(?:that|this|these|those)\s+(?:works\s+for\s+you|looks?\s+(?:good|right|ok(?:ay)?|fine)\s+to\s+you|sounds?\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\s+is|['’]s)\s+(?:ok(?:ay)?|fine)\s+(?:with|for|by)\s+you)\b"
     r"(?=[^.!?\n]{0,60}?\b(?:i['’]ll|i\s+will)\b(?!\s+also\b))"
@@ -225,13 +225,16 @@ _HAND_BACK = re.compile(
     + _YOUR_INPUT
     + r"))"
     r"|\bhear\s+(?:back\s+)?from\s+you\b|(?:^\W*|\bi['’]ll\s+|\bi\s+will\s+)wait\s+to\s+hear(?:\s+back)?\W*\Z"
-    r"|\bi['’]ll\s+wait(?:\s+here)?\W*\Z"
+    r"|\b(?:(?:i['’]ll|i\s+will)\s+wait|(?:i['’]m|i\s+am)\s+waiting)(?:\s+here)?\W*\Z"
     r"|^[^\w\"'“‘`]*(?:approve(?:\s+(?:it|them|this|these|those))?,?\s+(?:and|then)\s+(?:i['’]ll|i\s+will)|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
     r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
     r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
     r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
 )
 _IF_SO = re.compile(r"(?i)\W*if\s+(?:so|yes)\b")
+_ASKS_USER = re.compile(
+    r"(?i)\byour?\b|\b(?:look|sound|seem)s?\s+(?:good|right|ok(?:ay)?|fine)\b|\bready\b|\bok(?:ay)?\b"
+)
 # Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
 _QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)")
 
@@ -263,7 +266,8 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
             asked = masked[:start].rstrip()
             if asked.endswith(("?", "？")):
                 before = _BEFORE_LAST_SENTENCE.match(asked[:-1])
-                if _HAND_BACK.search(asked[before.end() if before else 0 :]):
+                question = asked[before.end() if before else 0 :]
+                if _HAND_BACK.search(question) or _ASKS_USER.search(question):
                     return False
         if INTENT_SIGNAL.search(tail[start:]):
             return True

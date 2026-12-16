@@ -3500,6 +3500,13 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits. Should I? If yes, I'll proceed.",
             "I'll apply the edits. I won't touch anything until you confirm.",
             "I'll apply the edits. I'll hold off until you reply.",
+            "I'll apply the edits. Does that look good? If so, I'll apply them.",
+            "I'll apply the edits. Ready to proceed? If so, I'll apply them.",
+            "I'll apply the edits. Is that okay with you? If so, I'll write it.",
+            "I'll apply the edits. I will wait.",
+            "I'll apply the edits. I'm waiting.",
+            "I've drafted the edits — let me know and I'll apply them.",
+            "I'll apply the edits - let me know and I'll apply them.",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3563,6 +3570,10 @@ class TestGGUFSafetensorsHealingParity:
             "I'll run the tests. If you'd like, I'll also add a coverage report.",
             'I\'ll update the button label to:\n"Approve"',
             "I'll rename the action to:\n`approve`",
+            "I'll run it. Did it compile? If so, I'll deploy.",
+            "I'll search the docs. Is the API key set? If yes, I'll call it.",
+            "I'll start the server and I'm waiting for it to boot, then I'll check.",
+            "I'll run the build - it will let me know and I'll fix errors.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
