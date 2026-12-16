@@ -360,6 +360,45 @@ def test_lora_init_leaves_the_rng_unless_random_state_is_set(checkpoint):
     assert first and all(torch.equal(first[n], second[n]) for n in first)
 
 
+def test_omitted_random_state_seeds_each_call_and_restores_the_rng(checkpoint):
+    import random
+
+    import numpy as np
+
+    lora_init_seed = pytest.importorskip("unsloth_zoo.lora_init_seed")
+
+    def load():
+        model, _ = FastDecisionModel.from_pretrained(
+            str(checkpoint), use_gradient_checkpointing = False
+        )
+        return model
+
+    def adapters(model, **kwargs):
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, **kwargs)
+        return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_A" in n}
+
+    def snapshot():
+        return torch.get_rng_state(), np.random.get_state()[1].copy(), random.getstate()
+
+    explicit = adapters(load(), random_state = 3407)
+    lora_init_seed.reset_default_lora_seed_counter()  # as in a fresh process
+    model = load()
+    random.seed(1)
+    np.random.seed(1)
+    torch.manual_seed(1)
+    before = snapshot()
+    first = adapters(model)
+    after = snapshot()
+    # No hidden reseed and no draws from the caller's streams.
+    assert torch.equal(after[0], before[0])
+    assert np.array_equal(after[1], before[1]) and after[2] == before[2]
+    # The first omitted seed matches random_state = 3407, so fresh processes and ranks agree.
+    assert first and all(torch.equal(first[n], explicit[n]) for n in first)
+    # A second get_peft_model in the same process (LoRA, merge, LoRA again) draws a new basis.
+    second = adapters(load())
+    assert all(not torch.equal(first[n], second[n]) for n in first)
+
+
 @pytest.mark.parametrize("lora", [True, False])
 def test_head_learning_rate_and_weight_decay(checkpoint, tmp_path, lora):
     model, tokenizer = FastDecisionModel.from_pretrained(
