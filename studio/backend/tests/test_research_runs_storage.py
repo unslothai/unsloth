@@ -4844,7 +4844,8 @@ def test_insert_server_chat_message_indexes_entries_like_a_rebuild():
     assert _inventory_snapshot() == (0, rows)
 
 
-def test_stale_recovery_cannot_reopen_cancelled_research(research_home):
+@pytest.mark.parametrize("generation", ["stale", None])
+def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generation):
     _create()
     _cancel_run()
     assert (
@@ -4852,7 +4853,7 @@ def test_stale_recovery_cannot_reopen_cancelled_research(research_home):
             thread_id = "thread-1",
             user_message_id = "user-1",
             assistant_message_id = "assistant-1",
-            recovered_generation_id = "stale",
+            recovered_generation_id = generation,
             config = {},
         )
         is None
@@ -4885,7 +4886,16 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(research
             "UPDATE chat_messages SET metadata_json=?, content_json=? WHERE id='assistant-1'",
             (
                 json.dumps({"generationRunId": "gen-1", "generationSettled": False}),
-                json.dumps([{"type": "text", "text": "I'll research that."}]),
+                json.dumps(
+                    [
+                        {"type": "text", "text": "I'll research that."},
+                        {
+                            "type": "source",
+                            "id": "https://docs.example/",
+                            "url": "https://docs.example/",
+                        },
+                    ]
+                ),
             ),
         )
         conn.commit()

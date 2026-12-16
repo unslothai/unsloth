@@ -176,6 +176,16 @@ def _bind_assistant_locked(
         "researchPlanRevision": plan_revision,
         "serverManaged": True,
     }
+    if (
+        recovered_generation_id is None
+        and conn.execute(
+            """SELECT 1 FROM chat_generation_runs
+           WHERE thread_id=? AND user_message_id=? AND assistant_message_id=? AND cancel_requested=1""",
+            (thread_id, user_message_id, assistant_message_id),
+        ).fetchone()
+    ):
+        # A suspended live tab can arrive after Stop, without a recovered generation ID.
+        raise ResearchConflictError("The research handoff was stopped")
     if recovered_generation_id is not None:
         # Recovery hides the tool card. Check the original event before treating text as a preamble.
         generation = conn.execute(
@@ -218,7 +228,8 @@ def _bind_assistant_locked(
     )
     # Bind only to an empty placeholder or this run's message, or an existing answer is overwritten.
     parts = _loads(message["content_json"], [])
-    # A preamble beside the deep_research call is not a prior answer; only text without the handoff refuses the bind, but source parts still do.
+    # Only the validated generation above proves that sources belong to the same turn.
+    # An unverified tool card alone must never replace a sourced answer.
     has_research_handoff = recovered_generation_id is not None or any(
         isinstance(part, dict)
         and part.get("type") == "tool-call"
@@ -233,7 +244,7 @@ def _bind_assistant_locked(
                 and (part.get("text") or "").strip()
                 and not has_research_handoff
             )
-            or part.get("type") == "source"
+            or (part.get("type") == "source" and recovered_generation_id is None)
         )
         and part.get("researchRunId") is None
         for part in parts
@@ -390,9 +401,12 @@ def rebind_cancelled(
             return None
         # A late follower cannot undo Stop. Only a genuinely newer generation
         # can reuse this claim. Check under the same lock as the rebind.
-        if recovered_generation_id is not None and (
-            run["assistant_message_id"] == assistant_message_id
-            or not conn.execute(
+        if assistant_message_id and run["assistant_message_id"] == assistant_message_id:
+            conn.commit()
+            return None
+        if (
+            recovered_generation_id is not None
+            and not conn.execute(
                 """SELECT 1 FROM chat_generation_runs
                    WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
                      AND status='completed' AND cancel_requested=0 AND created_at > ?""",

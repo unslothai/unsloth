@@ -1888,7 +1888,7 @@ test("off-screen research keeps a store follower after creation or adoption", as
   }
 });
 
-test("the pending research placeholder keeps the search card without derived sources", async () => {
+test("ordinary replies and research handoffs keep identical search sources at the final sequence", async () => {
   const events = [
     { ...start("ws"), tool_name: "web_search" },
     { ...end("ws"), result: "Title: Docs\nURL: https://docs.unsloth.ai/\nSnippet: guide" },
@@ -1898,6 +1898,9 @@ test("the pending research placeholder keeps the search card without derived sou
   const settings = { inferenceRequest: { model: "local" } };
   const ordinary = await recoverRun([], events.slice(0, 2), { researchSettings: settings });
   assert.deepEqual(ordinary.content.map((part) => part.type), ["tool-call", "source"]);
+  for (const saved of ordinary.snapshots) {
+    if (saved.metadata.generationSeq === 2) assert.deepEqual(saved.content, ordinary.content);
+  }
   for (const cursor of [0, events.length]) {
     const recovered = await recoverRun(cursor ? ordinary.content : [], events, {
       cursor,
@@ -1908,7 +1911,7 @@ test("the pending research placeholder keeps the search card without derived sou
       },
     });
     assert.equal(recovered.shownMetadata?.researchRunId, "research");
-    assert.deepEqual(recovered.content.map((part) => part.type), ["tool-call"]);
+    assert.deepEqual(recovered.content.map((part) => part.type), ["tool-call", "source"]);
   }
 });
 

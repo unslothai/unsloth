@@ -1302,6 +1302,16 @@ def test_stop_after_completion_only_fences_a_pending_research_handoff(chat_home,
                 recovered_generation_id = "run-1",
                 config = {},
             )
+        # The suspended live tab does not supply a recovered generation ID.
+        with pytest.raises(research_runs_db.ResearchConflictError):
+            research_runs_db.create_run(
+                run_id = "late-live",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = "user-1",
+                assistant_message_id = "assistant-1",
+                config = {},
+            )
         assert not research_runs_db.has_thread_claim("thread-1")
 
 

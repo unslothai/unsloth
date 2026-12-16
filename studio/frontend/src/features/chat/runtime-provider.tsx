@@ -1652,7 +1652,6 @@ function scheduleGenerationRecovery(
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "quote_cut";
     let currentMetadata = { ...metadata };
-    let pendingHandoff = false;
     let stopped = false;
     const serverCancel = () => {
       stopped = true;
@@ -1667,14 +1666,14 @@ function scheduleGenerationRecovery(
     });
 
     // Save and finalisation share one rebuild, or names lag or are empty.
-    const rebuild = (includeSearchSources = true) => {
-      const parts = restoreCarriedPartsFromRaw(
-        reasoningOpen ? `${raw}</think>` : raw,
-        carried,
-        { parseThink },
-      );
-      return (includeSearchSources ? toolRecovery.withSources(parts) : parts) as MessageRecord["content"];
-    };
+    const rebuild = () =>
+      toolRecovery.withSources(
+        restoreCarriedPartsFromRaw(
+          reasoningOpen ? `${raw}</think>` : raw,
+          carried,
+          { parseThink },
+        ),
+      ) as MessageRecord["content"];
     const toolNames = (content: MessageRecord["content"]): string[] =>
       (Array.isArray(content) ? content : []).flatMap((part) => {
         const card = part as { type?: string; toolName?: unknown };
@@ -1690,9 +1689,7 @@ function scheduleGenerationRecovery(
       save = true,
     ) => {
       currentMetadata = nextMetadata;
-      // Derived search sources would make the placeholder look like an existing answer.
-      // Keep the search cards and rebuild their sources when an ordinary reply settles.
-      const content = rebuild(!pendingHandoff || nextMetadata.generationSettled === true);
+      const content = rebuild();
       if (save) {
         await saveStoredChatMessage({
           id: storedMessage.id,
@@ -1745,6 +1742,7 @@ function scheduleGenerationRecovery(
     };
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
+    let pendingHandoff = false;
     const publish = async (run: ChatGenerationRun) => {
       const status = run.status;
       const runModel = useChatRuntimeStore
