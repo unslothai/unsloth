@@ -357,10 +357,12 @@ export function usePlusMenuSearch(
   }, [atGone]);
 
   // An @ starting a word at the end of the text opens the panel; mid-word it is an address or a handle.
+  // On the document: dictation swaps the textarea out, and a listener on the old node would go deaf.
   useEffect(() => {
-    const input = inputRef.current;
-    if (open || !input) return;
+    if (open) return;
     const onInput = (event: Event) => {
+      const input = inputRef.current;
+      if (!input || event.target !== input) return;
       const { inputType, data, isComposing } = event as InputEvent;
       if (inputType !== "insertText" || data !== "@" || isComposing) return;
       const { value, selectionStart, selectionEnd } = input;
@@ -370,8 +372,8 @@ export function usePlusMenuSearch(
       atBase.current = before;
       openFromAtRef.current();
     };
-    input.addEventListener("input", onInput);
-    return () => input.removeEventListener("input", onInput);
+    document.addEventListener("input", onInput, true);
+    return () => document.removeEventListener("input", onInput, true);
   }, [open, inputRef]);
 
   const textRef = useRef(text);

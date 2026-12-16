@@ -2,10 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { type SkillRecord, useSkillsCatalog } from "@/features/chat";
+import {
+  type SkillRecord,
+  refreshSkillsCatalog,
+  useSkillsCatalog,
+} from "@/features/chat";
 import { Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type RefObject, useMemo } from "react";
+import { type RefObject, useEffect, useMemo } from "react";
 import { PlusItemText } from "./plus-menu-parts";
 import {
   mentionableSkills,
@@ -21,6 +25,11 @@ export function usePlusSkillMatches(
   enabled: boolean,
 ): SkillRecord[] {
   const { skills } = useSkillsCatalog();
+  // A fresh search re-reads the folders (throttled), so a skill written since page load is offered.
+  const searching = enabled && query !== "";
+  useEffect(() => {
+    if (searching) refreshSkillsCatalog();
+  }, [searching]);
   return useMemo(
     () =>
       enabled && query

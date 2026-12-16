@@ -246,6 +246,10 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /if \(inputType !== "insertText" \|\| data !== "@" \|\| isComposing\) return;/);
   assert.match(parts, /if \(before && !\/\\s\$\/\.test\(before\)\) return;/);
   assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
+  // On the document, checked against the current node: dictation remounts the textarea.
+  assert.match(parts, /document\.addEventListener\("input", onInput, true\);/);
+  assert.match(parts, /if \(!input \|\| event\.target !== input\) return;/);
+  assert.match(readSrc("components/assistant-ui/plus-menu-skills.tsx"), /if \(searching\) refreshSkillsCatalog\(\);/);
   // Enhance's own field runs without a menu pick, so it restores the draft before rewriting it.
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /onClose=\{\(\) => \{[\s\S]{0,140}search\.restoreDraft\(\);\s*setPlusMenuOpen\(false\);/);
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
