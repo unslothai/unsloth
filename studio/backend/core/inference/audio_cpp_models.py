@@ -2576,7 +2576,6 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
 
 
 def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:
-    """Names in ``options`` whose ``OptionRule.requires`` condition ``options`` does not meet."""
     rules = rules_for(model.family, _rule_text(model), Path(model.variant.primary).name)
     return {
         name

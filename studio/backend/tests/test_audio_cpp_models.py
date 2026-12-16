@@ -686,8 +686,6 @@ def test_qwen3_tts_package_kind_comes_from_its_name(hub):
 
 
 def test_qwen3_tts_sends_text_conditioning_only_for_timbre_only_cloning(hub, monkeypatch):
-    # The shared runtime spec defaults text_conditioning_mode to prefill; session.cpp refuses it
-    # unless Base clones with x_vector_only_mode=true (#23830).
     spec = {
         "family": "qwen3_tts",
         "tasks": ["tts", "clone", "design"],
