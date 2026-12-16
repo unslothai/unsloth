@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type ConnectionVoice, fetchConnectionVoices } from "@/features/audio/api";
-import { speechCatalog } from "@/features/audio/hooks/use-speak-connection";
+import { speechCatalog, speechCatalogKey } from "@/features/audio/hooks/use-speak-connection";
 import {
   type ConnectionSpeechModel,
   connectionSpeechModels,
@@ -46,7 +46,7 @@ function useKeyed<T>(key: string, load: () => Promise<T>): T | undefined {
 
 export function useSpeechCatalog(connection: ExternalProviderConfig | undefined): readonly ConnectionSpeechModel[] | undefined {
   const direct = connection && isDirectOpenAISpeechProvider(connection) ? connection : undefined;
-  return useKeyed(direct ? direct.id : "", () => (direct ? speechCatalog(direct) : Promise.resolve(undefined)));
+  return useKeyed(direct ? speechCatalogKey(direct) : "", () => (direct ? speechCatalog(direct) : Promise.resolve(undefined)));
 }
 
 export function useConnectionVoices(providerId: string, model: string): ConnectionVoice[] {
