@@ -93,6 +93,21 @@ def _webp_to_supported(match: re.Match[str]) -> str:
     return f'<img src="data:image/{kind};base64,{encoded}"'
 
 
+def _without_glyph_substitution(font: bytes) -> bytes:
+    """MuPDF writes the wrong Unicode for glyphs only GSUB reaches (ligatures), so copied text came out garbled."""
+    count = int.from_bytes(font[4:6], "big")
+    records = [font[12 + 16 * index : 28 + 16 * index] for index in range(count)]
+    kept = [record for record in records if record[:4] != b"GSUB"]
+    shift = 16 * (count - len(kept))
+    directory = b"".join(
+        record[:8] + (int.from_bytes(record[8:12], "big") - shift).to_bytes(4, "big") + record[12:]
+        for record in kept
+    )
+    return (
+        font[:4] + len(kept).to_bytes(2, "big") + font[6:12] + directory + font[12 + 16 * count :]
+    )
+
+
 class ChatPdfTooLong(Exception):
     pass
 
@@ -116,7 +131,7 @@ def render_chat_pdf(
     archive = pymupdf.Archive()
     font_dir = Path(__file__).resolve().parents[1] / "assets/pdf"
     for name in ("Hellix-Regular.ttf", "Hellix-SemiBold.ttf", "FiraCode-Regular.ttf"):
-        archive.add((font_dir.joinpath(name).read_bytes(), name))
+        archive.add((_without_glyph_substitution(font_dir.joinpath(name).read_bytes()), name))
     story = pymupdf.Story(html = document, user_css = _PDF_CSS, archive = archive)
     # Backgrounds are painted beneath the text after layout: Story has no inline backgrounds and repeats
     # block ones (pre, th) on every later page. set_attribute, not set_id: set_id scans the document per call.

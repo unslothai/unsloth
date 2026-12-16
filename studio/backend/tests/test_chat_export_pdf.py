@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import base64
+import html
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +56,26 @@ def test_typed_messages_keep_line_breaks_and_indentation(role):
     response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
     assert response.status_code == 200
     assert "def f():\n    return 1\na,b\n1,2" in _text(response.content)
+
+
+def test_code_and_headings_copy_as_written():
+    code = (
+        "class Foo:\n    def __init__(self, s):\n        return s[::-1]\n"
+        "const f = (x) => x === 1 && x != 2 || x <= 3;\n"
+        "git clone https://github.com/unslothai/unsloth.git"
+    )
+    body = (
+        '<section class="message assistant"><h3 class="role">Assistant</h3><div class="content">'
+        f"<h2>Office flow fine-tuning</h2><pre><code>{html.escape(code)}</code></pre>"
+        "<p>Use <code>x =&gt; y</code> here.</p></div></section>"
+    )
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Fine-tune office files", "html": body}
+    )
+    assert response.status_code == 200
+    text = _text(response.content)
+    for needle in ("Fine-tune office files", "Office flow fine-tuning", code, "x => y"):
+        assert needle in text
 
 
 def test_long_chats_span_pages():
