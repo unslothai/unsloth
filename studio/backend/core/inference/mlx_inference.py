@@ -3855,18 +3855,30 @@ def _native_template_source(tokenizer, processor):
     return tokenizer
 
 
-def _template_reasons(tokenizer, processor, *templates):
+def _template_reasons(
+    tokenizer,
+    processor,
+    native_template = None,
+    model_name = None,
+):
     """Whether a template can open a thought, by the same classifier as the UI's reasoning flags."""
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
+        from core.inference.model_ids import is_qwen3_instruct_2507
 
+        # Keep MLX's template-only detection for other models, including DeepSeek's thinking toggle.
+        if not is_qwen3_instruct_2507(model_name):
+            model_name = None
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
         owners = (*_template_render_targets(tokenizer, processor), tokenizer)
-        for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
+        for template in (
+            *(getattr(owner, "chat_template", None) for owner in owners),
+            native_template,
+        ):
             if isinstance(template, dict):
                 bodies.extend(template.values())
             elif isinstance(template, (list, tuple)):
@@ -3879,7 +3891,7 @@ def _template_reasons(tokenizer, processor, *templates):
             isinstance(body, str)
             and body
             and (
-                detect_reasoning_flags(body, log_level = "debug")["supports_reasoning"]
+                detect_reasoning_flags(body, model_name, log_level = "debug")["supports_reasoning"]
                 or detect_reasoning_channel_markers_from_template(body) is not None
             )
             for body in bodies
@@ -8071,7 +8083,7 @@ class MLXInferenceBackend:
         )
         # The shipped template too: a request an override cannot render falls back to it.
         self._template_reasons = _template_reasons(
-            self._tokenizer, self._processor, native_template
+            self._tokenizer, self._processor, native_template, model_name
         )
         self._thought_close = _thought_close(self._tokenizer, self._processor)
         # Release after the media checks: the pairs reference tokenizer and processor and would outlive the unload
