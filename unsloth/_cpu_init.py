@@ -36,8 +36,6 @@ DEVICE_TYPE = "cpu"
 DEVICE_TYPE_TORCH = "cpu"
 DEVICE_COUNT = 0
 
-install_cpu_training_defaults()
-
 # Same every_n_layers / offload router the GPU route installs from models/_utils.py.
 from ._gc_kwargs import patch_gradient_checkpointing_enable_kwargs
 
@@ -69,6 +67,10 @@ try:
 except Exception:
     pass
 del fix_trl_vllm_ascend
+
+# After fix_trl_vllm_ascend: on TRL <= 0.28 with transformers >= 5.3, trl.DPOTrainer / GRPOTrainer / RLOOTrainer only
+# import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
+install_cpu_training_defaults()
 
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
