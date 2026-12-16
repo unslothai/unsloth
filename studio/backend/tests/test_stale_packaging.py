@@ -38,5 +38,8 @@ def test_nothing_loaded_is_a_no_op(monkeypatch):
 
 def test_start_resyncs_before_loading_the_backend():
     from pathlib import Path
+
     colab = (Path(__file__).resolve().parents[1] / "colab.py").read_text()
-    assert colab.index("drop_stale_packaging()") < colab.index("from run import run_server")
+    start = colab[colab.index("def start(") :]
+    # _colab_wants_cloudflare imports main, which binds packaging.version.Version.
+    assert start.index("drop_stale_packaging()") < start.index("_colab_wants_cloudflare(")
