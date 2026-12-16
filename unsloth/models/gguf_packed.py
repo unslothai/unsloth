@@ -3093,7 +3093,6 @@ def _llama3_rope_factors(
 
 
 def _read_gguf_rope_freqs(path):
-    # Cached per file version: the header parse takes about 10 s for a 128k-token vocabulary on CPU.
     shards = tuple(gguf_split_paths(path))
     key = tuple(
         (os.path.realpath(shard), os.stat(shard).st_size, os.stat(shard).st_mtime_ns)

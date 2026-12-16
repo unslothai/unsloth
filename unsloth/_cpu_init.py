@@ -158,7 +158,6 @@ def _cpu_lora_init():
 
 
 def _cpu_adapter_info(lora_init, args, kwargs):
-    """Return the fast PiSSA flag and the adapter's base model as (name, revision), or None."""
     name = args[0] if args else kwargs.get("model_name")
     if name is None:
         return False, None
