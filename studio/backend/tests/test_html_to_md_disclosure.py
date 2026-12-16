@@ -255,3 +255,42 @@ def test_answer_inside_the_only_article_does_not_replace_main():
     out = html_to_markdown(html, main_content = True)
     for kept in ("Pricing sentence 7", "Free forever", "Refund?", "Full refund"):
         assert kept in out
+
+
+def test_visible_faq_labels_do_not_promote_the_article_over_main():
+    questions = "".join(
+        f'<button aria-expanded="true" aria-controls="a{i}">'
+        f"Question number {i} about the billing cycle and refunds?</button>"
+        f'<div id="a{i}"><p>Short visible answer {i}.</p></div>'
+        for i in range(3)
+    )
+    html = (
+        f"<html><body><main><h1>Pricing</h1><p>{_INTRO}</p><p>Free forever</p>"
+        f"<article>{questions}</article></main></body></html>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    for kept in (
+        "Pricing sentence 7",
+        "Free forever",
+        "Question number 2",
+        "Short visible answer 2",
+    ):
+        assert kept in out
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_noscript_estimate_counts_icon_labels(main_content):
+    toggles = "".join(
+        f'<button aria-expanded="false" aria-controls="n{i}">Menu section number {i}</button>'
+        f'<nav id="n{i}" hidden><a href="/{i}">Link</a></nav>'
+        for i in range(15)
+    )
+    rows = "".join(
+        f'<tr><td>Feature {i}</td><td><svg aria-label="Included in free plan"></svg></td></tr>'
+        for i in range(10)
+    )
+    html = (
+        f'<html><body>{toggles}<div id="root"></div><noscript><table>'
+        f"<tr><th>Feature</th><th>Free</th></tr>{rows}</table></noscript></body></html>"
+    )
+    assert "Included in free plan" in html_to_markdown(html, main_content = main_content)

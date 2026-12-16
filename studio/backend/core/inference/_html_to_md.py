@@ -1140,7 +1140,7 @@ class _MarkdownRenderer(HTMLParser):
         self.order_labels: dict[tuple[int, int], str] = {}
         self._disclosure_panels: set[str] = set()
         self.scope_hid_disclosure = False
-        self.revealed_panel = False
+        self.disclosure_kept = False
         self._title_scan: _TitleButtonScan | None = None
         self._site_links = site_links
         self._out: list[str] = []
@@ -2042,7 +2042,6 @@ class _MarkdownRenderer(HTMLParser):
         attr_dict = dict(attrs)
         hidden = aria_heading = None
         if self._disclosure_panels and attr_dict.get("id") in self._disclosure_panels:
-            self.revealed_panel = self.revealed_panel or _is_hidden_element(attr_dict)
             hidden = False
         if self._title_scan is not None:
             # a panel inside the heading stays hidden to the scan, or it outvotes its own title
@@ -2122,7 +2121,9 @@ class _MarkdownRenderer(HTMLParser):
         elif disclosure and self._text_suppressed():
             self.scope_hid_disclosure = True
             disclosure = []
-        self._disclosure_panels.update(disclosure)
+        if disclosure:
+            self.disclosure_kept = True
+            self._disclosure_panels.update(disclosure)
         if tag in _SKIP_TAGS and not (
             (title_button and self._heading_marks) or (disclosure and not self._heading_marks)
         ):
@@ -2880,7 +2881,7 @@ def _select_main_scope_render(
         else renderer
     )
     if revealed is not None:
-        revealed.append(renderer.revealed_panel)
+        revealed.append(renderer.disclosure_kept)
     best_len = 0
     best_render = ""
     best_visible = 0
@@ -3149,6 +3150,8 @@ _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
 # a page whose only text is disclosure labels still falls back to its noscript copy
 _ARIA_EXPANDED = re.compile(r"\baria-expanded\b", re.IGNORECASE)
 _ANY_TAG = re.compile(r"<[^<>]*>")
+# icon labels render as cell text, so the noscript estimate counts them too
+_LABEL_ATTR = re.compile(r"""\b(?:alt|aria-label)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
 # html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
@@ -3166,12 +3169,16 @@ def _noscript_text_chars(source_html: str) -> int:
         if not match.group(1):
             start = match.end() if start is None else start
         elif start is not None:
-            body = source_html[start : match.start()]
-            total += len(" ".join(_ANY_TAG.sub(" ", body).split()))
+            total += _noscript_body_chars(source_html[start : match.start()])
             start = None
     if start is not None:  # a capped fetch can cut the page inside noscript
-        total += len(" ".join(_ANY_TAG.sub(" ", source_html[start:]).split()))
+        total += _noscript_body_chars(source_html[start:])
     return total
+
+
+def _noscript_body_chars(body: str) -> int:
+    labels = " ".join(a or b for a, b in _LABEL_ATTR.findall(body))
+    return len(" ".join((_ANY_TAG.sub(" ", body) + " " + labels).split()))
 
 
 def _render_body(
@@ -3189,7 +3196,7 @@ def _render_body(
             length, rendered, articles, article_visible, pair = _select_main_scope_render(
                 source_html, "article", site_links, span_limit, tokens, revealed = revealed
             )
-            # an article eligible only through answers opened here must not outrank <main>
+            # an article eligible only through disclosure labels or answers kept here must not outrank <main>
             if length >= _MIN_MAIN_CONTENT_CHARS and articles <= 1 and any(revealed):
                 closed = _ARIA_EXPANDED.sub("data-expanded", source_html)
                 disclosed_only = (
