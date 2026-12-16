@@ -137,5 +137,6 @@ def test_planner_call_site_is_auto_only_and_keeps_ub_1024():
         '_moe_switch(_DSV41_EXPERT_FIRST_ENV) != "off"',
     ):
         assert cond in gate, cond
+    assert "host_ram_mib = self._host_memory_capacity_mib()" in src[i : i + 1200]
     assert "if _dsv41_expert_first and _spill_n_ubatch == 2048:" in src
     assert "_spill_n_ubatch = 1024" in src

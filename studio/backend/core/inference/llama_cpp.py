@@ -36312,7 +36312,8 @@ class LlamaCppBackend:
                                 draft_path = dspark_draft_path,
                                 gpu_total_mib = [g[1] for g in gpus],
                                 n_detected_gpus = len(_detected_gpus or ()),
-                                host_ram_mib = self._available_system_memory_mib(),
+                                # MemTotal (cgroup limit), not MemAvailable: a 241 GiB host reads under 240 free.
+                                host_ram_mib = self._host_memory_capacity_mib(),
                                 expert_shares = _spill_shares,
                             ):
                                 _dsv41_expert_first = True
