@@ -3060,7 +3060,7 @@ def test_vllm_drafter_retry_respects_an_external_stop(isolated, monkeypatch):
 @pytest.fixture
 def kernel_host(monkeypatch):
     rows = [["580.82.07", "8.0"]]
-    # Studio on the torch 2.13 fallback (its vLLM lock has a kernel wheel), whatever torch runs pytest.
+    # Pin Studio to the 2.13 fallback, whose vLLM lock has a kernel wheel, not pytest's torch.
     monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.13.0+cu130"})
     monkeypatch.setattr(install.sys, "platform", "linux")
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
@@ -3069,8 +3069,7 @@ def kernel_host(monkeypatch):
     return rows
 
 
-# FlashInfer 0.7.x ships its kernel cache as per-arch wheels (flashinfer_jit_cache_sm89, ...) that
-# flashinfer-kernels.json does not describe; these locks keep the JIT path on first launch.
+# These locks JIT FlashInfer kernels; flashinfer-kernels.json doesn't list their per-arch wheels.
 _JIT_ONLY_LOCKS = {"vllm-linux-cu130-torch214"}
 
 

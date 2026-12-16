@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A Studio on torch 2.14.1 shares vLLM 0.35.0 and SGLang 1.0.0; every other Studio keeps the
-torch 2.13 / 2.11 releases it had, and a torch no lock matches keeps the torch 2.13 fallback."""
-
 import os
 import subprocess
 import sys
@@ -22,7 +19,6 @@ _LINUX = pytest.mark.skipif(sys.platform != "linux", reason = "local engine host
 def nvidia_host(monkeypatch):
     monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(wsl_host, "active", lambda: False)
-    # This host's GPUs and driver must not decide the vLLM 0.35 driver gate.
     monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: None)
 
 
@@ -33,13 +29,11 @@ def _studio_torch(monkeypatch, torch):
 @pytest.mark.parametrize(
     ("studio_torch", "vllm", "sglang"),
     [
-        # torch 2.14: both engines on one torch.
         ("2.14.1+cu130", "0.35.0", "1.0.0"),
         ("2.14.1", "0.35.0", "1.0.0"),
-        # Unchanged: torch 2.13 and 2.11 homes keep their releases.
         ("2.13.0+cu130", "0.30.0", "0.5.20"),
         ("2.11.0+cu130", "0.26.0", "0.5.17"),
-        # No lock is built on these: the 2.13 fallback, as before torch 2.14 locks existed.
+        # No lock is built for these torches: the 2.13 fallback.
         ("2.14.0+cu130", "0.30.0", "0.5.20"),
         ("2.12.1+cu130", "0.30.0", "0.5.20"),
         ("2.15.0+cu130", "0.30.0", "0.5.20"),
@@ -89,7 +83,6 @@ def test_torch214_vllm_lock_overrides_only_torch(monkeypatch):
     assert [line for line in overrides.splitlines() if line and not line.startswith("#")] == [
         "torch==2.14.1"
     ]
-    # The lock's own header records the override, so a regeneration keeps it.
     assert f"--overrides {lock.stem}.overrides" in lock.read_text(encoding = "utf-8")[:600]
 
 
@@ -140,7 +133,6 @@ def test_engine_check_accepts_an_overridden_pin_only_when_asked(tmp_path):
     assert "vllm requires torch==2.14.0, found 2.14.1+cu130" in check(pins).stderr
     assert check(pins, "").returncode == 1
     assert check(pins, "torch").returncode == 0, check(pins, "torch").stderr
-    # An override never excuses the overridden package's own pin.
     assert "torch==2.14.2 is required" in check("vllm==0.35.0\ntorch==2.14.2\n", "torch").stderr
 
 
@@ -182,18 +174,14 @@ def test_install_passes_the_release_overrides_to_the_check(monkeypatch, tmp_path
 @pytest.mark.parametrize(
     ("rows", "vllm"),
     [
-        # Colab RTX PRO 6000 (sm_120) on driver 580: vLLM 0.35.0 fails to JIT its FlashAttention PTX.
         ([["580.82.07", "12.0"]], "0.30.0"),
         ([["590.44.01", "10.0"]], "0.30.0"),
         ([["580.82.07", "9.0"]], "0.30.0"),
-        # One such GPU in a mixed host is enough.
         ([["580.82.07", "8.9"], ["580.82.07", "12.1"]], "0.30.0"),
-        # Ampere / Ada run the sm_80 SASS; an R595 driver JITs the CUDA 13.2 PTX.
         ([["580.82.07", "8.9"]], "0.35.0"),
         ([["580.82.07", "7.5"]], "0.35.0"),
         ([["595.45.04", "12.0"]], "0.35.0"),
         ([["616.10", "12.0"]], "0.35.0"),
-        # Unknown driver (probe pending or nvidia-smi missing): the lock matches; installs probe first.
         (install._PENDING, "0.35.0"),
         (None, "0.35.0"),
     ],
@@ -202,13 +190,10 @@ def test_vllm_035_needs_a_cuda_132_driver_from_hopper_on(monkeypatch, rows, vllm
     _studio_torch(monkeypatch, "2.14.1+cu130")
     monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
     assert install.profile("vllm")["version"] == vllm
-    # SGLang 1.0.0 (Triton attention) has no such gate.
     assert install.profile("sglang")["version"] == "1.0.0"
 
 
 def test_platforms_without_x86_64_engine_wheels_never_reach_the_torch214_locks(monkeypatch):
-    # Linux aarch64 (DGX Spark) and Windows ARM64 Studios on torch 2.14.1 get no managed vLLM / SGLang;
-    # Windows x64 runs them in WSL on the fallback release (covered above).
     _studio_torch(monkeypatch, "2.14.1+cu130")
     for release in ("vllm-linux-cu130-torch214", "sglang-linux-cu130-torch214"):
         header = (install._REQUIREMENTS / f"{release}.txt").read_text(encoding = "utf-8")[:600]
