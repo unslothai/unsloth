@@ -472,8 +472,9 @@ def _names_resident(selected: str, status: dict) -> bool:
         return True
     filename = str(status.get("gguf_filename") or "")
     for name in (repo, status.get("display_repo_id")):
-        name = str(name or "").strip()
-        if not name:
+        # not stripped either: "/models " and "/models" are different folders
+        name = str(name or "")
+        if not name.strip():
             continue
         if not filename:
             if same_identity(selected, name):

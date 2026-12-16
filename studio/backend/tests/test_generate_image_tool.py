@@ -412,6 +412,8 @@ _LOOSE = {"repo_id": "/models", "gguf_filename": "art.safetensors"}
         ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models: art.safetensors", True),
         ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models:art.safetensors", False),
         ({**_LOOSE, "gguf_filename": "art.safetensors "}, "/models:art.safetensors ", True),
+        ({**_LOOSE, "repo_id": "/models "}, "/models :art.safetensors", True),
+        ({**_LOOSE, "repo_id": "/models "}, "/models:art.safetensors", False),
         ({"repo_id": "/models", "gguf_filename": None}, "/models:art.safetensors", False),
     ],
 )
@@ -430,7 +432,7 @@ def test_an_unindexed_selected_generator_matches_the_loaded_file(
 
     if renders:
         assert result.startswith("Generated")
-        assert engine.calls[0]["expected_load"].repo_id == "/models"
+        assert engine.calls[0]["expected_load"].repo_id == resident["repo_id"]
     else:
         assert result.startswith("Error: a different image model is loaded")
         assert engine.calls == []
