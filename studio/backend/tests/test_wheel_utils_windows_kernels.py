@@ -102,7 +102,7 @@ def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"python_tag": "cp312", "abi_tag": "cp312"},  # only cp313 is published for 2.14
+        {"python_tag": "cp312", "abi_tag": "cp312"},
         {"abi_tag": "cp313t"},
         {"cuda_major": "12"},
         {"torch_mm": "2.16", "torch_version": "2.16.0+cu132"},

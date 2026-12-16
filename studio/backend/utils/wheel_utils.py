@@ -202,7 +202,7 @@ def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
 # Keyed on the torch minor, and exact rather than a floor: a wheel is built against one minor and there is no evidence any future one will load it, which is exactly the assumption that made the upstream wheels stop working here. A new torch minor adds a row only after the workflow has built and smoke-tested it.
 _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
 
-# torch minors served by an older minor's assets, per platform: the torch2.14 wheels load and pass their tests on torch 2.15 on these GPU-measured platforms; win_arm64 keeps its own cells.
+# Reuse only where measured on a GPU; measure a platform before adding its row.
 _UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
     ("linux_x86_64", "2.15"): "2.14",
     ("win_amd64", "2.15"): "2.14",
