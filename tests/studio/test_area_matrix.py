@@ -140,12 +140,12 @@ def test_appearance_check(base, mode, fails, monkeypatch):
 # runs; scrolls pause the Glass blur (glass-motion.ts), so worst readings fell from 8.3x (thread)
 # and 14.0x (Settings) to at most 4.9x in local and runner runs.
 RUNNER_READINGS = [
-    ("blurred", "thread_scroll", 4.9),
-    (am.GLASS, "reasoning_toggle", 7.8),
-    ("blurred", "settings_scroll", 4.9),
-    ("frosted", "settings_scroll", 4.9),
-    # Before keys and presses paused the blur (main runner, Frontend CI 42610880257).
-    ("liquid", "type", 4.9),
+    ("liquid", "thread_scroll", 2.8),
+    ("blurred", "settings_scroll", 2.9),
+    ("liquid", "type", 3.3),
+    (am.GLASS, "message_click", 4.0),
+    ("liquid", "message_click", 3.5),
+    (am.GLASS, "api_monitor", 1.8),
 ]
 
 
@@ -174,6 +174,30 @@ def test_shipped_ceilings_clear_runner_noise_but_not_a_real_regression(
     assert verdict(
         ratio * 1.5
     ), f"{mode}:{area} at 1.5x main's worst reading still passes; the ceiling catches nothing"
+
+
+def test_glass_ceilings_are_named_per_area_and_hold_the_api_monitor_fix(monkeypatch):
+    monkeypatch.setattr(am, "MAX_RATIO", 4.0)
+    limits = am.known_limits(am.KNOWN_DEFAULT)
+    assert not [
+        k for k in limits if k[1] == "*"
+    ], "a wildcard ceiling hides every area's glass cost"
+    assert not [
+        k for k in limits if k[1] == "message_click"
+    ], "message_click needs no ceiling once reset() presses no Escape for an expanded section"
+    for mode in ("frosted", "blurred", "liquid", am.GLASS):
+        pages = {
+            (am.SHORT, "default"): _page({"api_monitor": {"elements": 10, "cpu_ms": 80}}),
+            # The fade coming back: 240 ms, 3x the default's 80 ms.
+            (am.SHORT, mode): _page({"api_monitor": {"elements": 10, "cpu_ms": 240}}),
+        }
+        result = {**_result(pages), "areas": ["api_monitor"]}
+        [row] = [
+            v
+            for v in am.judge(result, known = am.KNOWN_DEFAULT)
+            if v["kind"] == "appearance" and v["metric"] == "cpu_ms"
+        ]
+        assert row["fail"], f"{mode}: the API monitor's fade coming back passes the gate"
 
 
 def test_an_area_that_stops_running_fails():
@@ -292,6 +316,30 @@ def test_settings_tabs_area_fails_when_a_panel_is_not_measured(got, ok, words):
     page.page, page.last_error = _FakePage(got), ""
     assert page.act(("tabs", None)) is ok
     assert words in page.last_error
+
+
+@pytest.mark.parametrize(
+    "where, moved, ok",
+    [
+        ("thread", am.SCROLL_PX, True),
+        ("thread", 343, False),  # a 1-turn chat: idle frames, not a scroll
+        ("thread", None, False),
+        ("dialog", 300, True),  # Settings scrolls what it has
+    ],
+)
+def test_a_thread_scroll_that_cannot_scroll_the_whole_distance_is_not_a_reading(where, moved, ok):
+    page = object.__new__(am.Page)
+    page.page, page.last_error = _FakePage(moved), ""
+    assert page.act(("scroll", where)) is ok
+    assert page.scrolled == moved
+
+
+def test_the_webkit_leg_judges_scroll_distance_itself():
+    import _webkit_leg as wk
+
+    page = object.__new__(wk.WebKitPage)
+    page.page, page.last_error = _FakePage(343), ""
+    assert page.act(("scroll", "thread")) is True and page.scrolled == 343
 
 
 class _Closed(Exception):
@@ -465,6 +513,49 @@ def test_every_area_opened_by_a_shortcut_or_toggle_proves_it_happened():
 def test_message_click_is_a_trusted_click_that_must_move_focus():
     spec = am.AREAS["message_click"]
     assert spec["open"][0] == "pclick" and spec["ready"][0] == "focusin"
+
+
+def _matches(selector: str, attrs: dict) -> bool:
+    term = r'(:not\()?\[([\w-]+)(?:(\$?=)"?([^"\]]*)"?)?\]\)?'
+
+    def simple(op, name, value):
+        have = attrs.get(name)
+        if op is None:
+            return have is not None
+        return have is not None and (have.endswith(value) if op == "$=" else have == value)
+
+    for alt in selector.split(","):
+        alt = alt.strip()
+        if alt == "[cmdk-root]" or re.fullmatch(f"(?:{term})+", alt):
+            parts = re.findall(term, alt)
+            if all(simple(op or None, n, v) != bool(neg) for neg, n, op, v in parts):
+                return True
+        else:
+            raise AssertionError(f"_matches cannot read {alt!r}; extend it")
+    return False
+
+
+@pytest.mark.parametrize(
+    "attrs, overlay",
+    [
+        ({"data-slot": "collapsible-content", "data-state": "open"}, False),
+        ({"data-slot": "accordion-content", "data-state": "open"}, False),
+        ({"data-slot": "reasoning-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-fallback-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-group-content", "data-state": "open"}, False),
+        ({"data-slot": "dropdown-menu-content", "data-state": "open"}, True),
+        ({"data-slot": "popover-content", "data-state": "open"}, True),
+        ({"data-slot": "select-content", "data-state": "open"}, True),
+        ({"data-slot": "dialog-content", "data-state": "open"}, True),
+        ({"role": "dialog"}, True),
+        ({"role": "menu"}, True),
+        ({"cmdk-root": ""}, True),
+        ({"data-slot": "popover-content", "data-state": "closed"}, False),
+    ],
+)
+def test_an_expanded_section_is_not_an_overlay(attrs, overlay):
+    assert _matches(am.OVER, attrs) == overlay, attrs
+    assert f"const OVER = '{am.OVER}'" in am.PROBE
 
 
 def test_area_status_needs_open_and_close():

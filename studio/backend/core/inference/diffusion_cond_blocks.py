@@ -634,16 +634,18 @@ def _conditioning_blocks(module: Any, has_cond: bool) -> list:
 
 
 def resident_last_test(module: Any, device: Any) -> Optional[Any]:
-    """Predicate placing a streamed FLUX.3 Base denoiser's once-per-render conditioning groups last in residency;
-    None wherever the offload cache cannot run them once (switches, flow map, forward drift, non-CUDA or ROCm)."""
-    if not (
-        _switch(COND_RESIDENT_LAST_ENV)
-        and enabled()
-        and text_cond_enabled()
-        and offload_cache_enabled()
-    ):
+    if not _switch(COND_RESIDENT_LAST_ENV):
         return None
-    if _applies(module) is not None:
+    flow = type(module).__name__ == "Flux3Transformer2DModel" and bool(
+        getattr(getattr(module, "config", None), "flow_map", False)
+    )
+    if flow:
+        from .diffusion_offload_prefetch import module_prefetcher, seed_group_order_enabled
+        if module_prefetcher(module) is None or not seed_group_order_enabled():
+            return None
+    elif _applies(module) is not None or not (
+        enabled() and text_cond_enabled() and offload_cache_enabled()
+    ):
         return None
     if (
         type(module).forward is not _flux3_cached_forward
@@ -652,9 +654,11 @@ def resident_last_test(module: Any, device: Any) -> Optional[Any]:
         return None
     try:
         import torch
+
         if torch.device(device).type != "cuda" or is_rocm_torch(torch):
             return None
-        inside = {id(m) for block in _conditioning_blocks(module, True) for m in block.modules()}
+        blocks = module.mode_blocks["image_cond"] if flow else _conditioning_blocks(module, True)
+        inside = {id(m) for block in blocks for m in block.modules()}
     except Exception:  # noqa: BLE001 - unknown layout: block order stands
         return None
     if not inside:
@@ -665,6 +669,44 @@ def resident_last_test(module: Any, device: Any) -> Optional[Any]:
         return bool(members) and all(id(m) in inside for m in members)
 
     return _test
+
+
+def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
+    if getattr(module, "_unsloth_resident_last", None) is None:
+        return
+    try:
+        from .diffusion_offload_prefetch import module_prefetcher, seed_group_order_enabled
+
+        pf = module_prefetcher(module)
+        if pf is None or pf.active or pf.ready or not seed_group_order_enabled():
+            return
+        live = {}
+        for group in pf.groups:
+            if not pf.owns(group):
+                continue
+            if len(group.modules) != 1 or id(group.modules[0]) in live:
+                return
+            live[id(group.modules[0])] = id(group)
+        if not live:
+            return
+        image = module.mode_blocks["image"]
+        refs = module.mode_blocks["image_cond"]
+        if not any(id(b) in live for b in refs):
+            return
+        # Compact modulation evaluates the reference stack before the image stack, stock after it.
+        middle = (refs, image) if module.__dict__.get(_COMPACT_ATTR) else (image, refs)
+        order = []
+        for blocks in (module.txt_mode_blocks, *middle, module.single_transformer_blocks):
+            for block in blocks:
+                gid = live.pop(id(block), None)
+                if gid is not None and (blocks is not refs or has_cond):
+                    order.append(gid)
+        if not live:
+            # Empty is significant: end() cannot learn an order from a fully resident text path.
+            pf.order = order
+            pf.seeded = True
+    except Exception:  # noqa: BLE001
+        return
 
 
 def _match_prefetch_order(module: Any, has_cond: bool, *, skipping: bool) -> None:

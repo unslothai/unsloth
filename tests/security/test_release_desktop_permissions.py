@@ -182,14 +182,18 @@ def test_post_publish_scan_job_holds_no_release_credentials():
     """virustotal-scan uploads release assets to a third party, so it must hold no release token."""
     scan = _workflow()["jobs"]["virustotal-scan"]
 
-    assert "permissions" not in scan
+    assert scan["permissions"] == {"contents": "read", "actions": "read"}
     assert "GITHUB_TOKEN" not in scan.get("env", {})
     assert "GH_TOKEN" not in scan.get("env", {})
 
     for step in scan["steps"]:
         env = step.get("env", {})
         assert "GITHUB_TOKEN" not in env, step.get("name")
-        assert "GH_TOKEN" not in env, step.get("name")
+        if step.get("name") == "Wait for the published release":
+            assert env == {"GH_TOKEN": "${{ github.token }}"}
+            assert "gh api" in step["run"] and "upload" not in step["run"]
+        else:
+            assert "GH_TOKEN" not in env, step.get("name")
         if step.get("uses", "").startswith("actions/checkout@"):
             assert step["with"]["persist-credentials"] is False
         assert "gh release" not in (step.get("run") or "")

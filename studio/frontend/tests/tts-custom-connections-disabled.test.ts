@@ -97,6 +97,7 @@ function load(
       "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
       "../../settings/api/openai-model-catalog": {
         audioModelsFromCatalog: () => [],
+        builtinVoiceFor: () => "",
         loadedSpeechModelId: () => null,
       },
       "../search-images/search-images": {

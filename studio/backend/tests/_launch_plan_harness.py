@@ -62,10 +62,17 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 PROFILES = {
     "auto": {},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
+    # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
+    "c112k": {"ctx": 114688},
+    "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
+    "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
+    "x8": {"width": 8},
+    "x4": {"width": 4},
+    "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
     "txt32_pair_off": {
@@ -74,12 +81,31 @@ PROFILES = {
         "disable_vision": True,
         "env": {"UNSLOTH_GEMMA_PREFILL_PAIR": "0"},
     },
+    "txt32_mtp_cache_off": {
+        "cpus": 32,
+        "phys": 16,
+        "disable_vision": True,
+        "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
+    },
+    "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
+    # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
+    "igpu": {"igpu": True},
+}
+
+# --help blocks a profile's build adds to the fixture help text.
+HELP_EXTRA = {
+    "kv_resident": (
+        "--kv-resident N                         resident KV window: keep only the N most recently written KV cells\n"
+        "                                        per sequence of the sparse-attention layers in device memory\n"
+        "                                        (default: 0, the whole cache in device memory)\n"
+        "                                        (env: LLAMA_ARG_KV_RESIDENT)\n"
+    ),
 }
 
 
 def _ram_avail_gb(ram_gb):
     # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 / 128 GB host.
-    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0}[ram_gb]
+    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
 def cells(full = None):
@@ -138,13 +164,32 @@ def cells(full = None):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 3, 256, "x8c64")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
+        add("cuda-linux", model, 8, 4, 64, "x8")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4")
+    for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+        for vram in (16, 24):
+            add("vulkan-linux", model, vram, 4, 32, "igpu")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for gen in (3, 4):
             add("cuda-linux", model, 6, gen, 128, "x8c48")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 6, 3, 128, "x8c48_txt")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 3, 64, "c112k")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        add(group, "qwen4_35b_a3b_q4kxl", 12, 3 if group.startswith("cuda") else 4, 64, "c112k_kvr")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+        add("cuda-linux", model, 10, 3, 64, "c112k_kvr")
+        add("cuda-linux", model, 16, 4, 64, "c112k_kvr")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 12, 3, 64, "c112k_kvr")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -195,6 +240,7 @@ def model_facts(models_dir, key):
     weights = manifest["models"][key]["weights"]
     total = sum(manifest["files"][w]["size"] for w in weights)
     experts, recurrent, arch = 0, False, None
+    sizes = {}
     for w in weights:
         _v, _n, kvs, tensors, _align = _parse_header(os.path.join(models_dir, w))
         for k, _t, v in kvs:
@@ -203,14 +249,24 @@ def model_facts(models_dir, key):
             if ".ssm." in k or k.endswith(".full_attention_interval"):
                 recurrent = True
         for name, dims, ttype in tensors:
-            if "_exps" not in name:
-                continue
             block, size = GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
             n = 1
             for d in dims:
                 n *= d
-            experts += n // block * size
-    return {"weight_bytes": total, "expert_bytes": experts, "recurrent": recurrent, "arch": arch}
+            sizes[name] = n // block * size
+            if "_exps" in name:
+                experts += sizes[name]
+    # Lookup tables llama.cpp reads lazily (memory-mapped, read every token): the n-gram table.
+    from core.inference.lookup_tables import LAZY_READ_TENSORS
+
+    table = sum(v for k, v in sizes.items() if k in LAZY_READ_TENSORS.get(arch or "", ()))
+    return {
+        "weight_bytes": total,
+        "expert_bytes": experts,
+        "table_bytes": table,
+        "recurrent": recurrent,
+        "arch": arch,
+    }
 
 
 _FAKE_SERVER = r"""#!{python} -IS
@@ -218,7 +274,7 @@ import os, sys
 a = sys.argv[1:]
 D = os.path.dirname(os.path.abspath(__file__))
 if any(x in ("-h", "--help", "--usage") for x in a):
-    sys.stdout.write(open(os.path.join(D, "help.txt")).read()); sys.exit(0)
+    sys.stdout.write(open(os.path.join(D, "help.txt")).read() + os.environ.get("FAKE_HELP_EXTRA", "")); sys.exit(0)
 if "--version" in a:
     sys.stderr.write("version: {build} (00000000)\nbuilt with a fake toolchain\n"); sys.exit(0)
 if "--list-devices" in a:
@@ -277,7 +333,9 @@ else:
 _MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
 
 # Marker strings the planner reads as build features (llama, common, CUDA, HIP); the rest are stubs.
-_LLAMA_LIB = b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0"
+_LLAMA_LIB = (
+    b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0LLAMA_MOE_CACHE_PREFER_IN_GRAPH\0"
+)
 _COMMON_LIB = b"x\0common_fit_draft_target\0"
 _LIBS = {
     "base": {
@@ -620,9 +678,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             dict(
                 index = 0,
                 free_mib = free,
-                is_igpu = False,
+                is_igpu = bool(PROFILES[cell["profile"]].get("igpu")),
                 total_mib = total,
-                name = AMD_CARDS[cell["vram_gb"]],
+                name = "AMD Radeon 780M Graphics"
+                if PROFILES[cell["profile"]].get("igpu")
+                else AMD_CARDS[cell["vram_gb"]],
                 type_known = True,
                 pci_id = "",
             )
@@ -683,11 +743,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
+    if prof.get("help_extra"):
+        os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "load_mode" in prof:
+        req_kw["load_mode"] = prof["load_mode"]
     if prof.get("disable_vision"):
         req_kw["disable_vision"] = True
     request = LoadRequest(**req_kw)
@@ -731,6 +795,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         env_removed = caught.get("env_removed"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
+        requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
+        spec_fallback_reason = getattr(backend, "_spec_fallback_reason", None),
+        spec_mtp_dropped_for_cache = getattr(backend, "_spec_mtp_dropped_for_cache", None),
     )
 
 
@@ -792,6 +859,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if flag(a, "--kv-resident"):
+        parts.append("kvr=%s" % flag(a, "--kv-resident"))
     env = {
         k: v
         for k, v in (row.get("env_added") or {}).items()

@@ -97,7 +97,7 @@ def _build_request(
             False,
             id = "127_vs_localhost_is_cross_origin",
         ),
-        # ``urlparse`` raises ValueError on these (CVE-2024-11168 hardening); the gate must
+        # ``urlparse`` raises ValueError on bracketed hosts; the gate must
         # swallow it and refuse rather than 500 the SPA handler.
         pytest.param(
             "127.0.0.1:8902",

@@ -94,6 +94,7 @@ import {
   externalServedWindowPending,
   getExternalMaxOutputTokens,
   kimiSearchExcludesThinking,
+  providerHostsCodeExecution,
   resolveExternalReasoningEffort,
 } from "../provider-capabilities";
 import {
@@ -2613,7 +2614,20 @@ export function codeToolsOn(
     (!state.codeToolsDeclinedUnderFullAccess &&
       state.permissionMode === "full" &&
       state.supportsTools &&
-      !isExternalModelId(state.params.checkpoint))
+      !connectionOwnsCodeSandbox(state.params.checkpoint))
+  );
+}
+
+/** Full access must not switch on a provider-hosted, billed sandbox; other connections get the local tools. */
+function connectionOwnsCodeSandbox(checkpoint: string): boolean {
+  const parsed = parseExternalModelId(checkpoint);
+  if (!parsed) return false;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === parsed.providerId);
+  return (
+    !provider ||
+    providerHostsCodeExecution(provider.providerType, provider.baseUrl, provider.apiType)
   );
 }
 

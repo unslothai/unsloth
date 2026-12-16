@@ -2,7 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
+import {
+  characterOutbound,
+  prepareCharacterCountRun,
+  prepareCharacterRun,
+  resolveCharacterTurn,
+} from "@/features/characters/chat-runtime";
+import { speakerModelRun } from "@/features/characters/speaker-model-run";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
@@ -129,6 +135,7 @@ import {
 import {
   answerTextFromParts,
   extractSearchImages,
+  imageTitleNamesSubject,
   isSearchImageEntry,
   isSearchImagesToolResult,
   missingListSubjects,
@@ -196,6 +203,12 @@ import {
   withPriorServerTimings,
   withPriorTiming,
 } from "../utils/continued-timing";
+import {
+  consumeServerTimingChunk,
+  createStreamTimingState,
+  resolveStreamServerTimings,
+  type StreamTimingChunk,
+} from "../utils/server-timings";
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
@@ -308,6 +321,25 @@ import {
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
+import {
+  useCreateImagePickerStore,
+  useCreateImageStore,
+} from "../stores/create-image-store";
+import {
+  createImageGeneratorForTurn,
+  createImageModelReady,
+  localCreateImageSwapAllowed,
+} from "../create-image-ready";
+import {
+  ensureUnslothToolsServer,
+  withCreateImageToolChoice,
+  withLocalCreateImage,
+} from "../create-image-mode";
+import {
+  createMcpServer,
+  listMcpServers,
+  updateMcpServer,
+} from "./mcp-servers-api";
 import { useGlobalSystemPromptStore } from "../stores/global-system-prompt-store";
 import { ragScopeContextLength } from "./rag-context-length";
 import {
@@ -5092,6 +5124,8 @@ export function createOpenAIStreamAdapter(
           ) ?? undefined
         );
       };
+      // The chat keeps its own pick when a speaker's model answers.
+      let speakerChatModel: { checkpoint: string; variant: string | null } | undefined;
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
@@ -5102,8 +5136,8 @@ export function createOpenAIStreamAdapter(
         runModelPersisted = true;
         await persistChatModelSelection(
           resolvedThreadId,
-          modelId,
-          modelGgufVariant,
+          speakerChatModel?.checkpoint ?? modelId,
+          speakerChatModel ? speakerChatModel.variant : modelGgufVariant,
           runModelIntent,
         );
       };
@@ -5632,6 +5666,22 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
+      // Before params are read: the speaker's model replaces the chat's for this turn.
+      const characterTurn = await resolveCharacterTurn({
+        threadId: resolvedThreadId,
+        messages: rawMessages,
+        runConfig,
+        revalidate: true,
+      });
+      let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
+      let speakerServedModel: string | undefined;
+      if (characterTurn && !options.pairId) {
+        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal);
+        runtime = speaking.runtime;
+        speakerModelMeta = speaking.meta;
+        speakerChatModel = speaking.chatModel;
+        speakerServedModel = speaking.served;
+      }
       const { params } = runtime;
       if (
         options.pairId &&
@@ -5651,7 +5701,7 @@ export function createOpenAIStreamAdapter(
         supportsTools,
         toolsEnabled,
         imageToolsEnabled,
-        mcpEnabledForChat,
+        mcpEnabledForChat: mcpPillOn,
         confirmToolCalls,
         bypassPermissions,
         permissionMode,
@@ -5711,6 +5761,40 @@ export function createOpenAIStreamAdapter(
       const supportsStudioToolsForThisTurn = isExternalRequest
         ? externalUsesStudioTools
         : supportsTools;
+      let createImageServerId: string | null = null;
+      let createImageGenerator: string | null = null;
+      const createImageOn =
+        useCreateImageStore.getState().enabled && supportsStudioToolsForThisTurn;
+      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
+        createImageGenerator = await createImageGeneratorForTurn();
+        if (!createImageGenerator) {
+          toast.error("Select and load an image model to create an image");
+          useCreateImagePickerStore.getState().setOpen(true);
+          clearSelectedImageEditReference();
+          throw new Error("Create image needs an image model. Select and load one first.");
+        }
+      } else if (createImageOn) {
+        if ((await createImageModelReady()) === false) {
+          toast.error("Select and load an image model to create an image");
+          useCreateImagePickerStore.getState().setOpen(true);
+          clearSelectedImageEditReference();
+          throw new Error("Create image needs an image model. Select and load one first.");
+        }
+        try {
+          createImageServerId = await ensureUnslothToolsServer({
+            list: () => listMcpServers(),
+            create: (payload) => createMcpServer(payload),
+            enable: (id) => updateMcpServer(id, { isEnabled: true }),
+          });
+        } catch (error) {
+          toast.error("Couldn't turn on the built-in MCP server for Create image", {
+            description: error instanceof Error ? error.message : String(error),
+          });
+          clearSelectedImageEditReference();
+          throw error;
+        }
+      }
+      const mcpEnabledForChat = mcpPillOn || createImageServerId !== null;
       const selectedModelSummary = runtime.models.find(
         (model) => model.id === params.checkpoint,
       );
@@ -5733,13 +5817,17 @@ export function createOpenAIStreamAdapter(
       const imageGenerationEnabledForThisTurn =
         imageToolsEnabled && hostedImageGenerationForThisTurn;
       // Otherwise the Images pill renders on the image or video model loaded in Unsloth.
-      const localMediaTools = localMediaToolsForTurn({
+      const pillMediaTools = localMediaToolsForTurn({
         imageToolsEnabled,
         supportsBuiltinImageGeneration: hostedImageGenerationForThisTurn,
         supportsTools: supportsStudioToolsForThisTurn,
         localImageModelReady: runtime.localImageModelReady,
         localVideoModelReady: runtime.localVideoModelReady,
       });
+      const localMediaTools =
+        createImageGenerator && !pillMediaTools.includes("generate_image")
+          ? [...pillMediaTools, "generate_image"]
+          : pillMediaTools;
       // Per-model Search/Code allowances live in providerSupportsBuiltin*; this flag only signals image-mode.
       const geminiImageModeForThisTurn =
         isGeminiApiProviderType(externalProvider?.providerType) &&
@@ -5831,8 +5919,8 @@ export function createOpenAIStreamAdapter(
       const characterRun = await prepareCharacterRun({
         threadId: resolvedThreadId,
         messages: survivingMessages,
-        runConfig,
-        revalidate: true,
+        turn: characterTurn,
+        model: speakerModelMeta,
       });
       const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
       const isGgufForCompaction = isServedByLlamaCpp({
@@ -7125,10 +7213,7 @@ export function createOpenAIStreamAdapter(
       }> = [];
       // Stamped as custom.anthropicRefusal to drive the history prune.
       let anthropicRefusalSeen = false;
-      let serverMetadata: {
-        usage?: ServerUsage;
-        timings?: ServerTimings;
-      } | null = null;
+      const serverTimingState = createStreamTimingState<ServerUsage, ServerTimings>();
       // Gate on the captured checkpoint and thread so a late write from provider A cannot repaint
       // the bar after a switch to B. A first turn is adopted onto an id mid-run and autosave moves
       // activeThreadId with it, so read the adopted key, or the bar stays blank for life.
@@ -7161,7 +7246,6 @@ export function createOpenAIStreamAdapter(
       };
       // llama.cpp output count, including reasoning.
       let windowCount: number | null = null;
-      let liveServerTimings: ServerTimings | undefined;
       passSoFar = () => {
         const now = Date.now();
         return {
@@ -7176,7 +7260,9 @@ export function createOpenAIStreamAdapter(
           ...(firstTokenTime !== undefined ? { firstTokenTime } : {}),
           startedAt: streamStartTime,
           durationMs: now - streamStartTime,
-          ...(liveServerTimings ? { serverTimings: { ...liveServerTimings } as unknown as Record<string, number> } : {}),
+          ...(serverTimingState.liveServerTimings
+            ? { serverTimings: { ...serverTimingState.liveServerTimings } as unknown as Record<string, number> }
+            : {}),
         };
       };
 
@@ -7658,11 +7744,13 @@ export function createOpenAIStreamAdapter(
             !queuedRunSettings && !continuation,
           );
           return {
-            model: servedCheckpoint(
-              useChatRuntimeStore.getState().loadedModels,
-              params.checkpoint,
-              runtime.activeGgufVariant,
-            ),
+            model:
+              speakerServedModel ??
+              servedCheckpoint(
+                useChatRuntimeStore.getState().loadedModels,
+                params.checkpoint,
+                runtime.activeGgufVariant,
+              ),
             messages: outboundMessages,
             stream: true,
             ...(continuation ? { continue_final_message: true } : {}),
@@ -7802,9 +7890,14 @@ export function createOpenAIStreamAdapter(
                 retriedWithRefreshedKey,
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
+              if (createImageServerId) {
+                requestPayload = withCreateImageToolChoice(requestPayload, createImageServerId);
+              } else if (createImageGenerator) {
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
+              }
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
-              if (characterRun) {
+              if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
             } catch (error) {
@@ -8731,15 +8824,12 @@ export function createOpenAIStreamAdapter(
                 | undefined;
               // Timings can arrive without usage.
               windowCount = windowEvidenceCount(chunkTimings) ?? windowCount;
-              if (chunkTimings && chunkTimings.diffusion !== true) liveServerTimings = chunkTimings;
+              consumeServerTimingChunk(
+                serverTimingState,
+                chunk as StreamTimingChunk<ServerUsage, ServerTimings>,
+              );
               // OpenAI usage may arrive in an empty trailing chunk or on the terminal Codex chunk.
-              if (chunk.usage) {
-                serverMetadata = {
-                  usage: chunk.usage,
-                  timings: chunkTimings,
-                };
-                if (chunk.choices?.length === 0) continue;
-              }
+              if (chunk.usage && chunk.choices?.length === 0) continue;
 
               totalChunks += 1;
               // Latched, not read off the last chunk: a provider can send the terminal reason ahead of its usage chunk.
@@ -9494,19 +9584,20 @@ export function createOpenAIStreamAdapter(
           return parseSourcesFromResult(searchResultText(tc.result));
         });
 
-        const meta = serverMetadata;
+        const meta = serverTimingState.serverMetadata;
+        const resolvedTimings = resolveStreamServerTimings(serverTimingState);
         const finalTokenCount =
           meta?.usage?.completion_tokens ?? estimateTokenCount(passText());
         const finalServerTimings = withPriorServerTimings(
-          meta?.timings,
+          resolvedTimings,
           priorTiming?.serverTimings,
         );
         const finalTokPerSec = finalServerTimings?.predicted_per_second;
-        const serverPromptEvalTime = meta?.timings?.prompt_ms;
+        const serverPromptEvalTime = resolvedTimings?.prompt_ms;
 
         // Prefer llama-server timings; fall back to provider usage envelope.
         const cachedTokens =
-          meta?.timings?.cache_n ??
+          resolvedTimings?.cache_n ??
           meta?.usage?.prompt_tokens_details?.cached_tokens ??
           meta?.usage?.cache_read_input_tokens ??
           0;
@@ -9600,8 +9691,9 @@ export function createOpenAIStreamAdapter(
                   text?: unknown;
                   images?: unknown;
                 };
+                // The model never asked for these, so an off-topic hit is dropped, not shown.
                 const webImages = Array.isArray(data.images)
-                  ? data.images.filter(isSearchImageEntry)
+                  ? data.images.filter(isSearchImageEntry).filter(imageTitleNamesSubject)
                   : [];
                 if (webImages.length > 0) {
                   const args = { image_queries: subjects };
