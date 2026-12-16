@@ -66,7 +66,6 @@ _MAX_BROWSER_FETCH_BYTES = 50 * 1024 * 1024
 _MAX_BROWSER_HTML_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 25
 _MAX_REFRESH_DELAY_S = 10
-# For a client that isn't a browser; a browser's own user agent is sent otherwise (_page_user_agent).
 _HOST_UA_PLATFORM = {"win32": "Windows NT", "darwin": "Macintosh"}.get(sys.platform, "X11; Linux")
 _DEFAULT_BROWSER_UA = next(
     agent for agent in _USER_AGENTS if _HOST_UA_PLATFORM in agent and "Chrome/" in agent
@@ -2554,7 +2553,6 @@ async def _run_in_pool(
 
 
 def _page_user_agent(http_request: Request) -> str:
-    """The viewer's own browser user agent, which the page's scripts and subresources already report."""
     agent = http_request.headers.get("user-agent") or ""
     if len(agent) <= 512 and _BROWSER_UA_RE.fullmatch(agent):
         return agent

@@ -770,7 +770,6 @@ def test_other_browsers_send_their_own_user_agent(monkeypatch, agent):
     [
         None,
         "curl/8.5.0",
-        # WebKitGTK's default names no browser version, which sites refuse as outdated.
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)",
         "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/160.0.0.0 Safari/537.36",
         "Mozilla/5.0 (X11) Chrome/160\r\nX-Injected: 1",
