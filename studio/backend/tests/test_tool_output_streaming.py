@@ -1067,6 +1067,44 @@ def test_missing_path_hint_generalizes_beyond_convention_prefixes():
     assert "'report.csv', not '/var/data/report.csv'" in _missing_path_hint(bash_err)
 
 
+def test_missing_path_hint_under_full_access_never_claims_a_sandbox():
+    # Full access runs on the host; a sandbox hint made models refuse the user's own files (#23910).
+    err = "FileNotFoundError: [Errno 2] No such file or directory: '/home/user/notes.txt'"
+    hint = _missing_path_hint(err, full_access = True)
+    assert "sandbox" not in hint.replace("not a sandbox", "")
+    assert "Full access is on" in hint
+    assert "relative path" not in hint
+    bash_err = "cat: /var/data/report.csv: No such file or directory"
+    assert "does not exist on this machine" in _missing_path_hint(bash_err, full_access = True)
+    # A miss inside the working directory stays silent, as it does with the sandbox on.
+    workdir = "/srv/projroot/session_area"
+    inside = f"FileNotFoundError: [Errno 2] No such file or directory: '{workdir}/a.csv'"
+    assert _missing_path_hint(inside, workdir, full_access = True) == ""
+    assert _missing_path_hint("FileNotFoundError: 'local.txt'", full_access = True) == ""
+    assert _missing_path_hint("", full_access = True) == ""
+
+
+def test_full_access_hint_names_a_windows_path_bash_unquoted():
+    # `dir /s E:\Games\X` under Git Bash: the switch reads as a path and the backslashes vanish.
+    err = (
+        "Exit code 2:\n"
+        "dir: cannot access '/s': No such file or directory\n"
+        "dir: cannot access 'E:GamesHarryPotterOrderOfPhoenix': No such file or directory\n"
+    )
+    hint = _missing_path_hint(err, full_access = True)
+    assert "'E:GamesHarryPotterOrderOfPhoenix'" in hint
+    assert "'E:/folder'" in hint
+    assert 'cmd //c "dir /s ..."' in hint
+    assert "does not exist in this sandbox" not in hint
+    # Quoted Windows paths and ordinary "tool: path" prefixes are not mistaken for mangled ones.
+    quoted = "FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\me\\x.txt'"
+    assert "drops unquoted backslashes" not in _missing_path_hint(quoted, full_access = True)
+    plain = "ls: cannot access 'missing.txt': No such file or directory"
+    assert _missing_path_hint(plain, full_access = True) == ""
+    # The sandboxed hint is unchanged.
+    assert "does not exist in this sandbox" in _missing_path_hint(err)
+
+
 def test_missing_path_hint_respects_project_workdir():
     # Project sessions run outside ~/studio_sandbox; a miss inside the project is local.
     workdir = "/srv/projroot/session_area"
