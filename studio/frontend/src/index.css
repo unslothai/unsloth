@@ -500,7 +500,6 @@
 	--icon-btn-inset: calc((2rem * var(--ui-space-scale, 1) - var(--icon-size)) / 2);
 }
 
-/* Standard light only: a hairline over a softened drop shadow and a faint halo. */
 :root:not([data-palette], .dark) {
 	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.03), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
 }
@@ -4058,8 +4057,7 @@ html[data-chat-font] .aui-root {
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
-	/* Flat in light: a ring, not a border, which Chromium floors to one device pixel
-	   at fractional zoom. !important beats the every-dropdown shadow. */
+	/* Ring, not border: Chromium floors borders to one device pixel at fractional zoom. */
 	html:not(.dark) .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		border-width: 0 !important;
 		box-shadow: 0 0 0 1px rgb(0 0 0 / 0.03) !important;
@@ -5669,7 +5667,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	/* 1px + 8px thumb + 12px: the thumb sits well inside the rounded edge. */
 	width: 21px;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
@@ -5688,7 +5685,6 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
 }
-/* Safari and Firefox skip the ::-webkit-scrollbar rules above and draw the global 54% grey otherwise. */
 .composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
 	scrollbar-color: rgb(99 99 99 / 0.15) transparent;
 }
