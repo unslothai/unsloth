@@ -20,8 +20,9 @@ _FIX = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_ma
 
 
 @pytest.fixture(autouse = True)
-def _restore_mixer_classes():
-    # The patch rewrites the mixer classes' forward / __setattr__ in place; later test files expect stock classes.
+def _restore_mixer_classes(monkeypatch):
+    # The patch rewrites the mixer classes' forward / __setattr__ and gates the fused kernels in their
+    # modeling modules, bound to this file's private module copy; later test files expect stock ones.
     classes = [modeling.FalconMambaMixer]
     try:
         from transformers.models.jamba import modeling_jamba as jamba
@@ -29,18 +30,18 @@ def _restore_mixer_classes():
         jamba = None
     if jamba is not None:
         classes.append(jamba.JambaMambaMixer)
-    saved = [
-        (cls, name, cls.__dict__.get(name))
-        for cls in classes
-        for name in ("forward", "__setattr__")
-    ]
-    yield
-    for cls, name, value in saved:
-        if value is None:
-            if name in cls.__dict__:
-                delattr(cls, name)
-        else:
-            setattr(cls, name, value)
+    for cls in classes:
+        # On a class, monkeypatch undoes an inherited attribute (__setattr__) by deleting the class entry.
+        for name in ("forward", "__setattr__"):
+            monkeypatch.setattr(cls, name, getattr(cls, name))
+        module = sys.modules[cls.__module__]
+        for name in (
+            "mamba_inner_fn",
+            "mamba_split_conv1d_scan_combined",
+            "mamba2_split_conv1d_scan_combined",
+        ):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, getattr(module, name))
 
 
 def _patch_fn():
