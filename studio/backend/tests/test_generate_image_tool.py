@@ -404,6 +404,10 @@ _LOOSE = {"repo_id": "/models", "gguf_filename": "art.safetensors"}
         (_LOOSE, "/models", True),
         ({"repo_id": "/models", "gguf_filename": "art.gguf"}, "/models:art.gguf", True),
         ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:art.safetensors", True),
+        # a repo id folds case, a filename does not: Art.safetensors can sit beside art.safetensors
+        ({**_LOOSE, "display_repo_id": "org/art"}, "Org/Art:art.safetensors", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:Art.safetensors", os.name == "nt"),
+        (_LOOSE, "/models:Art.safetensors", os.name == "nt"),
         ({"repo_id": "/models", "gguf_filename": None}, "/models:art.safetensors", False),
     ],
 )

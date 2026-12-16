@@ -465,14 +465,27 @@ def _names_resident(selected: str, status: dict) -> bool:
     loaded file ``<repo>:<file>`` from status, and a loose local file is never indexed that way."""
     from core.inference.media_model_index import same_identity
 
+    selected = selected.strip()
     repo = str(status.get("repo_id") or "")
     if same_identity(selected, repo):
         return True
     filename = str(status.get("gguf_filename") or "").strip()
     for name in (repo, status.get("display_repo_id")):
         name = str(name or "").strip()
-        # the filename is part of the name: a sibling file in the same folder is another model
-        if name and same_identity(selected, f"{name}:{filename}" if filename else name):
+        if not name:
+            continue
+        if not filename:
+            if same_identity(selected, name):
+                return True
+            continue
+        # the file half keeps filesystem case, which a repo id comparison would fold:
+        # a sibling file in the same folder is another model
+        cut = len(name)
+        if (
+            selected[cut : cut + 1] == ":"
+            and same_identity(selected[:cut], name)
+            and os.path.normcase(selected[cut + 1 :]) == os.path.normcase(filename)
+        ):
             return True
     return False
 
@@ -506,7 +519,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     pinned_resident = None
     if selected := request_image_model.get():
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
-        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick, same_identity
+        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick
         from routes.inference import _resident_load
 
         pick = _resolve_pick(DIFFUSION, selected, IMAGE_TASK)
