@@ -197,6 +197,7 @@ import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   notifyChatHistoryUpdated,
+  subscribeChatHistoryUpdated,
 } from "./api/chat-api";
 import { subscribeChatImageToolSettled } from "./api/chat-image-tool-events";
 import { codeToolCanRun } from "./api/code-tool-placement";
@@ -3985,6 +3986,39 @@ export function ChatPage({
     projectChat.nonce === projectNewThreadNonce
       ? projectChat.threadId
       : null;
+  const unroutedThreadId =
+    view.mode === "project"
+      ? projectChatShownId
+      : view.mode === "single" && !search.thread
+        ? search.new
+          ? newChatShownId
+          : activeThreadId
+        : null;
+  useEffect(() => {
+    if (!active || !unroutedThreadId) return;
+    let routed = false;
+    const routeToThread = () => {
+      if (routed) return;
+      routed = true;
+      navigate({
+        to: "/chat",
+        search: (prev) => ({ ...prev, new: undefined, thread: unroutedThreadId }),
+        replace: true,
+      });
+    };
+    void getStoredChatThread(unroutedThreadId)
+      .then((thread) => {
+        if (thread) routeToThread();
+      })
+      .catch(() => undefined);
+    const unsubscribe = subscribeChatHistoryUpdated(({ thread }) => {
+      if (thread?.id === unroutedThreadId) routeToThread();
+    });
+    return () => {
+      routed = true;
+      unsubscribe();
+    };
+  }, [active, navigate, unroutedThreadId]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(

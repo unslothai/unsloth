@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+import test from "node:test";
+import { readSrc } from "./helpers/kit.ts";
+
+const page = readSrc("features/chat/chat-page.tsx");
+const start = page.indexOf("const unroutedThreadId =");
+const endMarker = "}, [active, navigate, unroutedThreadId]);";
+const end = page.indexOf(endMarker, start);
+
+type Search = Record<string, string | undefined>;
+type Navigation = { to: string; search: (prev: Search) => Search; replace?: boolean };
+
+function openChat({
+  view,
+  search,
+  active = true,
+  activeThreadId = null,
+  newChatShownId = null,
+  projectChatShownId = null,
+  stored = [],
+}: {
+  view: Record<string, string | undefined>;
+  search: Search;
+  active?: boolean;
+  activeThreadId?: string | null;
+  newChatShownId?: string | null;
+  projectChatShownId?: string | null;
+  stored?: string[];
+}) {
+  assert.ok(start >= 0 && end > start, "chat page routes a saved chat to its thread URL");
+  const rows = new Set(stored);
+  const listeners = new Set<(detail: { thread?: { id: string } }) => void>();
+  const navigations: Navigation[] = [];
+  let cleanup: (() => void) | undefined;
+  const run = new Function(
+    "view",
+    "search",
+    "active",
+    "activeThreadId",
+    "newChatShownId",
+    "projectChatShownId",
+    "navigate",
+    "getStoredChatThread",
+    "subscribeChatHistoryUpdated",
+    "useEffect",
+    stripTypeScriptTypes(page.slice(start, end + endMarker.length)),
+  );
+  run(
+    view,
+    search,
+    active,
+    activeThreadId,
+    newChatShownId,
+    projectChatShownId,
+    (navigation: Navigation) => navigations.push(navigation),
+    async (id: string) => (rows.has(id) ? { id } : undefined),
+    (listener: (detail: { thread?: { id: string } }) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    (effect: () => (() => void) | undefined) => {
+      cleanup = effect();
+    },
+  );
+  return {
+    navigations,
+    save(id: string) {
+      rows.add(id);
+      for (const listener of [...listeners]) listener({ thread: { id } });
+    },
+    leave: () => cleanup?.(),
+  };
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a new chat's URL becomes its thread once the first message is saved", async () => {
+  const chat = openChat({
+    view: { mode: "single", newThreadNonce: "n1" },
+    search: { new: "n1" },
+    newChatShownId: "t1",
+    stored: ["t1"],
+  });
+  await settle();
+  assert.equal(chat.navigations.length, 1);
+  const [navigation] = chat.navigations;
+  assert.equal(navigation.to, "/chat");
+  assert.equal(navigation.replace, true);
+  assert.deepEqual(navigation.search({ new: "n1" }), { new: undefined, thread: "t1" });
+});
+
+test("the first chat on a bare /chat gets its thread URL when it is saved", async () => {
+  const chat = openChat({
+    view: { mode: "single" },
+    search: {},
+    activeThreadId: "t3",
+  });
+  await settle();
+  assert.equal(chat.navigations.length, 0);
+  chat.save("other");
+  assert.equal(chat.navigations.length, 0);
+  chat.save("t3");
+  chat.save("t3");
+  await settle();
+  assert.equal(chat.navigations.length, 1);
+  assert.deepEqual(chat.navigations[0].search({}), { new: undefined, thread: "t3" });
+  assert.equal(chat.navigations[0].replace, true);
+});
+
+test("a project chat keeps its project in the thread URL", async () => {
+  const chat = openChat({
+    view: { mode: "project", projectId: "p1" },
+    search: { project: "p1" },
+    projectChatShownId: "t2",
+    stored: ["t2"],
+  });
+  await settle();
+  assert.equal(chat.navigations.length, 1);
+  assert.deepEqual(chat.navigations[0].search({ project: "p1" }), {
+    project: "p1",
+    new: undefined,
+    thread: "t2",
+  });
+});
+
+test("unsaved, temporary, hidden and already routed chats keep their URL", async () => {
+  const cases = [
+    openChat({ view: { mode: "single" }, search: {}, activeThreadId: "temp" }),
+    openChat({
+      view: { mode: "single", newThreadNonce: "n2" },
+      search: { new: "n2" },
+      activeThreadId: "previous",
+      stored: ["previous"],
+    }),
+    openChat({
+      view: { mode: "single", newThreadNonce: "n3" },
+      search: { new: "n3" },
+      active: false,
+      newChatShownId: "t4",
+      stored: ["t4"],
+    }),
+    openChat({
+      view: { mode: "single", threadId: "t5" },
+      search: { thread: "t5" },
+      activeThreadId: "t5",
+      stored: ["t5"],
+    }),
+    openChat({
+      view: { mode: "compare", pairId: "c1" },
+      search: { compare: "c1" },
+      activeThreadId: "t6",
+      stored: ["t6"],
+    }),
+  ];
+  await settle();
+  for (const chat of cases) assert.equal(chat.navigations.length, 0);
+});
+
+test("leaving the chat before its first save stops the URL update", async () => {
+  const chat = openChat({ view: { mode: "single" }, search: {}, activeThreadId: "t7" });
+  chat.leave();
+  chat.save("t7");
+  await settle();
+  assert.equal(chat.navigations.length, 0);
+});
