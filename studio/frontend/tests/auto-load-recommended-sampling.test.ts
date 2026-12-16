@@ -181,7 +181,6 @@ const QWEN_LOAD = {
   model: QWEN,
   inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
 };
-const QWEN_THINKING = { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 };
 const QWEN_NO_THINKING = { temperature: 0.7, topP: 0.8, topK: 20, minP: 0, presencePenalty: 1.5 };
 
 const GEMMA_RECOMMENDED = {
@@ -243,10 +242,21 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
     assert.deepEqual(sampling(), { ...GEMMA_RECOMMENDED, topK: 7 });
   });
 
+  function assertQwenThinking(model: string) {
+    const load = { ...QWEN_LOAD, model };
+    assert.deepEqual(thinkOnAutoLoad(index, model, load), thinkWrites[index].map(() => true));
+    autoLoad(commits[index], model, load);
+    assert.deepEqual(sampling(), {
+      temperature: 0.6,
+      topP: 0.95,
+      topK: 20,
+      minP: 0,
+      presencePenalty: 1.5,
+    });
+  }
+
   test(`auto-loading ${path} applies the Qwen thinking table like a pick`, () => {
-    const model = "unsloth/Qwen3.5-27B-GGUF";
-    autoLoad(commits[index], model, { ...QWEN_LOAD, model });
-    assert.deepEqual(sampling(), QWEN_THINKING);
+    assertQwenThinking("unsloth/Qwen3.5-27B-GGUF");
   });
 
   test(`auto-loading ${path} starts a small Qwen3.5 with Think off like a pick`, () => {
@@ -268,9 +278,7 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
 
   test(`auto-loading ${path} keeps Think on for a small Qwen3.5 it was turned on for`, () => {
     localStorageFake.set(`unsloth_model_reasoning_enabled::${QWEN}`, "true");
-    assert.deepEqual(thinkOnAutoLoad(index, QWEN, QWEN_LOAD), thinkWrites[index].map(() => true));
-    autoLoad(commits[index], QWEN, QWEN_LOAD);
-    assert.deepEqual(sampling(), QWEN_THINKING);
+    assertQwenThinking(QWEN);
   });
 
   test(`auto-loading ${path} thinks by default on a model with no pin`, () => {
