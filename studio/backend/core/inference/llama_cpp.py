@@ -10744,6 +10744,38 @@ def _argv_fully_gpu_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     return True
 
 
+# Prebuilts from b13171 run a CUDA clock keep-alive by default on Windows once 2+ CUDA devices compute, which
+# roughly halves multi-GPU decode there (#23585); later builds make it opt-in and older ones never read the
+# variable, so setting it off is a no-op for both. Kill switch: UNSLOTH_CUDA_KEEPALIVE_OFF=0.
+_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
+_CUDA_KEEPALIVE_OFF_SWITCH = "UNSLOTH_CUDA_KEEPALIVE_OFF"
+
+
+def _cuda_keepalive_off_env(
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    n_devices: int,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CUDA_KEEPALIVE=0 for a Windows CUDA launch that can see 2+ devices, or None. A user value
+    (any case, any content, including empty) is left alone. Visibility, not argv, decides: the keep-alive arms on
+    devices that actually ran a graph, which -ot, a draft device or a 1,0 tensor split can each add, and 0 is inert
+    while only one computes."""
+    visible = next((v for k, v in env.items() if str(k).upper() == "CUDA_VISIBLE_DEVICES"), None)
+    if visible is not None:
+        n_devices = sum(1 for part in str(visible).split(",") if part.strip())
+    if (
+        sys.platform != "win32"
+        or gpu_backend != "cuda"
+        or _moe_switch(_CUDA_KEEPALIVE_OFF_SWITCH, switch_env) == "off"
+        or any(str(k).upper() == _CUDA_KEEPALIVE_ENV for k in env)
+        or n_devices < 2
+    ):
+        return None
+    return {**env, _CUDA_KEEPALIVE_ENV: "0"}
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -45415,6 +45447,23 @@ class LlamaCppBackend:
                                         )
                                     )
                                 ),
+                            )
+                        _ka_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_keepalive_off_env(
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                n_devices = len(_detected_gpus),
+                            )
+                        )
+                        if _ka_env is not None:
+                            _attempt_env = _ka_env
+                            logger.info(
+                                "CUDA keep-alive off for this Windows multi-GPU launch "
+                                "(%s=0; set %s=0 to keep the library default).",
+                                _CUDA_KEEPALIVE_ENV,
+                                _CUDA_KEEPALIVE_OFF_SWITCH,
                             )
                         _vk_env = (
                             _vk_pin_env(
