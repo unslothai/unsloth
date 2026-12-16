@@ -24974,7 +24974,9 @@ def _full_access_missing_path_hint(
 
 
 def _missing_path_hint(
-    output: str, workdir: str | None = None, full_access: bool = False
+    output: str,
+    workdir: str | None = None,
+    full_access: bool = False,
 ) -> str:
     """Detected on the full output before truncation; echoes the missing path so the model retries."""
     error_lines = _missing_error_lines(output)
