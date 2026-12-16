@@ -5982,6 +5982,14 @@ class UnslothTrainer:
             self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
             self.training_start_time = time.time()
             self._update_progress(is_training = True, error = None)
+            if (
+                training_args.get("enable_wandb", False)
+                and training_args.get("wandb_token")
+                and _parallel_launch.is_main_rank()
+            ):
+                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
+                import wandb
+                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
 
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset

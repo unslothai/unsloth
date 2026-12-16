@@ -752,6 +752,8 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
         "checked_resume_checkpoint": lambda path: path,
         "_drop_hf_stdout_callbacks": lambda trainer: None,
+        "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
+        "os": __import__("os"),
     }
     methods = _trainer_methods("_train_grpo")
     module = ast.Module(
@@ -841,3 +843,26 @@ def test_dataset_loader_routes_grpo_before_sft_formatting():
 def test_text_model_load_takes_the_fast_inference_kwargs():
     source = "\n".join(ast.unparse(n) for n in _trainer_methods("load_model"))
     assert "**self._fast_inference_kwargs" in source
+
+
+def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.delenv("WANDB_API_KEY", raising = False)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 1,
+        enable_wandb = True,
+        wandb_token = "wb-test-token",
+        wandb_project = "grpo-proj",
+    )
+    import os
+
+    assert os.environ["WANDB_API_KEY"] == "wb-test-token"
+    assert inits == [{"project": "grpo-proj"}]
+    assert "config" in recorded

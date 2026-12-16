@@ -38,6 +38,15 @@ const { parseRlMetrics } = await import(
 const { upsertRlPoint } = await import(
   "../src/features/training/stores/training-runtime-store.ts"
 );
+const { grpoConfigFrom, grpoRequestFrom } = await import(
+  "../src/features/training/lib/grpo-config.ts"
+);
+const { parseYamlConfig } = await import(
+  "../src/features/training/lib/yaml-config.ts"
+);
+const { runConfigDraftSelections } = await import(
+  "../src/features/training/lib/run-config-draft.ts"
+);
 const { DEFAULT_GRPO_CONFIG, LR_DEFAULT_GRPO } = await import(
   "../src/config/training.ts"
 );
@@ -202,11 +211,21 @@ test("validation refuses GRPO settings the backend would refuse", () => {
     errorFor({
       grpo: {
         ...DEFAULT_GRPO_CONFIG,
-        rewards: [{ type: "regex_match", weight: 1, pattern: "(" }],
+        rewards: [{ type: "regex_match", weight: 1, pattern: "  " }],
       },
     }),
     "studio.training.validation.grpoPatternRequired",
   );
+  // Python-only syntax that JavaScript's RegExp rejects; the backend compiles and validates it.
+  for (const pattern of ["(?i)answer", "(?P<answer>\\d+)"]) {
+    assert.equal(
+      errorFor({
+        grpo: { ...DEFAULT_GRPO_CONFIG, rewards: [{ type: "regex_match", weight: 1, pattern }] },
+      }),
+      null,
+      pattern,
+    );
+  }
   assert.equal(
     errorFor({ batchSize: 3, gradientAccumulation: 1 }),
     "studio.training.validation.grpoGroupSize",
@@ -259,6 +278,48 @@ test("YAML export carries the GRPO settings only for GRPO runs", () => {
     serializeConfigToYaml(configFor({ trainingMethod: "lora" }), false),
     /grpo:/,
   );
+});
+
+const CUSTOM_GRPO = {
+  ...DEFAULT_GRPO_CONFIG,
+  promptColumn: "question",
+  answerColumn: "answer",
+  systemPrompt: "Think first.",
+  numGenerations: 8,
+  maxCompletionLength: 512,
+  temperature: 0.7,
+  beta: 0.04,
+  lossType: "dr_grpo" as const,
+  rewards: [
+    { type: "regex_match" as const, weight: 0.5, pattern: "(?P<a>\\d+)" },
+    { type: "numeric_match" as const, weight: 2, tolerance: 0.01 },
+    { type: "length_penalty" as const, weight: 1, targetChars: 300 },
+  ],
+};
+
+test("GRPO settings survive a YAML export and import", () => {
+  const yamlText = serializeConfigToYaml(configFor({ grpo: CUSTOM_GRPO }), false);
+  const imported = parseYamlConfig(yamlText);
+  assert.deepEqual(grpoConfigFrom(imported.training?.grpo), CUSTOM_GRPO);
+});
+
+test("duplicating a GRPO run restores the method and its settings", () => {
+  const selections = runConfigDraftSelections({
+    model_name: "unsloth/Qwen2.5-0.5B-Instruct",
+    training_type: "LoRA/QLoRA",
+    load_in_4bit: true,
+    rl_method: "grpo",
+    grpo: grpoRequestFrom(CUSTOM_GRPO),
+  });
+  assert.equal(selections.trainingMethod, "grpo");
+  assert.deepEqual(selections.grpo, CUSTOM_GRPO);
+  const supervised = runConfigDraftSelections({
+    model_name: "m",
+    training_type: "LoRA/QLoRA",
+    load_in_4bit: true,
+  });
+  assert.equal(supervised.trainingMethod, "qlora");
+  assert.equal("grpo" in supervised, false);
 });
 
 test("RL metrics from the progress stream keep finite numbers only", () => {
