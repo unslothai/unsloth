@@ -6226,6 +6226,7 @@ export const pl = {
       assistantTitle: "Czat z asystentami",
       empty: "Nie ma jeszcze postaci.",
       import: "Importuj karty",
+      new: "Nowy",
       group: "Wybierz kilka do czatu grupowego",
       startGroup: "Rozpocznij czat grupowy ({count})",
       add: "Dodaj do tego czatu",

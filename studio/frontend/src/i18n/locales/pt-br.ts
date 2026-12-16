@@ -5866,6 +5866,7 @@ export const ptBR = {
       assistantTitle: "Chat com assistentes",
       empty: "Nenhum personagem ainda.",
       import: "Importar cards",
+      new: "Novo",
       group: "Escolha vários para um chat em grupo",
       startGroup: "Iniciar chat em grupo ({count})",
       add: "Adicionar a este chat",

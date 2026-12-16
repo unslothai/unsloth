@@ -5943,6 +5943,7 @@ export const th = {
       assistantTitle: "แชทกับผู้ช่วย",
       empty: "ยังไม่มีตัวละคร",
       import: "นำเข้าการ์ด",
+      new: "ใหม่",
       group: "เลือกหลายตัวสำหรับแชทกลุ่ม",
       startGroup: "เริ่มแชทกลุ่ม ({count})",
       add: "เพิ่มในแชทนี้",

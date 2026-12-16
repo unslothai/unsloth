@@ -6197,6 +6197,7 @@ export const cs = {
       assistantTitle: "Chat s asistenty",
       empty: "Zatím žádné postavy.",
       import: "Importovat karty",
+      new: "Nový",
       group: "Vyberte několik postav pro skupinový chat",
       startGroup: "Zahájit skupinový chat ({count})",
       add: "Přidat do tohoto chatu",

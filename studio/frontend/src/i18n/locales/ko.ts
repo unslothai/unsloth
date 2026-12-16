@@ -5808,6 +5808,7 @@ export const ko = {
       assistantTitle: "어시스턴트 채팅",
       empty: "아직 캐릭터가 없습니다.",
       import: "카드 가져오기",
+      new: "새로 만들기",
       group: "그룹 채팅할 캐릭터를 여러 명 선택",
       startGroup: "그룹 채팅 시작 ({count})",
       add: "이 채팅에 추가",

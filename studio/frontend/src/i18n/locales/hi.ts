@@ -5846,6 +5846,7 @@ export const hi = {
       assistantTitle: "सहायक चैट",
       empty: "अभी कोई किरदार नहीं।",
       import: "कार्ड इंपोर्ट करें",
+      new: "नया",
       group: "ग्रुप चैट के लिए कई चुनें",
       startGroup: "ग्रुप चैट शुरू करें ({count})",
       add: "इस चैट में जोड़ें",

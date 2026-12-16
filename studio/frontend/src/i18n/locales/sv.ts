@@ -6052,6 +6052,7 @@ export const sv = {
       assistantTitle: "Assistentchatt",
       empty: "Inga karaktärer än.",
       import: "Importera kort",
+      new: "Ny",
       group: "Välj flera för en gruppchatt",
       startGroup: "Starta gruppchatt ({count})",
       add: "Lägg till i den här chatten",

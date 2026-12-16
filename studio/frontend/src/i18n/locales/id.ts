@@ -6176,6 +6176,7 @@ export const id = {
       assistantTitle: "Chat Asisten",
       empty: "Belum ada karakter.",
       import: "Impor kartu",
+      new: "Baru",
       group: "Pilih beberapa untuk chat grup",
       startGroup: "Mulai chat grup ({count})",
       add: "Tambahkan ke chat ini",

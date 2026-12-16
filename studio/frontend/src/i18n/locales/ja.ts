@@ -5770,6 +5770,7 @@ export const ja = {
       assistantTitle: "アシスタントチャット",
       empty: "キャラクターはまだいません。",
       import: "カードをインポート",
+      new: "新規",
       group: "複数選んでグループチャット",
       startGroup: "グループチャットを開始 ({count})",
       add: "このチャットに追加",

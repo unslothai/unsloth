@@ -5909,6 +5909,7 @@ export const he = {
       assistantTitle: "צ'אט עוזרים",
       empty: "אין עדיין דמויות.",
       import: "ייבוא כרטיסים",
+      new: "חדש",
       group: "בחר כמה דמויות לצ'אט קבוצתי",
       startGroup: "התחל צ'אט קבוצתי ({count})",
       add: "הוסף לצ'אט הזה",
