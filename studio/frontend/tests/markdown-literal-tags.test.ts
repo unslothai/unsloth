@@ -229,6 +229,22 @@ test("withLiteralUnknownTags merges caller tags into the schema", () => {
   );
   assert.match(html, /<video src="https:\/\/example\.com\/v\.mp4" controls/);
   assert.match(html, /Pad with &lt;unk&gt; tokens\./);
+  const captioned = renderToStaticMarkup(
+    createElement(Streamdown, {
+      mode: "static",
+      children:
+        'Demo: <video src="https://example.com/v.mp4" controls><track src="https://example.com/c.vtt" kind="captions"></video>',
+      rehypePlugins: withLiteralUnknownTags({
+        video: ["src", "controls"],
+        track: ["src", "kind"],
+      }),
+    }),
+  );
+  assert.match(
+    captioned,
+    /<track src="https:\/\/example\.com\/c\.vtt" kind="captions"/,
+  );
+  assert.doesNotMatch(captioned, /&lt;track/);
 });
 
 test("hostile markup never renders as markup", () => {

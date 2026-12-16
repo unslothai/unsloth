@@ -37,7 +37,21 @@ const UNWRAPPED_TAGS = new Set([
 // In prose a schema tag is markup only when closed later; void ones never close.
 const BLOCK_PARENTS = new Set(["blockquote", "li"]);
 const BARE_VOID_TAGS = new Set(["br", "hr"]);
-const VOID_TAGS = new Set(["br", "hr", "img", "input", "source"]);
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
 const HAS_ATTRIBUTES = /^\s*<[a-z][^\s/<>]*\s+[^\s/>]/i;
 
 function matchedTags(
