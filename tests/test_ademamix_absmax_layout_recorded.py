@@ -138,3 +138,37 @@ def test_layout_save_wrapper_keeps_async_checkpoints(mods):
     other._save_optimizer_and_scheduler = lambda output_dir: None
     assert pr.install_portable_resume(other)
     assert ac._sharded(other)
+
+
+def test_recorded_flat_layout_switches_to_32bit_on_cpu(mods):
+    bo, pr = mods
+    model, opt, expected = _flat_checkpoint()
+    saved = opt.state_dict()
+    saved[KEY] = True
+    receiver = bnb.optim.AdEMAMix8bit([model.weight], lr = 1e-3, min_8bit_size = 10**9)
+    entry = pr._adapt_bnb_moment_precision(receiver, saved)["state"][0]
+    raw = next((v for v in entry.values() if isinstance(v, dict)), entry)
+    assert raw["state1"].dtype == torch.float32
+    torch.testing.assert_close(raw["state1"][1], expected, rtol = 0, atol = 0)
+
+
+def test_nonzero_tail_overrides_a_flat_record(mods):
+    bo, _ = mods
+    absmax = torch.arange(1, 35, dtype = torch.float32).view(2, 17)
+    assert bo._ademamix_saved_offset(absmax, 4097, "flat") == 17
+    zero_tail = absmax.clone()
+    zero_tail[1, -1] = 0
+    assert bo._ademamix_saved_offset(zero_tail, 4097, "flat") == 16
+
+
+def test_mixed_device_kinds_record_nothing(mods, monkeypatch):
+    bo, _ = mods
+    _, opt, _ = _flat_checkpoint()
+    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: device_type == "meta")
+    opt.param_groups[0]["params"].append(torch.nn.Parameter(torch.zeros(3, device = "meta")))
+    handle = opt.register_state_dict_post_hook(bo.ademamix_layout_hook)
+    try:
+        assert KEY not in opt.state_dict()
+    finally:
+        handle.remove()
+        opt.param_groups[0]["params"].pop()

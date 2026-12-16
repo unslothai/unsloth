@@ -219,10 +219,15 @@ ADEMAMIX_FLAT_KEY = "unsloth_ademamix_absmax1_flat"
 def ademamix_layout_hook(optimizer, state_dict):
     if getattr(optimizer, "optimizer_name", None) != "ademamix":
         return state_dict
-    params = [p for g in optimizer.param_groups for p in g["params"]]
-    if params:
-        device = getattr(params[0], "_local_tensor", params[0]).device
-        state_dict[ADEMAMIX_FLAT_KEY] = bool(_ademamix_flat_absmax(device.type))
+    kinds = {
+        getattr(p, "_local_tensor", p).device.type
+        for g in optimizer.param_groups
+        for p in g["params"]
+    }
+    flat = {bool(_ademamix_flat_absmax(kind)) for kind in kinds}
+    # Parameters stepped by both kernels get no record: the loader infers each tensor's layout instead.
+    if len(flat) == 1:
+        state_dict[ADEMAMIX_FLAT_KEY] = flat.pop()
     return state_dict
 
 
@@ -231,10 +236,10 @@ def _ademamix_saved_offset(absmax, n, device):
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
-    if device in ("flat", "row"):
-        return n // _BLOCKSIZE if device == "flat" else blocks
     if absmax.reshape(-1)[2 * blocks - 1].item() != 0:
         return blocks
+    if device in ("flat", "row"):
+        return n // _BLOCKSIZE if device == "flat" else blocks
     return _ademamix_second_offset(n, blocks, device)
 
 
