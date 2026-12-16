@@ -19694,6 +19694,7 @@ class VideoBackend:
                 width = width,
                 height = height,
                 policy = policy,
+                guard_aspect = engine == "diffusers",
             )
             for item in images
         )
