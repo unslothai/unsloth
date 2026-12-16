@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import http.server
 import io
@@ -8807,7 +8808,7 @@ def test_hermes_failed_migration_keeps_saved_links_readable(fake_studio, tmp_pat
         (saved / "USER.md").symlink_to("MEMORY.md")
     except OSError:
         pytest.skip("needs symlink privilege")
-    move = shutil.move
+    rename = os.rename
     moved = []
 
     def fail_second(source, destination):
@@ -8815,9 +8816,9 @@ def test_hermes_failed_migration_keeps_saved_links_readable(fake_studio, tmp_pat
             moved.append(source)
             if len(moved) == 2:
                 raise PermissionError("cannot move")
-        return move(source, destination)
+        return rename(source, destination)
 
-    monkeypatch.setattr(shutil, "move", fail_second)
+    monkeypatch.setattr(os, "rename", fail_second)
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     assert "cannot move" in result.output
@@ -8851,6 +8852,39 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
         result = runner.invoke(start.start_app, argv)
         assert result.exit_code == 0, result.output
     assert seen == [config["mcp_servers"]] * 2
+
+
+def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
+    source = tmp_path / "session" / "skills"
+    skill = source / "personal"
+    skill.mkdir(parents = True)
+    (skill / "SKILL.md").write_text("complete skill")
+    native = tmp_path / "native"
+    native.mkdir()
+    backup = source.with_suffix(".unsloth-old")
+    rename = os.rename
+    copytree = shutil.copytree
+
+    def cross_device(src, dst, *args, **kwargs):
+        if Path(src) == skill:
+            raise OSError(errno.EXDEV, "different filesystems")
+        return rename(src, dst, *args, **kwargs)
+
+    def interrupted_copy(src, dst, *args, **kwargs):
+        Path(dst).mkdir()
+        (Path(dst) / "SKILL.md").write_text("partial")
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(os, "rename", cross_device)
+    monkeypatch.setattr(shutil, "copytree", interrupted_copy)
+    with pytest.raises(OSError, match = "disk full"):
+        start._move_new_hermes_files(source, native, backup)
+    assert not (native / "personal").exists()
+    assert (skill / "SKILL.md").read_text() == "complete skill"
+
+    monkeypatch.setattr(shutil, "copytree", copytree)
+    start._move_new_hermes_files(source, native, backup)
+    assert (native / "personal" / "SKILL.md").read_text() == "complete skill"
 
 
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):

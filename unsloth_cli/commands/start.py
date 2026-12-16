@@ -7255,6 +7255,26 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
     )
 
 
+def _import_hermes_entry(source: Path, destination: Path, undo: contextlib.ExitStack) -> None:
+    try:
+        source.rename(destination)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+            raise
+    else:
+        undo.callback(destination.rename, source)
+        return
+    # Across volumes, publish only a complete copy and keep the original in the backup.
+    with tempfile.TemporaryDirectory(dir = destination.parent) as stage:
+        pending = Path(stage) / source.name
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, pending, symlinks = True)
+        else:
+            shutil.copy2(source, pending, follow_symlinks = False)
+        pending.rename(destination)
+        undo.callback(_remove_overlay_entry, destination)
+
+
 def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
     # Plan both destinations before moving anything. A link can point at a sibling
     # that will be backed up instead of moving into the native home.
@@ -7283,8 +7303,7 @@ def _move_new_hermes_files(target: Path, entry: Path, backup: Path) -> None:
             link.symlink_to(referent, target_is_directory = is_dir)
             undo.callback(link.unlink, missing_ok = True)
         for name in sorted(moving):
-            shutil.move(str(target / name), str(entry / name))
-            undo.callback(shutil.move, str(entry / name), str(target / name))
+            _import_hermes_entry(target / name, entry / name, undo)
         if any(target.iterdir()):
             target.rename(backup)
         else:
@@ -7304,9 +7323,14 @@ def _backup_hermes_entry(
         n += 1
     if adopt:
         if not os.path.lexists(entry):
-            shutil.move(str(target), str(entry))
-            return
-        if target.is_dir() and entry.is_dir():
+            with contextlib.ExitStack() as undo:
+                _import_hermes_entry(target, entry, undo)
+                if target.exists():
+                    target.rename(backup)
+                undo.pop_all()
+            if not backup.exists():
+                return
+        elif target.is_dir() and entry.is_dir():
             _move_new_hermes_files(target, entry, backup)
             if not backup.exists():
                 return
