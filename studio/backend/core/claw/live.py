@@ -42,6 +42,11 @@ class RunMirror:
         self._pending: list[tuple] = []
         self._closed = False
         self._task: Optional[asyncio.Task] = None
+        # Tool cards as the window's follower names them (see _card_ids): one record per card,
+        # [backend id, seq of its first tool_start, seq of its latest one].
+        self._cards: list[list] = []
+        self._open_cards: dict[str, list] = {}
+        self._seq_for: dict[int, tuple[list, int]] = {}
 
     @classmethod
     async def open(
@@ -101,17 +106,44 @@ class RunMirror:
 
     def feed(self, event: dict) -> None:
         """One stream event, copied now: the collector changes the dict after this."""
-        if not self._closed:
-            self._pending.append(("chunk", json.loads(json.dumps(event)), runs_db.now_ms()))
+        if self._closed:
+            return
+        payload = json.loads(json.dumps(event))
+        self._pending.append(("chunk", payload, runs_db.now_ms()))
+        tool = payload if isinstance(payload.get("type"), str) else payload.get("_toolEvent")
+        if not isinstance(tool, dict) or not tool.get("tool_name"):
+            return
+        backend = str(tool.get("tool_call_id") or "")
+        if tool.get("type") == "tool_start":
+            card = self._open_cards.get(backend) if backend else None
+            if card is None:
+                card = [backend, None, None]
+                self._cards.append(card)
+                if backend:
+                    self._open_cards[backend] = card
+                self._seq_for[id(payload)] = (card, 1)
+            else:
+                self._seq_for[id(payload)] = (card, 2)
+        elif tool.get("type") == "tool_end" and backend:
+            self._open_cards.pop(backend, None)
 
     async def _flush(self) -> None:
         if not self._pending:
             return
         batch, self._pending = self._pending, []
         try:
-            await asyncio.to_thread(runs_db.append_events, self.run_id, self._token, batch)
+            seqs = await asyncio.to_thread(runs_db.append_events, self.run_id, self._token, batch)
         except Exception:
             logger.exception("claw: could not write the live run %s", self.run_id)
+            return
+        for (_kind, payload, _at), seq in zip(batch, seqs):
+            known = self._seq_for.pop(id(payload), None)
+            if known is not None:
+                card, slot = known
+                if slot == 1:
+                    card[1] = card[2] = seq
+                else:
+                    card[2] = seq
 
     async def _keepalive(self) -> None:
         """Write events as they come, keep the run's lease while tools or approvals wait, and turn
@@ -149,16 +181,39 @@ class RunMirror:
         error: Optional[str] = None,
     ) -> None:
         await self._close()
+        parts, renamed = self._card_ids(parts)
         await asyncio.to_thread(
             runs_db.settle_server_run,
             self.run_id,
             worker_token = self._token,
             status = status,
             content = parts,
-            metadata = metadata,
+            metadata = _renamed_ledgers(metadata, renamed),
             finish_reason = finish_reason,
             error = error,
         )
+
+    def _card_ids(self, parts: list[dict]) -> tuple[list[dict], dict[str, str]]:
+        """The reply's tool calls under the ids the window's follower gave their cards
+        ("<backend id>:<run>:<seq of the first tool_start>"), as Chat saves a followed run: the
+        view then reads the saved reply as the one it showed, not as other cards beside it.
+        Also returns {old id: new id}."""
+        calls = [
+            part for part in parts if isinstance(part, dict) and part.get("type") == "tool-call"
+        ]
+        if len(calls) != len(self._cards) or any(card[1] is None for card in self._cards):
+            return parts, {}
+        named, renamed = {}, {}
+        for part, (backend, first, latest) in zip(calls, self._cards):
+            new_id = f"{backend or 'tool'}:{self.run_id}:{first}"
+            renamed[str(part.get("toolCallId"))] = new_id
+            named[id(part)] = {
+                **part,
+                "toolCallId": new_id,
+                "backendToolCallId": backend,
+                "generationToolCallId": f"{self.run_id}:{latest}",
+            }
+        return [named.get(id(part), part) for part in parts], renamed
 
     async def discard(self, error: str) -> None:
         """A failed attempt: no reply stays behind (a retry opens a new run)."""
@@ -183,3 +238,17 @@ class RunMirror:
         for run_id in runs_db.list_server_runs(RUN_PREFIX):
             count += int(runs_db.discard_server_run(run_id, error = "Unsloth restarted."))
         return count
+
+
+def _renamed_ledgers(metadata: dict, renamed: dict[str, str]) -> dict:
+    """Provider replay data keyed by tool call (OpenAI reasoning items) under the new ids."""
+    if not renamed:
+        return metadata
+    out = dict(metadata)
+    for key, value in metadata.items():
+        if isinstance(value, dict) and isinstance(value.get("byToolCall"), dict):
+            out[key] = {
+                **value,
+                "byToolCall": {renamed.get(k, k): v for k, v in value["byToolCall"].items()},
+            }
+    return out
