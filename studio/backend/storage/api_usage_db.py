@@ -317,7 +317,7 @@ def _resolve_usage_zone(tz_name: str, tz_offset_minutes: int):
         except (ZoneInfoNotFoundError, ValueError):
             pass
     clamped = max(-_MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), _MAX_TZ_OFFSET_MINUTES))
-    return timezone(timedelta(minutes = clamped))
+    return timezone(timedelta(minutes = -clamped))
 
 
 def _cache_hit_rate(cached: int, prompt: int) -> float:
