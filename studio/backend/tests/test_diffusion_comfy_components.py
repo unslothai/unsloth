@@ -1149,3 +1149,96 @@ def test_resolve_hub_all_fetches_every_hub_file_in_one_call(tmp_path, monkeypatc
     )
     assert calls == [[("unsloth/R", "ae.safetensors")]]
     assert out.paths[C.COMPONENT_VAE] == vae
+
+
+def test_local_klein_base_with_supplied_convrot_encoder(tmp_path, monkeypatch):
+    pytest.importorskip("diffusers")
+    pytest.importorskip("accelerate")
+    from core.inference.diffusion import DiffusionBackend
+
+    cfg, ref = _tiny_qwen3()
+    base = Path(_base_with_configs(tmp_path, cfg))
+    index = {
+        "_class_name": "Flux2KleinPipeline",
+        "text_encoder": ["transformers", "Qwen3ForCausalLM"],
+        "transformer": ["diffusers", "Flux2Transformer2DModel"],
+        "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+    }
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    (base / "scheduler").mkdir()
+    scheduler = base / "scheduler" / "scheduler_config.json"
+    scheduler.write_text("{}", encoding = "utf-8")
+    out = {"model." + key: value for key, value in ref.state_dict().items()}
+    stem = "model.layers.0.mlp.down_proj"
+    out[stem + ".weight"], out[stem + ".weight_scale"] = _convrot_int8(out[stem + ".weight"], 16)
+    out[stem + ".comfy_quant"] = _quant_blob(
+        {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 16}
+    )
+    path = _save(tmp_path / "qwen3.safetensors", out)
+    backend = DiffusionBackend()
+    pick = dict(
+        repo_id = "unsloth/FLUX.2-klein-4B-GGUF",
+        gguf_filename = "flux-2-klein-4b-Q4_K_M.gguf",
+        family_override = "flux.2-klein",
+        base_repo = str(base),
+    )
+    monkeypatch.delenv("UNSLOTH_COMFY_LOCAL_BASE", raising = False)
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick, text_encoder_files = ["unsloth/Example/te.safetensors"])
+    pick["text_encoder_files"] = [path]
+    assert backend.validate_load_request(**pick).name == "flux.2-klein"
+    with monkeypatch.context() as legacy:
+        legacy.setenv("UNSLOTH_COMFY_LOCAL_BASE", "0")
+        with pytest.raises(ValueError, match = "Local base_repo"):
+            backend.validate_load_request(**pick)
+    index["text_encoder_2"] = ["transformers", "Qwen3ForCausalLM"]
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    del index["text_encoder_2"]
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    scheduler.unlink()
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    scheduler.write_text("{}", encoding = "utf-8")
+    cfg.hidden_size *= 2
+    cfg.save_pretrained(base / "text_encoder")
+    with pytest.raises(ValueError, match = "does not fit"):
+        backend.validate_load_request(**pick)
+    (base / "text_encoder" / "config.json").unlink()
+    with pytest.raises(ValueError):
+        backend.validate_load_request(**pick)
+
+
+def test_local_base_with_supplied_vae_still_needs_the_encoder(tmp_path, monkeypatch):
+    pytest.importorskip("diffusers")
+    pytest.importorskip("accelerate")
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.delenv("UNSLOTH_COMFY_LOCAL_BASE", raising = False)
+    cfg, encoder = _tiny_qwen3()
+    base = Path(_base_with_configs(tmp_path, cfg, _tiny_kl_config()))
+    index = {
+        "_class_name": "ZImagePipeline",
+        "text_encoder": ["transformers", "Qwen3Model"],
+        "vae": ["diffusers", "AutoencoderKL"],
+        "transformer": ["diffusers", "ZImageTransformer2DModel"],
+    }
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    vae = _save(
+        tmp_path / "ae.safetensors", {k: torch.zeros(s) for k, s in _ldm_vae_header().items()}
+    )
+    pick = dict(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_M.gguf",
+        family_override = "z-image",
+        base_repo = str(base),
+        vae_file = vae,
+    )
+    backend = DiffusionBackend()
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    _save(base / "text_encoder" / "model.safetensors", encoder.state_dict())
+    assert backend.validate_load_request(**pick).name == "z-image"
