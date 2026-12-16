@@ -896,10 +896,14 @@ def test_expert_delta_relative_to_residual_snapshot(tmp_path):
                 module.scaling["default"],
             )
         }
+    from unsloth.models._utils import lora_relative_to_original_base
+
     inkling2 = _inkling2()
     deltas = inkling2._inkling2_lora_deltas(model)
     keys = {n: f"{inkling2._peft_name(n)}.{m.parameter_name}" for n, m in wrappers.items()}
-    assert all(not deltas[k]().any() for k in keys.values())
+    # Evaluated inside the swap, as the writer does: the expert terms are bound before it.
+    with lora_relative_to_original_base(model):
+        assert all(not deltas[k]().any() for k in keys.values())
     for name, module in wrappers.items():
         A0, B0, s0 = module._unsloth_initial_lora["default"]
         module.lora_A["default"].weight.data.add_(torch.randn_like(A0) * 0.01)
@@ -922,10 +926,11 @@ def test_expert_delta_relative_to_residual_snapshot(tmp_path):
             product(module.lora_A["default"].weight, module.lora_B["default"].weight) * (s0 * 1.5)
             - product(A0, B0) * s0
         )
-        got = inkling2._inkling2_lora_deltas(model)[keys[name]]().double()
+        bound = inkling2._inkling2_lora_deltas(model)[keys[name]]
+        with lora_relative_to_original_base(model):
+            got, sliced = bound().double(), bound([0]).double()
         assert expected.abs().max() > 1e-4
         assert torch.allclose(got, expected, atol = 1e-6, rtol = 0), name
-        sliced = inkling2._inkling2_lora_deltas(model)[keys[name]]([0]).double()
         assert torch.allclose(sliced, expected[:1], atol = 1e-6, rtol = 0)
 
 
