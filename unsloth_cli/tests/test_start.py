@@ -179,6 +179,42 @@ def test_claude_settings_files_preserve_concurrent_sessions(tmp_path):
     assert json.loads(second.read_text())["env"]["ANTHROPIC_AUTH_TOKEN"] == "second-key"
 
 
+@pytest.mark.parametrize(
+    ("window", "flags", "disabled"),
+    [
+        (20_480, ["--lean"], True),
+        (32_768, [], True),
+        (65_536, [], False),
+        (20_480, ["--lean", "--permission-mode", "auto"], False),
+        (20_480, ["--lean", "--permission-mode=default"], False),
+        (20_480, ["--lean", "--yolo"], False),
+        (20_480, ["--lean", "--settings", '{"permissions": {"defaultMode": "auto"}}'], False),
+    ],
+)
+def test_claude_turns_auto_mode_off_when_its_check_cannot_fit(fake_studio, window, flags, disabled):
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
+    result = CliRunner().invoke(start.start_app, ["claude", "--no-launch", *flags])
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    settings = json.loads(Path(command[command.index("--settings") + 1]).read_text())
+    permissions = settings.get("permissions", {})
+    assert (permissions.get("disableAutoMode") == "disable") is disabled
+    assert ("Auto mode is off" in result.output) is disabled
+
+
+def test_claude_subagent_settings_turn_auto_mode_off_on_a_small_window(monkeypatch, tmp_path):
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising = False)
+    server_env = {
+        "UNSLOTH_CLAUDE_SUBAGENT_BASE_URL": BASE,
+        "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": "secret",
+        "UNSLOTH_CLAUDE_SUBAGENT_MODEL": MODEL["id"],
+        "UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW": "20480",
+    }
+    plugin = start.write_claude_subagent_plugin(tmp_path, server_env)
+    settings = json.loads(next(plugin.glob("settings-*.json")).read_text())
+    assert settings["permissions"] == {"disableAutoMode": "disable"}
+
+
 def test_install_agent_prompts_then_installs(monkeypatch):
     monkeypatch.setattr(start.os, "name", "posix")
     monkeypatch.setattr(start.sys, "stdin", SimpleNamespace(isatty = lambda: True))
