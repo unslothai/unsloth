@@ -1426,9 +1426,7 @@ export function installPageAgent(): PageAgent {
         : otherwise;
 
   const press = (name: string, on?: Element): Record<string, unknown> => {
-    let focused = document.activeElement;
-    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
-    const active = on ?? (focused && focused !== document.body ? focused : null);
+    const active = on ?? (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
     const target = active ?? document.body ?? document.documentElement;
     // WebKit acts on a synthetic keypress (implicit submit, a button's click), and so may the page's
     // own key handler: acting again would send the form or click the button twice.
