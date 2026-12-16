@@ -168,7 +168,9 @@ class RawTextDataLoader:
         bos_id = getattr(self.tokenizer, "bos_token_id", None)
         if return_tokenized and bos_id is not None and chunk_size > 2:
             probe = self.tokenizer("a")["input_ids"]
-            if len(probe) and hasattr(probe[0], "__len__"):  # batch-shaped, unwrapped as for the text below
+            if len(probe) and hasattr(
+                probe[0], "__len__"
+            ):  # batch-shaped, unwrapped as for the text below
                 probe = probe[0]
             if list(probe[:1]) == [bos_id]:
                 bos = [bos_id]
