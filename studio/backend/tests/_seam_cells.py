@@ -475,12 +475,24 @@ def run_attn_chunked(cell: Cell, mp: Any) -> Result:
     n = AC.install(vae, _types.SimpleNamespace(backend = backend, device = b.device or "cuda"))
     if not n:
         return Result(None, skipped = "attention chunking not installed (no attention block / gate)")
+    split = []
+    orig = AC.chunked_sdpa
+
+    def counted(sdpa, q, *rest, **kw):
+        calls = []
+        res = orig(lambda *a, **k: calls.append(1) or sdpa(*a, **k), q, *rest, **kw)
+        split.append(len(calls) > 1)
+        return res
+
+    # Chunking is exact, so parity cannot see a fallback to plain SDPA: require a call that split the query.
+    mp.setattr(AC, "chunked_sdpa", counted)
     out, dt, hits = _on_branch(b, mp, vae, z, lambda v, zz: _decode(v, zz, tiled = False))
     scale = float(ref.abs().max())
     tol = 4 * base + EXACT_ABS * scale
-    return Result(
-        H.check(out, ref, tol = tol, line_tol = tol), f"attn_chunked {n} modules", dt, "", hits
+    route = (
+        f"attn_chunked {n} modules" if any(split) else f"plain sdpa ({len(split)} unsplit calls)"
     )
+    return Result(H.check(out, ref, tol = tol, line_tol = tol), route, dt, "", hits)
 
 
 def _h3_image_vae():
