@@ -2992,6 +2992,9 @@ type ChatRuntimeStore = {
   customPresets: Preset[];
   activePreset: string;
   activePresetSource: ChatPresetSource;
+  activePersonaAvatarDataUrl: string | null;
+  activePersonaDisplayName: string;
+  setActivePersona: (avatarDataUrl: string | null, displayName: string) => void;
   /** Under `modified`, the recommended keys held over a model's recommendation: the ones the user
    *  moved on Default, every key on a custom preset. Empty for any other source. */
   presetEditedKeys: RecommendedSamplingKey[];
@@ -4041,6 +4044,15 @@ function getHydratedCustomPresets(
   return (
     settings.customPresets?.map((preset) => {
       const loadConfig = normalizePresetLoadConfig(preset.loadConfig);
+      const avatarDataUrl =
+        typeof preset.avatarDataUrl === "string" &&
+        preset.avatarDataUrl.startsWith("data:image/")
+          ? preset.avatarDataUrl
+          : undefined;
+      const displayName =
+        typeof preset.displayName === "string" && preset.displayName.trim()
+          ? preset.displayName.trim()
+          : undefined;
       return {
         name: preset.name,
         params: {
@@ -4048,6 +4060,8 @@ function getHydratedCustomPresets(
           ...preset.params,
         },
         ...(loadConfig ? { loadConfig } : {}),
+        ...(avatarDataUrl ? { avatarDataUrl } : {}),
+        ...(displayName ? { displayName } : {}),
       };
     }) ?? state.customPresets
   );
@@ -5036,6 +5050,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   customPresets: [],
   activePreset: "Default",
   activePresetSource: getPresetSource("Default"),
+  activePersonaAvatarDataUrl: null,
+  activePersonaDisplayName: "",
+  setActivePersona: (avatarDataUrl, displayName) =>
+    set((state) =>
+      state.activePersonaAvatarDataUrl === avatarDataUrl &&
+      state.activePersonaDisplayName === displayName
+        ? state
+        : {
+            activePersonaAvatarDataUrl: avatarDataUrl,
+            activePersonaDisplayName: displayName,
+            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+          },
+    ),
   presetEditedKeys: [],
   models: [],
   loras: [],

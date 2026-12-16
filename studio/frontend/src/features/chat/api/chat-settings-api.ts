@@ -33,6 +33,8 @@ export interface PersistedChatPreset {
   name: string;
   params: PersistedInferenceParams;
   loadConfig?: Record<string, unknown>;
+  avatarDataUrl?: string;
+  displayName?: string;
 }
 
 export interface PersistedChatSettings {

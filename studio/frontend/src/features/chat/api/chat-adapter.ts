@@ -665,6 +665,8 @@ interface ResponseDetailsMetadata {
   modelId: string;
   modelLabel: string;
   responseModelId: string;
+  personaAvatarDataUrl?: string;
+  personaDisplayName?: string;
   providerId?: string;
   providerName: string;
   providerType: string;
@@ -6525,6 +6527,14 @@ export function createOpenAIStreamAdapter(
       let contextWindowExceeded = false;
       let quoteCut = false;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
+      const turnPersonaAvatar = runtime.activePersonaAvatarDataUrl;
+      const turnPersonaName = runtime.activePersonaDisplayName;
+      const turnPersonaCustom = () => ({
+        ...(turnPersonaAvatar ? { personaAvatarDataUrl: turnPersonaAvatar } : {}),
+        ...(turnPersonaName.trim()
+          ? { personaDisplayName: turnPersonaName.trim() }
+          : {}),
+      });
       const liveCustom = () => ({
         modelStamp,
         ...reasoningDurationTracker.metadata(),
@@ -6554,6 +6564,7 @@ export function createOpenAIStreamAdapter(
         },
         ...generationCustom(),
         ...roleplayCustom,
+        ...turnPersonaCustom(),
       });
       let incompleteReason: IncompleteReason | null = null;
       // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
@@ -7224,10 +7235,12 @@ export function createOpenAIStreamAdapter(
         }
 
         const { supportsPreserveThinking, preserveThinking } = runtime;
+        const personaState = useChatRuntimeStore.getState();
         const buildResponseDetails = (
           finishedAt: number,
         ): ResponseDetailsMetadata => ({
           modelId: params.checkpoint,
+          ...turnPersonaCustom(),
           modelLabel:
             (isExternalRequest || responseModelId !== params.checkpoint
               ? responseModelId

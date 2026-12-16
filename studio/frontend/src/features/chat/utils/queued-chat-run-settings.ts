@@ -55,6 +55,8 @@ const QUEUED_SETTING_KEYS = [
   // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
   "activePresetSource",
   "presetEditedKeys",
+  "activePersonaAvatarDataUrl",
+  "activePersonaDisplayName",
 ] as const;
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
