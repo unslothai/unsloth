@@ -9470,8 +9470,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 
     def write():
         os.makedirs(os.path.dirname(path), exist_ok = True)
-        # Pipeline stages can have different parameter groups (e.g. only one owns the
-        # embedding). The shared scheduler.pt describes rank zero's groups only.
+        # Stages can have different param groups; the shared scheduler.pt describes rank zero's only.
         if scheduler is not None and payload["layout"].get("pp", 1) > 1:
             payload["pp_scheduler"] = scheduler.state_dict()
         _atomic_torch_save(payload, path)

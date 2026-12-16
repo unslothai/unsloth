@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The shared scheduler belongs to rank zero. PP stages need their own parameter-group layout."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +25,6 @@ def _trainer(rates, writer):
 
 @pytest.mark.parametrize("rates", [[0.003], [0.003, 0.004], [0.003, 0.004, 0.005]])
 def test_pp_resume_restores_stage_lrs(tmp_path, monkeypatch, rates):
-    # Simulate a non-writing stage with fewer, equally many or more groups than the writer.
     from transformers.trainer import SCHEDULER_NAME
 
     monkeypatch.setattr(tp_native, "_pp_size", lambda model: 2)

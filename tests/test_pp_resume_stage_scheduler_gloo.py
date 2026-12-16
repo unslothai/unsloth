@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Pipeline-parallel (gloo, 2 CPU stages) resume of AdamW4bit with embedding_bits=32 and one trainable table. Only
-the stage that owns the table gets the extra 32-bit group, so the stages have different group counts while the
-shared scheduler.pt held rank 0's base_lrs only: the other stage raised in LambdaLR.load_state_dict. Each stage now
-restores its own scheduler, and the resumed run matches the uninterrupted one bit for bit."""
+"""PP stages can have different param-group counts, so each stage must restore its own LR scheduler."""
 
 from __future__ import annotations
 
@@ -114,7 +111,6 @@ def _port():
 
 @pytest.mark.parametrize("table", ["lm_head", "embed_tokens"])
 def test_pp_resume_restores_each_stage_scheduler(tmp_path, table):
-    # Same probe as pp_native._check_torch_pipelining, without importing unsloth here.
     import inspect
 
     try:
@@ -174,7 +170,6 @@ def test_pp_resume_restores_each_stage_scheduler(tmp_path, table):
     )
     results = {rank: json.loads(f.read_text()) for rank, f in enumerate(files)}
     print(table, results)
-    # the table's stage has one more group than the other stage
     assert sorted(len(r["groups"]) for r in results.values()) == [1, 2], results
     for rank, r in results.items():
         assert r["error"] is None and r["resume_error"] is None, results
