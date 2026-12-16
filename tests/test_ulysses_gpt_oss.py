@@ -194,7 +194,14 @@ def _install_zoo_attention_forward():
         ):
             raise AssertionError("the zoo forward ran under Ulysses")
 
-        forward.__signature__ = inspect.signature(hf_forward)  # zoo's strict signature match
+        # Zoo's strict signature match; keep the past_key_values spelling zoo's forward uses (5.24 renamed it cache).
+        signature = inspect.signature(hf_forward)
+        forward.__signature__ = signature.replace(
+            parameters = [
+                p.replace(name = "past_key_values") if p.name == "cache" else p
+                for p in signature.parameters.values()
+            ]
+        )
         assert patch_function_past_key_values(gpt_oss.GptOssAttention, "forward", [forward])
     assert gpt_oss.GptOssAttention.forward is not hf_forward
     assert (
