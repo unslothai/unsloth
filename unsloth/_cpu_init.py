@@ -527,6 +527,7 @@ def _cpu_from_pretrained(
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
     }
     lora_init = _cpu_lora_init()
+    lora_init.guard_copied_adapter_init()
     fast_pissa, adapter_base = _cpu_adapter_info(lora_init, args, kwargs)
     if kwargs.get("gguf_file") and adapter_base is not None:
         # The adapter's revision and subfolder do not locate the base GGUF.

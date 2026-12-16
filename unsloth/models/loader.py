@@ -65,7 +65,12 @@ from .mistral_format import (
     mistral_format_redirect,
     prepare_mistral_format_checkpoint,
 )
-from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_pissa
+from .lora_init import (
+    adapter_used_fast_pissa,
+    fast_lora_init,
+    guard_copied_adapter_init,
+    record_fast_pissa,
+)
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
@@ -2764,6 +2769,7 @@ class FastLanguageModel(FastLlamaModel):
                     cache_dir = kwargs.get("cache_dir"),
                 )
             # PEFT re-runs PiSSA at load: rebuild the residual with the algorithm that made the adapter.
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
@@ -4531,6 +4537,7 @@ class FastModel(FastBaseModel):
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
