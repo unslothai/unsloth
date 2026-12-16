@@ -715,16 +715,19 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
     return changes
 
 
+def _has_legacy_grant_user(server_id: str, url: str) -> bool:
+    return any(
+        row["id"] != server_id
+        and row.get("use_oauth")
+        and not oauth_storage_kwargs(row)
+        and row["url"].rstrip("/") == url.rstrip("/")
+        for row in mcp_servers_db.list_servers()
+    )
+
+
 async def _retire_oauth_grant(server: dict) -> None:
     storage = oauth_storage_kwargs(server)
-    # Legacy FastMCP credentials are shared per URL.
-    if not storage and any(
-        row["id"] != server["id"]
-        and row.get("use_oauth")
-        and row.get("oauth_flow") != OAUTH_FLOW_WEB
-        and row["url"].rstrip("/") == server["url"].rstrip("/")
-        for row in mcp_servers_db.list_servers()
-    ):
+    if not storage and _has_legacy_grant_user(server["id"], server["url"]):
         return
     await clear_oauth_tokens_async(server["url"], **storage)
 
@@ -811,6 +814,13 @@ async def update_mcp_server(
     ):
         await _retire_oauth_grant(old)
         changes["oauth_session"] = None
+        # Keep the local callback, but don't pick up another legacy row's URL grant.
+        if (
+            changes.get("use_oauth", True)
+            and changes.get("oauth_flow", old.get("oauth_flow")) != OAUTH_FLOW_WEB
+            and _has_legacy_grant_user(server_id, changes.get("url", old["url"]))
+        ):
+            changes["oauth_session"] = secrets.token_hex(16)
         # That await hands the loop to other requests.
         current = mcp_servers_db.get_server(server_id)
         if current is not None and (
@@ -1047,12 +1057,13 @@ async def test_mcp_server(
         client_secret = saved.get("oauth_client_secret")
     saved_host = saved.get("oauth_callback_host")
     callback_host = payload.oauth_callback_host or saved_host
+    client_changed = (client_id, client_secret) != (
+        saved.get("oauth_client_id"),
+        saved.get("oauth_client_secret"),
+    )
     if saved.get("oauth_flow") == OAUTH_FLOW_WEB and saved.get("use_oauth"):
         oauth = oauth_client_kwargs(saved)
-        if (client_id, client_secret) != (
-            saved.get("oauth_client_id"),
-            saved.get("oauth_client_secret"),
-        ):
+        if client_changed:
             oauth.update(
                 oauth_isolated = True, oauth_client_id = client_id, oauth_client_secret = client_secret
             )
@@ -1064,8 +1075,10 @@ async def test_mcp_server(
                 "oauth_callback_host": callback_host,
             }
         )
-        if saved.get("use_oauth") and callback_host != saved_host:
-            oauth["oauth_isolated"] = True
+        if saved.get("use_oauth"):
+            oauth.update(oauth_storage_kwargs(saved))
+            if client_changed or callback_host != saved_host:
+                oauth["oauth_isolated"] = True
     else:
         oauth = {}
     return await _answer_before_signin(_test_server(url, headers, use_oauth, oauth))

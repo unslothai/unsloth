@@ -675,12 +675,36 @@ def test_use_in_chat_and_rename_do_not_cancel_a_pending_sign_in(studio, oauth_se
     assert _states() == {server: "signed_in"}
 
 
-def _legacy_row(url: str) -> str:
-    row = _add(display_name = "Legacy", url = url, use_oauth = True, is_enabled = True)
+def _legacy_row(url: str, **fields) -> str:
+    row = _add(display_name = "Legacy", url = url, use_oauth = True, is_enabled = True, **fields)
     assert not mcp_servers_db.get_server(row.id)["oauth_flow"]
     token = OAuthToken(access_token = "legacy-at", token_type = "Bearer", refresh_token = "legacy-rt")
     asyncio.run(mcp_client._oauth(url).token_storage_adapter.set_tokens(token))
     return row.id
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"oauth_client_id": "new-client"},
+        {"oauth_client_secret": "rotated"},
+        {"oauth_callback_host": "localhost"},
+    ],
+)
+def test_editing_a_shared_legacy_grant_signs_out_only_the_edited_row(studio, edit):
+    url = "https://example.com/mcp"
+    edited = _legacy_row(url, oauth_client_id = "client", oauth_client_secret = "original")
+    sibling = _legacy_row(url + "/")
+    assert _states() == {edited: "signed_in", sibling: "signed_in"}
+
+    _update(edited, **edit)
+    assert _states() == {edited: "signed_out", sibling: "signed_in"}
+    assert not mcp_servers_db.get_server(edited)["oauth_flow"]
+
+    _update(edited, oauth_client_id = "another-client")
+    assert _states() == {edited: "signed_out", sibling: "signed_in"}
+    asyncio.run(routes.delete_mcp_server(sibling, current_subject = "u"))
+    assert asyncio.run(mcp_client._oauth(url).token_storage_adapter.get_tokens()) is None
 
 
 @pytest.mark.parametrize("shared", [False, True])

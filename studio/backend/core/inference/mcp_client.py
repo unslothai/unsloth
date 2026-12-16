@@ -1371,8 +1371,10 @@ def _client(
 
 
 def oauth_storage_kwargs(row: dict) -> dict:
+    if row.get("oauth_session"):
+        return {"oauth_session": row["oauth_session"]}
     if row.get("oauth_flow") == OAUTH_FLOW_WEB and row.get("id"):
-        return {"oauth_session": row.get("oauth_session") or row["id"]}
+        return {"oauth_session": row["id"]}
     return {}
 
 
@@ -1388,8 +1390,10 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_client_secret"] = row.get("oauth_client_secret")
     if row.get("oauth_callback_host") not in (None, DEFAULT_OAUTH_CALLBACK_HOST):
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
+    if row.get("use_oauth"):
+        kwargs.update(oauth_storage_kwargs(row))
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
-        kwargs.update(oauth_flow = OAUTH_FLOW_WEB, **oauth_storage_kwargs(row))
+        kwargs["oauth_flow"] = OAUTH_FLOW_WEB
         if row.get("id"):
             kwargs["oauth_server_id"] = row["id"]
     if row.get("connector_id"):
