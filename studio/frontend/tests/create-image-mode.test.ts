@@ -159,6 +159,11 @@ test("a send with Create image on offers the image tool; a hosted image model ke
     adapter,
     /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
   );
+  // An Eject during the MCP setup drops the server and its image tool.
+  assert.match(
+    adapter,
+    /createImageServerId = await ensureUnslothToolsServer\([\s\S]{0,700}?if \(!useCreateImageStore\.getState\(\)\.enabled\) \{\s*createImageEnabled = false;\s*createImageServerId = null;\s*\}/,
+  );
   // An Eject that wins the generator read drops the resident media tools too.
   assert.match(
     adapter,

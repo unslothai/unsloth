@@ -5702,6 +5702,11 @@ export function createOpenAIStreamAdapter(
             clearSelectedImageEditReference();
             throw error;
           }
+          // An Eject during the setup wins here too: no MCP image tool for a model being unloaded.
+          if (!useCreateImageStore.getState().enabled) {
+            createImageEnabled = false;
+            createImageServerId = null;
+          }
         }
       }
       const mcpEnabledForChat = mcpPillOn || createImageServerId !== null;
