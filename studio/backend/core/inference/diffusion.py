@@ -10034,6 +10034,9 @@ class DiffusionBackend:
             )
 
         try:
+            if kind == "pipeline" and _is_local_path(repo_id):
+                # A local folder has no Hub listing; its new adapters are planned separately.
+                return total, []
             if kind == "pipeline":
 
                 def _pipeline_listing(metadata_repo: str) -> tuple[Any, Any, list[Any]]:

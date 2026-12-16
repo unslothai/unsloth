@@ -211,3 +211,19 @@ def test_the_prefetch_signature_declares_the_flag():
 
     param = inspect.signature(DiffusionBackend._prefetch_files).parameters["local_files_only"]
     assert param.default is False
+
+
+def test_local_pipeline_folder_plans_without_hub_metadata(monkeypatch, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    asked: list = []
+
+    def _model_info(*args, **kwargs):
+        asked.append(args)
+        raise RuntimeError("local folder is not a repo id")
+
+    monkeypatch.setattr(diffusion_mod.hub_reachability, "model_info", _model_info)
+    failures: list = []
+    total, files = DiffusionBackend._estimate_download_bytes(
+        str(tmp_path), None, str(tmp_path), None, kind = "pipeline", failures_out = failures
+    )
+    assert (total, files, failures, asked) == (0, [], [], [])
