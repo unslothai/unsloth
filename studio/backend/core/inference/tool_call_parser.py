@@ -225,7 +225,7 @@ _HAND_BACK = re.compile(
     + r"))"
     r"|\bhear\s+(?:back\s+)?from\s+you\b|\bwait(?:ing)?\s+to\s+hear(?:\s+back)?\W*\Z"
     r"|\bi['’]ll\s+wait(?:\s+here)?\W*\Z"
-    r"|^[^\w\"'“‘`]*(?:approve|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
+    r"|^[^\w\"'“‘`]*(?:approve(?:\s+(?:it|them|this|these|those))?,?\s+(?:and|then)\s+(?:i['’]ll|i\s+will)|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
     r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
     r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
     r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
