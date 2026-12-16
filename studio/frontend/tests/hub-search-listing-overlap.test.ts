@@ -45,7 +45,9 @@ function fakeHub() {
           const author = url.searchParams.get("author");
           const names = url.pathname.startsWith("/api/models/")
             ? [url.pathname.slice("/api/models/".length)]
-            : author === "unsloth"
+            : url.searchParams.has("filter")
+              ? []
+              : author === "unsloth"
               ? url.searchParams.get("search")
                 ? UNSLOTH
                 : ["unsloth/Listed-1", "unsloth/Pinned-2", "unsloth/Listed-2"]
@@ -188,9 +190,11 @@ const nameOf = (row: unknown) => (row as { name: string }).name;
 const kind = (request: HubRequest) =>
   request.url.pathname.startsWith("/api/models/")
     ? "info"
-    : request.url.searchParams.get("author") === "unsloth"
-      ? "unsloth"
-      : "general";
+    : request.url.searchParams.has("filter")
+      ? "gguf"
+      : request.url.searchParams.get("author") === "unsloth"
+        ? "unsloth"
+        : "general";
 
 test("a typed search requests the general listing before the Unsloth one answers", { timeout: 5_000 }, async (t) => {
   const hub = fakeHub();
@@ -198,11 +202,12 @@ test("a typed search requests the general listing before the Unsloth one answers
   const iter = load(hub).open("coder");
   const first = iter.next();
   await ticks();
-  assert.deepEqual(hub.requests.map(kind), ["unsloth", "general"]);
-  assert.equal(hub.requests[0].settled, false);
-  hub.requests[1].release();
+  assert.deepEqual(hub.requests.map(kind), ["gguf", "unsloth", "general"]);
+  assert.equal(hub.requests[1].settled, false);
+  hub.requests[2].release();
   await ticks();
   hub.requests[0].release();
+  hub.requests[1].release();
   const rows = [nameOf((await first).value)];
   for await (const row of iter) rows.push(nameOf(row));
   assert.deepEqual(rows, [
@@ -214,7 +219,7 @@ test("a typed search requests the general listing before the Unsloth one answers
     "unsloth/Coder-D",
     "org/Coder-3",
   ]);
-  assert.equal(hub.requests.length, 2);
+  assert.equal(hub.requests.length, 3);
   assert.deepEqual(hub.unhandled, []);
 });
 
@@ -224,8 +229,14 @@ test("the Unsloth pass asks the Hub for the three rows it reads, unless a filter
   const search = load(hub);
   const plain = search.open("coder").next();
   await ticks();
-  assert.equal(hub.requests[0].url.searchParams.get("limit"), "3");
-  assert.equal(hub.requests[1].url.searchParams.get("limit"), "192");
+  assert.deepEqual(
+    hub.requests.map((r) => [kind(r), r.url.searchParams.get("limit")]),
+    [
+      ["gguf", "3"],
+      ["unsloth", "3"],
+      ["general", "192"],
+    ],
+  );
   search.controller().abort();
   await assert.rejects(plain, { name: "AbortError" });
 
@@ -277,7 +288,7 @@ test("a new keystroke aborts both listings and leaves no unhandled rejection", {
   const iter = search.open("coder");
   const first = iter.next();
   await ticks();
-  assert.equal(hub.requests.length, 2);
+  assert.equal(hub.requests.length, 3);
   search.controller().abort();
   await assert.rejects(first, { name: "AbortError" });
   await ticks();
@@ -294,7 +305,7 @@ test("a failed Unsloth listing surfaces its own error and cancels the general on
   hub.requests[0].release(500);
   await assert.rejects(first, /HTTP 500/);
   await ticks();
-  assert.equal(hub.requests[1].signal?.aborted, true);
+  assert.equal(hub.requests[2].signal?.aborted, true);
   assert.deepEqual(hub.unhandled, []);
 });
 
@@ -307,7 +318,7 @@ test("a failed general listing surfaces after the Unsloth rows, where it did bef
   const general = hub.requests.find((r) => kind(r) === "general");
   general?.release(500);
   await ticks();
-  hub.requests[0].release();
+  for (const request of hub.requests) request.release();
   const rows = [nameOf((await first).value)];
   await assert.rejects(async () => {
     for await (const row of iter) rows.push(nameOf(row));

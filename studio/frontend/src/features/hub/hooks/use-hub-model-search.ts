@@ -390,25 +390,44 @@ async function* mergedModelIterator(
     query.trim() && POPULARITY_SORTS.has(sortBy) ? UNSLOTH_QUERY_PREFETCH : UNSLOTH_PREFETCH;
   // Unfiltered phase 1 reads at most `limit` rows; avoids the Hub's default 500 (megabytes).
   // Slots go to rows the list shows: the org's top hits are often GGUFs a training search hides.
-  const unslothRows = filterPriority || parameterFilter || keepUnslothRow ? {} : { limit };
-  const unslothIter = mergeTaskIterators(
-    tasks,
-    (task, taskSignal) =>
-      listModels({
-        hubUrl: getHfEndpoint(),
-        search: { query, owner: "unsloth", ...(task ? { task } : {}) },
-        fetch: makeSortFetch(
-          sortBy,
-          direction,
-          taskSignal,
-          parameterFilter,
-          keepUnslothRow ? UNSLOTH_FILTER_REJECT_LIMIT : undefined,
+  const unslothListing = (rows: number, sort: HfSortKey, tags?: string[]) =>
+    prefetchListing(
+      (listingSignal) =>
+        mergeTaskIterators(
+          tasks,
+          (task, taskSignal) =>
+            listModels({
+              hubUrl: getHfEndpoint(),
+              search: {
+                query,
+                owner: "unsloth",
+                ...(tags ? { tags } : {}),
+                ...(task ? { task } : {}),
+              },
+              fetch: makeSortFetch(
+                sort,
+                direction,
+                taskSignal,
+                parameterFilter,
+                keepUnslothRow ? UNSLOTH_FILTER_REJECT_LIMIT : undefined,
+              ),
+              ...(filterPriority || parameterFilter || keepUnslothRow ? {} : { limit: rows }),
+              ...common,
+            }) as AsyncGenerator<unknown>,
+          listingSignal,
         ),
-        ...unslothRows,
-        ...common,
-      }) as AsyncGenerator<unknown>,
-    signal,
-  );
+      signal,
+    );
+  // Matching GGUFs lead the head; older releases all trend at zero, so those rank by downloads.
+  const lanes: [ReturnType<typeof prefetchListing>, number][] = [];
+  if (query.trim() && !keepUnslothRow) {
+    const ggufSort = sortBy === "fresh" || sortBy === "trendingScore" ? "downloads" : sortBy;
+    lanes.push([
+      unslothListing(UNSLOTH_QUERY_PREFETCH, ggufSort, ["gguf"]),
+      UNSLOTH_QUERY_PREFETCH,
+    ]);
+  }
+  lanes.push([unslothListing(limit, sortBy), limit]);
   const general = prefetchListing(
     (generalSignal) =>
       mergeTaskIterators(
@@ -433,33 +452,34 @@ async function* mergedModelIterator(
 
   // Phase 1: unsloth models first
   const seen = new Set<string>();
-  let count = 0;
-  let rejected = 0;
   let phase1Done = false;
   try {
-    for await (const model of filterPriority
-      ? filterPriority(unslothIter)
-      : unslothIter) {
-      if (model === null) {
-        yield null;
-        if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
-        continue;
+    for (const [lane, cap] of lanes) {
+      let count = 0;
+      let rejected = 0;
+      for await (const model of filterPriority ? filterPriority(lane.read()) : lane.read()) {
+        if (model === null) {
+          yield null;
+          if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
+          continue;
+        }
+        if (keepUnslothRow && !keepUnslothRow(model)) {
+          if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
+          continue;
+        }
+        const m = model as { name?: string };
+        if (m.name) {
+          if (seen.has(m.name)) continue;
+          seen.add(m.name);
+          primeFromListing(m.name, accessToken, model);
+        }
+        yield model;
+        if (++count >= cap) break;
       }
-      if (keepUnslothRow && !keepUnslothRow(model)) {
-        if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
-        continue;
-      }
-      const m = model as { name?: string };
-      if (m.name) {
-        seen.add(m.name);
-        primeFromListing(m.name, accessToken, model);
-      }
-      yield model;
-      count++;
-      if (count >= limit) break;
     }
     phase1Done = true;
   } finally {
+    for (const [lane] of lanes) lane.cancel();
     // A failed Unsloth listing or a consumer that stops here never reads the general one.
     if (!phase1Done) general.cancel();
   }

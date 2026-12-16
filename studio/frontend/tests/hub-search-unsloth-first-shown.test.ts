@@ -26,6 +26,14 @@ const UNSLOTH = [
   "unsloth/Inkling-2-Mini",
   "unsloth/Inkling-2-Mini-unsloth-bnb-4bit",
 ];
+const LLAMA = [
+  "unsloth/Llama-3.2-1B",
+  "unsloth/Llama-3.2-1B-bnb-4bit",
+  "unsloth/Llama-3.2-3B",
+  ...Array.from({ length: 30 }, (_, i) => `unsloth/Llama-3.2-${i}B-unsloth-bnb-4bit`),
+  "unsloth/Llama-3.2-1B-Instruct-GGUF",
+  "unsloth/Llama-3.2-3B-Instruct-GGUF",
+];
 const GENERAL = [
   "thinkingmachines/Inkling",
   ...Array.from({ length: 400 }, (_, i) => `org/Inkling-${i}`),
@@ -36,13 +44,20 @@ const GENERAL = [
 function fakeHub() {
   const fetchWithTimeout = async (input: string) => {
     const url = new URL(input);
-    const names = url.searchParams.get("author") === "unsloth" ? UNSLOTH : GENERAL;
+    const unsloth = url.searchParams.get("search") === "llama 3.2" ? LLAMA : UNSLOTH;
+    const names =
+      url.searchParams.get("author") !== "unsloth"
+        ? GENERAL
+        : url.searchParams.getAll("filter").includes("gguf")
+          ? unsloth.filter(isGgufLike)
+          : unsloth;
     const offset = Number(url.searchParams.get("cursor") ?? 0);
     const size = Number(url.searchParams.get("limit") ?? 500);
     const rows = names.slice(offset, offset + size).map((id, i) => ({
       _id: id,
       id,
       pipeline_tag: "image-text-to-text",
+      tags: isGgufLike(id) ? ["gguf"] : [],
       downloads: names.length - offset - i,
       lastModified: "2026-01-01T00:00:00.000Z",
     }));
@@ -147,4 +162,21 @@ test("a GGUF-hiding search floats Unsloth uploads it can show past the GGUF and 
 test("a search that keeps GGUFs still floats the org's top three as uploaded", async () => {
   const ids = await shown("inkling", {});
   assert.deepEqual(ids.slice(0, 3), UNSLOTH.slice(0, 3));
+});
+
+test("a family search floats Unsloth's GGUFs past the org's other uploads of it", async () => {
+  for (const sortBy of ["fresh", "trendingScore", "downloads"] as const) {
+    const ids = await shown("llama 3.2", { sortBy, hideEmptyUploads: true });
+    assert.deepEqual(
+      ids.slice(0, 2),
+      ["unsloth/Llama-3.2-1B-Instruct-GGUF", "unsloth/Llama-3.2-3B-Instruct-GGUF"],
+      sortBy,
+    );
+    assert.equal(ids.filter((id) => id.endsWith("-GGUF")).length, 2, sortBy);
+  }
+});
+
+test("a GGUF-hiding family search keeps the org's own order", async () => {
+  const ids = await shown("llama 3.2", { excludeGguf: true });
+  assert.deepEqual(ids.slice(0, 3), LLAMA.slice(0, 3));
 });
