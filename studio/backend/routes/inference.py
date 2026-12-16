@@ -13542,6 +13542,10 @@ async def _maybe_auto_switch_model(
             if resolved is None or not override_id:
                 return
             serving = _serving_backend()
+            if target_sources and serving is backend and backend.last_load_intent is probed_intent:
+                # A later edit to the folder's sampling defaults must reach this alias even
+                # when the next request can skip the filesystem resolver.
+                serving._openai_reused_gguf = (probed_intent, override_id, target_id)
             if getattr(serving, "_openai_advertised_id", None) != override_id:
                 serving._openai_advertised_id = override_id
 
@@ -25585,7 +25589,7 @@ def _sampling_defaults_for(model: str) -> dict:
         identifier = getattr(llama_backend, "model_identifier", None)
         names = {n for n in (identifier, _llama_public_model_id(llama_backend)) if n}
         if model in names or model.rsplit(":", 1)[0] in names:
-            model_id = identifier or model
+            model_id = _gguf_sampling_identifier(llama_backend, model) or model
             thinking = _sampling_thinking_mode(
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
@@ -36121,6 +36125,24 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _gguf_sampling_identifier(backend, requested: Optional[str]) -> Optional[str]:
+    """Use the requested alias's sampling row only for the load that adopted it."""
+    identifier = getattr(backend, "model_identifier", None)
+    reused = getattr(backend, "_openai_reused_gguf", None)
+    if not requested or not isinstance(reused, tuple):
+        return identifier
+    intent, alias, path = reused
+    if (
+        getattr(backend, "last_load_intent", None) is intent
+        and getattr(backend, "_openai_advertised_id", None) == alias
+    ):
+        from core.inference.openai_auto_download import split_model_ref
+        base, _ = split_model_ref(requested)
+        if _matches_any(base, (alias, path)):
+            return path
+    return identifier
+
+
 def _loaded_extra_args_sampling(model_id) -> dict:
     """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
     from utils.inference.inference_config import sampling_from_extra_args
@@ -37839,7 +37861,7 @@ async def produce_openai_chat_completions(
     # Fill omitted fields from per-model recommended sampling and UNSLOTH_SAMPLING_* pins.
     # Placed after external-provider routing so only local backends are touched.
     _reco_model_id = (
-        getattr(llama_backend, "model_identifier", None)
+        _gguf_sampling_identifier(llama_backend, payload.model)
         if using_gguf
         else getattr(backend, "active_model_name", None)
     ) or model_name
@@ -44551,7 +44573,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
     # Apply recommended sampling and any UNSLOTH_SAMPLING_* operator pin so /v1/completions honors the same pins as chat; otherwise it is a verbatim proxy
     _fill_recommended_sampling_completions(
         body,
-        getattr(llama_backend, "model_identifier", None),
+        _gguf_sampling_identifier(llama_backend, body.get("model")),
         getattr(llama_backend, "hf_variant", None),
     )
     is_stream = body.get("stream", False)
@@ -51638,7 +51660,7 @@ async def anthropic_messages(
     # Omitted (None) fields get model recommendations; UNSLOTH_SAMPLING_* pins win over client values.
     from utils.inference.inference_config import resolve_effective_sampling
 
-    _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_model_id = _gguf_sampling_identifier(llama_backend, payload.model) or model_name
     _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,

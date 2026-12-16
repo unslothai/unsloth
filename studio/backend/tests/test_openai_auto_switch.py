@@ -655,6 +655,26 @@ def test_folder_reuse_checks_the_default_thinking_mode(
     assert [call.model_path for call in rec.calls] == ([str(weights.parent)] if reload else [])
 
 
+@pytest.mark.parametrize("name", ["abliterated", "abliterated:Q6_K"])
+def test_folder_reuse_reads_sampling_changes_after_recording_the_alias(
+    override_store, monkeypatch, tmp_path, name
+):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook(name)
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    _run_hook(name)
+    assert rec.calls == []
+    assert inference_route._sampling_defaults_for(name)["temperature"] == 0.0
+    assert inference_route._sampling_defaults_for(str(weights))["temperature"] == 0.9
+    # A new load can advertise the same name without sharing this folder.
+    backend.last_load_intent = replace(backend.last_load_intent)
+    assert inference_route._sampling_defaults_for(name)["temperature"] == 0.9
+
+
 def _one_companion_root(monkeypatch, tmp_path):
     """Both sides search one empty root, so only the check under test can refuse the reuse."""
     from utils.models import model_config
