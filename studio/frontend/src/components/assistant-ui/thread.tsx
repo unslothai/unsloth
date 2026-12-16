@@ -6286,6 +6286,9 @@ const Composer: FC<{
           return;
         }
         clearStoredDraft();
+        // The edit needs hosted image_generation, which Deep Research withholds: the edit wins.
+        const runtime = useChatRuntimeStore.getState();
+        if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
         setPendingImageEditReference({
           threadId: overlay.threadId ?? referenceThreadId,
           openaiImageGenerationCallId: overlay.openaiImageGenerationCallId,

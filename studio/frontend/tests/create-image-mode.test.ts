@@ -682,7 +682,11 @@ test("Create image is one global switch, synced across windows like the image mo
   // A hosted image edit renders on its own turn; it never turns the global switch on.
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.doesNotMatch(thread, /setEnabled\(true\)/);
-  assert.match(thread, /clearStoredDraft\(\);\s*setPendingImageEditReference\(/);
+  // It turns Deep Research off, which would withhold image_generation and fail the edit.
+  assert.match(
+    thread,
+    /clearStoredDraft\(\);[^\n]*\n[^\n]*\n\s*const runtime = useChatRuntimeStore\.getState\(\);\s*if \(runtime\.deepResearchEnabled\) runtime\.setDeepResearchEnabled\(false\);\s*setPendingImageEditReference\(/,
+  );
   // Context usage prices the same tools the send offers.
   assert.match(
     readSrc("features/chat/runtime-provider.tsx"),
