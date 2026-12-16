@@ -16,6 +16,24 @@ def _embedding_module_weight_ids(model):
     }
 
 
+def _input_embedding_lora_ids(model):
+    # PEFT's Embedding.weight is the frozen base. Only the input lookup's
+    # factors should inherit embedding_learning_rate, not e.g. position LoRA.
+    from torch.nn import ParameterDict
+
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+    return ids
+
+
 def _token_rows(module):
     """PEFT trainable_token_indices: the wrapper's row parameters (token_adapter.trainable_tokens_delta), else None."""
     rows = getattr(getattr(module, "token_adapter", None), "trainable_tokens_delta", None)
@@ -106,6 +124,7 @@ _EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
 _MODULE_IDENTITY_SPLIT = "module_identity"
 # Also gives trainable_token_indices rows embedding_learning_rate; older checkpoints are module_identity / None / True.
 _TOKEN_ROWS_SPLIT = "token_rows"
+_EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):

@@ -18,6 +18,8 @@ from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
+    _EMBEDDING_LORA_SPLIT,
+    _input_embedding_lora_ids,
     _embedding_module_weight_ids,
     _group_layout,
     _install_legacy_resume,
@@ -939,9 +941,11 @@ class UnslothTrainer(_SFTTrainer):
         # LoRA+ alone keeps the GPU's plain embedding split (by name or getter) at the base rate.
         split_embeddings = embedding_lr is not None
         row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
-        embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids
+        factor_ids = _input_embedding_lora_ids(model) if split_embeddings else set()
+        embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids | factor_ids
         lora_b_ids = set()
         groups, previous_groups, module_groups = {}, {}, {}
+        row_groups = {}
         layout_changed = False
         for name, param in model.named_parameters():
             if not param.requires_grad:
@@ -958,8 +962,11 @@ class UnslothTrainer(_SFTTrainer):
             groups.setdefault((is_embedding, decays), []).append(param)
             previous_groups.setdefault((was_embedding, decays), []).append(param)
             # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
-            by_module = is_embedding and id(param) not in row_ids
+            by_rows = is_embedding and id(param) not in factor_ids
+            by_module = by_rows and id(param) not in row_ids
             module_groups.setdefault((by_module, decays), []).append(param)
+            if factor_ids and row_ids:
+                row_groups.setdefault((by_rows, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
         if ratio is not None and not lora_b_ids:
@@ -998,6 +1005,8 @@ class UnslothTrainer(_SFTTrainer):
         grouped = layout(groups)
         if layout_changed:
             marker = _TOKEN_ROWS_SPLIT if row_ids else _MODULE_IDENTITY_SPLIT
+            if factor_ids:
+                marker = _EMBEDDING_LORA_SPLIT
             for group in grouped:
                 group[_EMBEDDING_SPLIT_MARKER] = marker
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
@@ -1011,7 +1020,9 @@ class UnslothTrainer(_SFTTrainer):
         if layout_changed:
             previous_layout = _group_layout(layout(previous_groups))
             previous_layouts = {None: previous_layout, True: previous_layout}
-            if row_ids:
+            if row_ids and factor_ids:
+                previous_layouts[_TOKEN_ROWS_SPLIT] = _group_layout(layout(row_groups))
+            if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
         # super() returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
