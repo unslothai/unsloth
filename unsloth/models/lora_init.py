@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import contextlib
+import copy
 import functools
 import json
 import os
@@ -296,6 +297,41 @@ _LOCK = threading.RLock()
 SIDECAR = "unsloth_lora_init.json"
 
 
+def _rewrites_base(init):
+    # LoRA inits that move part of the base weight into the adapter (residual base).
+    return isinstance(init, str) and (
+        init.startswith("pissa") or init in ("olora", "corda", "loftq")
+    )
+
+
+def guard_copied_adapter_init():
+    """A second adapter built from an existing adapter's own config (TRL's DPO / KTO / GRPO / RLOO "ref" copy:
+    ``model.add_adapter("ref", model.peft_config["default"])`` and then a weight copy) must not re-run a
+    base-rewriting init: PiSSA / OLoRA / CorDA / LoftQ would subtract a second low-rank part from the base the
+    first adapter was trained against, so its saved adapter no longer matches what trained, and the "ref" copy
+    no longer equals the initial model. The copy starts from a zero init instead; the caller overwrites it."""
+    try:
+        from peft import PeftModel
+    except ImportError:
+        return
+    original = PeftModel.add_adapter
+    if getattr(original, "_unsloth_copied_init", False):
+        return
+
+    @functools.wraps(original)
+    def add_adapter(self, adapter_name, peft_config, *args, **kwargs):
+        configs = getattr(self, "peft_config", None) or {}
+        if _rewrites_base(getattr(peft_config, "init_lora_weights", None)) and any(
+            peft_config is existing for existing in configs.values()
+        ):
+            peft_config = copy.copy(peft_config)
+            peft_config.init_lora_weights = True
+        return original(self, adapter_name, peft_config, *args, **kwargs)
+
+    add_adapter._unsloth_copied_init = True
+    PeftModel.add_adapter = add_adapter
+
+
 @contextlib.contextmanager
 def fast_lora_init(force = False):
     """Swap PEFT's LoraLayer.pissa_init / mica_init for the fast versions during get_peft_model.
@@ -304,6 +340,7 @@ def fast_lora_init(force = False):
     keeps PEFT's own SVD unless `force` (reloading an adapter that recorded the fast path).
     """
     global _STATE
+    guard_copied_adapter_init()
     with _LOCK:
         if _ORIGINAL:
             # Nested use keeps the outer swap.
