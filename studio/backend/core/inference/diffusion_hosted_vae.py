@@ -207,7 +207,18 @@ def hosted_vae_pipe_kwargs(
 
         # The plan leaves a mirrored file out of staging, so read it in place.
         path = path or te_prequant_mirror_path(repo_id, filename)
-        if path is None:
+        if path is None and local_files_only and cache_dir is not None:
+            # Like the base prefetch, keep an offline pipeline usable after a cache-folder change.
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            path = hf_hub_download_with_xet_fallback(
+                repo_id,
+                filename,
+                normalize_token(hf_token),
+                cache_dir = cache_dir,
+                reuse_other_cache_root = True,
+                local_files_only = True,
+            )
+        elif path is None:
             from huggingface_hub import hf_hub_download
             path = hf_hub_download(
                 repo_id,
