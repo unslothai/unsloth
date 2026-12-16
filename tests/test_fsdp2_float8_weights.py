@@ -100,7 +100,8 @@ def test_models_without_float8_are_not_refused():
 
 
 def test_accelerate_prepare_hook_refuses_float8_under_the_policy_it_installs(monkeypatch):
-    # mixed_precision="no" + bf16/float32 trainables: the bf16 gather policy is installed after the first check.
+    # mixed_precision="no" + bf16/float32 trainables: the bf16 gather policy is installed after the first check;
+    # the refusal must leave the model and plugin as they were.
     import accelerate.accelerator as accelerator_module
 
     calls = []
@@ -114,7 +115,10 @@ def test_accelerate_prepare_hook_refuses_float8_under_the_policy_it_installs(mon
     assert fsdp2.install_fsdp2_prepare_hook()
     model = torch.nn.Sequential(_FP8Linear(), torch.nn.Linear(8, 8), torch.nn.Linear(8, 8))
     model[1].to(torch.bfloat16)
+    accelerator = _accelerator(None, "no")
     with pytest.raises(RuntimeError, match = "float8"):
-        accelerator_module.fsdp2_prepare_model(_accelerator(None, "no"), model)
+        accelerator_module.fsdp2_prepare_model(accelerator, model)
     assert not calls
     assert model[0].weight.dtype == F8
+    assert model[1].weight.dtype == torch.bfloat16
+    assert accelerator.state.fsdp_plugin.mixed_precision_policy is None

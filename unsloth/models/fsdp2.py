@@ -172,6 +172,9 @@ def unify_trainable_dtypes(accelerator, model):
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     if plugin is None:
         return False
+    if getattr(plugin, "mixed_precision_policy", None) is None:
+        # The policy installed below would gather float8 weights as `half`: refuse before changing anything.
+        refuse_float8_weights(accelerator, model, param_dtype = half)
     for p in trainable:
         if p.dtype != torch.float32:
             p.data = p.data.to(torch.float32)
@@ -221,6 +224,7 @@ def refuse_float8_weights(
     accelerator,
     model,
     frozen_checked = None,
+    param_dtype = None,
 ):
     float8 = [name for name, p in model.named_parameters() if p.dtype in _FLOAT8_DTYPES]
     if not float8:
@@ -230,7 +234,8 @@ def refuse_float8_weights(
         return
     if frozen_checked is None:
         frozen_checked = _fsdp2_checks_frozen_dtypes()
-    param_dtype = getattr(getattr(plugin, "mixed_precision_policy", None), "param_dtype", None)
+    if param_dtype is None:
+        param_dtype = getattr(getattr(plugin, "mixed_precision_policy", None), "param_dtype", None)
     cast = param_dtype is not None and param_dtype not in _FLOAT8_DTYPES
     if not frozen_checked and not cast:
         return
@@ -713,9 +718,7 @@ def install_fsdp2_prepare_hook():
         with fsdp2_qlora_wrap(model, original, shard_absmax = shard_absmax) as qlora:
             fill_fsdp2_mixed_precision(accelerator)
             refuse_float8_weights(accelerator, model)
-            # Can install a 16-bit gather policy (mixed_precision="no"): recheck float8 against it.
-            if unify_trainable_dtypes(accelerator, model):
-                refuse_float8_weights(accelerator, model)
+            unify_trainable_dtypes(accelerator, model)
             unify_frozen_dtypes(accelerator, model)
             model = original(accelerator, model, *args, **kwargs)
         if qlora is not None:
