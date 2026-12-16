@@ -258,7 +258,9 @@ def test_heterogeneous_composite_keeps_one_copy_of_an_unwrapped_converter(monkey
         FineGrainedFP8Config(dequantize = True, weight_block_size = [BLOCK, BLOCK])
     )
     quantizer.pre_quantized = True
-    model = SimpleNamespace(named_parameters = lambda: iter(()))
+    model = SimpleNamespace(
+        named_parameters = lambda: iter(()), config = SimpleNamespace(model_type = "qwen3_moe")
+    )
     # Zoo's subclass wrapper hides the model argument; the base interface retains it.
     if "model" in inspect.signature(HfQuantizer.update_weight_conversions).parameters:
         loaded = quantizer.update_weight_conversions(plain(), model)
