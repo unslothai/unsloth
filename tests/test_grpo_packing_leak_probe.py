@@ -241,6 +241,80 @@ def test_hooked_mask_keeps_packing_on(model_type):
     assert model.training
 
 
+try:
+    from transformers.masking_utils import create_causal_mask
+except ImportError:
+    create_causal_mask = None
+
+
+class _BlindAttention(torch.nn.Module):
+    # Builds its mask without position_ids, as Bloom / MPT still do on 5.27.
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.proj = torch.nn.Linear(config.hidden_size, config.hidden_size)
+
+    def forward(
+        self,
+        inputs_embeds,
+        attention_mask = None,
+        position_ids = None,
+    ):
+        mask = create_causal_mask(self.config, inputs_embeds, attention_mask, None)[:, 0]
+        allowed = mask if mask.dtype == torch.bool else mask == 0
+        scores = (inputs_embeds @ inputs_embeds.transpose(-1, -2)).masked_fill(
+            ~allowed, float("-inf")
+        )
+        return inputs_embeds + self.proj(scores.softmax(-1) @ inputs_embeds)
+
+
+class _BlindLM(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = transformers.LlamaConfig(
+            vocab_size = 256, hidden_size = 16, num_attention_heads = 2, max_position_embeddings = 64
+        )
+        self.config._attn_implementation = "eager"
+        self.embed = torch.nn.Embedding(256, 16)
+        self.attention = _BlindAttention(self.config)
+        self.lm_head = torch.nn.Linear(16, 256)
+
+    def get_input_embeddings(self):
+        return self.embed
+
+    def forward(
+        self,
+        input_ids,
+        position_ids = None,
+        packed_seq_lengths = None,
+        use_cache = None,
+    ):
+        hidden = self.attention(self.embed(input_ids), position_ids = position_ids)
+        return SimpleNamespace(logits = self.lm_head(hidden))
+
+
+def test_blind_but_hookable_model_keeps_packing_on():
+    # Real decoders on 5.27 pass position_ids themselves: keep the hook-then-probe path covered.
+    import inspect
+    import sys
+
+    if (
+        create_causal_mask is None
+        or "cache_position" in inspect.signature(create_causal_mask).parameters
+    ):
+        pytest.skip(reason = "transformers 4.x mask builder signature")
+    packing = sys.modules["unsloth.utils.packing"]
+    torch.manual_seed(0)
+    model = _BlindLM().train()
+    namespace = _namespace()
+    assert namespace[PROBE](_trainer(), model) is True
+    namespace[HELPER](_trainer(), model)
+    assert packing.install_packed_mask_position_ids(model) == 1
+    assert namespace[PROBE](_trainer(), model) is False
+    assert not any(flag in model.__dict__ for flag in FLAGS)
+    assert model.training
+
+
 def test_llama_gets_no_mask_hook():
     import sys
 
