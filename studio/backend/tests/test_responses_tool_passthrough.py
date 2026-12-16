@@ -698,6 +698,7 @@ class TestNormaliseResponsesInputWithTools:
         assert msgs[2].tool_call_id == "call_wx"
 
     def test_codex_goal_context_output_without_call_id_becomes_user_context(self):
+        from .test_chat_template_tool_arguments import _MinistralImageTokenizer
         for stream in (False, True):
             payload = ResponsesRequest.model_validate(
                 {
@@ -725,15 +726,35 @@ class TestNormaliseResponsesInputWithTools:
 
             msgs = _normalise_responses_input(payload)
 
-            assert [m.role for m in msgs] == ["user", "assistant", "tool", "user"]
-            assert msgs[2].tool_call_id == "call_goal"
-            assert msgs[3].tool_call_id is None
-            assert (
-                msgs[3].content
-                == "<external_goal_objective>Make the tests pass.</external_goal_objective>"
-            )
             chat_req = _build_chat_request(payload, msgs, stream = stream)
-            assert [m.role for m in chat_req.messages] == ["user", "assistant", "tool", "user"]
+            messages = _build_openai_passthrough_body(chat_req)["messages"]
+            _MinistralImageTokenizer().apply_chat_template(messages)
+            assert [m["role"] for m in messages] == ["user", "assistant", "tool"]
+            assert messages[0]["content"] == (
+                "Set a goal.\n\n<external_goal_objective>Make the tests pass.</external_goal_objective>"
+            )
+            assert messages[2]["tool_call_id"] == "call_goal"
+            assert messages[2]["content"] == "ok"
+
+    def test_context_after_an_assistant_reply_joins_the_next_user_turn(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+                {"type": "function_call_output", "output": "first"},
+                {"type": "function_call_output", "output": "second"},
+                {"role": "user", "content": "Continue."},
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user", "assistant", "user"]
+        assert msgs[0].content == "Hi"
+        assert msgs[2].content == (
+            "<external_context>first</external_context>\n\n"
+            "<external_context>second</external_context>\n\nContinue."
+        )
 
     def test_context_output_without_call_id_keeps_content_parts(self):
         payload = ResponsesRequest(
@@ -751,8 +772,9 @@ class TestNormaliseResponsesInputWithTools:
 
         msgs = _normalise_responses_input(payload)
 
-        assert msgs[1].role == "user"
-        assert msgs[1].model_dump(exclude_none = True)["content"] == [
+        assert [m.role for m in msgs] == ["user"]
+        assert msgs[0].model_dump(exclude_none = True)["content"] == [
+            {"type": "text", "text": "hi"},
             {"type": "text", "text": "<external_context>"},
             {"type": "text", "text": "note"},
             {
