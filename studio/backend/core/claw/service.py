@@ -46,6 +46,8 @@ TEXT_INLINE_BYTES = 12 * 1024
 IMAGE_INLINE_BYTES = 8 * 1024 * 1024
 JOB_POLL_S = 15.0
 ACK_AFTER_S = 20.0
+# A nudge needs at least this much of its run's time left to be worth starting.
+MIN_NUDGE_S = 5.0
 # Telegram sends an album as one update per photo, the caption with the first.
 ALBUM_WAIT_S = 2.0
 # A handoff note reads up to twice this many characters of the conversation's end (fewer when the
@@ -1480,8 +1482,9 @@ class ClawService:
                 context.workspace,
             )
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+            clock: dict = {}
             result = await self._job_turn(
-                job, run["id"], messages, context, cancel, state, thread_id
+                job, run["id"], messages, context, cancel, state, thread_id, clock
             )
             if context.job_done is None and self.running:
                 # The run as it happened, tool results included: its report rests on what it found.
@@ -1501,12 +1504,19 @@ class ClawService:
                         "message and state for this run. Do not start new work.",
                     },
                 ]
-                nudged = await self._job_turn(
-                    job, run["id"] + "-nudge", nudge, context, cancel, state, thread_id
-                )
-                result.steps.extend(nudged.steps)
-                if nudged.content.strip():
-                    result.content = nudged.content
+                try:
+                    nudged = await self._job_turn(
+                        job, run["id"] + "-nudge", nudge, context, cancel, state, thread_id, clock
+                    )
+                except TurnFailed as failure:
+                    if failure.code != "timeout":
+                        raise
+                    # Out of time: the run ends unreported, as one the model never finished.
+                    nudged = None
+                if nudged is not None:
+                    result.steps.extend(nudged.steps)
+                    if nudged.content.strip():
+                        result.content = nudged.content
             await asyncio.to_thread(self._save_job_chat, thread_id, user, result, run["id"])
             done = context.job_done
             if done is not None:
@@ -1549,12 +1559,21 @@ class ClawService:
         cancel: threading.Event,
         state: dict,
         thread_id: str,
+        clock: dict,
     ):
+        """One completion of a run. `clock` holds the run's deadline: set when its first completion
+        starts, so a nudge gets what is left of the job's limit, not a limit of its own."""
         # Chat first: a job waits while the owner is being answered, up to five minutes.
         waited = 0.0
         while self._turn_active and waited < 300 and self.running:
             await asyncio.sleep(2)
             waited += 2
+        deadline = clock.setdefault(
+            "deadline", time.monotonic() + float(job.get("timeoutS") or 900)
+        )
+        left = deadline - time.monotonic()
+        if left < MIN_NUDGE_S:
+            raise TurnFailed("timeout", "No time left in this run.")
         model = self._turn_model(job.get("model"))
         return await run_turn(
             self.app,
@@ -1565,7 +1584,7 @@ class ClawService:
             model = model,
             timezone = job["timezone"],
             cancel_event = cancel,
-            timeout_s = float(job.get("timeoutS") or 900),
+            timeout_s = left,
             sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
             extra_fields = {
                 "thread_id": thread_id,

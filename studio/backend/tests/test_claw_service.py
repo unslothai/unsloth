@@ -70,6 +70,7 @@ class Script:
                 "extra": extra_fields or {},
                 "cancel": cancel_event,
                 "model": model,
+                "timeout": timeout_s,
             }
         )
         if self.gate_cancelled and cancel_event.is_set():
@@ -637,6 +638,38 @@ async def test_the_nudge_sees_what_the_run_found(claw):
     nudge = script.calls[1]
     assert [m["role"] for m in nudge["messages"][2:]] == ["assistant", "tool", "assistant", "user"]
     assert nudge["messages"][3]["content"] == "12G free" and nudge["extra"]["studio_tool_history"]
+
+
+@pytest.mark.asyncio
+async def test_the_nudge_gets_what_is_left_of_the_run_limit(claw, monkeypatch):
+    """One limit per run: the nudge to call job_done does not get a fresh one."""
+    service, script, fake = claw
+    from core.claw import jobs
+    from core.claw import service as service_mod
+
+    jobs.manage(
+        {"action": "add", "name": "quick", "schedule": "every 2h", "goal": "x", "max_minutes": 1},
+        "UTC",
+    )
+    script.reply = lambda messages, context, thread: "I did things."
+    script.delay = 1.0
+    _run_job(service, "quick")
+    await _job_finished(service, "quick", 1)
+    first, nudge = script.calls
+    assert first["timeout"] == pytest.approx(60, abs = 0.5)
+    assert nudge["timeout"] <= 59.5
+
+    # With no time left the nudge is not started, and the run ends unreported.
+    def spends_the_run(messages, context, thread):
+        monkeypatch.setattr(service_mod, "MIN_NUDGE_S", 120.0)  # less is left than a nudge needs
+        return "I did things."
+
+    script.reply = spends_the_run
+    script.delay = 0.0
+    script.calls.clear()
+    _run_job(service, "quick")
+    finished = await _job_finished(service, "quick", 2)
+    assert len(script.calls) == 1 and finished[-1]["outcome"] == "unreported"
 
 
 @pytest.mark.asyncio
