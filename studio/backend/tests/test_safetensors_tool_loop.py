@@ -3473,7 +3473,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits. Let me know which ones you want and I'll apply them.",
             "I'll apply the edits. Tell me which to keep, then I'll update the file.",
             "I'll apply the edits. If you'd like, I'll apply them now.",
-            "I'll apply the edits. If these look good, I'll apply them.",
+            "I'll apply the edits. If these look good to you, I'll apply them.",
+            "I'll apply the edits. If that sounds good, I'll start.",
             "I'll apply the edits. If you're happy with this, I'll make them.",
             "I'll apply the edits if you'd like.",
             "I'll apply the edits. I'll wait for your reply.",
@@ -3547,6 +3548,7 @@ class TestGGUFSafetensorsHealingParity:
             "I'll inspect the code path that runs when you pick a file.",
             "I'll search the docs now. If you'd like a summary afterwards, I'll provide one too.",
             "I'll query the API and wait to hear back from the server before reporting the result.",
+            "I'll check the build. If that looks good, I'll deploy the app.",
             'I\'ll update the button label to:\n"Approve"',
             "I'll rename the action to:\n`approve`",
         ):
