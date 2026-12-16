@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seam-free tiled decode for the Wan-lineage and HunyuanVideo-1.5 video VAEs.
-
-Every video load turns on diffusers' tiling (video.py), and a tiled decode of these VAEs (always on Apple MPS; on CUDA
-and CPU when the untiled decode does not fit, under sequential offload, and on SPEED_OFF) ran diffusers' stock
-geometry: 256 px tiles with 64 px linear blends. That is the geometry Studio already replaced for the image VAEs of the
-same lineage (Qwen-Image, Qwen-Image-2.1, ``diffusion_vae_tiling``): at 16x (Wan2.2-TI2V-5B, Cosmos3,
-HunyuanVideo-1.5) a tile is 16 latents with a 4-latent blend, at 8x (Wan2.1, Wan2.2-A14B) 32 latents with an 8-latent
-blend. The decoder sees further than the blend past a tile edge, so each tile edge shows as a line.
-
-Here the tiles take the image VAEs' floor: at least 32 latents (or the caller's tile when larger, as
-``video_vae_untiled``'s wide plans set it), overlaps of at least 16 latents, the last tile edge-aligned, and the
-normalised blend of ``diffusion_vae_tiling.axis_weights`` (no weight within 4 latents of a shared edge). Each tile is
-the VAE's own untiled decode over every frame, causal cache included, as in the stock loop. An OOM retries once in the
-stock tiles. ``UNSLOTH_VIDEO_VAE_SEAMFREE_TILES=0`` keeps the stock tiles.
-"""
+"""Seam-free tiled decode for Wan-lineage and HunyuanVideo-1.5 VAEs: image-VAE tile floor; stock 256 px tiles seam."""
 
 from __future__ import annotations
 
@@ -46,7 +32,6 @@ def _ratio(vae: Any) -> int:
 
 
 def _caller_tile(vae: Any) -> tuple[int, int]:
-    """The tile (latents) the VAE's tiling attributes ask for now: stock, or a wider plan set by the caller."""
     if _hv15(vae):
         return int(vae.tile_latent_min_height), int(vae.tile_latent_min_width)
     ratio = _ratio(vae)
@@ -54,7 +39,6 @@ def _caller_tile(vae: Any) -> tuple[int, int]:
 
 
 def tiles(vae: Any, height: int, width: int) -> tuple[int, int, list, list]:
-    """(tile h, tile w, row starts, column starts) in latents."""
     from .diffusion_vae_tiling import tile_starts
 
     ch, cw = _caller_tile(vae)
@@ -76,7 +60,6 @@ def _untiled(vae: Any, z: Any) -> Any:
 
 
 def tiled_decode(vae: Any, z: Any) -> Any:
-    """Decode ``z`` (B, C, T, H, W) in floor-sized, edge-aligned tiles with the normalised blend."""
     import torch
 
     from .diffusion_vae_tiling import _cached_axis_weights
@@ -111,7 +94,6 @@ def tiled_decode(vae: Any, z: Any) -> Any:
 
 
 def install(vae: Any, logger: Any = None) -> bool:
-    """Route ``vae``'s tiled decode through the seam-free tiles. Idempotent; False when not covered."""
     if vae is None or type(vae).__name__ not in COVERED or disabled():
         return False
     if getattr(vae, "_unsloth_video_seamfree", False):

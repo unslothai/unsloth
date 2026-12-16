@@ -96,7 +96,6 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
 
-      # Backend CI has no diffusers: the Wan / Cosmos3 / HunyuanVideo-1.5 seam-free video tiles are checked here.
       - name: Video VAE tiles have no seam lines
         working-directory: studio/backend
         run: python -m pytest tests/test_video_vae_seamfree_tiles.py -q -rxXs --tb=short --timeout=900

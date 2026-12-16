@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan-lineage and HunyuanVideo-1.5 video VAEs decode tiles without seam lines (diffusers' 256 px / 64 px blend tiles
-draw them at 8x and 16x, as they did on the Qwen-Image VAEs)."""
-
 from __future__ import annotations
 
 import ast
@@ -20,8 +17,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _local(vae):
-    """Attention blocks reduced to their residual: a finite receptive field, so a tile CAN match the whole map away
-    from its edges and a line is the tiling's fault."""
+    """Attention cut to its residual (finite receptive field): tiles can match the whole map off their edges."""
     with torch.no_grad():
         for m in vae.modules():
             name = type(m).__name__
@@ -97,7 +93,6 @@ def _decode(vae, z, tiled):
 
 
 def _line_error(x, ref):
-    """Worst full-width row / full-height column mean |x - ref|: what a seam line looks like."""
     d = (x - ref).abs().reshape(-1, x.shape[-2], x.shape[-1]).mean(0)
     return max(float(d.mean(1).max()), float(d.mean(0).max()))
 
@@ -109,7 +104,6 @@ def _env(monkeypatch):
 
 @pytest.mark.parametrize("build,abs_bound", [(_wan21, 0.004), (_wan22_5b, 0.004), (_hv15, None)])
 def test_tiled_video_decode_has_no_seam_lines(build, abs_bound):
-    """Fails before this change: these VAEs kept diffusers' 256 px tiles with 64 px blends."""
     vae = build()
     z = _latent(vae, h = 36, w = 40) if build is _hv15 else _latent(vae)
     untiled = _decode(vae, z, tiled = False)
@@ -162,7 +156,6 @@ def test_an_oom_in_the_wide_tiles_decodes_in_the_stock_tiles(monkeypatch):
 
 
 def test_a_wider_caller_tile_is_kept():
-    """video_vae_untiled's wide plans widen the tiling attributes: the seam-free tiles follow them, never narrower."""
     vae = _wan21()
     vae.enable_tiling(tile_sample_min_height = 384, tile_sample_min_width = 384)
     th, tw, hs, ws = W.tiles(vae, 40, 56)
@@ -170,7 +163,6 @@ def test_a_wider_caller_tile_is_kept():
 
 
 def test_every_tiling_video_load_installs_the_seam_free_tiles():
-    """video.py installs them right after it turns tiling on (and after LTX-2's own tiles)."""
     tree = ast.parse((BACKEND / "core" / "inference" / "video.py").read_text())
     names = {
         alias.name
