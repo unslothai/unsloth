@@ -10034,6 +10034,123 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+# Spilled Qwen4 MTP prompts on 12 and 16 GB CUDA cards, one env set per VRAM class. A view of the draft head rows
+# (LLAMA_MTP_DRAFT_HEAD_VIEW), partial groups (LLAMA_MOE_LAYER_MAJOR_PARTIAL) and a 224 MiB reserve free room for
+# layer-major prompt groups on Studio's Auto plan (MTP drafter, experts in the MoE cache); ubatch boundaries, context
+# and greedy text unchanged, top-20 logprob KL 0, decode within A/A.
+# - 12 GB, RTX 5070, Qwen4-35B-A3B UD-Q4_K_XL, -ub 1536, n_batch 2048: every prompt ran one ubatch at a time; now the
+#   1536 + 512 pair is one group. pp8k +21.6%, pp32k +30.3%, 16K TTFT -23%, peak VRAM -490 MiB.
+# - 16 GB, RTX 4060 Ti, -ub 1024, n_batch left at the library's 4096: groups of up to 4 ubatches with 0 refusals (40
+#   before). pp8k +42.2%, pp32k +59.5%, 16K TTFT -36%, peak VRAM -178 MiB. It replaces the pair-batch rule below
+#   (LLAMA_MOE_LAYER_MAJOR_BATCH=2048), which stands down on the variables set here: both together were only +24% /
+#   +33%. That rule stays the fallback for builds without these markers or with this rule switched off.
+# UNSLOTH_QWEN4_PAIR_RESERVE=0 turns every class off; a class may also name an alias switch.
+_QWEN4_PAIR_RESERVE_ENV = "UNSLOTH_QWEN4_PAIR_RESERVE"
+_QWEN4_PAIR_RESERVE_SET = {
+    "LLAMA_MTP_DRAFT_HEAD_VIEW": "1",
+    "LLAMA_MOE_LAYER_MAJOR_PARTIAL": "1",
+    "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224",
+}
+# libllama must read every variable set, the routed union and the #705 growth floor.
+_QWEN4_PAIR_RESERVE_MARKERS = (
+    "LLAMA_MOE_LAYER_MAJOR_UNION",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+)
+_QWEN4_SPILL_PREFILL_CLASSES = (
+    {
+        "switches": ("UNSLOTH_QWEN4_12GB_PAIR_RESERVE",),
+        "vram_mib": (11776, 12288),
+        # Measured on the RTX 5070 (SM 12.0) only; 4070 / 3060 12 GB (SM 8.9 / 8.6) were not timed.
+        "sm": frozenset({120}),
+        "ubatch": 1536,
+        "batch": 2048,
+        "models": ("35b-a3b-ud-q4_k_xl",),
+        "env": _QWEN4_PAIR_RESERVE_SET,
+        "markers": _QWEN4_PAIR_RESERVE_MARKERS,
+    },
+    {
+        # The 16 GB pair-batch gate (_LM_PAIR_VRAM_MIB, -ub 1024, effective -b 2048, any Qwen4, any SM).
+        "switches": (),
+        "vram_mib": (16000, 16896),
+        "sm": None,
+        "ubatch": 1024,
+        "batch": 2048,
+        "models": None,
+        "env": _QWEN4_PAIR_RESERVE_SET,
+        "markers": _QWEN4_PAIR_RESERVE_MARKERS,
+    },
+)
+
+
+def _qwen4_spill_prefill_class(total_mib: Optional[float]) -> Optional[dict]:
+    """The _QWEN4_SPILL_PREFILL_CLASSES entry whose VRAM range holds ``total_mib``, or None."""
+    for entry in _QWEN4_SPILL_PREFILL_CLASSES:
+        if entry["vram_mib"][0] <= (total_mib or 0) <= entry["vram_mib"][1]:
+            return entry
+    return None
+
+
+def _qwen4_spill_prefill_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    extra_args: Optional[Sequence[str]] = None,
+    *,
+    qwen4: bool,
+    model_path: Optional[str],
+    studio_moe_cache: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    gpu_sm: Optional[int],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+    platform: Optional[str] = None,
+) -> Optional[dict]:
+    """``env`` plus the VRAM class's env set for Studio's spilled Qwen4 MTP plan on one 12 or 16 GB CUDA card, or None.
+    ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in host RAM)."""
+    entry = _qwen4_spill_prefill_class(total_mib)
+    name = os.path.basename(model_path or "").lower()
+    if (
+        entry is None
+        or (entry["sm"] is not None and gpu_sm not in entry["sm"])
+        or not qwen4
+        or (entry["models"] is not None and not any(tag in name for tag in entry["models"]))
+        or not studio_moe_cache
+        or not (platform or sys.platform).startswith("linux")
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or any(
+            _moe_switch(sw, switch_env) == "off"
+            for sw in (_QWEN4_PAIR_RESERVE_ENV, *entry["switches"])
+        )
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or any(
+            (k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG")
+            or k.startswith("LLAMA_MTP_")
+            for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_set_any_flag(extra_args, (*_BATCH_FLAGS, *_UBATCH_FLAGS))
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        spec = _last_flag_value(cmd, frozenset({"--spec-type"})) or ""
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
+    except ValueError:
+        return None
+    if not moe or moe.strip() == "0" or not any("mtp" in t for t in spec.lower().split(",")):
+        return None
+    if n_ubatch != entry["ubatch"] or max(n_batch, n_ubatch) != entry["batch"]:
+        return None
+    if not all(
+        _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, key) for key in (*entry["env"], *entry["markers"])
+    ):
+        return None
+    return {**env, **entry["env"]}
+
+
 # CUDA offloads host-weight ops from 32 rows; 33-47-row chunks re-upload routed experts every layer.
 _MOE_SHORT_CPU_ENV = "UNSLOTH_MOE_SHORT_CPU"
 _OP_OFFLOAD_MIN_BATCH_ENV = "GGML_OP_OFFLOAD_MIN_BATCH"
@@ -44643,6 +44760,36 @@ class LlamaCppBackend:
                                 "Qwen4 IQ3 CPU experts: --fit may take one fewer prompt pass after load "
                                 "(set %s=0 to keep the planned ubatch).",
                                 _QWEN4_IQ3_PASSES_ENV,
+                            )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _small_env := _qwen4_spill_prefill_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    extra_args,
+                                    qwen4 = self._is_qwen4_model(model_path),
+                                    model_path = model_path,
+                                    studio_moe_cache = bool(getattr(self, "_moe_cache_flags", None)),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    gpu_sm = self._single_cuda_gpu_sm(_detected_gpus[0][0]),
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _small_env
+                            logger.info(
+                                "MoE expert cache: Qwen4 draft head view and layer-major prompt groups "
+                                "(set %s=0 to keep the library default).",
+                                _QWEN4_PAIR_RESERVE_ENV,
                             )
                         if (
                             not label
