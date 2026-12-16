@@ -57,17 +57,20 @@ def _checkpoint_files(
         except Exception:
             return None
 
-    index = find("model.safetensors.index.json")
-    if index is not None:
-        try:
-            with open(index, "r", encoding = "utf-8") as f:
-                shards = sorted(set(json.load(f).get("weight_map", {}).values()))
-        except Exception:
-            return []
-        files = [find(s) for s in shards]
-        return [f for f in files if f is not None]
+    # Same precedence as transformers: the single file wins over a shard index.
     single = find("model.safetensors")
-    return [single] if single is not None else []
+    if single is not None:
+        return [single]
+    index = find("model.safetensors.index.json")
+    if index is None:
+        return []
+    try:
+        with open(index, "r", encoding = "utf-8") as f:
+            shards = sorted(set(json.load(f).get("weight_map", {}).values()))
+    except Exception:
+        return []
+    files = [find(s) for s in shards]
+    return [f for f in files if f is not None]
 
 
 _WRAPPER_TOKENS = frozenset(("model", "language_model", "vision_model"))

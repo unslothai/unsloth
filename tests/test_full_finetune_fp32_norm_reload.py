@@ -221,3 +221,21 @@ def test_loader_skips_restore_for_other_weight_files():
         '"use_safetensors") is not False',
     ):
         assert token in gate, token
+
+
+def test_single_safetensors_wins_over_stale_index(tmp_path):
+    """transformers loads model.safetensors before a shard index; the restore must read the same file."""
+    import json
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    spec = spec_from_file_location(
+        "_r", _ROOT / "unsloth" / "models" / "_fp32_checkpoint_restore.py"
+    )
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / "model.safetensors").write_bytes(b"")
+    (tmp_path / "old-00001-of-00001.safetensors").write_bytes(b"")
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "old-00001-of-00001.safetensors"}})
+    )
+    assert module._checkpoint_files(str(tmp_path)) == [str(tmp_path / "model.safetensors")]
