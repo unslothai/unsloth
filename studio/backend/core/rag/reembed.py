@@ -147,9 +147,12 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         stored = conn.execute(
             "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
         ).fetchone()
-        # One partition scan per scope and job, not per document: vec0 does not index chunk_id.
-        if doc["scope"] not in vec_rowids:
-            vec_rowids[doc["scope"]] = store.vec_rowids_by_document(conn, doc["scope"])
+        # vec0 does not index chunk_id. Refresh an invalidated snapshot outside the
+        # write lock only when the next document needs proof of absence.
+        snapshot = vec_rowids.get(doc["scope"])
+        if snapshot is None or snapshot.needs_refresh(conn, doc["id"]):
+            snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
+            vec_rowids[doc["scope"]] = snapshot
     finally:
         conn.close()
     # Per document: an ST failure can hand the model to llama-server, whose tokenizer and limit differ.
@@ -178,7 +181,7 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
             vectors,
             identity,
             model,
-            vec_rowids[doc["scope"]],
+            snapshot,
         )
     finally:
         conn.close()
@@ -209,7 +212,7 @@ def _run(job: _Job) -> None:
 
     queue: collections.deque = collections.deque()
     scanned_for, scanned_at = None, 0.0
-    vec_rowids: dict[str, dict[str, list[int]]] = {}
+    vec_rowids: dict[str, store.VectorRowidSnapshot] = {}
     try:
         while True:
             if job.stop.is_set() or account_is_retired():
