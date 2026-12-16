@@ -8912,6 +8912,43 @@ def test_hermes_keeps_linked_legacy_stores_readable(
         assert link.read_text() == "saved memory"
 
 
+def test_hermes_setup_uses_one_profile(fake_studio, tmp_path, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (root / "config.yaml").write_text("mcp_servers:\n  first:\n    command: one\n")
+    home = tmp_path / "agents" / "hermes"
+    argv = ["hermes", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, argv).exit_code == 0
+    write = start.write_hermes_config
+
+    def switch_profile(*args, **kwargs):
+        (root / "active_profile").write_text("second")
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(start, "write_hermes_config", switch_profile)
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    assert (home / "memories").resolve() == (root / "memories").resolve()
+    assert "first" in yaml.safe_load((home / "config.yaml").read_text())["mcp_servers"]
+
+
+def test_hermes_saved_soul_link_keeps_its_memory_file(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    (home / "memories" / "personality.md").write_text("original")
+    (root / "memories" / "personality.md").write_text("different")
+    try:
+        (home / "SOUL.md").symlink_to("memories/personality.md")
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (home / "SOUL.md").read_text() == "original"
+    assert (home / "SOUL.md").is_symlink()
+
+
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)

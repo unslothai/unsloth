@@ -7218,11 +7218,8 @@ def _hermes_source_home(home: Path) -> Optional[tuple]:
     return source, configured, built
 
 
-def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
+def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> None:
     home_key = home.resolve(strict = False)
-    found = _hermes_source_home(home)
-    if found is None:
-        return
     source, configured, built = found
     servers = _hermes_mcp_servers(source)
     if servers is None:
@@ -7351,12 +7348,8 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
         link.rename(target)
 
 
-def _hermes_session_home(home: Path) -> Path:
+def _hermes_session_home(home: Path, source: Path) -> Path:
     # A previous recipe can still be running. Never retarget its links to another profile.
-    found = _hermes_source_home(home)
-    if found is None:
-        return home
-    source = found[0].resolve(strict = False)
     previous = (_read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
     if previous is None:
         origin = _hermes_mcp_manifest(home)[0]
@@ -7384,20 +7377,22 @@ def _hermes_linked_entries(home: Path, source: Path, state: dict) -> set[str]:
         return set()
     root = home.resolve()
     keep = set()
-    for folder, names in ((home, saved), (source, _HERMES_USER_FILES)):
-        for name in names:
+    for folder in (home, source):
+        for name in _HERMES_USER_FILES:
             path = folder / name
             paths = [path] if path.is_symlink() or _is_junction(path) else path.rglob("*")
             for link in paths:
                 if not link.is_symlink() and not _is_junction(link):
                     continue
-                if folder == home:
+                if folder == home and name in saved:
                     keep.add(name)
                 dest = link.resolve(strict = False)
                 if dest.is_relative_to(root):
                     relative = dest.relative_to(root)
                     if relative.parts and relative.parts[0] in _HERMES_USER_FILES:
                         keep.add(relative.parts[0])
+                        if folder == home:
+                            keep.add(name)
     return keep
 
 
@@ -7546,6 +7541,7 @@ def write_hermes_config(
     path: Path,
     request_body: Optional[dict] = None,
     keep_mcp_servers: bool = False,
+    hermes_source: Optional[tuple] = None,
 ) -> None:
     import yaml
 
@@ -7572,8 +7568,10 @@ def write_hermes_config(
             return
     _set_hermes_provider(config, base, model, request_body)
     _with_hermes_docker_pastes(config, path.parent)
-    if keep_mcp_servers:
-        _with_user_hermes_mcp_servers(config, path.parent)
+    if keep_mcp_servers and hermes_source is None:
+        hermes_source = _hermes_source_home(path.parent)
+    if hermes_source is not None:
+        _with_user_hermes_mcp_servers(config, path.parent, hermes_source)
     text = yaml.safe_dump(config, sort_keys = False)
     if not path.exists() or path.read_text(encoding = "utf-8") != text:
         path.parent.mkdir(parents = True, exist_ok = True)
@@ -9993,18 +9991,20 @@ def hermes(
     with _session_config("hermes", launch, persist = persist) as home:
         # Serialize first use of the shared saved home until its source has been recorded.
         with _locked_file(home / ".setup.lock"):
-            home = _hermes_session_home(home)
+            found = _hermes_source_home(home)
+            if found is not None:
+                source, configured, built = found
+                source = source.resolve(strict = False)
+                found = (source, configured, built)
+                home = _hermes_session_home(home, source)
             write_hermes_config(
                 base,
                 entry,
                 home / "config.yaml",
                 server_options.request_body(),
-                keep_mcp_servers = True,
+                hermes_source = found,
             )
-            found = _hermes_source_home(home)
             if found is not None:
-                source, _, built = found
-                source = source.resolve(strict = False)
                 _link_hermes_user_files(home, source)
                 ctx.meta["hermes_source"] = str(source)
                 ctx.meta["hermes_recipe"] = str(built) if built is not None else None
