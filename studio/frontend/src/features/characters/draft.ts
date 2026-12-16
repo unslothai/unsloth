@@ -152,7 +152,7 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
 export function hasVoice(voice: CharacterVoice | null | undefined): voice is CharacterVoice {
   return Boolean(
     voice &&
-      (voice.engine || voice.studioModel || voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
+      (voice.engine || voice.studioModel || voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.providerId || voice.providerModel?.trim() || voice.providerInstructions?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
   );
 }
 

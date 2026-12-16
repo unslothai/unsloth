@@ -3855,18 +3855,30 @@ def _native_template_source(tokenizer, processor):
     return tokenizer
 
 
-def _template_reasons(tokenizer, processor, *templates):
+def _template_reasons(
+    tokenizer,
+    processor,
+    native_template = None,
+    model_name = None,
+):
     """Whether a template can open a thought, by the same classifier as the UI's reasoning flags."""
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
+        from core.inference.model_ids import is_qwen3_instruct_2507
 
+        # Keep MLX's template-only detection for other models, including DeepSeek's thinking toggle.
+        if not is_qwen3_instruct_2507(model_name):
+            model_name = None
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
         owners = (*_template_render_targets(tokenizer, processor), tokenizer)
-        for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
+        for template in (
+            *(getattr(owner, "chat_template", None) for owner in owners),
+            native_template,
+        ):
             if isinstance(template, dict):
                 bodies.extend(template.values())
             elif isinstance(template, (list, tuple)):
@@ -3879,7 +3891,7 @@ def _template_reasons(tokenizer, processor, *templates):
             isinstance(body, str)
             and body
             and (
-                detect_reasoning_flags(body, log_level = "debug")["supports_reasoning"]
+                detect_reasoning_flags(body, model_name, log_level = "debug")["supports_reasoning"]
                 or detect_reasoning_channel_markers_from_template(body) is not None
             )
             for body in bodies
@@ -8071,7 +8083,7 @@ class MLXInferenceBackend:
         )
         # The shipped template too: a request an override cannot render falls back to it.
         self._template_reasons = _template_reasons(
-            self._tokenizer, self._processor, native_template
+            self._tokenizer, self._processor, native_template, model_name
         )
         self._thought_close = _thought_close(self._tokenizer, self._processor)
         # Release after the media checks: the pairs reference tokenizer and processor and would outlive the unload
@@ -8292,11 +8304,15 @@ class MLXInferenceBackend:
         if self.resident_unavailable_reason({}) is not None:
             return
         messages = [{"role": "user", "content": "Count from one to ten."}]
-        # Cold replies would teach the drafter's controller that drafting does not pay.
+        # Cold replies would teach the drafter's controller and tree budget that drafting does not pay.
         draft = self._speculative_draft
         controller = getattr(draft, "controller", None)
         if controller is not None:
             draft.controller = copy.deepcopy(controller)
+        drafter = getattr(draft, "drafter", None)
+        tree_budget = getattr(drafter, "tree_budget", None)
+        if tree_budget is not None:
+            drafter.tree_budget = copy.deepcopy(tree_budget)
         try:
             for temperature in (0.0, 0.0, 0.7):
                 session = self.open_resident_batch(width = 1)
@@ -8322,6 +8338,8 @@ class MLXInferenceBackend:
         finally:
             if controller is not None:
                 draft.controller = controller
+            if tree_budget is not None:
+                drafter.tree_budget = tree_budget
             room = self._prompt_cache_room
             self._clear_prompt_cache()
             self._prompt_cache_room = room
@@ -10793,11 +10811,15 @@ class MLXInferenceBackend:
 
         from mlx_vlm import stream_generate as vlm_stream
 
-        # No transcription default: the reply answers with the caller's prompt, as GGUF's does. The
-        # default text also opened the clip's turn, so open an empty one when no user turn exists.
+        # No transcription default: the reply answers with the caller's prompt, as GGUF's does.
         turns = alternating_turns(messages, keep_reasoning = True) if tools is None else messages
-        if not any(isinstance(m, dict) and m.get("role") == "user" for m in turns):
-            turns = [*turns, {"role": "user", "content": ""}]
+        # LFM3-Audio's template replays a past thought only from `thinking`.
+        turns = [
+            {**m, "thinking": m["reasoning_content"]}
+            if isinstance(m, dict) and m.get("reasoning_content") and "thinking" not in m
+            else m
+            for m in turns
+        ]
         audio_messages = messages_with_attached_image(
             turns,
             system_prompt = system_prompt,

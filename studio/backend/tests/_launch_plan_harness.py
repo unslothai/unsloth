@@ -65,6 +65,23 @@ PROFILES = {
     # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
+    "txt16_kvr": {
+        "cpus": 16,
+        "phys": 16,
+        "disable_vision": True,
+        "help_extra": "kv_resident",
+        "kvr_lib": True,
+        "qsa_rows": True,
+    },
+    "txt16_kvr_pw_off": {
+        "cpus": 16,
+        "phys": 16,
+        "disable_vision": True,
+        "help_extra": "kv_resident",
+        "kvr_lib": True,
+        "qsa_rows": True,
+        "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
+    },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -88,6 +105,21 @@ PROFILES = {
         "env": {"UNSLOTH_GEMMA_SPILL_MTP_CACHE": "0"},
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
+    "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
+    "rows_txt16_f11931": {
+        "cpus": 16,
+        "phys": 16,
+        "disable_vision": True,
+        "qsa_rows": True,
+        "free_mib": 11931,
+    },
+    "rows_txt16_ub_off": {
+        "cpus": 16,
+        "phys": 16,
+        "disable_vision": True,
+        "qsa_rows": True,
+        "env": {"UNSLOTH_QWEN4_10GB_UBATCH": "0"},
+    },
     # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
     "igpu": {"igpu": True},
 }
@@ -190,6 +222,17 @@ def cells(full = None):
         add("cuda-linux", model, 10, 3, 64, "c112k_kvr")
         add("cuda-linux", model, 16, 4, 64, "c112k_kvr")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 12, 3, 64, "c112k_kvr")
+    for gen in (3, 4):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, gen, 64, "rows_txt16")
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
+    for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+        for vram in (8, 10):
+            for ram in (64, 128):
+                add("cuda-linux", model, vram, 3, ram, "txt16_kvr")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 128, "txt16_kvr_pw_off")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 3, 128, "txt16_kvr")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -397,6 +440,7 @@ def fake_gpu(cell):
         return vendor, None, 0, 0
     total = S * 1024 - S * 5
     free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    free = PROFILES[cell["profile"]].get("free_mib", free)
     width = PROFILES[cell["profile"]].get("width", 16)
     if vendor == "cuda":
         name, cc = CUDA_CARDS[S]
@@ -745,6 +789,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
+    if prof.get("qsa_rows"):
+        # Stub llama.cpp#33007 as present: QSA row lists, Turing-to-Ada SMs.
+        L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
+        B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
+    if prof.get("kvr_lib"):
+        _reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
+            d, g, name, *a, **k
+        )
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]

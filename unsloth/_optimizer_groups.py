@@ -16,6 +16,26 @@ def _embedding_module_weight_ids(model):
     }
 
 
+def _input_embedding_lora_ids(model):
+    # PEFT's Embedding.weight is frozen; the lookup trains via its LoRA factors and DoRA magnitude, which scales it.
+    from torch.nn import ModuleDict, ParameterDict
+
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+        magnitude = getattr(module, "lora_magnitude_vector", None)
+        if isinstance(magnitude, ModuleDict) and isinstance(factors, ParameterDict):
+            ids.update(id(p) for p in magnitude.parameters() if p.requires_grad)
+    return ids
+
+
 def _token_rows(module):
     """PEFT trainable_token_indices: the wrapper's row parameters (token_adapter.trainable_tokens_delta), else None."""
     rows = getattr(getattr(module, "token_adapter", None), "trainable_tokens_delta", None)
@@ -106,6 +126,7 @@ _EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
 _MODULE_IDENTITY_SPLIT = "module_identity"
 # Also gives trainable_token_indices rows embedding_learning_rate; older checkpoints are module_identity / None / True.
 _TOKEN_ROWS_SPLIT = "token_rows"
+_EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):
@@ -272,9 +293,10 @@ def _install_legacy_resume(
             state_dict = migrated
         return state_dict
 
+    # @wraps keeps the signature _takes_move_to_device checks for move_to_device.
     @wraps(original)
-    def load_state_dict(state_dict):
-        return original(migrate(state_dict))
+    def load_state_dict(state_dict, *args, **kwargs):
+        return original(migrate(state_dict), *args, **kwargs)
 
     # portable_resume converts a backend switch itself and needs the remap without the native load.
     optimizer._unsloth_migrate_legacy_state = migrate

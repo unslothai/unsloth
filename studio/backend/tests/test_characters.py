@@ -421,6 +421,18 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
         json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
     ).json()
     assert created["voice"] == {"providerVoice": "nova"}
+    own = {
+        "engine": "custom",
+        "providerId": "macbook",
+        "providerModel": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "providerVoice": "v1",
+        "providerInstructions": "Warm and slow.",
+    }
+    patched = client.patch(f"/api/characters/{created['id']}", json = {"voice": own}).json()
+    assert patched["voice"] == own
+    too_long = {"providerInstructions": "x" * 2001}
+    rejected = client.patch(f"/api/characters/{created['id']}", json = {"voice": too_long})
+    assert rejected.status_code == 422
 
 
 def test_model_is_kept_in_extensions_and_never_exports(client):

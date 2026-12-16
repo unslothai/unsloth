@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  PlusItemText,
   afterPlusPanelCloses,
 } from "@/components/assistant-ui/plus-menu-parts";
 import {
@@ -29,8 +28,14 @@ import {
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
 import { cn, formatCompact } from "@/lib/utils";
-import { Settings01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  CheckmarkCircle02Icon,
+  Download01Icon,
+  ImageIcon,
+  Navigation05Icon,
+} from "@hugeicons/core-free-icons";
+import { ArrowRightIcon } from "lucide-react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -62,12 +67,23 @@ const FORMAT_DOT = {
   checkpoint: "bg-format-checkpoint",
 } as const;
 
-function PickerSection({ children }: { children: string }) {
+function PickerSection({
+  icon,
+  children,
+}: {
+  icon: IconSvgElement;
+  children: string;
+}) {
   return (
     <DropdownMenuLabel
-      className="plus-menu-section"
-      style={{ position: "static" }}
+      className="plus-menu-section flex items-center gap-1.5"
+      style={{ position: "static", paddingLeft: "calc(13px * var(--ui-space-scale, 1))", fontSize: "var(--plus-font)" }}
     >
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.75}
+        className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0"
+      />
       {children}
     </DropdownMenuLabel>
   );
@@ -76,8 +92,8 @@ function PickerSection({ children }: { children: string }) {
 function OnDeviceDot() {
   return (
     <span
-      aria-label="On device"
-      title="On device"
+      aria-label="Model file on device. Additional files may be needed."
+      title="Model file on device. Additional files may be needed."
       className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success"
     />
   );
@@ -100,7 +116,6 @@ function ImageModelRow({
   onPick: (pick: CreateImagePick) => void;
   quantCount: number | null;
 }) {
-  // Same format as the Images page, so one model reads the same in both.
   const params = choice.totalParams ? formatCompact(choice.totalParams) : null;
   const gguf = choice.kind === "gguf" && !choice.filename;
   return (
@@ -143,7 +158,7 @@ function ImageModelRow({
         ))}
         {loaded ? <CreateImageEject /> : downloaded ? <OnDeviceDot /> : null}
       </span>
-      <span className="ml-auto flex shrink-0 items-center gap-1">
+      <span className="ml-auto flex shrink-0 items-center gap-2">
         <span className="flex w-[calc(42px*var(--ui-space-scale,1))] shrink-0 items-center justify-end">
           {params ? (
             <span
@@ -200,9 +215,9 @@ function QuantRow({
       {quant.isDefault ? (
         <span className="plus-item-desc">Recommended</span>
       ) : null}
-      <span className="ml-auto flex shrink-0 items-center gap-1">
+      <span className="ml-auto flex shrink-0 items-center gap-2">
         <span
-          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
+          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
           title={quant.sizeBytes > 0 ? "This file only. The text encoder and VAE it needs can add more." : undefined}
         >
           {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes) : ""}
@@ -218,11 +233,11 @@ function QuantRow({
 
 type QuantListing =
   | { status: "loading" }
-  | { status: "ready"; rows: ImageQuantRow[] }
+  // partial: the on-device quants, shown while the Hub's list is still on its way.
+  | { status: "ready"; rows: ImageQuantRow[]; partial?: boolean }
   | { status: "error"; message: string };
 
-// As the model picker reads a GGUF's quants: disk first when it is on device, then the Hub's, merged.
-// listGgufVariants caches, and a finished download clears that cache for its repo.
+// As the model picker reads a GGUF's quants: disk first when on device, then the Hub's.
 function readQuants(
   repoId: string,
   onDevice: boolean,
@@ -233,7 +248,6 @@ function readQuants(
   return loadPickerGgufVariants(
     (localOnly) => listGgufVariants(repoId, hfApiToken(getHfToken()), { localOnly }),
     { onDevice, canDiscoverRemote: () => !isHuggingFaceOffline() },
-    // The disk answer shows at once; a slow Hub lookup only adds to it.
     (listing) => onCached(rows(listing)),
   ).then(rows);
 }
@@ -361,7 +375,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       if (!alive.current) return;
       setQuants((prev) => ({ ...prev, [repoId]: listing }));
       const waiting = awaitingRef.current;
-      if (waiting?.repoId !== repoId || listing.status !== "ready") return;
+      if (waiting?.repoId !== repoId || listing.status !== "ready" || listing.partial) return;
       awaitingRef.current = null;
       if (listing.rows.length === 1)
         onPickRef.current(quantPick(waiting, listing.rows[0]));
@@ -371,8 +385,9 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         const repoId = repos[next++];
         try {
           const onDevice = downloaded.has(repoId.toLowerCase());
-          const ready = (rows: ImageQuantRow[]) => settle(repoId, { status: "ready", rows });
-          ready(await readQuants(repoId, onDevice, ready));
+          const cached = (rows: ImageQuantRow[]) =>
+            settle(repoId, { status: "ready", rows, partial: true });
+          settle(repoId, { status: "ready", rows: await readQuants(repoId, onDevice, cached) });
         } catch (error) {
           settle(repoId, {
             status: "error",
@@ -388,11 +403,12 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     const repoId = choice.repoId;
     const next = expanded === repoId ? null : repoId;
     const known = quants[repoId];
-    if (next && known?.status === "ready" && known.rows.length === 1) {
+    const final = known?.status === "ready" && !known.partial;
+    if (next && final && known.rows.length === 1) {
       onPick(quantPick(choice, known.rows[0]));
       return;
     }
-    awaitingRef.current = next && known?.status !== "ready" ? choice : null;
+    awaitingRef.current = next && !final ? choice : null;
     setExpanded(next);
   };
 
@@ -446,6 +462,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   // Children of the panel, not a wrapper: the headings take the panel's background.
   return (
     <>
+      <div className="create-image-top-fade" aria-hidden="true" />
       <div
         className="plus-menu-empty flex items-center gap-1"
         data-create-image-picker=""
@@ -463,38 +480,40 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
             className="size-[calc(14px*var(--ui-space-scale,1))]"
           />
         </button>
-        Pick a model to create images
+        <span className="text-[calc(var(--plus-font)-1px*var(--plus-s))]">
+          Pick a model to create images
+        </span>
+        {/* A menu item so the arrow keys reach it. */}
+        <DropdownMenuItem
+          title="Open the Images page"
+          onSelect={() =>
+            afterPlusPanelCloses(() => void navigate({ to: "/images" }))
+          }
+          className="create-image-open-page"
+        >
+          <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} />
+          Images
+          <ArrowRightIcon strokeWidth={1.75} />
+        </DropdownMenuItem>
       </div>
-      {loadedChoice ? <PickerSection>Loaded</PickerSection> : null}
+      {loadedChoice ? <PickerSection icon={CheckmarkCircle02Icon}>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}
-      {onDevice.length > 0 ? <PickerSection>On device</PickerSection> : null}
+      {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>Model files on device</PickerSection> : null}
       {rows(onDevice, true)}
-      <PickerSection>Recommended</PickerSection>
+      <PickerSection icon={Navigation05Icon}>Discover models</PickerSection>
       {rows(recommended, false)}
-      <DropdownMenuItem
-        onSelect={() => {
-          afterPlusPanelCloses(() => void navigate({ to: "/images" }));
-        }}
-      >
-        <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} />
-        <PlusItemText
-          label="Manage image models"
-          description="On the Images page"
-        />
-      </DropdownMenuItem>
-      <div
-        className="plus-menu-footer flex flex-wrap items-center gap-x-3 gap-y-1"
-        aria-hidden="true"
-      >
-        <span>
-          <kbd className="plus-item-kbd">Esc</kbd> Close
-        </span>
-        <span>
-          <kbd className="plus-item-kbd">↑↓</kbd> Select
-        </span>
-        <span>
-          <kbd className="plus-item-kbd">Enter</kbd> Pick
-        </span>
+      <div className="plus-menu-dock" />
+      <div className="create-image-hints" aria-hidden="true">
+        {[
+          ["↑↓", "navigate"],
+          ["↵", "pick"],
+          ["esc", "close"],
+        ].map(([key, action]) => (
+          <span key={key}>
+            <kbd>{key}</kbd>
+            {action}
+          </span>
+        ))}
       </div>
     </>
   );

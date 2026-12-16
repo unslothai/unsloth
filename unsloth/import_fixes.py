@@ -2987,7 +2987,12 @@ def fix_transformers_flex_mask_graph_breaks():
         if getattr(current, _FLEX_MASK_PATCH_FLAG, False):
             return
         # Before torch 2.6 the padded branch also pads the mask to the 128 block size.
-        if not getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", False):
+        # transformers 5.2x dropped the flag, so fall back to the torch version.
+        torch_2_6 = getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", None)
+        if torch_2_6 is None:
+            import torch
+            torch_2_6 = Version(torch.__version__) >= Version("2.6.0")
+        if not torch_2_6:
             return
         if not _flex_mask_reads_padding_values(masking_utils, current):
             return
@@ -11663,6 +11668,68 @@ def patch_peft_float8_adapter_upcast():
     tu.cast_adapter_dtype = cast_adapter_dtype
 
 
+def _include_lora_only_bias(selected, state_dict):
+    for key in tuple(selected):
+        if key.endswith(".lora_A.weight"):
+            bias = key.removesuffix("lora_A.weight") + "base_layer.bias"
+            if bias in state_dict:
+                selected.setdefault(bias, state_dict[bias])
+
+
+def peft_lora_only_bias_selector(original):
+    """Also keep bias = "lora_only" biases; PEFT < 0.21 selects proj.bias, not the trained base_layer.bias."""
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+        from peft.utils import save_and_load
+    except ImportError:
+        return original
+    if hasattr(BaseTuner, "_get_learnable_bias_state_dict") or getattr(
+        original, "_unsloth_lora_only_bias", False
+    ):
+        return original
+
+    @functools.wraps(original)
+    def get_peft_model_state_dict(
+        model,
+        state_dict = None,
+        adapter_name = "default",
+        unwrap_compiled = False,
+        *args,
+        **kwargs,
+    ):
+        root = getattr(model, "_orig_mod", model) if unwrap_compiled else model
+        config = getattr(root, "peft_config", {}).get(adapter_name)
+        repair = getattr(config, "bias", None) == "lora_only"
+        # HF TP gathers inside PEFT, but the input may still hold local shards: skip the repair.
+        get_tp_info = getattr(save_and_load, "_get_tp_info", None)
+        if repair and get_tp_info is not None and get_tp_info(root) is not None:
+            repair = False
+        if repair and state_dict is None:
+            state_dict = root.state_dict()
+        selected = original(model, state_dict, adapter_name, unwrap_compiled, *args, **kwargs)
+        if repair:
+            _include_lora_only_bias(selected, state_dict)
+        return selected
+
+    get_peft_model_state_dict._unsloth_lora_only_bias = True
+    return get_peft_model_state_dict
+
+
+def patch_peft_lora_only_bias():
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.get_peft_model_state_dict
+    patched = peft_lora_only_bias_selector(original)
+    if patched is original:
+        return
+    for module in (save_and_load, peft.utils, peft.peft_model, peft):
+        if getattr(module, "get_peft_model_state_dict", None) is original:
+            module.get_peft_model_state_dict = patched
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
@@ -11934,7 +12001,36 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
-        result = original_convert(peft_config, model, *args, **kwargs)
+        # PEFT also maps a qualified live Linear's suffix to the routed stack; keep those out of the conversion.
+        pinned = set()
+        if (
+            preserve_parameter_targets
+            and before
+            and not isinstance(before, str)
+            and hasattr(model, "named_modules")
+        ):
+            dotted = {t for t in before if isinstance(t, str) and "." in t}
+            if dotted:
+                for name, module in model.named_modules():
+                    if not _is_lora_linear_target(module):
+                        continue
+                    suffix = name
+                    while "." in suffix:
+                        if suffix in dotted:
+                            pinned.add(suffix)
+                        suffix = suffix.partition(".")[2]
+                if pinned:
+                    if pinned == set(before):
+                        return
+                    peft_config.target_modules = set(before) - pinned
+        try:
+            result = original_convert(peft_config, model, *args, **kwargs)
+        except BaseException:
+            if pinned:
+                peft_config.target_modules = before
+            raise
+        if pinned:
+            peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
         try:

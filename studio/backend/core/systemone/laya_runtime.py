@@ -1248,6 +1248,9 @@ def _export_counter(checkpoint: Checkpoint):
     folder = _local_folder(checkpoint) / "tokenizer"
     mask = json.loads((folder / "tokenizer_config.json").read_text(encoding = "utf-8"))["mask_token"]
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    if not hasattr(tokenizer, "encode"):
+        # tokenizers 1.x encodes only through the compiled tokenizer.
+        tokenizer = tokenizer.compile()
 
     def count(text: str) -> int:
         return len(tokenizer.encode(text.replace(mask, " "), add_special_tokens = False).ids)

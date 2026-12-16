@@ -6477,7 +6477,12 @@ def _peft_state_dict(model, **kwargs):
     from peft import get_peft_model_state_dict
 
     # Wrappers (zoo's expert factor swap) return new tensors the id match cannot find; save_pretrained converts.
-    get_peft_model_state_dict = inspect.unwrap(get_peft_model_state_dict)
+    # The unwrap just peeled off the lora_only bias fix; re-apply it so those biases are gathered too.
+    from ..import_fixes import peft_lora_only_bias_selector
+
+    get_peft_model_state_dict = peft_lora_only_bias_selector(
+        inspect.unwrap(get_peft_model_state_dict)
+    )
     raw = model.state_dict(keep_vars = True)
     adapters = kwargs.get("selected_adapters") or list(model.peft_config)
     # PEFT >= 0.22 gathers DTensors into new tensors, so identity matching drops every shard.
@@ -9470,11 +9475,15 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 
     def write():
         os.makedirs(os.path.dirname(path), exist_ok = True)
+        # Stages can have different param groups; the shared scheduler.pt describes rank zero's only.
+        if scheduler is not None and payload["layout"].get("pp", 1) > 1:
+            payload["pp_scheduler"] = scheduler.state_dict()
         _atomic_torch_save(payload, path)
         write_portable_optimizer(output_dir, portable, why)
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
-            _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+            state = payload["pp_scheduler"] if "pp_scheduler" in payload else scheduler.state_dict()
+            _atomic_torch_save(state, os.path.join(output_dir, SCHEDULER_NAME))
         _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
@@ -9673,11 +9682,14 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
-    if getattr(self, "lr_scheduler", None) is not None and os.path.isfile(path):
+    # Older shards and portable resumes still use the shared file.
+    local = None if payload is _PORTABLE else payload.get("pp_scheduler")
+    if getattr(self, "lr_scheduler", None) is not None and (
+        local is not None or os.path.isfile(path)
+    ):
         from .portable_resume import remap_scheduler_state
-        self.lr_scheduler.load_state_dict(
-            remap_scheduler_state(self.optimizer, _resume_torch_load(path))
-        )
+        state = local if local is not None else _resume_torch_load(path)
+        self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 

@@ -240,8 +240,21 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
   assert.match(parts, /const onPick = restoreDraft;/);
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
-  assert.match(parts, /picked\.current = textRef\.current\.slice\(before\.length\)\.trim\(\);\s*flushSync/);
-  assert.match(parts, /\? \(picked\.current \?\? text\.slice\(base\.current\?\.length \?\? 0\)\.trim\(\)\)/);
+  assert.match(parts, /picked\.current = \(atBase\.current === null \? typed : typed\.replace\(\/\^@\/, ""\)\)\.trim\(\);\s*flushSync/);
+  assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? typed\.replace\(\/\^@\/, ""\) : typed\)\.trim\(\)\)/);
+  // An @ opens the panel only at a word start at the end of the text, and deleting it closes the panel.
+  assert.match(parts, /if \(inputType !== "insertText" \|\| data !== "@" \|\| isComposing\) return;/);
+  assert.match(parts, /if \(before && !\/\\s\$\/\.test\(before\)\) return;/);
+  assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
+  // On the document, checked against the current node: dictation remounts the textarea.
+  assert.match(parts, /document\.addEventListener\("input", onInput, true\);/);
+  assert.match(parts, /if \(!input \|\| event\.target !== input\) return;/);
+  assert.match(readSrc("components/assistant-ui/plus-menu-skills.tsx"), /refreshSkillsCatalog\(\);\s*\}, \[searching\]\);/);
+  // A refresh in flight holds the no-match close, or a skill written since load could never show.
+  assert.match(readSrc("components/assistant-ui/plus-menu-skills.tsx"), /pending: searching && \(!settled \|\| loading\)/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /skillMatches\.length === 0 && !skillsPending && !imagePickerOpen/, file);
+  }
   // Enhance's own field runs without a menu pick, so it restores the draft before rewriting it.
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /onClose=\{\(\) => \{[\s\S]{0,140}search\.restoreDraft\(\);\s*setPlusMenuOpen\(false\);/);
   assert.match(parts, /const hay = \[label, SEARCH_LABELS\[key\], SEARCH_KEYWORDS\[key\]\]/);
@@ -406,8 +419,8 @@ test("+ menu search also matches each row's label in the UI language, in both co
 test("the Glass + menu's copied heading follows the panel and fits its one-line clip", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
   assert.match(parts, /new MutationObserver\(update\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
-  assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
-  assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /className="plus-menu-section"\s*style=\{\{ position: "static" \}\}/);
+  assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) \{\s*pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
+  assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /className="plus-menu-section[^"]*"[\s\S]{0,140}?style=\{\{ position: "static"/);
   const css = readSrc("index.css");
   const start = css.indexOf("html[data-glass][data-glass-menus] .composer-plus-menu[data-slot],");
   assert.notEqual(start, -1);
@@ -415,4 +428,21 @@ test("the Glass + menu's copied heading follows the panel and fits its one-line 
   assert.ok(!/:has\([^)]*\)\s*[>+~ ]/.test(block), "a :has() before a combinator restyles the whole thread");
   assert.match(block, /&\[data-plus-sections\] > \[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar-track/);
   assert.match(block, /& \.plus-menu-section,\s*&\[data-plus-heading\]::after \{[^}]*white-space: nowrap;/);
+  // The arriving heading pushes the copied label up, and the clip lifts with it so that heading shows in place.
+  assert.match(parts, /content\.style\.setProperty\("--plus-push", `\$\{push\}px`\);/);
+  assert.match(block, /clip-path: inset\(max\(0px, calc\([^;]*- var\(--plus-push, 0px\)\)\) 0 0\);/);
+  assert.match(block, /translate: 0 calc\(-1 \* var\(--plus-push, 0px\)\);/);
+});
+
+test("the + menu keeps its side and width while closing, and the panel itself never scrolls", () => {
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  assert.doesNotMatch(parts, /return open \? placement : null;/, "a null placement mid-close flashes the panel below at 420px");
+  assert.match(parts, /if \(content\.scrollTop\) content\.scrollTop = 0;/);
+  const css = readSrc("index.css");
+  assert.match(css, /\.unsloth-plus-menu\.composer-plus-menu\[data-slot\] \{\s*position: relative;[^}]*overflow: clip;/);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /usePlusCloseOnNoResults\(noResults, \(\) => setPlusMenuOpen\(false\)\);/, file);
+    assert.match(src, /<PlusMenuGroup key=\{group\.heading/, file);
+  }
 });

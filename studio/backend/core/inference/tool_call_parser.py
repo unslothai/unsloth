@@ -200,18 +200,41 @@ _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\
 _SENTENCE_END = re.compile(r"[.!?。！？\n]")
 _LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
 _BEFORE_LAST_SENTENCE = re.compile(r"(?s).*(?:[.!?](?=\s)|[。！？\n](?=[^.!?。！？\n]))")
+_YOUR_INPUT = r"your\s+(?:reply|response|answer|input|decision|choice|feedback|instructions?|call|word|go-?ahead|ok(?:ay)?|approval|confirmation)\b"
 _HAND_BACK = re.compile(
     r"(?i)\blet me know\s+(?:if|whether|when|once|how)\b.{0,40}?"
     r"\b(?:(?:like|want|prefer)\s+me\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b(?!-)"
     r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
-    r"|\b(?:once|when|if|after|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
-    r"(?:confirm|approve|agree|say so|okay|ok|green-?light|sign off|are ready|['’]re ready"
+    r"|\b(?:once|when|if|after|until|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:confirm|approve|agree|say so|say yes|say go|okay|ok|green-?light|sign off|are ready|['’]re ready"
     r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\b"
+    r"|\b(?:once|when|if|after|until|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:reply|respond|answer|decide|choose|pick|tell me|let me know|review(?:ed)?|had\s+a\s+(?:look|chance))\b"
+    r"(?:(?:\s+(?:it|them|this|that|these|those))?\s*(?:[.!,;:)]|\Z)|[^.!?\n]{0,60}?,\s*(?:i['’]ll|i\s+will)\b)"
     r"|(?:^\W*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:reply|respond|answer|type|say)\s+(?:with\s+)?[\"'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\b"
-    r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+for\s+you\b"
+    r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+(?:(?:for|on)\s+you\b|(?:until|till)\s+you\b|(?:for|on)\s+"
+    + _YOUR_INPUT
+    + r")"
+    r"|(?:^\W*|(?:[,;:—–]|\s-)\s*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:let me know|tell me)\b(?!\s+(?:if|whether)\b)[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
+    r"|^\W*if\s+(?:you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to|(?=\s*,))|you(?:['’]re|\s+are)\s+(?:ok(?:ay)?|happy|fine|good)"
+    r"|(?:that|this|these|those)\s+(?:works\s+for\s+you|looks?\s+(?:good|right|ok(?:ay)?|fine)\s+to\s+you|sounds?\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\s+is|['’]s)\s+(?:ok(?:ay)?|fine)\s+(?:with|for|by)\s+you)\b"
+    r"(?=[^.!?\n]{0,60}?\b(?:i['’]ll|i\s+will)\b(?!\s+also\b))"
+    r"|\b(?:i['’]ll|i\s+will)\b(?!\s+also\b)(?:(?!\b(?:i['’]ll|i\s+will|also)\b)[^.!?\n]){0,120}?\bif\s+you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to)?\W*\Z"
+    r"|\b(?:i['’]ll|i\s+will|i['’]m|i\s+am)\s+(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\W*\Z"
+    r"|\b(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\b(?:[^.!?\n]{0,60}?\b(?:(?:until|till)\s+you\b|(?:for|on)\s+"
+    + _YOUR_INPUT
+    + r"))"
+    r"|\bhear\s+(?:back\s+)?from\s+you\b|(?:^\W*|\bi['’]ll\s+|\bi\s+will\s+)wait\s+to\s+hear(?:\s+back)?\W*\Z"
+    r"|\b(?:(?:i['’]ll|i\s+will)\s+wait|(?:i['’]m|i\s+am)\s+waiting)(?:\s+here)?\W*\Z"
+    r"|^[^\w\"'“‘`]*(?:approve(?:\s+(?:it|them|this|these|those))?,?\s+(?:and|then)\s+(?:i['’]ll|i\s+will)|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
     r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
     r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
     r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
+)
+_IF_SO = re.compile(r"(?i)\W*if\s+(?:so|yes)\b")
+_ASKS_USER = re.compile(
+    r"(?i)\byour?\b|^\W*(?:(?:does|do|is|are)\s+)?(?:(?:that|this|these|those)(?:\s+\w+)?\s+)?(?:look|sound|seem)s?\s+(?:good|right|ok(?:ay)?|fine)\b"
+    r"|^\W*(?:are\s+we\s+)?(?:ready|good)\s+to\s+(?:go|proceed|continue|apply)\b"
 )
 # Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
 _QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)")
@@ -239,6 +262,14 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
         start = head.end() if head else 0
         if _HAND_BACK.search(masked[start:]):
             return False
+        # "If so" is a hand-back only when the question before it asks the user.
+        if _IF_SO.match(masked[start:]):
+            asked = masked[:start].rstrip()
+            if asked.endswith(("?", "？")):
+                before = _BEFORE_LAST_SENTENCE.match(asked[:-1])
+                question = asked[before.end() if before else 0 :]
+                if _HAND_BACK.search(question) or _ASKS_USER.search(question):
+                    return False
         if INTENT_SIGNAL.search(tail[start:]):
             return True
         tail = tail[:start].rstrip()

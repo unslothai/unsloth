@@ -187,6 +187,6 @@ test("Open Folder sends the lease as the working folder and asks to reuse a proj
   const dialog = readSrc("features/chat/components/new-project-dialog.tsx");
   assert.match(
     dialog,
-    /createChatProject\(trimmed, token \?\? undefined, projectId\.current\)/,
+    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*\}\)/,
   );
 });

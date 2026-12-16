@@ -154,7 +154,7 @@ export function CreateImagePill() {
           turnOff();
         }}
       >
-        <HugeiconsIcon icon={ImageIcon} className="size-3.5" strokeWidth={2} />
+        <HugeiconsIcon icon={ImageIcon} className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />
         <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
       </span>
       <span>Image</span>
