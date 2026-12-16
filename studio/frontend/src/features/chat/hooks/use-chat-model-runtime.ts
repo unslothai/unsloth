@@ -3886,7 +3886,6 @@ export function useChatModelRuntime() {
           force_reload: reload?.forceReload === true,
           force_cancel_active: stopDecision.forceCancelActive,
           load_request_id: loadRun.requestId,
-          // The NPU takes the main seat; a GGUF there moves beside it instead of unloading.
           alongside: useChatRuntimeStore.getState().keepModelsLoaded,
         });
         if (signal.aborted) return;

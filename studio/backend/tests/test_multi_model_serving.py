@@ -2393,7 +2393,7 @@ def _load_npu_beside(monkeypatch, *, alongside):
 
 
 def test_an_npu_load_keeps_the_gguf_it_displaces_loaded_beside_it(backends, monkeypatch):
-    # #23749: under Always the NPU load was refused; under When they fit it unloaded the GGUF.
+    # #23749: the NPU load was refused under Always, or unloaded the GGUF under fit.
     primary, extra = backends
     npu, unloaded, load = _load_npu_beside(monkeypatch, alongside = True)
     assert asyncio.run(load).status == "loaded"

@@ -21697,8 +21697,6 @@ def _npu_load_response(
 
 
 def _primary_stays_beside_npu(request: LoadRequest, model) -> bool:
-    """Whether an NPU load keeps the GGUF in the primary's seat loaded, moved to a kept slot.
-    Under When they fit, only while free RAM holds the NPU model too."""
     from core.inference.npu_memory import npu_memory_needed_gb
     from utils.multi_model_settings import get_multi_model_mode
 
@@ -21721,13 +21719,12 @@ def _primary_stays_beside_npu(request: LoadRequest, model) -> bool:
     try:
         import psutil
         return needed is None or psutil.virtual_memory().available / 1024**3 >= needed
-    except Exception:  # noqa: BLE001 - unreadable: unload as before
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _move_primary_llama_to_kept_slot() -> _ExtraSlot:
-    """Hands the primary's running llama-server to a kept slot, so the NPU takes the seat without
-    a reload. Call once the primary has no generation in flight: they re-read the primary."""
+    """Moves the primary's llama-server to a kept slot; call only with no generation in flight."""
     global _llama_cpp_backend
     from hub.services.models.account_access import _resident_loader
 
@@ -21736,7 +21733,6 @@ def _move_primary_llama_to_kept_slot() -> _ExtraSlot:
         kept, InferenceOrchestrator(), _resident_loader("chat") or current_account_id()
     )
     slot.last_used = model_slots.primary_last_used
-    # The new primary records its own server; this one stays in the lifetime sweep.
     kept._owns_pidfile = False
     fresh = LlamaCppBackend()
     register_serving_backend(fresh)
@@ -21866,7 +21862,6 @@ async def _load_npu_model(
                 timeout_s = _POST_CANCEL_DRAIN_TIMEOUT_S,
             )
     _set_preview_resident(None)
-    # Rechecked after the drain: the primary may have been unloaded or replaced meanwhile.
     if keep_primary and await asyncio.to_thread(_primary_stays_beside_npu, request, model):
         await asyncio.to_thread(_move_primary_llama_to_kept_slot)
         llama_backend = get_llama_cpp_backend()
