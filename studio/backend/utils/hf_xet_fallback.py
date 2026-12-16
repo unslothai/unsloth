@@ -23,6 +23,8 @@ DEFAULT_CONNECT_TIMEOUT = 90.0
 DEFAULT_HTTP_STALL_TIMEOUT = 180.0
 # Xet worker attempts per download; finished shards are skipped on retry.
 DEFAULT_XET_ATTEMPTS = 2
+# A kill restarts the in-flight Xet file from byte zero, so once bytes flowed wait out hf_xet's own 300s read timeout.
+XET_DATA_PATIENCE = 300.0
 
 _shared: Any = None
 _shared_available: Optional[bool] = None
@@ -624,6 +626,18 @@ def is_data_phase_stall(message: str) -> bool:
     return "did not start" not in (message or "")
 
 
+def xet_stall_window() -> float:
+    try:
+        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or DEFAULT_STALL_TIMEOUT)
+    except ValueError:
+        return DEFAULT_STALL_TIMEOUT
+    return value if 0 < value < float("inf") else DEFAULT_STALL_TIMEOUT
+
+
+def xet_data_patience() -> float:
+    return max(xet_stall_window(), XET_DATA_PATIENCE)
+
+
 def xet_attempts() -> int:
     """Xet workers a download may spend before HTTP (mirrors
     ``unsloth_zoo.hf_xet_fallback.xet_attempts``): ``UNSLOTH_XET_ATTEMPTS``, default 2, clamped to 8;
@@ -782,6 +796,7 @@ def _supported_kwargs(fn: Any, kwargs: "dict[str, Any]") -> "dict[str, Any]":
 def start_watchdog(**kwargs: Any) -> Any:
     """Drops kwargs the zoo lacks: passing one raises TypeError into the except clause, so the watchdog never starts and stalled Xet is never retried over HTTP."""
     impl = _shared.start_watchdog if _load_shared() else _degraded_start_watchdog
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     return impl(**_supported_kwargs(impl, kwargs))
 
 
@@ -829,6 +844,7 @@ __all__ = [
     "cached_xet_health",
     "is_data_phase_stall",
     "xet_attempts",
+    "xet_data_patience",
     "get_hf_download_state",
     "record_xet_outcome",
     "start_watchdog",
@@ -945,9 +961,9 @@ def hf_hub_download_with_xet_fallback(
         except Exception:  # noqa: BLE001 - an optimisation only: the normal download follows
             pass
     # Omit rather than forward None: an older unsloth_zoo hands `interval` straight to Event.wait()
-    optional: dict[str, Any] = {}
-    if stall_timeout is not None:
-        optional["stall_timeout"] = stall_timeout
+    optional: dict[str, Any] = {
+        "stall_timeout": xet_data_patience() if stall_timeout is None else stall_timeout
+    }
     if interval is not None:
         optional["interval"] = interval
     from hub.utils.hf_tokens import call_with_anonymous_retry
@@ -977,6 +993,7 @@ def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:
     if kwargs.get("cache_dir") is None:
         from utils.hf_cache_settings import get_hf_cache_paths
         kwargs["cache_dir"] = str(get_hf_cache_paths().hub_cache)
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     kwargs.setdefault(
         "prepare_for_http_fn",
         partial(_studio_prepare_for_http, cache_dir = kwargs["cache_dir"]),

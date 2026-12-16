@@ -742,6 +742,55 @@ test("a reply from before the chat had a cast keeps one author whoever speaks", 
   assert.deepEqual(as("b").texts.slice(0, 2), as("m").texts.slice(0, 2));
 });
 
+test("macros nested inside random, pick, reverse, roll and comments resolve inside out", () => {
+  const ctx = { char: "Mira", user: "Pat", group: ["Mira"], now: NOW, random: () => 0 };
+  const last = { ...ctx, random: () => 0.99 };
+  assert.equal(applyMacros("{{random:{{user}} waves,{{char}} nods}} and {{reverse:{{char}}}}", ctx), "Pat waves and ariM");
+  assert.equal(applyMacros("{{random:{{user}} waves,{{char}} nods}}", last), "Mira nods");
+  assert.equal(applyMacros("{{pick::{{char}} smiles::{{user}} sighs}}", last), "Pat sighs");
+  assert.equal(applyMacros("{{reverse:{{random::{{user}}::x}}}}!", ctx), "taP!");
+  assert.equal(applyMacros("{{random::{{pick::{{random::deep::no}}::no}}::no}}", ctx), "deep");
+  assert.equal(applyMacros("{{roll:{{random::2d1::d9}}}} {{random::<USER>::x}}", ctx), "2 Pat");
+  assert.equal(applyMacros("a{{comment: {{user}} }}b{{// {{char}} }}c", ctx), "abc");
+  assert.equal(applyMacros("{{ hi {{char}} {{{char}}} {{unknown:{{user}}}}", ctx), "{{ hi Mira {Mira} {{unknown:Pat}}");
+  const names = { ...ctx, char: "{{random::A::B}}", user: "x, {{trim}}" };
+  assert.equal(applyMacros("{{random:{{user}},z}} {{reverse:{{char}}}} {{pick::{{char}}::z}}", names), "x, {{trim}} }}B::A::modnar{{ {{random::A::B}}");
+  const card = character({
+    id: "m",
+    name: "Mira",
+    description: "{{random::{{char}} hums::{{char}} hums}}.",
+    mesExample: "<START>\n{{char}}: {{reverse:{{user}}}}",
+    systemPrompt: "You are {{pick::{{char}}, a {{random::{{reverse:dliw}}::wild}} fox::{{char}}, a wild fox}}. {{original}}",
+  });
+  const built = buildCharacterPrompt({
+    cast: [card], speakerId: "m", persona: { name: "Pat", description: "{{random::{{user}} is tired::{{user}} is tired}}" }, scene: {}, history: [], now: NOW,
+  });
+  assert.match(built.system, /^You are Mira, a wild fox\./);
+  for (const expected of ["Mira hums.", "Mira: taP", "Pat is tired"]) assert.ok(built.system.includes(expected), expected);
+  assert.doesNotMatch(built.system, /\{\{|\}\}/);
+  const started = Date.now();
+  applyMacros(`${"{{reverse:".repeat(16_000)}x${"}}".repeat(16_000)}`, ctx);
+  applyMacros("{{random:".repeat(20_000), ctx);
+  assert.ok(Date.now() - started < 2000);
+});
+
+test("nested macros stay within the limit and linear when left open or unknown", () => {
+  const ctx = { char: "Mira", user: "Pat", now: NOW, random: () => 0 };
+  assert.equal(applyMacros(`{{ ${"{{char}}".repeat(5)}`, { ...ctx, limit: 12 }), "{{ MiraMiraM");
+  const group = Array.from({ length: 16 }, (_, i) => `${"n".repeat(199)}${i}`);
+  assert.equal(applyMacros(`{{ ${"{{group}}".repeat(20_000)}`, { ...ctx, group, limit: 1_000 }).length, 1_000);
+  assert.equal(applyMacros("{{random::{{unknown:{{user}}}}::x}} {{roll:{{user}}}}", ctx), "{{unknown:Pat}} Pat");
+  const deep = `${"{{unknown:".repeat(16_000)}x${"}}".repeat(16_000)}`;
+  const started = Date.now();
+  assert.equal(applyMacros(deep, ctx), deep);
+  applyMacros(`${"{{roll:".repeat(4_000)}1${"}}".repeat(4_000)}`, { ...ctx, limit: 200_000 });
+  applyMacros(`${"{{reverse:".repeat(1_000)}${"a".repeat(80_000)}${"}}".repeat(1_000)}`, ctx);
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(applyMacros("{{reverse:abcdefgh}}", { ...ctx, limit: 4 }), "hgfe");
+  assert.equal(applyMacros(`{{roll:2d1${" ".repeat(260)}+3}}`, { ...ctx, limit: 200_000 }), "5");
+  assert.equal(applyMacros(`${"{{random::".repeat(10)}{{user}}${"}}".repeat(10)}`, ctx), "Pat");
+});
+
 test("names that read like macros are inserted as written", () => {
   const ctx = { char: "{{random::A::B}}", user: "{{trim}}", now: NOW, random: () => 0.9 };
   assert.equal(applyMacros("<BOT> waves", ctx), "{{random::A::B}} waves");

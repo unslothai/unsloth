@@ -7,9 +7,10 @@ import test from "node:test";
 
 const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
 
-test("the sleep dialog keeps one height, lists times without arrow bands and names the time zone", () => {
+test("the sleep dialog fits each month's weeks, lists times without arrow bands and names the time zone", () => {
   const dialog = read("features/chat/components/sleep-until-dialog.tsx");
-  assert.match(dialog, /showOutsideDays=\{false\}[\s\S]*?fixedWeeks/);
+  assert.match(dialog, /showOutsideDays=\{false\}/);
+  assert.doesNotMatch(dialog, /fixedWeeks/);
   assert.match(dialog, /<SelectContent\s+scrollButtons=\{false\}/);
   assert.match(dialog, /`\$\{timeFormat\.format\(until\)\} \$\{zone\}`/);
   const select = read("components/ui/select.tsx");

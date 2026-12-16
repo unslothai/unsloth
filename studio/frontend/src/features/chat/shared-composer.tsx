@@ -25,7 +25,7 @@ import {
   committedServerTuningState,
 } from "./lib/server-tuning-fields";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
-import { useTextareaSkillMentions } from "@/components/assistant-ui/skill-mentions";
+import { PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { useExpandedComposerFill } from "@/components/assistant-ui/use-expanded-composer-fill";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
@@ -46,7 +46,7 @@ import {
   plusOffText,
   PlusMenuFooter,
   PlusSubContent,
-  PlusMenuNoResults,
+  PlusMenuGroup,
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
@@ -54,6 +54,7 @@ import {
   plusMenuGroups,
   usePlusMenuPlacement,
   usePlusMenuSearch,
+  usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
@@ -64,7 +65,11 @@ import { MicIcon } from "@/lib/mic-icon";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "./create-image-toggle";
 import { CreateImageModelPicker } from "./create-image-model-picker";
-import { useCreateImagePickerStore } from "./stores/create-image-store";
+import {
+  createImagePillCount,
+  useCreateImagePickerStore,
+  useCreateImageStore,
+} from "./stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
 import { useSurfaceRef } from "@/lib/surface-registry";
@@ -155,7 +160,6 @@ import {
   Attachment01Icon,
   CodeIcon,
   Download01Icon,
-  ImageIcon,
   LayoutTwoColumnIcon,
   McpServerIcon,
   Scroll01Icon,
@@ -286,8 +290,6 @@ import {
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
-  localImagePillCount,
-  localImageTool,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -915,15 +917,6 @@ export function SharedComposer({
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
   const [skillsSwitchOn] = useSkillsSwitch();
 
-  const mentionOpenRef = useRef(false);
-  const skillMentions = useTextareaSkillMentions({
-    text,
-    setText: setCurrentText,
-    inputRef: textareaRef,
-    composingRef,
-    enabled: supportsTools && skillsSwitchOn,
-  });
-  mentionOpenRef.current = skillMentions.inputProps["aria-expanded"];
   const supportsBuiltinWebSearch = useChatRuntimeStore(
     (s) => s.supportsBuiltinWebSearch,
   );
@@ -931,10 +924,7 @@ export function SharedComposer({
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
   const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
-  const imageToolsEnabled = useChatRuntimeStore((s) => s.imageToolsEnabled);
-  const setImageToolsEnabled = useChatRuntimeStore(
-    (s) => s.setImageToolsEnabled,
-  );
+  const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setMcpEnabledForChat = useChatRuntimeStore(
     (s) => s.setMcpEnabledForChat,
@@ -1030,18 +1020,11 @@ export function SharedComposer({
   );
   // Gemini rejects codeExecution alongside image modalities.
   const isExternalGemini = isGeminiApiProviderType(selectedExternalProvider?.providerType);
-  // The image or video model loaded in Unsloth, reached through generate_image / generate_video.
-  const localImageToolHere = useChatRuntimeStore((s) =>
-    localImageTool({ ...s, supportsBuiltinImageGeneration }),
-  );
-  const localImagePills = useChatRuntimeStore((s) =>
-    localImagePillCount({ ...s, supportsBuiltinImageGeneration }),
-  );
-  const imageDisabled =
-    !modelLoaded || !(supportsBuiltinImageGeneration || localImageToolHere);
+  // The Create image pill counts only while it is on, like RAG.
+  const createImagePills = useCreateImageStore(createImagePillCount);
   const imageModeDisablesCode =
     isExternalGemini &&
-    imageToolsEnabled &&
+    createImageEnabled &&
     modelLoaded &&
     supportsBuiltinImageGeneration;
   // Image-tier Gemini models always reject codeExecution and reject web_search on older ids, so gate
@@ -1073,10 +1056,6 @@ export function SharedComposer({
   const codeDisabled =
     (modelLoaded && (isGeminiImageTier || !canRunCode)) ||
     imageModeDisablesCode;
-  // Images pill: the provider's own image generation on OpenAI cloud Responses-API models and the
-  // Gemini Nano Banana family, else the image or video model loaded in Unsloth when the chat
-  // model calls Unsloth tools.
-  const showImagePill = supportsBuiltinImageGeneration || localImageToolHere;
   // Fetch pill: Anthropic-only (web_fetch_20250910 / web_fetch_20260209).
   const webFetchDisabled = !modelLoaded || !supportsBuiltinWebFetch;
   const showWebFetchPill = supportsBuiltinWebFetch;
@@ -1088,8 +1067,7 @@ export function SharedComposer({
   const isMobile = useIsMobile();
   const pillCount =
     4 +
-    (supportsBuiltinImageGeneration ? 1 : 0) +
-    localImagePills +
+    createImagePills +
     (showRagPill && ragEnabled ? 1 : 0) +
     (showWebFetchPill ? 1 : 0) +
     (mcpEnabledForChat ? 1 : 0);
@@ -1253,15 +1231,15 @@ export function SharedComposer({
     observer.observe(editor);
     return () => observer.disconnect();
   }, [measureEditor]);
-  // Window capture: runs before the mention popover's own Escape closes it.
+  // Window capture, so a handler that consumes Escape cannot keep the editor expanded.
   useEffect(() => {
     const collapseOnEscape = (event: globalThis.KeyboardEvent) => {
       if (
         event.key === "Escape" &&
         !event.isComposing &&
-        !mentionOpenRef.current &&
-        event.target instanceof Node &&
-        editorRef.current?.contains(event.target)
+        event.target instanceof Element &&
+        editorRef.current?.contains(event.target) &&
+        !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
         setIsWritingExpanded(false);
       }
@@ -2558,8 +2536,13 @@ export function SharedComposer({
   );
   const [plusOpen, setPlusOpen] = useState(false);
   const plusRef = useRef<HTMLButtonElement>(null);
-  const search = usePlusMenuSearch(plusOpen, text, setCurrentText, textareaRef, () =>
-    setPlusMenuOpen(false),
+  const search = usePlusMenuSearch(
+    plusOpen,
+    text,
+    setCurrentText,
+    textareaRef,
+    () => setPlusMenuOpen(false),
+    () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
@@ -2835,33 +2818,6 @@ export function SharedComposer({
                   </DropdownMenuItem>
       ),
     },
-    images: {
-      after: "tools",
-      on: showImagePill,
-      node: (
-                  <DropdownMenuItem
-                    disabled={imageDisabled}
-                    className={
-                      imageToolsEnabled && !imageDisabled
-                        ? "text-primary font-medium"
-                        : undefined
-                    }
-                    onSelect={() => setImageToolsEnabled(searchOn(imageToolsEnabled))}
-                  >
-                    <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-                    <PlusItemText
-                      label={t("chatComposer.images")}
-                      description={
-                        imageDisabled
-                          ? t("composerModelPicker.foot.loadFirst")
-                          : imageToolsEnabled
-                            ? plusOffText("Images")
-                            : PLUS_ITEM_DESCRIPTIONS.images
-                      }
-                    />
-                  </DropdownMenuItem>
-      ),
-    },
   };
   const panelNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
     ...plusMenuNodes,
@@ -2944,7 +2900,14 @@ export function SharedComposer({
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
     .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
     .filter((group) => group.rows.length > 0);
-  const noResults = !!query && groups.length === 0;
+  const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
+    query,
+    // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
+    skillsSwitchOn && (supportsTools || !modelLoaded),
+    supportsTools || !modelLoaded,
+  );
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen;
+  usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
 
   return (
@@ -3037,7 +3000,6 @@ export function SharedComposer({
             </div>
           ))}
         </div>
-        {skillMentions.popover}
         <ComposerDraftPreview text={text} />
 
         <div
@@ -3087,6 +3049,7 @@ export function SharedComposer({
                   type="button"
                   aria-label={t("chatComposer.toolsAndAttachments")}
                   data-tooltip-side="top"
+                  data-tooltip-kbd="@"
                   title={plusOpen ? undefined : t("chatComposer.addFilesAndMore")}
                   className="unsloth-composer-plus"
                 >
@@ -3106,7 +3069,8 @@ export function SharedComposer({
         }
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
                 ref={search.contentRef}
-                data-plus-flat={flatMenu && !query ? "" : undefined}
+                data-plus-flat={flatMenu || query ? "" : undefined}
+                data-plus-quiet={noResults ? "" : undefined}
                 data-plus-plain={plusDescriptions ? undefined : ""}
                 onKeyDown={search.onKeyDown}
                 {...search.contentProps}
@@ -3117,9 +3081,8 @@ export function SharedComposer({
               >
                 {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
-                {noResults ? <PlusMenuNoResults query={query} /> : null}
                 {groups.map((group, index) => (
-                  <Fragment key={group.heading ?? `top-${index}`}>
+                  <PlusMenuGroup key={group.heading ?? `top-${index}`}>
                     {query || !group.heading ? null : (
                       <PlusMenuSection>{plusHeadingLabel(group.heading, plusHeadingLabels)}</PlusMenuSection>
                     )}
@@ -3128,8 +3091,14 @@ export function SharedComposer({
                         {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
                       </Fragment>
                     ))}
-                  </Fragment>
+                  </PlusMenuGroup>
                 ))}
+                {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
+                  <PlusMenuGroup>
+                    {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
+                    <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+                  </PlusMenuGroup>
+                ) : null}
                 </PlusMenuQueryContext.Provider>
                 )}
                 {imagePickerOpen ? null : <PlusMenuFooter />}
@@ -3203,32 +3172,6 @@ export function SharedComposer({
             <CreateImagePill />
             <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
-            {showImagePill && (
-              <button
-                type="button"
-                disabled={imageDisabled}
-                onClick={() => setImageToolsEnabled(!imageToolsEnabled)}
-                className="composer-pill-btn"
-                data-pill-label="Images"
-                data-active={
-                  imageToolsEnabled && !imageDisabled ? "true" : "false"
-                }
-                aria-label={
-                  imageToolsEnabled
-                    ? t("chatComposer.disableImages")
-                    : t("chatComposer.enableImages")
-                }
-              >
-                <PillGlyph>
-                  <HugeiconsIcon
-                    icon={ImageIcon}
-                    className="size-3.5"
-                    strokeWidth={2}
-                  />
-                </PillGlyph>
-                <span>{t("chatComposer.images")}</span>
-              </button>
-            )}
             {showRagPill && <KnowledgeBaseComposerButton side="top" hasFilesPanel={false} />}
             {showWebFetchPill && (
               <button
@@ -3263,7 +3206,6 @@ export function SharedComposer({
             }
           >
               <textarea
-                {...skillMentions.inputProps}
                 id={inputId}
                 ref={composerSurfaceRef}
                 data-type-to-activate="composer"
@@ -3274,18 +3216,6 @@ export function SharedComposer({
                   // to the stored value mid-composition, wiping the preedit (#5318).
                   setCompositionState(isNativeComposing(e.nativeEvent));
                   setCurrentText(e.target.value);
-                  skillMentions.update(
-                    e.target.value,
-                    e.target.selectionStart ?? e.target.value.length,
-                  );
-                }}
-
-                onSelect={(event) => {
-                  skillMentions.update(
-                    event.currentTarget.value,
-                    event.currentTarget.selectionStart ??
-                      event.currentTarget.value.length,
-                  );
                 }}
                 onScroll={(event) =>
                   markComposerScrollEdges(event.currentTarget)
@@ -3306,9 +3236,7 @@ export function SharedComposer({
                   setCompositionState(false);
                   setCurrentText(e.currentTarget.value);
                 }}
-                onKeyDown={(event) => {
-                  if (!skillMentions.onKeyDown(event)) onKeyDown(event);
-                }}
+                onKeyDown={onKeyDown}
                 onKeyDownCapture={(event) => {
                   plainPasteAtRef.current = isPlainPasteChord(event) ? performance.now() : 0;
                 }}
@@ -3322,8 +3250,6 @@ export function SharedComposer({
                   // leaving composingRef pinned. The OS always commits or cancels before focus is lost.
                   imeSessionOpenRef.current = false;
                   setCompositionState(false);
-
-                  skillMentions.close();
                 }}
                 placeholder={t("chatComposer.comparePlaceholder")}
                 // dir="auto" detects RTL from the first strong character; no effect on LTR scripts. Kept next to
