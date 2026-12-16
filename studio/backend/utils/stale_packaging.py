@@ -1,26 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A process that imported packaging before an install replaced it on disk keeps the old modules, and the
-first new submodule import then mixes versions (packaging.utils needs a name the cached packaging.version
-lacks). On Colab, setup.sh pins packaging under a kernel that already imported the image's copy. packaging
-is pure Python, so dropping the cached copy re-imports cleanly."""
+"""Re-sync a packaging that an install replaced on disk after this process imported it."""
 
 from __future__ import annotations
 
 import importlib
 import sys
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import version
 
 
 def drop_stale_packaging() -> bool:
-    """True when the loaded packaging differed from the installed one and its cached modules were dropped."""
+    """Drop the cached packaging modules when they differ from the installed version; True if dropped.
+
+    A stale packaging.version breaks the next lazy submodule import (packaging.utils needs names it lacks).
+    """
     loaded = sys.modules.get("packaging")
     if loaded is None:
         return False
     try:
         installed = version("packaging")
-    except PackageNotFoundError:
+    except Exception:  # noqa: BLE001 - absent or unreadable metadata: nothing to compare against
         return False
     if getattr(loaded, "__version__", None) == installed:
         return False

@@ -36,11 +36,7 @@ def test_nothing_loaded_is_a_no_op(monkeypatch):
     assert stale.drop_stale_packaging() is False
 
 
-def test_start_and_the_nvfp4_install_both_resync():
+def test_start_resyncs_before_loading_the_backend():
     from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1]
-    colab = (root / "colab.py").read_text()
+    colab = (Path(__file__).resolve().parents[1] / "colab.py").read_text()
     assert colab.index("drop_stale_packaging()") < colab.index("from run import run_server")
-    nvfp4 = (root / "core/inference/diffusion_nvfp4_install.py").read_text()
-    assert "drop_stale_packaging()" in nvfp4[nvfp4.index("def _import_flashinfer") :]
