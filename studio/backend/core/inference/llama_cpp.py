@@ -2504,6 +2504,12 @@ def _archive_and_recall(
                     )
                 elif force_recall and keep_sent:
                     found = lookup(room)
+                    # A manual checkpoint cannot advance to clear a full recall cap.
+                    if found is None and earlier and room < budget:
+                        pinned_cost = sum(blocks[keys[index]]["cost"] for index in pinned)
+                        found = lookup(min(budget, _kept_recall_cap() - pinned_cost))
+                        if found is not None:
+                            earlier = []
                 elif force_recall:
                     # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)

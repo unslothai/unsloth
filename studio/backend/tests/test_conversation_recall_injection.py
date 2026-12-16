@@ -1743,7 +1743,12 @@ def sticky(archived, monkeypatch):
         lambda thread_id, query, **_kwargs: (f"passage about {query}", [{"id": "1"}]),
     )
 
-    def send(conversation, budget = 100_000):
+    def send(
+        conversation,
+        budget = 100_000,
+        *,
+        keep_sent = False,
+    ):
         return llama_cpp._archive_and_recall(
             conversation,
             conversation,
@@ -1751,6 +1756,7 @@ def sticky(archived, monkeypatch):
             style = "inline",
             recall_done = False,
             recall_budget_tokens = budget,
+            keep_sent = keep_sent,
             count_tokens = _chars,
         )
 
@@ -1815,6 +1821,29 @@ def test_keep_sent_resends_every_block_and_recalls_only_into_the_room_left(stick
     roomy = send(100_000)
     assert roomy[: len(first)] == first
     assert "passage about and who wrote it" in _text(roomy[-1])
+
+
+def test_a_full_recall_cap_still_allows_fresh_recall_on_a_fixed_boundary(sticky, monkeypatch):
+    chat = _summarised(("user", "question 1"))
+    first = sticky(chat)["conversation"]
+    block = _chars(first) - _chars(chat)
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 2 * block)
+
+    def follow_up(number):
+        chat.extend(
+            [
+                {"role": "assistant", "content": "answer"},
+                {"role": "user", "content": f"question {number}"},
+            ]
+        )
+        return sticky(chat, keep_sent = True)["conversation"]
+
+    second = follow_up(2)
+    assert second[: len(first)] == first
+    assert "passage about question 2" in _text(second[-1])
+    third = follow_up(3)
+    assert "passage about question 3" in _text(third[-1])
+    assert _chars(third) - _chars(chat) <= 2 * block
 
 
 def test_a_new_summary_drops_the_kept_recall_blocks(sticky):
