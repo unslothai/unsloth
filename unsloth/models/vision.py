@@ -4373,9 +4373,23 @@ def _register_gc_offload_root(model, offload = True):
 
 def _gc_checkpointed_module(function):
     # GradientCheckpointingLayer passes partial(super().__call__, ...); older stacks a bound __call__ or closure.
+    # Later transformers (5.27) checkpoint the unbound forward instead: partial(forward, layer, ...).
     for _ in range(8):
+        # unsloth_zoo wraps a layer called with grad-requiring keyword tensors in _KeywordArgumentCall.
+        if type(function).__name__ == "_KeywordArgumentCall":
+            function = getattr(function, "function", None)
+            continue
+        if isinstance(function, torch.nn.Module):
+            return function
         if not isinstance(function, functools.partial):
             break
+        if (
+            function.args
+            and isinstance(function.args[0], torch.nn.Module)
+            and not isinstance(function.func, torch.nn.Module)
+            and getattr(function.func, "__self__", None) is None
+        ):
+            return function.args[0]
         function = function.func
     module = getattr(function, "__self__", None)
     if isinstance(module, torch.nn.Module):
