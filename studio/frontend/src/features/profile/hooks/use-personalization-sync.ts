@@ -44,6 +44,7 @@ import {
   useUserProfileStore,
 } from "../stores/user-profile-store";
 import type { AvatarShape } from "../stores/user-profile-store";
+import { markPersonalizationHydrated } from "../personalization-hydrated";
 
 const PUSH_DEBOUNCE_MS = 800;
 
@@ -403,6 +404,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     savedRevisionRef.current =
       useAppearanceCustomStore.getState().replacedRevision;
     queuedSaveRef.current = null;
+    markPersonalizationHydrated(false);
     if (!enabled) {
       return;
     }
@@ -524,6 +526,7 @@ export function usePersonalizationSync(enabled: boolean): void {
               if (authGenerationRef.current === generation) {
                 lastSavedRef.current = "";
                 setHydratedGeneration(generation);
+                markPersonalizationHydrated(true);
               }
               return;
             }
@@ -592,6 +595,7 @@ export function usePersonalizationSync(enabled: boolean): void {
         }
         if (!cancelled && authGenerationRef.current === generation) {
           setHydratedGeneration(generation);
+          markPersonalizationHydrated(true);
         }
       } catch {
         if (!cancelled && authGenerationRef.current === generation) {

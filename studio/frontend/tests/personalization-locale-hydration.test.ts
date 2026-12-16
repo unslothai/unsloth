@@ -292,6 +292,7 @@ function setup(
       useLocalePreference: () => preference,
     },
     "../greeting": greeting,
+    "../personalization-hydrated": { markPersonalizationHydrated: () => {} },
     "../stores/user-profile-store": {
       PROFILE_TEXT_MAX_LENGTH: 200,
       useUserProfileStore: profileStore,
