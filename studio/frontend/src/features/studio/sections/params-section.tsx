@@ -22,6 +22,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useHfTokenStore } from "@/features/hub";
 import {
   fetchTokenPreview,
+  trainingTakesContextLength,
   useDrafterCapability,
   useMaxStepsEpochsToggle,
   useTrainingConfigStore,
@@ -80,6 +81,10 @@ export function ParamsSection({
         state.isDatasetImage === true || state.isDatasetAudio,
       // The preview reads the dataset's first rows, which a row range past 0 leaves out.
       skipsHeadRows: Number(state.datasetSliceStart?.trim() || 0) > 0,
+      showContextLength: trainingTakesContextLength(
+        state.modelType,
+        state.decisionLayout,
+      ),
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
@@ -460,7 +465,7 @@ export function ParamsSection({
             </div>
           </div>
 
-          {!store.isDecision && (
+          {store.showContextLength && (
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                 <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">

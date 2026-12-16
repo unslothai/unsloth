@@ -55,6 +55,7 @@ from core.inference.external_provider import (
     _CATALOG_WINDOW_PROVIDERS,
     _SERVED_WINDOW_PROVIDERS,
     ExternalProviderClient,
+    reported_listing_window,
 )
 
 from core.inference import openai_codex_auth, openai_codex_client
@@ -1694,6 +1695,38 @@ async def load_served_window(
         return {"context_length": None}
 
 
+async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
+    from routes.inference import _request_may_use_saved_provider_key
+
+    row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+        return None
+    api_key, headers = "", None
+    if _request_may_use_saved_provider_key(request):
+        async with provider_config_guard(
+            row["id"], shared_by_owner = bool(row.get("shared_by_owner"))
+        ):
+            row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+            if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+                return None
+            api_key = await asyncio.to_thread(credential_secrets.get_provider_api_key, row["id"])
+        headers = row.get("extra_headers")
+    try:
+        client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = row["provider_type"],
+            base_url = row["base_url"],
+            api_key = api_key or "",
+            api_type = row.get("api_type", "chat_completions"),
+            **({"extra_headers": headers} if headers else {}),
+        )
+    except ValueError:
+        return None
+    if headers:
+        client.set_header_context(thread_id, model)
+    return await client.served_context_window(model)
+
+
 def _listed_display_name(model: dict) -> str:
     """The provider's own name (Anthropic ``display_name``, Gemini ``displayName``), else the id."""
     name = model.get("display_name")
@@ -1842,7 +1875,9 @@ async def list_provider_models(
             ProviderModelInfo(
                 id = m.get("id", ""),
                 display_name = _listed_display_name(m),
-                context_length = m.get("context_length") or m.get("context_window"),
+                context_length = reported_listing_window(m, models)
+                or m.get("context_length")
+                or m.get("context_window"),
                 owned_by = m.get("owned_by"),
                 capabilities = _model_capability_names(m),
             )

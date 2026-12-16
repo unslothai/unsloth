@@ -345,3 +345,12 @@ def test_fp16_scale_does_not_overflow_the_rank_intermediate(pinned):
     assert la.CALLS == [1, 0]
     assert torch.isfinite(ref).all() and torch.isfinite(out).all()
     torch.testing.assert_close(out.float(), ref.float(), rtol = 2**-8, atol = 1.0)
+
+
+def test_meta_tensors_run_peft_not_an_autocast_error():
+    """meta has no autocast dispatch key: asking whether autocast is on for it raises, and the patch is global."""
+    m = _model().to("meta")
+    x = torch.empty(2, 64, device = "meta")
+    with torch.no_grad():
+        y = m(x)
+    assert y.shape == (2, 96) and y.device.type == "meta"

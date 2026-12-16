@@ -431,6 +431,30 @@ def test_qwen3_comfy_layout_int8_convrot_stays_int8(tmp_path):
     assert cos > 0.98
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_comfy_convrot_avoids_unscaled_fp16_overflow(tmp_path, dtype):
+    cfg, ref = _tiny_qwen3()
+    out = {"model." + k: v for k, v in ref.state_dict().items()}
+    stem = "model.layers.0.mlp.down_proj"
+    weight = torch.full_like(out[stem + ".weight"], 0.125)
+    codes, scale = _convrot_int8(weight, 16)
+    out[stem + ".weight"] = codes
+    out[stem + ".weight_scale"] = scale
+    out[stem + ".comfy_quant"] = _quant_blob(
+        {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 16}
+    )
+    path = _save(tmp_path / "qwen3_int8.safetensors", out)
+
+    enc = C.build_text_encoder(path, encoder_cls = transformers.Qwen3Model, config = cfg, dtype = dtype)
+    layer = enc.layers[0].mlp.down_proj
+    assert layer.weight.dtype == torch.int8 and layer.weight_scale.dtype == torch.float32
+    # 128 * 8 * 127 overflows half. The scaled product is exactly 128.
+    x = torch.full((1, 2, cfg.intermediate_size), 8.0, dtype = dtype)
+    with torch.inference_mode():
+        torch.testing.assert_close(layer(x), torch.nn.functional.linear(x, weight.to(dtype)))
+    assert layer.scale_weight_first == (dtype == torch.float16)
+
+
 def test_int8_convrot_encoder_releases_the_file_once_its_weights_are_repointed(tmp_path):
     """Streaming re-points every host tensor at its pinned copy with ``.data =``; an int8 code buffer that was still a
     view of the file mapping kept the whole file mapped (and undeletable on Windows) for the model's life."""

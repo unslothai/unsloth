@@ -311,6 +311,55 @@ test("without a model a closing thanks or nudge does not become the title", () =
   );
 });
 
+test("without a model a closing thanks in another language does not become the title", () => {
+  for (const thanks of [
+    "Muchas gracias",
+    "Merci beaucoup",
+    "Vielen Dank",
+    "Muito obrigado",
+    "Grazie mille",
+    "Большое спасибо",
+    "बहुत बहुत धन्यवाद",
+  ]) {
+    assert.equal(
+      heuristicChatTitle([
+        message(0, "user", text("How do I fine-tune Llama 3 with LoRA on a single GPU?")),
+        message(1, "assistant", text("## LoRA fine-tuning on one GPU\nUse **QLoRA** with 4-bit quantization.")),
+        message(2, "user", text(thanks)),
+      ]),
+      "LoRA on a single GPU",
+      thanks,
+    );
+  }
+});
+
+test("without a model a newest message that is more than a thanks still names the chat", () => {
+  for (const [last, title] of [
+    ["Mille Miglia race history and cars", "Mille Miglia race history and cars"],
+    ["Grazie mille restaurant reviews", "Grazie mille restaurant reviews"],
+    ["Dank memes generator in Python", "Dank memes generator in Python"],
+    ["बहुत अच्छा गाना लिखो", "बहुत अच्छा गाना लिखो"],
+    ["Dank memes", "Dank memes"],
+    ["Docker? Docker!", "Docker"],
+    ["Kubernetes kubernetes", "Kubernetes kubernetes"],
+    ["Gracias. ¿Y cómo exporto a GGUF?", "Exporto a GGUF"],
+    ['Explain "merci beaucoup"', "Merci beaucoup"],
+    ['How do I use "vielen Dank"?', "Vielen Dank"],
+    ['Is "merci beaucoup" OK?', "Merci beaucoup"],
+    ["Merci beaucoup vs vielen Dank", "Merci beaucoup vs vielen Dank"],
+  ]) {
+    assert.equal(heuristicChatTitle([message(0, "user", text(last))]), title);
+    assert.equal(
+      heuristicChatTitle([
+        message(0, "user", text("How do I fine-tune Llama 3 with LoRA on a single GPU?")),
+        message(1, "assistant", text("Use QLoRA with 4-bit quantization.")),
+        message(2, "user", text(last)),
+      ]),
+      title,
+    );
+  }
+});
+
 test("without a model text with no spaced words keeps its first line", () => {
   assert.equal(heuristicChatTitle([message(0, "user", text("如何用Python读取CSV文件？"))]), "如何用Python读取CSV文件");
   assert.equal(heuristicChatTitle([]), null);
@@ -380,19 +429,31 @@ test("a second Regenerate title while one runs leaves the running request's toas
   assert.match(fn, /if \(outcome === "busy"\) return; if \(outcome === "empty"\)/);
 });
 
-test("the chat header menu offers Regenerate title like the Library, off while generating", () => {
+test("the chat Rename dialog offers Regenerate title like the Library, off while generating", () => {
   const menu = readFileSync(
     new URL("../src/features/chat/components/chat-header-menu.tsx", import.meta.url),
     "utf8",
   );
+  assert.doesNotMatch(menu, /regenerateTitle|regenerateChatTitleWithToast/);
+  const sidebar = readFileSync(
+    new URL("../src/components/app-sidebar.tsx", import.meta.url),
+    "utf8",
+  ).replace(/\s+/g, " ");
+  // Training runs share the dialog; only a chat has a title to regenerate.
+  const start = sidebar.indexOf('{renamingTarget?.kind === "chat" && (');
+  assert.ok(start >= 0, "the button is gated to chat targets");
+  const button = sidebar.slice(start, sidebar.indexOf("</Button>", start));
+  assert.match(button, /onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\}/);
+  // A comparison's id is its pair's; runningByThreadId is keyed by each pane's thread.
   assert.match(
-    menu,
-    /icon=\{Refresh01Icon\}\s*onSelect=\{\(\) => void regenerateChatTitleWithToast\(menu\.item\)\}\s*disabled=\{generating\}/,
+    button,
+    /disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\),? ?\)\}/,
   );
-  assert.match(menu, /t\("library\.menu\.regenerateTitle"\)/);
+  assert.match(button, /\{t\("library\.menu\.regenerateTitle"\)\} $/);
+  // Closed before the handler writes the title, so no stale draft can be saved over it.
   assert.match(
-    menu,
-    /getSidebarItemThreadIds\(menu\.item\)\.some\(\(id\) => Boolean\(s\.runningByThreadId\[id\]\)\)/,
+    sidebar,
+    /function regenerateRenamingChatTitle\(item: SidebarItem\) \{ setRenamingTarget\(null\); void regenerateChatTitleWithToast\(item\); \}/,
   );
   const library = readFileSync(
     new URL("../src/features/library/chats/chats-library.tsx", import.meta.url),

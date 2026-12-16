@@ -201,29 +201,35 @@ def zero_pad_embedding_rows(model, tokenizer):
                 module.weight[pad_token_id] = 0
 
 
-def _strip_bos_from_chat_template_text(chat_template):
+def _strip_bos_from_chat_template_text(chat_template, gap = ""):
     if not isinstance(chat_template, str) or not chat_template:
         return chat_template
-    stripped = re.sub(r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}", "", chat_template, count = 1)
+    # `gap` (from _auto_bos_gap) goes too: llama.cpp re-adds that space after its own BOS.
+    pattern = r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}" + (" ?" if gap else "")
+    stripped = re.sub(pattern, "", chat_template, count = 1)
     # Drop only the `bos_token +` term: Llama 2's `{{ }}` and Llama 3's `{% set %}` must survive.
     return re.sub(r"\bbos\_token\s*\+\s*", "", stripped, count = 1)
 
 
 def _dedupe_bos_chat_template(tokenizer):
     """Drop template-emitted BOS when the tokenizer already prepends one. A processor keeps its own copy and save_pretrained writes that one, so both must lose it. Only the inner tokenizer can be asked: calling a processor needs an image."""
-    if not _tokenizer_auto_adds_bos(getattr(tokenizer, "tokenizer", tokenizer)):
+    inner = getattr(tokenizer, "tokenizer", tokenizer)
+    if not _tokenizer_auto_adds_bos(inner):
         return
+    from .chat_templates import _auto_bos_gap
+
+    gap = _auto_bos_gap(inner, "A") or ""
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if template is None:
             continue
         if isinstance(template, dict):
             obj.chat_template = {
-                k: _strip_bos_from_chat_template_text(v) if isinstance(v, str) else v
+                k: _strip_bos_from_chat_template_text(v, gap) if isinstance(v, str) else v
                 for k, v in template.items()
             }
         elif isinstance(template, str):
-            obj.chat_template = _strip_bos_from_chat_template_text(template)
+            obj.chat_template = _strip_bos_from_chat_template_text(template, gap)
 
 
 def _is_gemma4_instruct_tokenizer(tokenizer):
@@ -1951,37 +1957,22 @@ def check_tokenizer(
             bad_indices = list(added_tokens_fast.keys())[j:]
             bad_tokens = list(added_tokens_fast.values())[j:]
             if not _reload:
-                added_tokens = [str(x) for x in tokenizer.added_tokens_decoder.values()]
                 # special_tokens_map drops the extra special tokens on transformers 5.x
                 special_tokens = frozenset(str(x) for x in tokenizer.all_special_tokens)
-                can_be_removed1 = [x for x in bad_tokens if x not in special_tokens]
-                can_be_removed2 = [
-                    x for x in can_be_removed1 if x in tokenizer.added_tokens_encoder.keys()
+                # dir(tokenizer) misses the *_token attributes on transformers 5.x
+                generic_tokens = [
+                    (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
                 ]
-
-                can_be_removed = (len(can_be_removed1) == len(bad_tokens)) and (
-                    len(can_be_removed2) == len(bad_tokens)
+                # One token can fill several slots (pad_token == sep_token): clear all of them.
+                slots_by_token = {
+                    token: [name for name, check in generic_tokens if check == token]
+                    for token in bad_tokens
+                }
+                can_be_removed = all(
+                    token in tokenizer.added_tokens_encoder
+                    and (token not in special_tokens or slots_by_token[token])
+                    for token in bad_tokens
                 )
-
-                remove_generic = False
-                try_mapper = []
-                if not can_be_removed:
-                    # dir(tokenizer) misses the *_token attributes on transformers 5.x
-                    generic_tokens = [
-                        (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
-                    ]
-
-                    try_removal = []
-                    for token in bad_tokens:
-                        for name_token, check_token in generic_tokens:
-                            if check_token == token:
-                                try_removal.append(token)
-                                try_mapper.append(name_token)
-
-                    can_be_removed = len(try_removal) == len(bad_tokens)
-                    if can_be_removed:
-                        remove_generic = True
-                    can_be_removed1 = bad_tokens
 
                 if can_be_removed:
                     if getattr(tokenizer, "is_fast", False):
@@ -1990,18 +1981,26 @@ def check_tokenizer(
 
                         state = json.loads(tokenizer._tokenizer.to_str())
                         state["added_tokens"] = [
-                            x for x in state["added_tokens"] if x["content"] not in can_be_removed1
+                            x for x in state["added_tokens"] if x["content"] not in bad_tokens
                         ]
                         tokenizer._tokenizer = tokenizer._tokenizer.from_str(json.dumps(state))
                     else:
-                        for bad_token in can_be_removed1:
+                        for bad_token in bad_tokens:
                             remove_id = tokenizer._added_tokens_encoder[bad_token]
                             del tokenizer._added_tokens_decoder[remove_id]
                             del tokenizer._added_tokens_encoder[bad_token]
-                    for j, bad_token in enumerate(can_be_removed1):
-                        if remove_generic and (try_removal[j] == bad_token):
-                            setattr(tokenizer, try_mapper[j], None)
-                            setattr(tokenizer, try_mapper[j] + "_id", None)
+                        # Slow tokenizers split text on a trie of added tokens, so rebuild it without them.
+                        if hasattr(tokenizer, "_update_trie"):
+                            tokenizer.tokens_trie = type(tokenizer.tokens_trie)()
+                            tokenizer._update_trie()
+                        if hasattr(tokenizer, "_update_total_vocab_size"):
+                            tokenizer._update_total_vocab_size()
+                    for bad_token in bad_tokens:
+                        for name_token in slots_by_token[bad_token]:
+                            setattr(tokenizer, name_token, None)
+                            setattr(tokenizer, name_token + "_id", None)
+                    # A token also listed as an extra special token outlives its cleared slots and comes back on reload.
+                    still_special = frozenset(str(x) for x in tokenizer.all_special_tokens)
                     # Ids left in the base vocab or emitted by a post-processor template must fit too.
                     probe_ids = [max(tokenizer.get_vocab().values(), default = -1)]
                     probe_ids += tokenizer("a").input_ids
@@ -2009,7 +2008,10 @@ def check_tokenizer(
                         probe_ids += tokenizer("a", "a").input_ids
                     except Exception:
                         pass
-                    if max(probe_ids, default = -1) < max_embedding_size:
+                    probe_ok = max(probe_ids, default = -1) < max_embedding_size and not any(
+                        token in still_special for token in bad_tokens
+                    )
+                    if probe_ok:
                         logger.warning_once(
                             f"Unsloth loaded a broken tokenizer `{model_name}`, but managed to repair it!\n"
                             f"Tokens {bad_tokens} with ids {bad_indices} exceeds the max vocab size of {max_embedding_size}.\n"
@@ -2030,7 +2032,7 @@ def check_tokenizer(
 
             # Sometimes the slow tokenizer does not work, e.g. Deepseek, but it can also fix things.
             try:
-                tokenizer = AutoTokenizer.from_pretrained(
+                reloaded = AutoTokenizer.from_pretrained(
                     model_name,
                     model_max_length = model_max_length,
                     padding_side = padding_side,
@@ -2041,6 +2043,9 @@ def check_tokenizer(
                     from_slow = True,
                     cache_dir = reload_cache_dir,
                 )
+                # transformers 4.52 hands back False, not a tokenizer, for a fast-only repo asked for use_fast = False.
+                if hasattr(reloaded, "added_tokens_decoder"):
+                    tokenizer = reloaded
             except Exception:
                 # No usable slow tokenizer (fast-only repos on transformers 4.x): repair the one we have.
                 pass

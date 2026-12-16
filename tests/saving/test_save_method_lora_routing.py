@@ -11,6 +11,7 @@ import contextlib
 import dis
 import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -47,6 +48,8 @@ def _load(*names, **env):
         # Unmerges FSDP2 streamed layers when a save raises; these fixtures never stream.
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
+        # _cast_state_dict_16bit always keeps the fp32 decay names (A_log / dt_bias) by regex.
+        "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
         "_release_nf4_dequant_cache": lambda: None,
         # Full saves add bare Params4bit quant state (fused 4-bit experts); none in these fixtures.

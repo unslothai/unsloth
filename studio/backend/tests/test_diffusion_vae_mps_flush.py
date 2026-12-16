@@ -26,3 +26,18 @@ def test_retry_flush_drains_and_empties_mps(monkeypatch):
     calls.clear()
     O._empty_cache(torch.device("cpu"))
     assert calls == []
+
+
+def test_failed_drain_still_flushes_mps(monkeypatch):
+    calls = []
+
+    def oom():
+        calls.append("sync")
+        raise getattr(torch, "OutOfMemoryError", RuntimeError)("MPS backend out of memory")
+
+    monkeypatch.setattr(D, "mps_synchronize", oom)
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: calls.append("empty"))
+    O.clear_partial_decode(
+        types.SimpleNamespace(), types.SimpleNamespace(device = torch.device("mps"))
+    )
+    assert calls == ["sync", "empty"]

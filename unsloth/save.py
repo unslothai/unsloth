@@ -399,9 +399,13 @@ def _save_bare_params4bit_quant_state(model):
                 prefix,
                 local_metadata,
                 _names = tuple(names),
+                _dense = _saves_params4bit_dequantized(module),
             ):
                 for name in _names:
                     if prefix + name not in state_dict:
+                        continue
+                    if _dense:
+                        state_dict[prefix + name] = _dequantized_params4bit(getattr(module, name))
                         continue
                     quant_state = getattr(module, name).quant_state
                     for key, value in quant_state.as_dict(packed = True).items():
@@ -412,6 +416,21 @@ def _save_bare_params4bit_quant_state(model):
     finally:
         for handle in handles:
             handle.remove()
+
+
+def _saves_params4bit_dequantized(module):
+    """Inkling 2's experts-only NF4 stacks: the model has no bitsandbytes quantization config, so a checkpoint
+    holding their NF4 bytes and quant state could not be reloaded. Saved as the 16-bit values they decode to."""
+    try:
+        from .models.inkling2_packed import is_inkling2_nf4_experts
+    except Exception:
+        return False
+    return is_inkling2_nf4_experts(module)
+
+
+def _dequantized_params4bit(param):
+    from .models.inkling2_packed import inkling2_nf4_expert_dense
+    return inkling2_nf4_expert_dense(param, device = "cpu")
 
 
 def _add_bare_params4bit_quant_state(model, state_dict):
@@ -438,6 +457,9 @@ def _add_bare_params4bit_quant_state(model, state_dict):
             if key not in state_dict:
                 continue
             supplied = state_dict[key]
+            if _saves_params4bit_dequantized(module) and _is_live_params4bit_data(param, supplied):
+                added[key] = _dequantized_params4bit(param)
+                continue
             quant_state = _supplied_params4bit_quant_state(param, supplied)
             if quant_state is None:
                 continue
@@ -1678,6 +1700,18 @@ def _release_nf4_dequant_cache():
     clear_dequant_cache()
 
 
+def _host_memory_bytes():
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        total, available = host_memory_bytes()
+        if available is not None:
+            return (int(total) if total is not None else int(available)), int(available)
+    except Exception:
+        pass
+    vm = psutil.virtual_memory()
+    return int(vm.total), int(vm.available)
+
+
 @_model_parallel_refuses_save("unsloth_save_model")
 @_normalize_tied_weights_keys_for_save
 @torch.inference_mode
@@ -1996,7 +2030,7 @@ def unsloth_save_model(
 
     print("Unsloth: Merging 4bit and LoRA weights to 16bit...")
 
-    max_ram = psutil.virtual_memory().available
+    _host_ram_total, max_ram = _host_memory_bytes()
     sharded_ram_usage = 5 * 1024 * 1024 * 1024
     if type(max_shard_size) is str:
         gb_found = re.match(r"([0-9]{1,})[\s]{0,}GB", max_shard_size, flags = re.IGNORECASE)
@@ -2044,7 +2078,7 @@ def unsloth_save_model(
     print(
         f"Unsloth: Will use up to "
         f"{round(max_ram / 1024 / 1024 / 1024, 2)} out of "
-        f"{round(psutil.virtual_memory().total / 1024 / 1024 / 1024, 2)} RAM for saving."
+        f"{round(_host_ram_total / 1024 / 1024 / 1024, 2)} RAM for saving."
     )
 
     if IS_KAGGLE_ENVIRONMENT:
@@ -3330,7 +3364,7 @@ def save_to_gguf(
                 for f in initial_files
                 if "-mmproj" not in os.path.basename(f).lower()
             )
-            mem_ok = psutil.virtual_memory().available >= int(2.5 * base_bytes)
+            mem_ok = _host_memory_bytes()[1] >= int(2.5 * base_bytes)
         except Exception:
             mem_ok = False
         # Independent llama-quantize runs can overlap, capped at 2 workers. Sequential when streaming logs, on Kaggle/Colab, when RAM is tight, or when the kill switch is set.
@@ -4643,6 +4677,11 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
         return False
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
+        return False
+    # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    if is_gguf_packed_model(model):
         return False
     # A ModelScope load keeps its snapshot here, since `_name_or_path` holds the repo id (#3726).
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
@@ -6938,6 +6977,28 @@ def _is_glm5_next_config(config) -> bool:
     return getattr(text, "model_type", None) == "glm5_next_text"
 
 
+def _lora_gguf_adapter_name(model):
+    peft_config = getattr(model, "peft_config", None) or {}
+    active = getattr(model, "active_adapters", None)
+    if callable(active):
+        active = active()
+    if isinstance(active, str):
+        active = [active]
+    active = [a for a in (active or []) if a in peft_config]
+    if len(active) > 1:
+        raise NotImplementedError(
+            f"Unsloth: a LoRA GGUF holds one adapter, but {active} are active. Call `model.set_adapter(name)` "
+            "to pick one, or export the merged model as GGUF instead."
+        )
+    if active:
+        return active[0]
+    return "default" if "default" in peft_config or not peft_config else next(iter(peft_config))
+
+
+def _lora_gguf_adapter_dir(root, adapter = "default"):
+    return root if adapter == "default" else os.path.join(root, adapter)
+
+
 def _lora_gguf_converter_input(
     model,
     tokenizer,
@@ -6957,11 +7018,12 @@ def _lora_gguf_converter_input(
 
     if not getattr(model, "peft_config", None):
         return lora_dir
-    source = lora_dir
+    adapter = _lora_gguf_adapter_name(model)
+    source = _lora_gguf_adapter_dir(lora_dir, adapter)
     with lora_saved_relative_to_original_base(model) as rewritten_base:
         if rewritten_base:
             save_lora_to_custom_dir(model, tokenizer, scratch_dir)
-            source = scratch_dir
+            source = _lora_gguf_adapter_dir(scratch_dir, adapter)
     with open(os.path.join(source, "adapter_config.json"), encoding = "utf-8") as f:
         config = json.load(f)
     init = config.get("init_lora_weights")
@@ -6982,12 +7044,12 @@ def _lora_gguf_converter_input(
     # LoRA-GA saves in the converted form on its own (_unsloth_residual_save).
     converted_save = rewritten_base or getattr(model, "_unsloth_residual_save", False)
     converted = (
-        {n for _, _, n in _residual_lora_rows(model, {"default"})} if converted_save else set()
+        {n for _, _, n in _residual_lora_rows(model, {adapter})} if converted_save else set()
     )
     live = {
-        n: m.scaling["default"]
+        n: m
         for n, m in model.named_modules()
-        if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
+        if isinstance(getattr(m, "scaling", None), dict) and adapter in m.scaling
     }
     from transformers.pytorch_utils import Conv1D
 
@@ -7006,10 +7068,13 @@ def _lora_gguf_converter_input(
             continue
         prefix = key[: -len(suffix)]
         name = prefix.removeprefix("base_model.model.")
-        r = ranks.get(get_pattern_key(ranks, name), config["r"])
-        if prefix in live and prefix not in converted:
-            scale = live[prefix]
+        module = live.get(prefix) if prefix not in converted else None
+        # Live rank: an expert stack's rank_pattern key names its parameter, not this prefix. Converted factors are
+        # saved at rank 2r with r / alpha doubled, so they keep the saved config.
+        if module is not None and adapter in getattr(module, "r", {}):
+            r, scale = module.r[adapter], module.scaling[adapter]
         else:
+            r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.
@@ -7363,12 +7428,16 @@ def _unsloth_save_lora_gguf(
             )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
+            active_adapter = _lora_gguf_adapter_name(model)
+            unmodified_dir = _lora_gguf_adapter_dir(lora_dir, active_adapter)
             converted = ()
-            if converter_input != lora_dir or getattr(model, "_unsloth_residual_save", False):
+            if os.path.normpath(converter_input) != os.path.normpath(unmodified_dir) or getattr(
+                model, "_unsloth_residual_save", False
+            ):
                 from .models._utils import _residual_lora_rows
-                converted = {n for _, _, n in _residual_lora_rows(model, {"default"})}
+                converted = {n for _, _, n in _residual_lora_rows(model, {active_adapter})}
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
-                model, converter_input, converted = converted
+                model, converter_input, converted = converted, adapter_name = active_adapter
             )
         elif expert_targets:
             converter_input = (
@@ -8043,13 +8112,16 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
-    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)
+    and the fp32 linear-attention decay parameters."""
     if is_inkling2_config(getattr(model, "config", None)):
         return {
             k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
             for k, v in state_dict.items()
         }
-    names = set()
+    # Gated DeltaNet / Mamba decay: the modeling code computes it in fp32, a float32 (or FSDP2) full finetune
+    # trains it in fp32, and Qwen3.5 ships A_log as F32. A 16-bit copy would round the learned decay.
+    names = {"A_log", "dt_bias"}
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
         if target_dtype == torch.float16:

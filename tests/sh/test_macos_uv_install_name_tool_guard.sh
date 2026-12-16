@@ -20,7 +20,7 @@ assert_empty() {
 }
 
 _EXTRACTED_HELPERS=$(mktemp)
-for _f in _macos_has_selected_install_name_tool _run_uv_venv _run_uv_venv_once _uv_python_dir_fallback _uv_python_dir_is_writable _uv_cache_root_is_writable; do
+for _f in _macos_has_selected_install_name_tool _run_uv_venv _run_uv_venv_repairing _uv_repair_managed_python _python_request _python_skip_applies _python_is_skipped _run_uv_venv_once _run_uv_guarded _uv_python_dir_fallback _uv_python_dir_is_writable _uv_cache_root_is_writable; do
     sed -n "/^$_f()/,/^}/p" "$INSTALL_SH" >> "$_EXTRACTED_HELPERS"
 done
 if ! grep -q '^_macos_has_selected_install_name_tool()' "$_EXTRACTED_HELPERS" \
@@ -190,11 +190,12 @@ done
 
 echo "=== call-site and trap cleanup coverage ==="
 _outside=$(awk '
-    /^_run_uv_venv_once\(\)/ { in_helper=1 }
+    /^(_run_uv_guarded|_mirror_retry_install)\(\)/ { in_helper=1 }
     in_helper && /^}/ { in_helper=0; next }
-    !in_helper && /run_install_cmd .*uv venv/ { print }
+    !in_helper && !/^[ \t]*#/ && /(^|[ \t])uv (venv|python install --reinstall)/ { print }
 ' "$INSTALL_SH")
-assert_empty "all real uv venv commands are routed through the guard" <(printf '%s' "$_outside")
+# A string compare: [ -s ] is false for a <(...) pipe, so assert_empty would always pass.
+assert_eq "all real uv venv and Python repair commands are routed through the guard" "" "$_outside"
 
 _cleanup=$(sed -n '/^_cleanup_install_temporaries()/,/^}/p' "$INSTALL_SH")
 case "$_cleanup" in
@@ -262,6 +263,67 @@ for _sh in sh bash; do
         PASS=$((PASS + 1))
     else
         echo "  FAIL: $_sh TERM left shim directory $_signal_shim"
+        FAIL=$((FAIL + 1))
+    fi
+done
+
+_tree_pids() {
+    _tp_all=$1
+    _tp_level=$1
+    while [ -n "$_tp_level" ]; do
+        _tp_level=$(for _p in $_tp_level; do pgrep -P "$_p" || true; done)
+        _tp_all="$_tp_all $_tp_level"
+    done
+    echo $_tp_all
+}
+for _sh in sh bash; do
+    _signal_case="$_ROOT/${_sh}-repair-signal"
+    mkdir -p "$_signal_case/tmp" "$_signal_case/store/cpython-3.12.1-macos-aarch64-none"
+    : > "$_signal_case/ready"
+    CASE_DIR="$_signal_case" TMPDIR="$_signal_case/tmp" PATH="$_BIN:$PATH" \
+        XCODE_SELECT_RC=1 "$_sh" -c '
+            . "'"$_EXTRACTED_HELPERS"'"
+            . "'"$_TRAP_HELPERS"'"
+            OS=macos
+            _UV_OVERRIDE_TMPDIR=""
+            _UV_INSTALL_NAME_TOOL_SHIM_DIR=""
+            _UNSLOTH_TORCH_OVERRIDES=""
+            _restore_studio_venv_replacement() { :; }
+            substep() { :; }
+            uv() { echo "$CASE_DIR/store"; }
+            run_install_cmd() {
+                case " $* " in *" --reinstall "*) ;; *) return 1 ;; esac
+                printf "%s\n" "$_UV_INSTALL_NAME_TOOL_SHIM_DIR" > "$CASE_DIR/ready"
+                while :; do :; done
+            }
+            trap "_on_install_signal 143" TERM
+            _run_uv_venv "create venv" "$CASE_DIR/venv" --python cpython-3.12-macos-aarch64-none
+        ' >/dev/null 2>&1 &
+    _signal_pid=$!
+    for _ in $(seq 1 100); do [ -s "$_signal_case/ready" ] && break; sleep 0.01; done
+    _signal_shim=$(cat "$_signal_case/ready")
+    if [ -z "$_signal_shim" ]; then
+        echo "  FAIL: $_sh repair signal case never entered the guarded reinstall"
+        FAIL=$((FAIL + 1))
+        kill -KILL $(_tree_pids "$_signal_pid") 2>/dev/null || true
+        wait "$_signal_pid" 2>/dev/null || true
+        continue
+    fi
+    _signal_pids=$(_tree_pids "$_signal_pid")
+    ( sleep 20; kill -KILL $_signal_pids 2>/dev/null ) &
+    _watchdog=$!
+    kill -TERM $_signal_pids 2>/dev/null || true
+    set +e
+    wait "$_signal_pid"
+    _signal_rc=$?
+    set -e
+    kill "$_watchdog" 2>/dev/null || true
+    assert_eq "$_sh TERM during a repair ends the installer with the signal status" "143" "$_signal_rc"
+    if [ ! -e "$_signal_shim" ]; then
+        echo "  PASS: $_sh TERM during a repair removes the shim directory"
+        PASS=$((PASS + 1))
+    else
+        echo "  FAIL: $_sh TERM during a repair left shim directory $_signal_shim"
         FAIL=$((FAIL + 1))
     fi
 done

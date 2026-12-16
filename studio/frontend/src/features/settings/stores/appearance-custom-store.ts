@@ -99,6 +99,9 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "translate",
   // Same: appended unpinned, so assistant-only users see no change.
   "characters",
+  "monitor",
+  // Appended unpinned like the rows above, so saved layouts keep their order.
+  "assistants",
 ] as const;
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
@@ -146,6 +149,8 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   tasks: false,
   translate: false,
   characters: false,
+  monitor: false,
+  assistants: false,
 };
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an

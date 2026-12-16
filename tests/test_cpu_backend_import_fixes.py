@@ -54,6 +54,24 @@ except Exception as error:
 print("PROBE " + json.dumps(result))
 """
 
+_PLAIN_LORA_PROBE = r"""
+import json
+import torch
+import unsloth
+from peft import LoraConfig, get_peft_model
+result = {"device_type": unsloth.DEVICE_TYPE}
+try:
+    model = torch.nn.Sequential()
+    model.add_module("q_proj", torch.nn.Linear(8, 8, bias = False))
+    built = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"]))
+    result.update(ok = True, layer = type(built.base_model.model.q_proj).__name__)
+except Exception as error:
+    result.update(ok = False, error = f"{type(error).__name__}: {error}"[:500])
+dispatcher = getattr(__import__("peft.tuners.lora.model", fromlist = ["x"]), "dispatch_torchao", None)
+result["dispatch_guard"] = None if dispatcher is None else bool(getattr(dispatcher, "__unsloth_patched__", False))
+print("PROBE " + json.dumps(result))
+"""
+
 
 def _run(probe, *args):
     env = {
@@ -94,6 +112,17 @@ def test_cpu_backend_installs_trl_and_peft_import_fixes():
     assert probe["mergekit"][0] == probe["mergekit"][1], probe
     assert probe["trainers"] == {"DPOTrainer": "ok", "GRPOTrainer": "ok"}, probe
     assert probe["torchao_guard"], probe
+
+
+@pytest.mark.skipif(_zoo_cpu_backend() is None, reason = "unsloth_zoo without the CPU backend")
+def test_cpu_backend_builds_plain_lora_when_torchao_dropped_a_tensor_subclass():
+    pytest.importorskip("peft")
+    probe = _run(_PLAIN_LORA_PROBE)
+    if probe["device_type"] != "cpu":
+        pytest.skip(reason = f"this host does not select the CPU backend ({probe['device_type']})")
+    assert probe["ok"], probe
+    assert probe["layer"] == "Linear", probe
+    assert probe["dispatch_guard"] is not False, probe
 
 
 def _tiny_inkling2_text(path):

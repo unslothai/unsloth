@@ -5468,26 +5468,27 @@ def _cpu_share(cmd):
     return values
 
 
-@pytest.fixture
-def _slow_link(monkeypatch):
-    monkeypatch.setattr(LlamaCppBackend, "_nvidia_host_link", staticmethod(lambda: (15.76, 3)))
-
-
 @pytest.mark.parametrize(
     "cell, env, extra, want",
     [
-        ("default", None, None, ["1"]),
+        ("default", None, None, []),
+        ("env_auto", "auto", None, []),
+        ("env_on", "on", None, ["1"]),
+        ("env_one", "1", None, ["1"]),
         ("env_off", "off", None, []),
         ("env_zero", "0", None, []),
         ("env_half", "0.5", None, ["0.5"]),
-        ("env_clamped", "3", None, ["1"]),
-        ("env_nan", "nan", None, ["1"]),
+        ("env_garbage", "abc", None, []),
+        ("env_inf", "inf", None, []),
+        ("env_negative", "-1", None, []),
+        ("env_above_one", "2", None, []),
+        ("env_nan", "nan", None, []),
         ("user_share_kept", None, ["--moe-cache-cpu-share", "0.25"], ["0.25"]),
         ("user_env_share_kept", None, None, []),
     ],
 )
-def test_the_cache_computes_decode_misses_on_the_cpu(
-    tmp_path, _moe_cache_host, _slow_link, monkeypatch, cell, env, extra, want
+def test_the_cache_computes_decode_misses_on_the_cpu_only_on_request(
+    tmp_path, _moe_cache_host, monkeypatch, cell, env, extra, want
 ):
     if cell == "user_env_share_kept":
         monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", "0.25")
@@ -5509,8 +5510,8 @@ def test_the_cache_computes_decode_misses_on_the_cpu(
 
 
 @pytest.mark.parametrize("kind", ["rocm", "vulkan", "metal", "unified", "sycl"])
-def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, _slow_link, monkeypatch, kind):
-    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, monkeypatch, kind):
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", "on")
     monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, binary = None: kind)
     backend, cmd = _cache_launch(
         tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
@@ -5520,64 +5521,29 @@ def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, _slow_link, m
     assert backend._moe_cache_flags == _MOE_CACHE
 
 
-@pytest.mark.parametrize(
-    "link, env, want",
-    [
-        ((63.0, 5), None, []),
-        (None, None, []),
-        ((15.76, 3), None, ["1"]),
-        ((7.88, 3), None, ["1"]),
-        ((15.75, 4), None, []),
-        ((7.88, 4), None, []),
-        ((63.0, 5), "on", ["1"]),
-        ((15.75, 4), "on", ["1"]),
-        ((63.0, 5), "0.5", ["0.5"]),
-    ],
-)
-def test_cpu_share_default_only_on_slow_links(
-    tmp_path, _moe_cache_host, monkeypatch, link, env, want
-):
-    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
-    if env is None:
-        monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
-    else:
-        monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", env)
-    monkeypatch.setattr(LlamaCppBackend, "_nvidia_host_link", staticmethod(lambda: link))
-    _, cmd = _cache_launch(tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True))
-    assert _has_moe_cache(cmd), cmd
-    assert _cpu_share(cmd) == want, cmd
-
-
-@pytest.mark.parametrize(
-    "rc, stdout, want",
-    [
-        (0, "4, 8\n", (1.969 * 8, 4)),
-        (0, "3, 16\n5, 16\n", (3.938 * 16, 5)),
-        (0, "4, 8, 8\n", (1.969 * 8, 4)),
-        (0, "4, 16, 8\n", (1.969 * 8, 4)),
-        (0, "4, 16, 16\n", (1.969 * 16, 4)),
-        (0, "4, 16, [N/A]\n", (1.969 * 16, 4)),
-        (0, "4, 16, 0\n", (1.969 * 16, 4)),
-        (0, "3, 16, 16\n", (0.985 * 16, 3)),
-        (0, "3, 16, 8\n5, 16, 16\n", (3.938 * 16, 5)),
-        (0, "[N/A], 16\n", None),
-        (0, "", None),
-        (9, "", None),
-    ],
-)
-def test_nvidia_host_link(monkeypatch, rc, stdout, want):
+@pytest.mark.parametrize("gen", ["1", "3", "4", "5"])
+def test_cpu_share_default_ignores_the_pcie_link(tmp_path, _moe_cache_host, monkeypatch, gen):
     from utils.hardware import gpu_query
 
-    monkeypatch.setattr(
-        gpu_query,
-        "run_nvidia_smi",
-        lambda *a, **k: subprocess.CompletedProcess(a, rc, stdout = stdout, stderr = ""),
+    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    calls = []
+    real = gpu_query.run_nvidia_smi
+
+    def _smi(args, *a, **k):
+        if any("pcie.link" in str(x) for x in args):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout = f"{gen}, 16, 16\n", stderr = "")
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", _smi)
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
     )
-    got = LlamaCppBackend._nvidia_host_link()
-    if want is None:
-        assert got is None
-    else:
-        assert got[0] == pytest.approx(want[0]) and got[1] == want[1]
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == [], cmd
+    assert backend._moe_cache_flags == _MOE_CACHE
+    assert calls == []
 
 
 def test_no_cpu_share_without_the_flag_or_without_the_cache(tmp_path, _moe_cache_host, monkeypatch):
@@ -7234,7 +7200,7 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert off(**dict(kw, extra_args = ["--device", "Vulkan0"]), integrated_gpu_ids = {1}) is False
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert src.index("_vulkan_igpu_ids = (") < src.index("_gpu_mem = self._vulkan_auto_gpu_memory(")
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 9
+    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 10
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():

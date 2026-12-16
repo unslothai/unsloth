@@ -101,6 +101,7 @@ __all__ = [
     "mark_fp8_lora",
     "enable_fp8_lora",
     "restore_fp8_lora_for_inference",
+    "park_fp8_lora_for_rollout",
 ]
 
 # Names and gates come from the precision registry (unsloth/precision/recipes.py).
@@ -677,10 +678,18 @@ _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1
 # Measured data-center cards (int8 still 2x the bf16 peak): capability -> (card name token, smallest hidden size
 # faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
 # bf16 grouped GEMMs (Qwen3-30B-A3B shape on A100: 0.99x).
-INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
+# RTX PRO 6000 (sm_120 without the GeForce half-rate bf16 accumulation): 16-bit GEMMs run at full rate there, so the
+# int8 win is the A100-sized one (only from hidden 2560 up). Other sm_120 workstation cards stay opt-in.
+INT8_LORA_AUTO_DATACENTER = {
+    (8, 0): ("A100", 2560),
+    (8, 9): ("L4", 2048),
+    (12, 0): ("PRO 6000", 2560),
+}
 # Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
 INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
-_INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
+_INT8_LORA_AUTO_DATACENTER_MEASURED = (
+    "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B, RTX PRO 6000 1.22x at Qwen3-8B"
+)
 _INT8_LORA_NF4_DATACENTER = ("L4",)
 _INT8_LORA_NF4_MEASURED = "L4 1.28x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
@@ -735,14 +744,21 @@ def _single_cuda_device(model):
     return device
 
 
-def _host_ram_available():
-    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+def _host_ram_bytes():
+    """(total, available) host bytes for this process (cgroup limit, Windows commit headroom)."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
-        return int(host_memory_bytes()[1])
+        total, available = host_memory_bytes()
     except Exception:
         import psutil
-        return int(psutil.virtual_memory().available)
+        memory = psutil.virtual_memory()
+        total, available = memory.total, memory.available
+    return int(total or 0), int(available)
+
+
+def _host_ram_available():
+    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+    return _host_ram_bytes()[1]
 
 
 def _cuda_free_bytes(index):
@@ -776,6 +792,12 @@ def _int8_attach_peak_bytes(model, from_fp8 = False):
     return peak
 
 
+def _pinned_size(nbytes):
+    # Each master is pinned on its own: the host allocator rounds it up like an offloaded optimizer state.
+    from ..optimizers.state_offload import _pinned_size as pinned_size
+    return pinned_size(nbytes)
+
+
 def _linear_master_bytes(model, from_fp8 = False):
     head = None
     try:
@@ -788,9 +810,9 @@ def _linear_master_bytes(model, from_fp8 = False):
             continue
         weight = getattr(module, "weight", None)
         if weight is not None and weight.dtype in (torch.bfloat16, torch.float16):
-            total += weight.numel() * weight.element_size()
+            total += _pinned_size(weight.numel() * weight.element_size())
         elif from_fp8 and _fp8_block_linear(module):
-            total += weight.numel() * 2
+            total += _pinned_size(weight.numel() * 2)
     return total
 
 
@@ -843,7 +865,9 @@ def _nf4_base_convertible(model) -> bool:
 
 def _nf4_master_bytes(model) -> int:
     return sum(
-        m.weight.numel() * m.weight.element_size() for m in model.modules() if _nf4_linear(m)
+        _pinned_size(m.weight.numel() * m.weight.element_size())
+        for m in model.modules()
+        if _nf4_linear(m)
     )
 
 
@@ -990,6 +1014,9 @@ def _int8_auto_family(config):
 _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
 _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
 _INT8_LORA_AUTO_REFERENCE_SMS = 128  # RTX 4090; wider cards keep its floor
+# Full-rate bf16 moves the crossover up: RTX PRO 6000 Qwen3-4B 1 x 768 0.95x, Qwen3-8B 1 x 512 0.96x, 1 x 1024
+# 1.00x, while 2048 tokens won at both (1.06x, 1.17x).
+_INT8_LORA_AUTO_CARD_MIN_TOKENS = {"PRO 6000": 2048}
 
 
 def _multiprocessor_count(device):
@@ -999,9 +1026,14 @@ def _multiprocessor_count(device):
         return None
 
 
-def int8_lora_auto_min_tokens(hidden, sms = None):
-    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16, from the hidden size
-    and the GPU's SM count (UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS overrides, 0 keeps int8 at any batch)."""
+def int8_lora_auto_min_tokens(
+    hidden,
+    sms = None,
+    device = None,
+):
+    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16, from the hidden size,
+    the GPU's SM count and, for a measured data-center card, its own floor (UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS
+    overrides, 0 keeps int8 at any batch)."""
     import os
 
     override = os.environ.get("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "").strip()
@@ -1017,7 +1049,20 @@ def int8_lora_auto_min_tokens(hidden, sms = None):
     )
     if isinstance(sms, int) and sms > 0:
         floor *= min(1.0, sms / _INT8_LORA_AUTO_REFERENCE_SMS)
-    return int(floor)
+    return max(int(floor), _card_min_tokens(device))
+
+
+def _card_min_tokens(device):
+    if not isinstance(device, torch.device) or device.type != "cuda":
+        return 0
+    try:
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        if _is_geforce(index):
+            return 0
+        entry = _datacenter_entry(index, tuple(torch.cuda.get_device_capability(index)))
+    except Exception:
+        return 0
+    return _INT8_LORA_AUTO_CARD_MIN_TOKENS.get(entry[0], 0) if entry else 0
 
 
 def _micro_batch_tokens(inputs):
@@ -1142,7 +1187,7 @@ def settle_int8_lora_auto(model, inputs):
     device = getattr(bases[0].__dict__.get("_unsloth_fp8_lora"), "device", None)
     is_cuda = isinstance(device, torch.device) and device.type == "cuda"
     sms = _multiprocessor_count(device) if is_cuda else None
-    floor = int8_lora_auto_min_tokens(hidden, sms)
+    floor = int8_lora_auto_min_tokens(hidden, sms, device if is_cuda else None)
     if tokens >= floor:
         return "int8"
     reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
@@ -2454,6 +2499,83 @@ def int8_nf4_masters_resident(model):
             )
 
 
+_ROLLOUT_PARK = threading.local()
+
+
+@contextlib.contextmanager
+def park_fp8_lora_for_rollout():
+    previous = getattr(_ROLLOUT_PARK, "on", False)
+    _ROLLOUT_PARK.on = True
+    try:
+        yield
+    finally:
+        _ROLLOUT_PARK.on = previous
+
+
+def _host_ram_fits(nbytes) -> bool:
+    if nbytes <= 0:
+        return True
+    try:
+        total, available = _host_ram_bytes()  # the container's quota, not the host's /proc/meminfo
+    except Exception:
+        return False
+    return nbytes + max(2 << 30, total // 10) <= available
+
+
+# Left free for the rollout (KV cache, decode graphs, logits) once the masters are back beside the codes.
+_ROLLOUT_ROOM_FRACTION = 0.25
+_ROLLOUT_ROOM_MIN = 4 << 30
+
+
+def _rollout_room_for_codes(bases, master_bytes) -> bool:
+    """Each GPU keeps room for the rollout once its own layers' masters are back (a split model: every card)."""
+    masters = {}
+    for module in bases:
+        device = getattr(module.__dict__.get("_unsloth_fp8_lora"), "device", None)
+        if not isinstance(device, torch.device) or device.type != "cuda":
+            return False
+        masters[device] = masters.get(device, 0) + master_bytes(module)
+    if not masters:
+        return False
+    for device, nbytes in masters.items():
+        try:
+            free, total = torch.cuda.mem_get_info(device)
+            free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        except Exception:
+            return False
+        if free - nbytes < max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION)):
+            return False
+    return True
+
+
+def _in_rollout() -> bool:
+    if getattr(_ROLLOUT_PARK, "on", False):
+        return True
+    try:
+        from ._decode_graphs import rl_generating
+        return rl_generating()
+    except Exception:
+        return False
+
+
+def _int8_rollout_decode(bases) -> bool:
+    try:
+        from ..kernels import int8_decode, int8_lora
+        from ..kernels import utils as kernel_utils
+    except Exception:
+        return False
+    # The dispatch reads UNSLOTH_INT8_ROLLOUT_DECODE at import: with it off, kept codes decode via W8A8.
+    if not getattr(kernel_utils, "_INT8_DECODE", False) or int8_decode.triton is None:
+        return False
+    for module in bases:
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if type(state) is not int8_lora.Int8LoRABaseState or not state.offloaded:
+            return False
+        if not int8_decode.state_supported(state):
+            return False
+    return bool(bases)
+
+
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
     try:
@@ -2478,8 +2600,21 @@ def restore_fp8_lora_for_inference(model):
     if not bases:
         return
     kernels = _load_fp8_lora_kernels()
+    if _in_rollout() and _int8_rollout_decode(bases):
+        # Rollout decodes from the int8 codes: stay attached, including RL generate()'s nested for_inference().
+        return
+    mode = kernels.rollout_park_mode() if getattr(_ROLLOUT_PARK, "on", False) else None
+    codes_to = None
+    if mode is not None:
+        codes = sum(kernels.parked_code_bytes(m) for m in bases)
+        if mode == "gpu" and _rollout_room_for_codes(bases, kernels.parked_master_bytes):
+            codes_to = "gpu"
+        elif _host_ram_fits(codes):
+            codes_to = "host"
+        else:
+            codes_to = "drop"
     for module in bases:
-        kernels.detach_fp8_lora_base(module)
+        kernels.detach_fp8_lora_base(module, park = codes_to is not None, codes_to = codes_to or "drop")
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
 
 
@@ -2642,6 +2777,20 @@ def enable_fp8_lora(
     recipe = None,
     allow_cpu = False,
 ):
+    try:
+        return _enable_fp8_lora(model, recipe = recipe, allow_cpu = allow_cpu)
+    finally:
+        try:
+            _load_fp8_lora_kernels().drop_parked_fp8_lora(model)
+        except Exception:
+            pass
+
+
+def _enable_fp8_lora(
+    model,
+    recipe = None,
+    allow_cpu = False,
+):
     """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
     high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
     from .gguf_packed import prepare_gguf_int8
@@ -2660,6 +2809,8 @@ def enable_fp8_lora(
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
     fp8_kernels = _load_fp8_lora_kernels()
+    # One batched check of the parked masters (one device sync), not one per layer.
+    fp8_kernels.verify_parked_fp8_lora(model.modules())
     if int8:
         from ..kernels import int8_lora as kernels
     else:

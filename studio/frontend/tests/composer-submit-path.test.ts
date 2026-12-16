@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
 import {
@@ -330,6 +331,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       },
       preStreamRunReservationRef: { current: null },
       toast: { error: () => calls.push("refused") },
+      translate: enText,
       cancelAudioUpload: () => calls.push("cancel-upload"),
       claimThreadCreation: () => calls.push("claim"),
       projectScope: null,
@@ -378,13 +380,13 @@ test("main, edit and comparison composers use the setting and expose settings ac
     /const onRightControlsQueue = useCallback\(\s*\(\) => formRef\.current\?\.requestSubmit\(\),/,
   );
   assert.match(text, /onQueueClick=\{onRightControlsQueue\}/);
-  assert.match(text, /scrollTarget: "chat-menu"/);
+  assert.match(text, /<PlusMenuFooter \/>/);
   const compare = readSrc("features/chat/shared-composer.tsx");
   assert.match(
     compare,
     /composerSubmitIntent\(\s*imeKey \? composerKeyEventForImeSubmit\(e\) : e,\s*sendShortcut,\s*text,?\s*\)/,
   );
-  assert.match(compare, /scrollTarget: "chat-menu"/);
+  assert.match(compare, /<PlusMenuFooter \/>/);
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,

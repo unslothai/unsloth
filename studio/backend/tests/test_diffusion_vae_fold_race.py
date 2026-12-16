@@ -213,6 +213,7 @@ def _idle_harness(monkeypatch, spells):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d = None: (1 << 40, 1 << 40))
     monkeypatch.setattr(st, "strip_elems", lambda d: 1 << 24)
+    monkeypatch.setattr(race, "_index", lambda d: 0)  # the card the capture hold is taken on
     # CPU has no CUDA events: one real abort-checked call per arm
     monkeypatch.setattr(
         race,
@@ -466,3 +467,98 @@ def test_the_strip_arms_defer_the_bias_as_the_decode_does(monkeypatch):
     monkeypatch.setattr(st, "strip_upsample_disabled", lambda: True)
     for arm in race._arms("strips", conv):  # noqa: SLF001
         assert arm(x)[1] is None
+
+
+def _capture_thread(cg, card, entered, release):
+    """A render recording a CUDA graph on ``card`` from another thread; open until ``release`` is set."""
+    import threading
+
+    def run():
+        try:
+            with cg._capturing(card):  # noqa: SLF001
+                entered.set()
+                release.wait(5.0)
+        except cg.CaptureRefused:
+            pass
+
+    t = threading.Thread(target = run, daemon = True)
+    t.start()
+    return t
+
+
+def test_idle_race_holds_off_a_capture_that_starts_mid_race(monkeypatch):
+    """A render that starts capturing while the idle race runs on its card waits for the race: no race device op and
+    no empty_cache runs inside the open capture."""
+    import threading
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    job, store, state = _idle_harness(monkeypatch, spells = [False])
+    entered, release = threading.Event(), threading.Event()
+    ops, threads = [], []
+
+    def op(name):
+        ops.append((name, cg._CAPTURE_DEPTH))  # noqa: SLF001
+
+    def fake_race(fam, conv, side, device, dtype, sync, abort):
+        threads.append(_capture_thread(cg, 0, entered, release))
+        entered.wait(0.5)  # a capture can enter at once unless the race holds it off
+        op("race")
+        return {"fold": True, "ms": {}}
+
+    real_conv = race._synthetic_conv
+    monkeypatch.setattr(race, "_synthetic_conv", lambda *a: op("alloc") or real_conv(*a))
+    monkeypatch.setattr(race, "_race_one", fake_race)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: op("empty_cache"))
+    try:
+        race.run_idle_job(job)
+        entered.wait(5.0)  # the hold is gone: the capture records now
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5.0)
+    assert entered.is_set() and [n for n, _ in ops][:2] == ["alloc", "race"]
+    assert [o for o in ops if o[1]] == []  # no device op inside the capture window
+    assert store.puts == 1
+
+
+def test_idle_race_launches_nothing_while_a_capture_records_on_its_card(monkeypatch):
+    """A capture already recording on the card: the shape is aborted (re-runs later), nothing allocates, races or
+    empties the cache; once the capture ends it races and hands memory back with the other cards synced first."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    job, store, state = _idle_harness(monkeypatch, spells = [False])
+    events = []
+    monkeypatch.setattr(race, "_race_one", lambda *a, **k: events.append("race") or {"fold": True})
+    monkeypatch.setattr(
+        torch.cuda, "empty_cache", lambda: events.append(("empty", cg._CAPTURE_DEPTH))
+    )  # noqa: SLF001
+    # two initialized cards with memory: the release syncs card 1 first
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda i = None: 1 << 20)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda i = None: events.append(("sync", i)))
+    monkeypatch.setattr(cg, "_DEVICE_DEPTH", {0: 1})
+    monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 1)
+    calls = [0]
+    real_wait = race._wait_idle
+
+    def three(j):
+        calls[0] += 1
+        if calls[0] > 3:
+            j.cancelled = True
+        return real_wait(j)
+
+    monkeypatch.setattr(race, "_wait_idle", three)
+    race.run_idle_job(job)
+    assert events == [] and job.aborts == 3 and job.left and store.puts == 0
+    monkeypatch.setattr(cg, "_DEVICE_DEPTH", {})
+    monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 0)
+    job, store, state = _idle_harness(monkeypatch, spells = [False])
+    monkeypatch.setattr(race, "_race_one", lambda *a, **k: events.append("race") or {"fold": True})
+    monkeypatch.setattr(
+        torch.cuda, "empty_cache", lambda: events.append(("empty", cg._CAPTURE_DEPTH))
+    )  # noqa: SLF001
+    race.run_idle_job(job)
+    assert events == ["race", ("sync", 1), ("empty", 0)] and store.puts == 1
