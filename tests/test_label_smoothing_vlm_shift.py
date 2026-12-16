@@ -110,7 +110,10 @@ def test_custom_smoother_callable_is_passed_through(monkeypatch):
 
     trainer.label_smoother = custom
     _loss(trainer, model, _inputs())
-    assert seen == [{}] and trainer.label_smoother is custom
+    # Unsloth adds nothing to a custom callable's call (no shift_labels); transformers 5.x itself passes
+    # num_items_in_batch to every label smoother, 4.x passes no keyword.
+    assert len(seen) == 1 and set(seen[0]) <= {"num_items_in_batch"}, seen
+    assert trainer.label_smoother is custom
 
 
 def test_kill_switch_keeps_the_stock_targets(monkeypatch):
