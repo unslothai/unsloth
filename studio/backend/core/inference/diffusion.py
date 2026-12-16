@@ -7533,16 +7533,14 @@ class DiffusionBackend:
         try:
             _assert_local_base_is_pipeline(
                 base_repo,
-                # FLUX.3 companions come from a Modular Diffusers base, and its loader reads only modular_model_index.json.
+                # FLUX.3 and Anima load from a Modular Diffusers base, whose loader reads only modular_model_index.json.
                 modular_only = is_flux3_family(fam) or is_anima_family(fam),
                 excluded_components = excluded,
                 config_only_model_components = whole_file,
-                # The FLUX.3 assembler reads each component from its own folder here, never from a spec's source repo.
                 fixed_component_folders = _fixed_component_folders(fam),
             )
         except ValueError:
-            # A staged base retains configs but omits weights supplied by separate files.
-            # Only retry with local headers. Never probe a Hub component during preflight.
+            # A staged base keeps configs but omits weights supplied by separate files; retry with local headers only, never probe a Hub component during preflight.
             if (
                 not refs
                 or not all(ref.local_path for ref in refs)
@@ -7560,7 +7558,7 @@ class DiffusionBackend:
             supplied = plan_component_overrides(
                 text_encoder_files = text_encoder_files or (),
                 vae_file = vae_file,
-                trusted_repo = lambda _repo: False,  # local only, even if a relative file vanished
+                trusted_repo = lambda _repo: False,
                 model_path = repo_id,
                 model_index = index,
                 family = fam.name,

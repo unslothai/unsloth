@@ -1850,7 +1850,7 @@ def test_ltx25_start_frame_checked_before_switch(
 
     monkeypatch.setattr(Image, "open", count_open)
     if not refusal:
-        # A preset lets the condition pipeline crop the same panorama.
+
         def reserve(**kw):
             assert kw.get("decoded_reference_images") is None
             return {"width": 768, "height": 512}

@@ -267,7 +267,6 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
             dev = ltx25_is_dev(display_repo_id, str(root))
             folders = ltx25_local_pipeline_folders(root, dev = dev)
             if folders is not None:
-                # Only the standard pipeline loads, even when a modular manifest sits beside it.
                 return local_pipeline_components_are_complete(
                     root, name, fixed_component_folders = folders
                 )

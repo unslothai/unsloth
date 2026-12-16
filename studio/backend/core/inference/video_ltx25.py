@@ -263,10 +263,7 @@ def prepare_ltx25_first_frame(
     width: Optional[int] = None,
     height: Optional[int] = None,
 ) -> Any:
-    """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF, normally keeping the source aspect.
-    With a target canvas, centre-crop first if the codec would lose an edge or the cover resize would
-    exceed ``LTX25_COVER_MAX_BYTES``.
-    """
+    """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF; with a target canvas, centre-crop first if the codec would lose an edge or the cover exceeds ``LTX25_COVER_MAX_BYTES``."""
     from PIL import Image
 
     size = _ltx25_fit_size(*image.size)
@@ -548,7 +545,6 @@ def ltx25_uses_upsampler(dev: bool) -> bool:
 def ltx25_local_pipeline_folders(
     root: Path, *, dev: bool
 ) -> Optional[dict[str, tuple[str, str, str]]]:
-    """Check what LTX2Pipeline, the Gemma worker and the selected stages open from a local pack."""
     from .diffusion_families import _json_dict
     from .video_families import LTX25_FAMILY, local_ltx_pipeline_family
 
@@ -558,8 +554,6 @@ def ltx25_local_pipeline_folders(
     index = _json_dict(root / "model_index.json") or {}
     if index.get("_class_name") != "LTX2Pipeline":
         return None
-    # These six come from the manifest. Diffusers ignores diffusion_decoder, and Studio
-    # passes the processor, prompt enhancer and duration head as None.
     required = ("scheduler", "transformer", "vae", "audio_vae", "vocoder", "connectors")
     for name in required:
         spec = index.get(name)
@@ -569,8 +563,7 @@ def ltx25_local_pipeline_folders(
             or not all(isinstance(part, str) and part.strip() for part in spec)
         ):
             return {}
-    # The worker opens both folders even though the pipeline gets None. The spatial
-    # upsampler is loaded separately and is absent from the official model_index.json.
+    # text_encoder and tokenizer are fixed here, not read from the manifest; latent_upsampler is absent from the official model_index.json.
     folders = {name: (name, "diffusers", index[name][1]) for name in required}
     folders["text_encoder"] = (
         "text_encoder",
@@ -2023,8 +2016,7 @@ def start_text_encoder(
         from huggingface_hub import constants
         from .diffusion_te_prequant import te_prequant_mirror_path
         te_prequant = {
-            # Staging also checks the server's import-time cache. A spawned worker
-            # imports the Hub with the current Settings folder as its default.
+            # Also check the server's HF_HUB_CACHE; a spawned worker defaults to the current Settings folder instead.
             "fallback_cache_dir": constants.HF_HUB_CACHE,
             "repo": source.location,
             "filename": source.filename,

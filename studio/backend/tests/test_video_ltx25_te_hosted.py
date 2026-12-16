@@ -474,11 +474,9 @@ def test_hosted_encoder_keeps_the_servers_fallback_cache_after_spawn(tmp_path, m
         dtype = "bfloat16",
         resident = False,
     )
-    # The child imports the Hub after child_env() has set HF_HUB_CACHE to the new folder.
     monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(active))
     spec = client.config["te_prequant"]
     common = {"cache_dir": str(active), "local_files_only": True, "revision": "f" * 40}
-    # A fresh interpreter imports the Hub with the new folder as its default, as the spawned worker does.
     import os
     import subprocess
 

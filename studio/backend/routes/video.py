@@ -2700,7 +2700,6 @@ async def _start_openai_video(
             _refuse_family_inputs(fam, expected_partition(pick), body, reference, inputs)
             _check_ltx25_switch_frame(fam, reference, size is None, inputs.decoded_images)
         finally:
-            # Reuse the route's decode for validation, then release pixels before the load.
             inputs.decoded_images = None
         # Decoded here, like the images above, so unreadable audio never costs a switch.
         decoded_audios[0] = _refuse_unreadable_audio(reference_audios)

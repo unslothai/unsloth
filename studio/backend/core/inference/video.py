@@ -8127,7 +8127,6 @@ class VideoBackend:
             if fam.name == "ltx-2.5" and base_repo and Path(base_repo).expanduser().is_dir():
                 from .video_ltx25 import ltx25_local_pipeline_folders
                 dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
-                # With an external DiT, fixed_component_folders still checks transformer/config.json.
                 _assert_local_base_is_pipeline(
                     base_repo,
                     excluded_components = excluded,
