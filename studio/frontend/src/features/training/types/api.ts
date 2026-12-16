@@ -109,6 +109,32 @@ export interface TrainingStartRequest {
   resume_from_checkpoint?: string | null;
   /** Omitted unless the user turned drafter training on (requests stay byte-identical otherwise). */
   drafter?: DrafterTrainingRequest;
+  /** Sent only for GRPO runs (training_type "GRPO"); supervised requests stay unchanged. */
+  grpo?: GrpoTrainingRequest;
+}
+
+export interface GrpoRewardRequest {
+  type: "exact_match" | "numeric_match" | "regex_match" | "length_penalty" | "xml_format";
+  weight: number;
+  pattern?: string;
+  tolerance?: number;
+  target_chars?: number;
+}
+
+/** Unset (null) optional fields keep Unsloth's GRPO defaults. */
+export interface GrpoTrainingRequest {
+  prompt_column: string | null;
+  answer_column: string | null;
+  system_prompt: string | null;
+  num_generations: number;
+  max_completion_length: number;
+  temperature: number;
+  beta: number | null;
+  loss_type: "grpo" | "bnpo" | "dr_grpo" | "dapo" | null;
+  use_vllm: boolean;
+  vllm_gpu_memory_utilization: number | null;
+  importance_sampling_correction: boolean | null;
+  rewards: GrpoRewardRequest[];
 }
 
 export interface DrafterTrainingRequest {

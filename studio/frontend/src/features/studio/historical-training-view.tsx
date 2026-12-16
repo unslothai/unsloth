@@ -102,6 +102,7 @@ function mapToViewData(
     trainingMethod: parseBackendTrainingMethod(
       detail.config?.training_type,
       detail.config?.load_in_4bit,
+      detail.config?.rl_method,
     ),
     isDecision: detail.config?.is_decision === true,
     lossHistory,

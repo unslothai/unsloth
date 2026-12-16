@@ -13,7 +13,9 @@ import {
 } from "./manual-dataset-options";
 import { isLocalTrainingModelSelection } from "./model-selection";
 import { isUntrainableModelFormat } from "./model-support";
+import { grpoValidationError } from "./grpo-config";
 import {
+  isGrpoSupported,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
@@ -248,6 +250,25 @@ export function validateTrainingConfig(
       ok: false,
       errorKey: "studio.training.validation.loraPlusRatioRange",
     };
+  }
+  if (config.trainingMethod === "grpo") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
+    }
+    const grpoError = grpoValidationError(
+      config.grpo,
+      config.batchSize,
+      config.gradientAccumulation,
+      config.contextLength,
+    );
+    if (grpoError) {
+      return { ok: false, errorKey: grpoError };
+    }
   }
   if (
     config.trainingMethod === "cpt" &&

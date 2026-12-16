@@ -7,8 +7,11 @@ import { useChartPreferencesStore } from "./charts/chart-preferences-store";
 import { EvalLossChartCard } from "./charts/eval-loss-chart-card";
 import { GradNormChartCard } from "./charts/grad-norm-chart-card";
 import { LearningRateChartCard } from "./charts/learning-rate-chart-card";
+import { RlMetricsChartCard } from "./charts/rl-metrics-chart-card";
 import { TrainingLossChartCard } from "./charts/training-loss-chart-card";
 import type { TrainingChartSeries } from "./charts/types";
+import type { RlMetricPoint } from "@/features/training";
+import { type TranslationKey, useT } from "@/i18n";
 import {
   MAX_RENDER_POINTS,
   applyOutlierCap,
@@ -54,15 +57,50 @@ function collectLossValues(
   return values;
 }
 
+const DUPLICATE_SUFFIX = /_\d+$/;
+const REWARD_COLORS = ["#10b981", "#6366f1", "#f59e0b", "#ec4899", "#14b8a6", "#8b5cf6", "#ef4444", "#84cc16"];
+const REWARD_NAME_KEYS: Record<string, TranslationKey> = {
+  exact_match: "studio.params.grpoRewardExactMatch",
+  numeric_match: "studio.params.grpoRewardNumericMatch",
+  regex_match: "studio.params.grpoRewardRegexMatch",
+  length_penalty: "studio.params.grpoRewardLengthPenalty",
+  xml_format: "studio.params.grpoRewardXmlFormat",
+};
+
+/** Chart rows for one GRPO metric family; per-reward keys get a CSS-safe prefix. */
+function rlChartRows(
+  history: readonly RlMetricPoint[],
+  pick: (point: RlMetricPoint) => Record<string, number | undefined>,
+): Record<string, number>[] {
+  const rows: Record<string, number>[] = [];
+  for (const point of history) {
+    const row: Record<string, number> = { step: point.step };
+    let any = false;
+    for (const [key, value] of Object.entries(pick(point))) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        row[key] = value;
+        any = true;
+      }
+    }
+    if (any) {
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
 export function ChartsContent({
   metrics,
   isTraining,
   evalEnabled,
+  rlHistory = [],
 }: {
   metrics: TrainingChartSeries;
   isTraining: boolean;
   evalEnabled: boolean;
+  rlHistory?: readonly RlMetricPoint[];
 }): ReactElement {
+  const t = useT();
   const {
     windowSize,
     smoothing,
@@ -280,6 +318,46 @@ export function ChartsContent({
       : 0;
   const avgDisplay = lossScale === "log" ? toLog1p(avgRaw) : avgRaw;
 
+  const rewardNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const point of rlHistory) {
+      for (const name of Object.keys(point.rewards ?? {})) {
+        names.add(name);
+      }
+    }
+    return [...names];
+  }, [rlHistory]);
+  const rewardRows = useMemo(
+    () =>
+      rlChartRows(rlHistory, (point) => ({
+        reward: point.reward,
+        ...Object.fromEntries(
+          Object.entries(point.rewards ?? {}).map(([name, value]) => [
+            `r_${name}`,
+            value,
+          ]),
+        ),
+      })),
+    [rlHistory],
+  );
+  const klRows = useMemo(
+    () => rlChartRows(rlHistory, (point) => ({ kl: point.kl })),
+    [rlHistory],
+  );
+  const lengthRows = useMemo(
+    () =>
+      rlChartRows(rlHistory, (point) => ({
+        completion_length: point.completion_length,
+      })),
+    [rlHistory],
+  );
+  const rewardLabel = (name: string): string => {
+    const base = name.replace(DUPLICATE_SUFFIX, "");
+    const key = REWARD_NAME_KEYS[base];
+    const suffix = name.slice(base.length).replace("_", " ");
+    return key ? `${t(key)}${suffix}` : name;
+  };
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <TrainingLossChartCard
@@ -315,6 +393,47 @@ export function ChartsContent({
         isTraining={isTraining}
         evalEnabled={evalEnabled}
       />
+      {rewardRows.length > 0 && (
+        <RlMetricsChartCard
+          testId="grpo-reward-chart"
+          title={t("studio.charts.grpoRewards")}
+          data={rewardRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[
+            { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
+            ...rewardNames.map((name, index) => ({
+              key: `r_${name}`,
+              label: rewardLabel(name),
+              color: REWARD_COLORS[index % REWARD_COLORS.length],
+            })),
+          ]}
+        />
+      )}
+      {klRows.length > 0 && (
+        <RlMetricsChartCard
+          title={t("studio.charts.grpoKl")}
+          data={klRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[{ key: "kl", label: t("studio.charts.grpoKl"), color: "#a855f7" }]}
+        />
+      )}
+      {lengthRows.length > 0 && (
+        <RlMetricsChartCard
+          title={t("studio.charts.grpoCompletionLength")}
+          data={lengthRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[
+            {
+              key: "completion_length",
+              label: t("studio.charts.grpoCompletionLength"),
+              color: "#64748b",
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }
