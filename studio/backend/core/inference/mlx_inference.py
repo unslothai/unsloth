@@ -10795,6 +10795,13 @@ class MLXInferenceBackend:
 
         # No transcription default: the reply answers with the caller's prompt, as GGUF's does.
         turns = alternating_turns(messages, keep_reasoning = True) if tools is None else messages
+        # LFM3-Audio's template replays a past thought only from `thinking`.
+        turns = [
+            {**m, "thinking": m["reasoning_content"]}
+            if isinstance(m, dict) and m.get("reasoning_content") and "thinking" not in m
+            else m
+            for m in turns
+        ]
         audio_messages = messages_with_attached_image(
             turns,
             system_prompt = system_prompt,

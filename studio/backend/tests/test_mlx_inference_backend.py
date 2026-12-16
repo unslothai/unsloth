@@ -5601,7 +5601,7 @@ def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget
     def _apply_chat_template(_processor, _config, messages, **kwargs):
         controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
         rendered.append({k: v for k, v in kwargs.items() if k in controls})
-        replayed.append([m.get("reasoning_content") for m in messages])
+        replayed.append([(m.get("reasoning_content"), m.get("thinking")) for m in messages])
         return "P<audio>" + opens[0]
 
     prompt_utils = types.ModuleType("mlx_vlm.prompt_utils")
@@ -5638,7 +5638,8 @@ def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget
         dict(prompt_n = 5, max_tokens = 64, limit = 64, enable_thinking = None),
     ]
     assert rendered == [{"enable_thinking": True}, controls]
-    assert replayed[-1][-3:] == [None, "because", None]
+    # Also as `thinking`, the only field LFM3-Audio's template replays a thought from.
+    assert replayed[-1][-3:] == [(None, None), ("because", "because"), (None, None)]
     assert streamed["max_tokens"] == 64 and streamed["logits_processors"] == [budget]
 
     # An effort the rendering template rejects is fitted as chat fits it; here that template is the
