@@ -8388,7 +8388,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             ep = ep,
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
-    # Trainer builds this class after sharding. It overrides both optim and optim_args.
+    # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
     optimizer_cls = None
     if getattr(layout, "ep", 1) > 1:
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
