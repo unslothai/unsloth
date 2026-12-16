@@ -59,17 +59,17 @@ def _row_hash(input_ids_row) -> str:
 def _topk_logprobs(logits: torch.Tensor, k: int):
     """log_softmax over the top-k support, renormalized. Returns (lp, idx)."""
     k = min(k, logits.shape[-1])
-    top = logits.topk(k, dim=-1)
-    lp = torch.log_softmax(top.values.float(), dim=-1)
+    top = logits.topk(k, dim = -1)
+    lp = torch.log_softmax(top.values.float(), dim = -1)
     return lp, top.indices
 
 
 def _shared_kl(ref_logits: torch.Tensor, stu_logits: torch.Tensor, k: int, direction: str):
     """KL over the reference's top-k support; student renormalized over it."""
     k = min(k, ref_logits.shape[-1])
-    top = ref_logits.topk(k, dim=-1)
-    lp_ref = torch.log_softmax(top.values.float(), dim=-1)
-    lp_stu = torch.log_softmax(stu_logits.gather(-1, top.indices).float(), dim=-1)
+    top = ref_logits.topk(k, dim = -1)
+    lp_ref = torch.log_softmax(top.values.float(), dim = -1)
+    lp_stu = torch.log_softmax(stu_logits.gather(-1, top.indices).float(), dim = -1)
     return _kl_from_support(lp_ref, lp_stu, direction)
 
 
@@ -95,7 +95,17 @@ class KLGuard:
     ``KLGuard.load(...)``, then consumed by ``add_kl_guard(trainer, guard)``.
     """
 
-    def __init__(self, *, ref_model=None, lp=None, idx=None, offs=None, hashes=None, top_k=16, meta=None):
+    def __init__(
+        self,
+        *,
+        ref_model = None,
+        lp = None,
+        idx = None,
+        offs = None,
+        hashes = None,
+        top_k = 16,
+        meta = None,
+    ):
         self.ref_model = ref_model  # resident mode: frozen base copy
         self.lp = lp  # cached mode: [total_tokens*k] flat logprobs
         self.idx = idx  # cached mode: [total_tokens*k] top-k token ids
@@ -107,7 +117,12 @@ class KLGuard:
     # ---- constructors ----------------------------------------------------
 
     @classmethod
-    def resident(cls, model, *, offload=False):
+    def resident(
+        cls,
+        model,
+        *,
+        offload = False,
+    ):
         """Frozen deep copy of ``model`` as the reference. Exact, costs memory.
 
         ``offload=True`` parks the copy's parameters in host RAM (slow per-step
@@ -120,10 +135,17 @@ class KLGuard:
         if offload:
             for p in ref.parameters():
                 p.data = p.data.cpu()
-        return cls(ref_model=ref, meta={"mode": "resident", "offload": offload})
+        return cls(ref_model = ref, meta = {"mode": "resident", "offload": offload})
 
     @classmethod
-    def collect(cls, dataset, model, *, top_k=16, path=None):
+    def collect(
+        cls,
+        dataset,
+        model,
+        *,
+        top_k = 16,
+        path = None,
+    ):
         """One base-model pass over a tokenized dataset; stores top-k logprobs.
 
         ``dataset`` is any iterable of dicts with ``"input_ids"``. If ``path``
@@ -150,9 +172,15 @@ class KLGuard:
                 hashes.append(_row_hash(ids[0]))
         model.train(was_training)
         lp = torch.cat(lps) if lps else torch.zeros(0)
-        idx = torch.cat(idxs).to(torch.int32) if idxs else torch.zeros(0, dtype=torch.int32)
-        g = cls(lp=lp, idx=idx, offs=torch.tensor(offs), hashes=hashes, top_k=top_k,
-                meta={"mode": "cached", "n": len(hashes)})
+        idx = torch.cat(idxs).to(torch.int32) if idxs else torch.zeros(0, dtype = torch.int32)
+        g = cls(
+            lp = lp,
+            idx = idx,
+            offs = torch.tensor(offs),
+            hashes = hashes,
+            top_k = top_k,
+            meta = {"mode": "cached", "n": len(hashes)},
+        )
         if path:
             g.save(path)
         return g
@@ -160,25 +188,39 @@ class KLGuard:
     @classmethod
     def load(cls, path):
         from safetensors import safe_open
-        with safe_open(path, framework="pt") as f:
+
+        with safe_open(path, framework = "pt") as f:
             meta = json.loads(f.metadata()["meta"])
             lp, idx, offs = f.get_tensor("lp"), f.get_tensor("idx"), f.get_tensor("offs")
         hashes = meta.pop("hashes")
-        return cls(lp=lp, idx=idx, offs=offs, hashes=list(hashes),
-                   top_k=meta.get("top_k", 16), meta=meta)
+        return cls(
+            lp = lp, idx = idx, offs = offs, hashes = list(hashes), top_k = meta.get("top_k", 16), meta = meta
+        )
 
     def save(self, path):
         from safetensors.torch import save_file
-        t = {"lp": self.lp.contiguous(), "idx": self.idx.contiguous(),
-             "offs": self.offs.contiguous()}
+
+        t = {
+            "lp": self.lp.contiguous(),
+            "idx": self.idx.contiguous(),
+            "offs": self.offs.contiguous(),
+        }
         meta = dict(self.meta)
         meta["top_k"] = self.top_k
         meta["hashes"] = self.hashes  # strings ride in the header, not the body
-        save_file(t, path, metadata={"meta": json.dumps(meta)})
+        save_file(t, path, metadata = {"meta": json.dumps(meta)})
 
     # ---- penalty ----------------------------------------------------------
 
-    def penalty(self, model, inputs, *, direction="forward", mask="all", top_k=None):
+    def penalty(
+        self,
+        model,
+        inputs,
+        *,
+        direction = "forward",
+        mask = "all",
+        top_k = None,
+    ):
         """Mean KL penalty over the batch's tokens, or None if no signal.
 
         ``inputs`` is the compute_loss kwargs dict: needs ``input_ids``;
@@ -213,7 +255,7 @@ class KLGuard:
                 t = (b - a) // self.top_k
                 lp_ref = self.lp[a:b].view(t, self.top_k)
                 idx = self.idx[a:b].view(t, self.top_k).long()
-                lp_stu = torch.log_softmax(stu_logits[i, :t].gather(-1, idx).float(), dim=-1)
+                lp_stu = torch.log_softmax(stu_logits[i, :t].gather(-1, idx).float(), dim = -1)
                 rows.append(_kl_from_support(lp_ref, lp_stu, direction))
             if not rows:
                 return None
@@ -239,7 +281,15 @@ class KLGuard:
         return f"KLGuard(cached, n={len(self.hashes)}, top_k={self.top_k})"
 
 
-def add_kl_guard(trainer, guard, *, weight=1.0, direction="forward", mask="all", top_k=None):
+def add_kl_guard(
+    trainer,
+    guard,
+    *,
+    weight = 1.0,
+    direction = "forward",
+    mask = "all",
+    top_k = None,
+):
     """Attach KL regularization to a trainer by wrapping ``compute_loss``.
 
     Returns the guard. Same insert-at-front philosophy as
@@ -249,7 +299,7 @@ def add_kl_guard(trainer, guard, *, weight=1.0, direction="forward", mask="all",
 
     def compute_loss(model, inputs, *args, **kwargs):
         loss = orig(model, inputs, *args, **kwargs)
-        pen = guard.penalty(model, inputs, direction=direction, mask=mask, top_k=top_k)
+        pen = guard.penalty(model, inputs, direction = direction, mask = mask, top_k = top_k)
         if pen is not None:
             loss = loss + weight * pen
         return loss
@@ -258,6 +308,12 @@ def add_kl_guard(trainer, guard, *, weight=1.0, direction="forward", mask="all",
     return guard
 
 
-def kl_penalty(ref_logits, stu_logits, *, direction="forward", top_k=16):
+def kl_penalty(
+    ref_logits,
+    stu_logits,
+    *,
+    direction = "forward",
+    top_k = 16,
+):
     """Engine-level math: mean KL over the reference's top-k support. [B,T,V]."""
     return _shared_kl(ref_logits.float(), stu_logits.float(), top_k, direction).mean()

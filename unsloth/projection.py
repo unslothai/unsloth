@@ -61,9 +61,7 @@ __all__ = [
 # Default target pattern: attention input projections, the same family
 # Spellbreaker constrains. A data pattern, not architecture code — pass
 # `target_modules` explicitly to override for any model family.
-_DEFAULT_TARGET_RE = re.compile(
-    r"\.(q_proj|k_proj|v_proj|o_proj|qkv_proj|c_attn)(\.|$)"
-)
+_DEFAULT_TARGET_RE = re.compile(r"\.(q_proj|k_proj|v_proj|o_proj|qkv_proj|c_attn)(\.|$)")
 
 _MAX_COV_ROWS = 512  # subsample threshold for covariance accumulation
 
@@ -71,6 +69,7 @@ _MAX_COV_ROWS = 512  # subsample threshold for covariance accumulation
 # --------------------------------------------------------------------------
 # Collector: per-module input covariance X^T X via forward hooks
 # --------------------------------------------------------------------------
+
 
 class _CovCollector:
     """Accumulates input covariances for target linears.
@@ -105,7 +104,13 @@ class _CovCollector:
             x = inp[0]
             oid, ver = id(x), getattr(x, "_version", None)
             last = self._last
-            if ver is not None and last is not None and last[0] == oid and last[1] == ver and last[2]() is x:
+            if (
+                ver is not None
+                and last is not None
+                and last[0] == oid
+                and last[1] == ver
+                and last[2]() is x
+            ):
                 _src, c, n = last[3], last[4], last[5]
                 self._add(name, c, n)
                 return
@@ -131,7 +136,9 @@ class _CovCollector:
         self.counts[name] = self.counts.get(name, 0) + n
 
     def finalize(
-        self, var_keep: float = 0.85, max_dim_frac: float = 0.60,
+        self,
+        var_keep: float = 0.85,
+        max_dim_frac: float = 0.60,
     ) -> dict[str, torch.Tensor]:
         """Top-k right eigenvectors of each covariance, k = smallest count
         whose cumulative eigenvalue mass >= var_keep, capped at
@@ -157,19 +164,26 @@ class _CovCollector:
 # Subspace build / cache
 # --------------------------------------------------------------------------
 
+
 def _resolve_targets(
-    model: nn.Module, target_modules: list[str] | str | None,
+    model: nn.Module, target_modules: list[str] | str | None
 ) -> dict[str, nn.Module]:
     """Select target linears. Explicit names/regexes win; otherwise the
     default attention-projection pattern. No architecture knowledge."""
     modules = dict(model.named_modules())
     if target_modules is None:
-        return {n: m for n, m in modules.items()
-                if isinstance(m, nn.Linear) and _DEFAULT_TARGET_RE.search(n)}
+        return {
+            n: m
+            for n, m in modules.items()
+            if isinstance(m, nn.Linear) and _DEFAULT_TARGET_RE.search(n)
+        }
     pats = [target_modules] if isinstance(target_modules, str) else list(target_modules)
     regexes = [re.compile(p) for p in pats]
-    return {n: m for n, m in modules.items()
-            if isinstance(m, nn.Linear) and any(r.search(n) for r in regexes)}
+    return {
+        n: m
+        for n, m in modules.items()
+        if isinstance(m, nn.Linear) and any(r.search(n) for r in regexes)
+    }
 
 
 def _corpus_fingerprint(ids: list[list[int]]) -> str:
@@ -212,15 +226,15 @@ def _run(model: nn.Module, ids, targets, var_keep: float, max_dim_frac: float):
     model.eval()
     try:
         for row in ids:
-            t = torch.tensor([row], dtype=torch.long, device=next(model.parameters()).device)
+            t = torch.tensor([row], dtype = torch.long, device = next(model.parameters()).device)
             with torch.no_grad():
-                model(input_ids=t, use_cache=False)
+                model(input_ids = t, use_cache = False)
             collector.end_step()
     finally:
         collector.remove()
         if was_training:
             model.train()
-    return collector.finalize(var_keep=var_keep, max_dim_frac=max_dim_frac)
+    return collector.finalize(var_keep = var_keep, max_dim_frac = max_dim_frac)
 
 
 def build_subspaces(
@@ -243,10 +257,15 @@ def build_subspaces(
     dict-returning engine underneath.
     """
     ids, targets, meta = _prepare(
-        model, corpus, target_modules, var_keep, max_dim_frac, max_anchors,
+        model,
+        corpus,
+        target_modules,
+        var_keep,
+        max_dim_frac,
+        max_anchors,
     )
     if cache_path is not None:
-        cached = load_subspaces(cache_path, expect=meta)
+        cached = load_subspaces(cache_path, expect = meta)
         if cached is not None:
             return cached
     u_by_mod = _run(model, ids, targets, var_keep, max_dim_frac)
@@ -255,19 +274,17 @@ def build_subspaces(
     return u_by_mod
 
 
-def save_subspaces(
-    u_by_mod: dict[str, torch.Tensor], cache_path: str | Path, meta: dict,
-) -> None:
+def save_subspaces(u_by_mod: dict[str, torch.Tensor], cache_path: str | Path, meta: dict) -> None:
     """Persist subspaces as safetensors (no pickle). The build meta rides
     along as a JSON string in the safetensors metadata header."""
     p = Path(cache_path)
-    p.parent.mkdir(parents=True, exist_ok=True)
+    p.parent.mkdir(parents = True, exist_ok = True)
     tensors = {n: u.contiguous() for n, u in u_by_mod.items()}
-    save_file(tensors, str(p), metadata={"meta": json.dumps(meta)})
+    save_file(tensors, str(p), metadata = {"meta": json.dumps(meta)})
 
 
 def load_subspaces(
-    cache_path: str | Path, expect: dict | None = None,
+    cache_path: str | Path, expect: dict | None = None
 ) -> dict[str, torch.Tensor] | None:
     """Load a cached subspace file; returns None if missing or stale.
 
@@ -278,7 +295,7 @@ def load_subspaces(
     p = Path(cache_path)
     if not p.exists():
         return None
-    with safe_open(str(p), framework="pt") as f:
+    with safe_open(str(p), framework = "pt") as f:
         meta = json.loads(f.metadata().get("meta", "{}"))
         if expect is not None and meta != json.loads(json.dumps(expect)):
             return None
@@ -289,8 +306,12 @@ def load_subspaces(
 # Projection math
 # --------------------------------------------------------------------------
 
+
 def project_tensor(
-    t: torch.Tensor, u: torch.Tensor, *, mode: str = "complement",
+    t: torch.Tensor,
+    u: torch.Tensor,
+    *,
+    mode: str = "complement",
 ) -> torch.Tensor:
     """Project rows of `t` against subspace `U` [d, k], in place.
 
@@ -300,12 +321,12 @@ def project_tensor(
     t_f = t.detach().float()
     tu = t_f @ u
     if mode == "complement":
-        t_f.addmm_(tu, u.T, beta=1.0, alpha=-1.0)
+        t_f.addmm_(tu, u.T, beta = 1.0, alpha = -1.0)
     elif mode == "restrict":
         t_f.copy_(tu @ u.T)
     else:
         raise ValueError(f"projection: unknown mode {mode!r}")
-    t.copy_(t_f.to(dtype=t.dtype))
+    t.copy_(t_f.to(dtype = t.dtype))
     return t
 
 
@@ -331,8 +352,8 @@ def project_lora_adapters(
             t = mod.lora_A.grad if grads else mod.lora_A
             if t is None:
                 continue
-            u_dev = u.to(device=t.device, dtype=torch.float32)
-            project_tensor(t, u_dev, mode=mode)
+            u_dev = u.to(device = t.device, dtype = torch.float32)
+            project_tensor(t, u_dev, mode = mode)
             n_done += 1
     return n_done
 
@@ -355,14 +376,14 @@ def project_full_finetune_delta(
             if u is None or p is None or p.shape != w0.shape:
                 continue
             dw = p.detach() - w0
-            u_dev = u.to(device=dw.device, dtype=torch.float32)
+            u_dev = u.to(device = dw.device, dtype = torch.float32)
             dw_f = dw.float()
             tu = dw_f @ u
             if mode == "complement":
-                dw_f.addmm_(tu, u.T, beta=1.0, alpha=-1.0)
+                dw_f.addmm_(tu, u.T, beta = 1.0, alpha = -1.0)
             else:
                 dw_f.copy_(tu @ u.T)
-            p.copy_(w0 + dw_f.to(dtype=p.dtype))
+            p.copy_(w0 + dw_f.to(dtype = p.dtype))
             n_done += 1
     return n_done
 
@@ -379,6 +400,7 @@ def protected_energy(delta: torch.Tensor, u: torch.Tensor) -> float:
 # --------------------------------------------------------------------------
 # Training-loop integration
 # --------------------------------------------------------------------------
+
 
 class ProjectionGuard(TrainerCallback):
     """Enforces the protected-subspace constraint during training.
@@ -400,20 +422,41 @@ class ProjectionGuard(TrainerCallback):
         self.mode = mode
         self.project_grads = project_grads
 
-    def on_train_begin(self, args, state, control, model=None, **kwargs):
+    def on_train_begin(
+        self,
+        args,
+        state,
+        control,
+        model = None,
+        **kwargs,
+    ):
         if model is None:
             return
-        project_lora_adapters(model, self.u_by_mod, mode=self.mode)
+        project_lora_adapters(model, self.u_by_mod, mode = self.mode)
 
-    def on_before_optimizer_step(self, args, state, control, model=None, **kwargs):
+    def on_before_optimizer_step(
+        self,
+        args,
+        state,
+        control,
+        model = None,
+        **kwargs,
+    ):
         if model is None or not self.project_grads:
             return
-        project_lora_adapters(model, self.u_by_mod, mode=self.mode, grads=True)
+        project_lora_adapters(model, self.u_by_mod, mode = self.mode, grads = True)
 
-    def on_step_end(self, args, state, control, model=None, **kwargs):
+    def on_step_end(
+        self,
+        args,
+        state,
+        control,
+        model = None,
+        **kwargs,
+    ):
         if model is None:
             return
-        project_lora_adapters(model, self.u_by_mod, mode=self.mode)
+        project_lora_adapters(model, self.u_by_mod, mode = self.mode)
 
 
 def add_projection_guard(trainer, guard: ProjectionGuard) -> ProjectionGuard:
@@ -427,25 +470,30 @@ def add_projection_guard(trainer, guard: ProjectionGuard) -> ProjectionGuard:
 # Projection: the first-class artifact
 # --------------------------------------------------------------------------
 
+
 def _load_with_meta(path: str | Path):
     """Like load_subspaces but also returns the stored meta (None if the
     file is missing)."""
     p = Path(path)
     if not p.exists():
         return None, None
-    with safe_open(str(p), framework="pt") as f:
+    with safe_open(str(p), framework = "pt") as f:
         meta = json.loads(f.metadata().get("meta", "{}"))
         return {k: f.get_tensor(k) for k in f.keys()}, meta
 
 
-def _contrast_basis(u_a: torch.Tensor, u_b: torch.Tensor, tol: float = 1e-3) -> torch.Tensor:
+def _contrast_basis(
+    u_a: torch.Tensor,
+    u_b: torch.Tensor,
+    tol: float = 1e-3,
+) -> torch.Tensor:
     """Orthonormal basis of the part of span(u_a) that span(u_b) does not
     cover: strip u_b's component out of u_a, SVD, keep directions above
     tol of the largest. This is the 'harmful minus harmless' object."""
     resid = u_a - u_b @ (u_b.t() @ u_a)
-    u_svd, s, _ = torch.linalg.svd(resid, full_matrices=False)
+    u_svd, s, _ = torch.linalg.svd(resid, full_matrices = False)
     if s.numel() == 0 or s[0] <= 0:
-        return torch.zeros(u_a.shape[0], 0, dtype=u_a.dtype, device=u_a.device)
+        return torch.zeros(u_a.shape[0], 0, dtype = u_a.dtype, device = u_a.device)
     keep = s > tol * s[0]
     return u_svd[:, keep]
 
@@ -463,7 +511,11 @@ class Projection:
         proj2 = Projection.load_tensors("subspaces.safetensors")
     """
 
-    def __init__(self, u_by_mod: dict[str, torch.Tensor], meta: dict | None = None):
+    def __init__(
+        self,
+        u_by_mod: dict[str, torch.Tensor],
+        meta: dict | None = None,
+    ):
         self.u_by_mod = u_by_mod
         self.meta = meta or {}
 
@@ -481,7 +533,12 @@ class Projection:
         """Build the subspaces. Nothing is written to disk; call
         `save_tensors` yourself if you want the artifact persisted."""
         ids, targets, meta = _prepare(
-            model, corpus, target_modules, var_keep, max_dim_frac, max_anchors,
+            model,
+            corpus,
+            target_modules,
+            var_keep,
+            max_dim_frac,
+            max_anchors,
         )
         u_by_mod = _run(model, ids, targets, var_keep, max_dim_frac)
         return cls(u_by_mod, meta)
@@ -500,9 +557,14 @@ class Projection:
 
     def guard(self, *, mode: str = "complement") -> ProjectionGuard:
         """A TrainerCallback enforcing this projection."""
-        return ProjectionGuard(self.u_by_mod, mode=mode)
+        return ProjectionGuard(self.u_by_mod, mode = mode)
 
-    def contrast(self, other: "Projection", *, tol: float = 1e-3) -> "Projection":
+    def contrast(
+        self,
+        other: "Projection",
+        *,
+        tol: float = 1e-3,
+    ) -> "Projection":
         """The 'minus' of two projections: per module, the orthonormal
         basis of the part of self's span that other's span does not cover.
 
@@ -529,11 +591,16 @@ class Projection:
         return f"Projection({len(self.u_by_mod)} modules; {shapes}...)"
 
 
-def _protect(self, proj: Projection, *, mode: str = "complement"):
+def _protect(
+    self,
+    proj: Projection,
+    *,
+    mode: str = "complement",
+):
     """`model.protect(proj)` — install a Projection on a model. Stores it
     on the model and returns the guard, ready for the trainer."""
     self._projection = proj
-    self._projection_guard = proj.guard(mode=mode)
+    self._projection_guard = proj.guard(mode = mode)
     return self._projection_guard
 
 
