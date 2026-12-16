@@ -5365,7 +5365,7 @@ export const en = {
   },
   skills: {
     title: "Skills",
-    description: "Skills are discovered from your standard agent folders. Enable them here, then type @ in chat to mention one.",
+    description: "Turn on skills from your agent folders, then type @ in chat to use one.",
     precedence: "~/.agents/skills takes precedence over ~/.claude/skills.",
     refresh: "Refresh",
     empty: "No skills found. Add a SKILL.md folder under ~/.agents/skills or ~/.claude/skills, then refresh.",
@@ -5861,7 +5861,8 @@ export const en = {
       title: "Character Chat",
       assistantTitle: "Assistant Chat",
       empty: "No characters yet.",
-      import: "Import cards",
+      import: "Import",
+      new: "New",
       group: "Pick several for a group chat",
       startGroup: "Start group chat ({count})",
       add: "Add to this chat",
