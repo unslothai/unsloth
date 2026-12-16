@@ -65,17 +65,16 @@ backend, with no Unsloth-hosted OAuth service.
 
 **Personal setup**
 
-1. Choose permissions. The default allows search and reading in public channels.
-   Private channels, direct messages (including group messages), sending and scheduling
-   messages, and file uploads are separate opt-ins.
-2. Select **Create Slack app**, choose the workspace and review the prefilled settings.
-   This link contains the selected user scopes and your Studio redirect URL. It enables
-   MCP and requests no bot scopes. Your workspace may require administrator approval.
-3. In Slack's **Basic Information** page, copy the client ID and secret into Studio.
-   Choose **Sign in** and approve the request in Slack.
+1. Choose **Create Slack app**. Slack opens in a new tab. Pick a workspace and
+   create the prefilled internal app. It enables MCP and requests only public channel
+   search and read access. Your workspace may require administrator approval.
+2. Copy the client ID and secret from Slack's **Basic Information** into Studio.
+   Choose **Connect Slack** and approve the request in Slack.
 
-To reuse an internal app, expand **Using an existing app?**. Enable MCP under **Agents**,
-then add the listed user token scopes and redirect URL under **OAuth & Permissions**.
+To reuse an internal app, use its credentials in step 2 and skip creating the app
+in Slack. Enable MCP under **Agents** and register the Studio address followed by
+`/api/mcp/servers/oauth/callback` under **OAuth & Permissions**. Add the user token
+scopes `channels:read`, `channels:history` and `search:read.public`.
 [Slack's setup guide](https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/)
 explains which apps can use MCP. Use a stable HTTPS address for remote Studio. Update
 Slack's redirect URL when a temporary tunnel changes.
@@ -85,15 +84,17 @@ Slack's redirect URL when a temporary tunnel changes.
 An operator can configure one internal Slack app for a workspace. Include the user
 scopes the team may need and register each Studio callback address. Set both
 `UNSLOTH_SLACK_MCP_CLIENT_ID` and `UNSLOTH_SLACK_MCP_CLIENT_SECRET` in the
-Studio backend environment and restart Studio. Users choose their permissions and
-sign in without entering the app credentials. Existing personal clients take precedence.
+Studio backend environment and restart Studio. Users choose **Connect Slack**
+to sign in without entering the app credentials. Existing personal clients take precedence.
 These environment settings apply only to the Slack catalog connector.
 
 **Changing permissions**
 
-Open the saved connector and choose **Slack permissions**. Add any new scopes to
-the Slack app first. Saving a different selection clears the old Studio login and
-tool list and starts sign-in again. If Slack returns a different set of permissions,
+Open the saved connector and choose **Slack permissions** to opt into private
+channels, direct messages (including group messages), sending and scheduling messages,
+or file uploads. Add any new scopes to the Slack app first. Saving a different
+selection clears the old Studio login and tool list and starts sign-in again.
+If Slack returns a different set of permissions,
 including an older, broader grant, revoke the prior authorization in Slack and reconnect.
 Per-tool switches can further limit access in Studio. They don't change the Slack grant.
 

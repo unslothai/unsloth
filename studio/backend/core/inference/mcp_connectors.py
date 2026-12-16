@@ -123,7 +123,7 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "slack",
         "Slack",
-        "Search and read public channels. Choose additional access when you connect.",
+        "Search and read public channels. Change permissions after connecting.",
         "https://mcp.slack.com/mcp",
         "https://docs.slack.dev/ai/slack-mcp-server",
         needs_client = True,

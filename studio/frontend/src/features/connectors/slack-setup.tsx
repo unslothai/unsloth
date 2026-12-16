@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ArrowUpRightIcon, CheckIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 import { openExternalLink } from "@/lib/open-link";
@@ -18,12 +17,11 @@ const options = [
   ["upload", "settings.connectors.slackUpload"],
 ] as const;
 
-export function SlackSetup({ groups, selected, onChange, personal, editing, changed, callback }: {
+export function SlackSetup({ groups, selected, onChange, personal, changed, callback }: {
   groups: NonNullable<ConnectorEntry["slack_scopes"]>;
   selected: SlackPermission[];
   onChange: (permissions: SlackPermission[]) => void;
   personal: boolean;
-  editing: boolean;
   changed: boolean;
   callback: string;
 }) {
@@ -32,7 +30,6 @@ export function SlackSetup({ groups, selected, onChange, personal, editing, chan
   const temporary = new URL(callback).hostname.endsWith(".trycloudflare.com");
   return (
     <div className="flex flex-col gap-4" data-slack-setup="">
-      {!personal && <p className="text-sm text-muted-foreground">{t("settings.connectors.slackManaged")}</p>}
       <section className="flex flex-col gap-2">
         <h2 className="text-sm font-semibold">{t("settings.connectors.slackAccess")}</h2>
         <div className="divide-y divide-border/60 rounded-2xl border border-border/80 px-4">
@@ -54,19 +51,10 @@ export function SlackSetup({ groups, selected, onChange, personal, editing, chan
         </div>
         {changed && <p className="text-xs text-amber-700 dark:text-amber-400">{t("settings.connectors.slackChange")}</p>}
       </section>
-      {personal && !editing && (
-        <div className="flex flex-col items-start gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => openExternalLink(setup.url)}>
-            {t("settings.connectors.slackCreate")}
-            <ArrowUpRightIcon className="size-4" />
-          </Button>
-          <p className="text-sm leading-relaxed text-muted-foreground">{t("settings.connectors.slackSetup")}</p>
-        </div>
-      )}
       {temporary && <p className="text-xs text-muted-foreground">{t("settings.connectors.slackTunnel")}</p>}
-      <details className="text-xs text-muted-foreground" open={editing && personal}>
+      <details className="text-xs text-muted-foreground" open={personal}>
         <summary className="cursor-pointer font-medium">
-          {personal && !editing ? t("settings.connectors.slackExisting") : t("settings.connectors.redirect")}
+          {t("settings.connectors.redirect")}
         </summary>
         <div className="mt-3 flex flex-col gap-3">
           <p>

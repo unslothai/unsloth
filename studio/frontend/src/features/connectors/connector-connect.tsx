@@ -16,7 +16,7 @@ import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 import type { ConnectorAuth, ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SubpageHeader } from "./connector-layout";
-import { canParseUrl, slackPermissionsChanged } from "./connector-model";
+import { canParseUrl, slackAppSetup, slackPermissionsChanged } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
 export interface ConnectValues {
@@ -131,6 +131,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     clientSecret: "",
     slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
   }));
+  const [slackAppOpened, setSlackAppOpened] = useState(false);
   const [urlTouched, setUrlTouched] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
   const set = (patch: Partial<ConnectValues>) => setValues((current) => ({ ...current, ...patch }));
@@ -140,6 +141,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const waiting = signIn && signIn.status !== "failed";
   const slack = entry?.slack_scopes;
   const needsClient = Boolean(entry?.needs_client || (slack && editing?.oauth_client_id));
+  const newSlack = !editing && slack;
   const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
   const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
   const invalidUrl = urlTouched && Boolean(values.url.trim()) && !urlOk;
@@ -159,14 +161,14 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
           (values.clientSecret ||
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
-  const hasFields = custom || needsClient || Boolean(slack) || values.auth === "token";
+  const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
   const title = editing
     ? `${t("settings.apiKeys.audioApi.edit")} · ${editing.display_name}`
     : custom ? t("settings.connectors.custom") : entry.name;
 
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-connector-connect={entry?.id ?? "custom"}>
-      <SubpageHeader onBack={onBack} />
+      <SubpageHeader onBack={newSlack && slackAppOpened && !waiting ? () => setSlackAppOpened(false) : onBack} />
       <form
         className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
         onSubmit={(event) => {
@@ -185,9 +187,11 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="font-heading text-xl font-semibold [overflow-wrap:anywhere]">{title}</h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              {entry?.description ?? t("settings.connectors.customHint")}
+              {newSlack
+                ? t(slackAppOpened ? "settings.connectors.slackSetup" : "settings.connectors.slackPublic")
+                : entry?.description ?? t("settings.connectors.customHint")}
             </p>
-            {entry && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
+            {entry && !newSlack && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
           </div>
         </div>
 
@@ -196,13 +200,15 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
-            {slack && values.slackPermissions && (
+            {newSlack && new URL(connectorCallbackUrl()).hostname.endsWith(".trycloudflare.com") && (
+              <p className="text-xs text-muted-foreground">{t("settings.connectors.slackTunnel")}</p>
+            )}
+            {editing && slack && values.slackPermissions && (
               <SlackSetup
                 groups={slack}
                 selected={values.slackPermissions}
                 onChange={(slackPermissions) => set({ slackPermissions })}
                 personal={needsClient}
-                editing={Boolean(editing)}
                 changed={accessChanged}
                 callback={connectorCallbackUrl()}
               />
@@ -370,6 +376,30 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
 
         {waiting && signIn ? (
           <SignInWaiting name={name} state={signIn} onReopen={onReopen} onCancel={onCancelSignIn} />
+        ) : newSlack ? (
+          <div className="flex justify-start">
+            {needsClient && !slackAppOpened ? (
+              <Button
+                key="create-slack-app"
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  openExternalLink(slackAppSetup(connectorCallbackUrl(), newSlack, []).url);
+                  setSlackAppOpened(true);
+                }}
+              >
+                {t("settings.connectors.slackCreate")}
+                <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+              </Button>
+            ) : (
+              <Button type="submit" variant="primary" size="sm" disabled={!canSubmit} data-connector-submit="">
+                {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
+                {t("settings.connectors.slackConnect")}
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/70 pt-4">
             <div className="flex gap-2">
