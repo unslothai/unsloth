@@ -213,6 +213,38 @@ def _worker(rank, world, port, out, case, tmp, env):
             res["sharded"] = native.is_native_fsdp2(trainer.model)
             res["accelerate_fsdp"] = os.environ.get("ACCELERATE_USE_FSDP")
             res["distributed_type"] = str(trainer.accelerator.distributed_type)
+        elif case == "causal_smoothing":
+            from transformers import LlamaConfig, LlamaForCausalLM
+            from transformers.trainer_pt_utils import LabelSmoother
+
+            torch.manual_seed(7)
+            model = LlamaForCausalLM(
+                LlamaConfig(
+                    vocab_size = 32,
+                    hidden_size = 32,
+                    intermediate_size = 64,
+                    num_hidden_layers = 2,
+                    num_attention_heads = 4,
+                    num_key_value_heads = 2,
+                )
+            )
+            args = _targs(os.path.join(tmp, "out"), label_smoothing_factor = 0.1)
+            trainer = Trainer(model = model, args = args)
+            ids = torch.tensor([[1, 5, 7, 9, 2], [1, 8, 3, 2, 0]])
+            labels = ids.masked_fill(ids == 0, -100)
+            loss, outputs = trainer.compute_loss(
+                model, {"input_ids": ids, "labels": labels}, return_outputs = True
+            )
+            # fp64 oracle: next-token targets (logits[:, :-1] against labels[:, 1:]).
+            reference = torch.nn.functional.cross_entropy(
+                outputs.logits[:, :-1].reshape(-1, 32).double(),
+                labels[:, 1:].reshape(-1),
+                label_smoothing = 0.1,
+            )
+            res["native"] = native.is_native_fsdp2(model)
+            res["stock"] = type(trainer.label_smoother) is LabelSmoother
+            res["error"] = (loss.double() - reference).detach().abs().item()
+            loss.backward()
         elif case == "named_adapter":
             cfg = native.FSDP2Config(param_dtype = torch.float32)
             ckpt = os.path.join(tmp, "ckpt")
@@ -268,6 +300,12 @@ def _run(
         print("ARGS_RESULT", case, rank, r)
         assert "crash" not in r, r["crash"]
     return results
+
+
+def test_native_causal_label_smoothing_shifts_targets(tmp_path):
+    pytest.importorskip("transformers")
+    for rank, r in _run("causal_smoothing", tmp_path).items():
+        assert r["native"] and r["stock"] and r["error"] < 1e-6, (rank, r)
 
 
 def test_positional_optimizer_is_refused(tmp_path):
