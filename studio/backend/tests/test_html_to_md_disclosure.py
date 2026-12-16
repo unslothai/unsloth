@@ -240,5 +240,6 @@ def test_noscript_probe_counts_spaces_like_visible_text(main_content):
         for i in range(15)
     )
     para = " ".join(["Plan costs ten per seat."] * 9) + " Refunds ok."
-    html = f'<html><body>{toggles}<div id="root"></div><noscript><p>{para}</p></noscript></body></html>'
-    assert "Refunds ok." in html_to_markdown(html, main_content = main_content)
+    html = f'<html><body>{toggles}<div id="root"></div><noscript><p>{para}</p>'
+    for tail in ("</noscript></body></html>", ""):  # "" = fetch cap cut the page
+        assert "Refunds ok." in html_to_markdown(html + tail, main_content = main_content)

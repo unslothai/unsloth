@@ -2899,6 +2899,8 @@ def _noscript_text_chars(source_html: str) -> int:
             body = source_html[start : match.start()]
             total += len(" ".join(_ANY_TAG.sub(" ", body).split()))
             start = None
+    if start is not None:  # a capped fetch can cut the page inside noscript
+        total += len(" ".join(_ANY_TAG.sub(" ", source_html[start:]).split()))
     return total
 
 
