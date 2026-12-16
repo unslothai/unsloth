@@ -13046,6 +13046,8 @@ class LlamaCppBackend:
         self._mtp_draft_suppressed_path: Optional[str] = None
         # Only 'unloadable' judges the contents, so only it reloads on repair.
         self._mtp_draft_suppressed_reason: Optional[str] = None
+        # The _Old Inkling DSpark sidecar the request named when the 7900 XTX W1 launch ran the mainline one.
+        self._inkling_hip_w1_old_path: Optional[str] = None
         # binary_no_mtp / binary_outdated: a newer prebuilt helps; runtime_error: maybe not.
         self._spec_fallback_reason: Optional[str] = None
         # Auto dropped the gemma-4 MTP drafter for the expert cache (_GEMMA_SPILL_MTP_CACHE_ENV).
@@ -14822,6 +14824,9 @@ class LlamaCppBackend:
                 requested_draft = Path(intent_draft).resolve() if intent_draft else None
                 # A drafter dropped on purpose counts as launched, else this reloads forever.
                 _loaded = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                # The W1 launch runs the mainline sidecar for a request naming _Old.
+                if self._mtp_draft_path and getattr(self, "_inkling_hip_w1_old_path", None):
+                    _loaded = self._inkling_hip_w1_old_path
                 loaded_draft = Path(_loaded).resolve() if _loaded else None
             except OSError:
                 return False
@@ -32893,6 +32898,7 @@ class LlamaCppBackend:
         mmproj_path = intent.mmproj_path
         mtp_draft_path = intent.mtp_draft_path
         _ink_w1_host = 0
+        _ink_old_path: Optional[str] = None
         dspark_draft_path = intent.dspark_draft_path
         dflash_draft_path = intent.dflash_draft_path
         hf_repo = intent.hf_repo
@@ -33789,6 +33795,7 @@ class LlamaCppBackend:
                 self._mtp_draft_path = None
                 self._mtp_draft_suppressed_path = None
                 self._mtp_draft_suppressed_reason = None
+                self._inkling_hip_w1_old_path = None
                 # Clear the no-drafter verdict here too, as _build_speculative_flags does; a stale
                 # one would relaunch on every Apply via the dedupe rules.
                 self._spec_fallback_reason = None
@@ -35103,6 +35110,7 @@ class LlamaCppBackend:
                     ):
                         _ink_main = self._inkling_hip_w1_mainline(binary, mtp_draft_path)
                         if _ink_main:
+                            _ink_old_path = mtp_draft_path
                             mtp_draft_path = _ink_main
                             _ink_w1_host = _INKLING_DSPARK_W1_BYTES
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
@@ -45948,6 +45956,9 @@ class LlamaCppBackend:
                     self._mtp_draft_path = launch_mtp_draft_path
                     self._mtp_draft_suppressed_path = _suppressed_draft_path
                     self._mtp_draft_suppressed_reason = _suppressed_draft_reason
+                    self._inkling_hip_w1_old_path = (
+                        _ink_old_path if launch_mtp_draft_path == mtp_draft_path else None
+                    )
                     logger.warning(
                         "llama-server loaded successfully on CPU after the "
                         "auto-selected Vulkan backend %s. GPU acceleration "
@@ -45985,6 +45996,9 @@ class LlamaCppBackend:
                 self._mtp_draft_path = launch_mtp_draft_path
                 self._mtp_draft_suppressed_path = _suppressed_draft_path
                 self._mtp_draft_suppressed_reason = _suppressed_draft_reason
+                self._inkling_hip_w1_old_path = (
+                    _ink_old_path if launch_mtp_draft_path == mtp_draft_path else None
+                )
                 if hf_variant:
                     self._hf_variant = hf_variant
                 elif gguf_path:
@@ -48592,6 +48606,7 @@ class LlamaCppBackend:
             self._mtp_draft_path = None
             self._mtp_draft_suppressed_path = None
             self._mtp_draft_suppressed_reason = None
+            self._inkling_hip_w1_old_path = None
             self._spec_fallback_reason = None
 
             self._mmproj_fallback_reason = None

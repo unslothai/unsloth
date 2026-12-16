@@ -244,6 +244,8 @@ def test_load_model_wiring():
     block = src[src.rindex("if (", 0, emit) : emit]
     assert "_ink_w1_host" in block and '"--model-draft" in spec_flags' in block
     assert src.count("_ink_w1_host = _INKLING_DSPARK_W1_BYTES") == 1
+    # Both launch commits (GPU and CPU fallback) record the _Old path the swap replaced.
+    assert src.count("_ink_old_path if launch_mtp_draft_path == mtp_draft_path else None") == 2
 
 
 def test_capability_probe_needs_all_three_draft_flags():
@@ -256,3 +258,54 @@ def test_capability_probe_needs_all_three_draft_flags():
         "--spec-draft-threads-batch",
     ):
         assert f'_is_real("{name}")' in probe
+
+
+def _reuses(tmp_path, *, loaded, swapped_from, requested):
+    from core.inference.llama_cpp import GgufLoadIntent
+
+    model = tmp_path / "Inkling-2-Mini-UD-Q4_K_XL.gguf"
+    model.write_bytes(b"")
+    backend = B()
+    backend._process = object()
+    backend._healthy = True
+    backend._model_identifier = "owner/repo"
+    backend._requested_n_ctx = 8192
+    backend._cache_type_kv = None
+    backend._reasoning_budget = -1
+    backend._reasoning_budget_message = ""
+    backend._speculative_type = "draft-dspark"
+    backend._spec_drafter_kind = "dspark"
+    backend._requested_spec_mode = "auto"
+    backend._chat_template_override = None
+    backend._is_vision = False
+    backend._extra_args = None
+    backend._extra_args_source = None
+    backend._gguf_path = str(model)
+    backend._mtp_draft_path = loaded
+    backend._inkling_hip_w1_old_path = swapped_from
+    return backend.adopt_load_intent_if_matched(
+        GgufLoadIntent(
+            gguf_path = str(model),
+            model_identifier = "owner/repo",
+            hf_variant = None,
+            n_ctx = 8192,
+            cache_type_kv = None,
+            speculative_type = "auto",
+            chat_template_override = None,
+            extra_args = None,
+            is_vision = False,
+            dspark_draft_path = requested,
+        )
+    )
+
+
+def test_a_repeat_load_reuses_the_swapped_server(tmp_path):
+    """The W1 launch runs the mainline head for a request naming _Old; the same request again must not
+    tear the server down and relaunch it on every Apply."""
+    old = _sidecars(tmp_path)
+    main = str(tmp_path / _INKLING_DSPARK_MAINLINE)
+    assert _reuses(tmp_path, loaded = main, swapped_from = old, requested = old)
+    # Without the record the mainline path reads as a changed drafter.
+    assert not _reuses(tmp_path, loaded = main, swapped_from = None, requested = old)
+    # A request naming the mainline file itself is a different launch.
+    assert not _reuses(tmp_path, loaded = main, swapped_from = old, requested = main)
