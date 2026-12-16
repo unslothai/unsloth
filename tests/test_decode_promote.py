@@ -380,3 +380,18 @@ def test_kv_bytes_reads_per_layer_configs_on_any_transformers(mod):
     model = types.SimpleNamespace(config = Heterogeneous())
     per_token = 2 * 4 * 256 * 2 + 2 * 1 * 512 * 2
     assert mod._kv_bytes(model, rows = 3, tokens = 10) == 3 * 10 * per_token
+
+
+def test_kv_bytes_counts_global_head_dim_without_per_layer_configs(mod):
+    # Gemma 4 on transformers before per_layer_config: full layers read global_head_dim / num_global_key_value_heads.
+    config = types.SimpleNamespace(
+        num_hidden_layers = 3,
+        num_attention_heads = 8,
+        num_key_value_heads = 4,
+        head_dim = 256,
+        global_head_dim = 512,
+        num_global_key_value_heads = 1,
+        layer_types = ["sliding_attention", "sliding_attention", "full_attention"],
+    )
+    per_token = 2 * (2 * 4 * 256 * 2) + 2 * 1 * 512 * 2
+    assert mod._kv_bytes(types.SimpleNamespace(config = config), rows = 1, tokens = 10) == 10 * per_token

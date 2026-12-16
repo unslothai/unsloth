@@ -100,20 +100,33 @@ def _kv_bytes(model, rows, tokens):
     layers = int(getattr(config, "num_hidden_layers", 0) or 0)
     per_layer = _config_attr(config, "per_layer_config")
 
-    def per_token(layer):
+    def per_token(
+        layer,
+        kv_heads = None,
+        head_dim = None,
+    ):
         heads = int(
-            _config_attr(layer, "num_key_value_heads")
+            kv_heads
+            or _config_attr(layer, "num_key_value_heads")
             or _config_attr(layer, "num_attention_heads", 0)
             or 0
         )
-        head_dim = _config_attr(layer, "head_dim")
+        head_dim = head_dim or _config_attr(layer, "head_dim")
         if head_dim is None and heads:
             head_dim = int(_config_attr(layer, "hidden_size", 0) or 0) // max(
                 1, int(_config_attr(layer, "num_attention_heads", heads) or heads)
             )
         return 2 * heads * int(head_dim or 0) * 2
 
-    shared = per_token(config) if per_layer is None else None
+    shared = full = None
+    if per_layer is None:
+        shared = per_token(config)
+        # Gemma 4 before per_layer_config: full-attention layers keep their own head_dim / kv heads.
+        full = per_token(
+            config,
+            _config_attr(config, "num_global_key_value_heads"),
+            _config_attr(config, "global_head_dim"),
+        )
     types = list(getattr(config, "layer_types", None) or ["full_attention"] * layers)
     total = 0
     for index, kind in enumerate(types[:layers] if layers else types):
@@ -126,7 +139,7 @@ def _kv_bytes(model, rows, tokens):
                 layer = config
             total += per_token(layer) * tokens
         else:
-            total += shared * tokens
+            total += (full if kind == "full_attention" else shared) * tokens
     return total * rows
 
 
