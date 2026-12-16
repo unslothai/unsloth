@@ -3503,6 +3503,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll apply the edits. Does that look good? If so, I'll apply them.",
             "I'll apply the edits. Ready to proceed? If so, I'll apply them.",
             "I'll apply the edits. Is that okay with you? If so, I'll write it.",
+            "I'll apply the edits. Sound good? If so, I'll apply them.",
+            "I'll apply the edits. Do these changes look right? If so, I'll apply them.",
             "I'll apply the edits. I will wait.",
             "I'll apply the edits. I'm waiting.",
             "I've drafted the edits — let me know and I'll apply them.",
@@ -3574,6 +3576,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll search the docs. Is the API key set? If yes, I'll call it.",
             "I'll start the server and I'm waiting for it to boot, then I'll check.",
             "I'll run the build - it will let me know and I'll fix errors.",
+            "I'll check the server. Is it ready? If so, I'll run the integration tests.",
+            "I'll run it. Is the output okay? If so, I'll deploy.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 

@@ -233,7 +233,8 @@ _HAND_BACK = re.compile(
 )
 _IF_SO = re.compile(r"(?i)\W*if\s+(?:so|yes)\b")
 _ASKS_USER = re.compile(
-    r"(?i)\byour?\b|\b(?:look|sound|seem)s?\s+(?:good|right|ok(?:ay)?|fine)\b|\bready\b|\bok(?:ay)?\b"
+    r"(?i)\byour?\b|^\W*(?:(?:does|do|is|are)\s+)?(?:(?:that|this|these|those)(?:\s+\w+)?\s+)?(?:look|sound|seem)s?\s+(?:good|right|ok(?:ay)?|fine)\b"
+    r"|^\W*(?:are\s+we\s+)?(?:ready|good)\s+to\s+(?:go|proceed|continue|apply)\b"
 )
 # Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
 _QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)")
