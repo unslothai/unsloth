@@ -251,14 +251,17 @@ test("llama.cpp resolves `-hf` repo ids, shards and dated checkpoints like the p
   assert.equal(getExternalReasoningCapabilities("llama_cpp", "unsloth/mystery-7b-GGUF").supportsReasoning, false);
 });
 
-test("vLLM forwards the model's own ladder; llama.cpp still clamps it", () => {
+test("vLLM and llama.cpp forward the model's own ladder", () => {
   // Qwen3.8's template accepts low / medium / xhigh only and raises on "high".
   const qwen = getExternalReasoningCapabilities("vllm", "Qwen/Qwen3.8-27B");
   assert.deepEqual([...qwen.reasoningEffortLevels], ["none", "low", "medium", "xhigh"]);
   const glm = getExternalReasoningCapabilities("vllm", "zai-org/GLM-5.3-FP8");
   assert.deepEqual([...glm.reasoningEffortLevels], ["low", "high", "max"]);
+  // High would fail on llama.cpp too; the backend fits levels to the template llama-server serves.
   const gguf = getExternalReasoningCapabilities("llama_cpp", "Qwen3.8-27B-Q4_K_M.gguf");
-  assert.deepEqual([...gguf.reasoningEffortLevels], ["none", "low", "medium", "high"]);
+  assert.deepEqual([...gguf.reasoningEffortLevels], ["none", "low", "medium", "xhigh"]);
+  const dsv4 = getExternalReasoningCapabilities("llama_cpp", "unsloth/DeepSeek-V4.1-Flash-1017-GGUF");
+  assert.ok(dsv4.reasoningEffortLevels.includes("max"));
 });
 
 test("a flagged vLLM connection takes a catalogued ladder and keeps the switch otherwise", () => {
