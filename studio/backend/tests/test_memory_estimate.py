@@ -5230,6 +5230,12 @@ class TestKvBytes:
         assert mm._declines_to_chunk(object, type("W", (), {"language_model": Gemma3()})())
         assert not mm._declines_to_chunk(object, Always())
         assert not mm._declines_to_chunk(object, Broken())
+        assert mm._declines_to_chunk(object, type("W", (Always,), {"language_model": Gemma3()})())
+        token = mm._DROPS_VISION.set(True)
+        try:
+            assert not mm._declines_to_chunk(object, Gemma3())
+        finally:
+            mm._DROPS_VISION.reset(token)
 
     def test_a_cache_converted_before_prefill_is_never_charged_at_full_width(self):
         plan = [_GROWING, _RECURRENT]
