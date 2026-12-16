@@ -167,7 +167,10 @@ class RawTextDataLoader:
         bos = []
         bos_id = getattr(self.tokenizer, "bos_token_id", None)
         if return_tokenized and bos_id is not None and chunk_size > 2:
-            if list(self.tokenizer("a")["input_ids"])[:1] == [bos_id]:
+            probe = self.tokenizer("a")["input_ids"]
+            if len(probe) and hasattr(probe[0], "__len__"):  # batch-shaped, unwrapped as for the text below
+                probe = probe[0]
+            if list(probe[:1]) == [bos_id]:
                 bos = [bos_id]
                 chunk_size -= 1
                 stride = min(stride, chunk_size - 1)

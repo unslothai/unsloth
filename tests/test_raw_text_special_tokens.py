@@ -173,3 +173,20 @@ def test_tokenized_chunks_start_with_one_bos_when_the_tokenizer_adds_it(
     assert all(ids[1:2] != [tokenizer.bos_token_id] for ids in chunks)
     assert max(map(len, chunks)) <= chunk_size
     assert chunks[-1][-1] == tokenizer.eos_token_id
+
+
+def test_tokenized_chunks_get_bos_from_a_batch_shaped_tokenizer(raw_text, tokenizer):
+    class BatchShaped(type(tokenizer)):
+        def __call__(self, *args, **kwargs):
+            encoded = super().__call__(*args, **kwargs)
+            if "return_tensors" not in kwargs:  # a "pt" result is already batch-shaped
+                encoded["input_ids"] = [encoded["input_ids"]]
+            return encoded
+
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    tokenizer.__class__ = BatchShaped
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 64, stride = 0)
+
+    assert loader.chunk_text("alpha beta")[0]["input_ids"] == [2, 5, 6, 1]
