@@ -445,6 +445,29 @@ def test_a_folder_row_can_clear_the_picked_files_flags(override_store, tmp_path,
     assert not resolved.get("llama_extra_args") and resolved.get("reasoning_budget", -1) == -1
 
 
+def test_a_path_qualified_selector_can_clear_the_picked_files_flags(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/distilled")
+    folder = weights.parent.parent
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    selector = "distilled/abliterated-Q6_K"
+    assert settings.resolve_override_for_load(str(folder), None, selector)[0] == str(weights)
+    _put(f"{folder}:{selector}", llama_extra_args = [])
+    key, resolved = settings.resolve_override_for_load(str(folder), None, selector)
+    assert key == f"{folder}:{selector}" and not resolved.get("llama_extra_args")
+
+
+def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(override_store, tmp_path):
+    snapshot = tmp_path / "models--org--M-GGUF" / "snapshots" / "abc"
+    weights = snapshot / "M-Q6_K.gguf"
+    snapshot.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override("org/M-GGUF:Q6_K", llama_extra_args = ["--keep", "8"])
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    _put(f"{snapshot}:Q6_K", custom_context_length = 4096)
+    _, resolved = settings.resolve_override_for_load(str(snapshot), "org/M-GGUF", "Q6_K")
+    assert resolved["llama_extra_args"] == ["--keep", "8"]
+
+
 @pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget"])
 def test_a_clear_under_a_bare_folder_row_keeps_reading_it(override_store, tmp_path, cleared):
     # The bare folder row answers before the file's, so no quant row is needed to shadow the file.

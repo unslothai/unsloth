@@ -2856,12 +2856,18 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
         split_quant_suffix,
     )
 
-    split = split_quant_suffix(model_id)
-    file_id = folder_quant_fallback_key(*split) if split is not None else None
-    if not file_id or not get_model_override(file_id):
+    # A path-qualified selector (``sub/model-Q4_K_M``) is no quant suffix; the folder probe vets it.
+    split = split_quant_suffix(model_id) or model_id.rpartition(":")[::2]
+    if not all(split):
         return None
     folder, variant = split
-    for key in override_lookup_candidates(folder, None, variant):
+    file_id = folder_quant_fallback_key(folder, variant)
+    if not file_id or not get_model_override(file_id):
+        return None
+    for key in (
+        *override_lookup_candidates(folder, None, variant),
+        *cached_repo_alias_keys(model_id),
+    ):
         if (resolve_model_override_key(key) or key) != ignoring and get_model_override(key):
             return None
     return file_id
