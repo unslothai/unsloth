@@ -2479,6 +2479,19 @@ fn main() {
             "AppImage WebKitGTK runtime: {}; WebKitGTK {major}.{minor}.{micro}",
             appimage_webkit::mode_label(|name| std::env::var_os(name))
         );
+        if let Some((reason, actionable)) =
+            appimage_webkit::bundled_reason(|name| std::env::var_os(name))
+        {
+            let line = format!(
+                "AppImage runs on its bundled Ubuntu 22.04 WebKitGTK and libsoup, not the host's: \
+                 {reason}"
+            );
+            if actionable {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if appimage_webkit::host_lacks_audio_sink() {
