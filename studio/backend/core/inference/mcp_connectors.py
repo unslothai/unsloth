@@ -215,7 +215,8 @@ CONNECTORS: tuple[Connector, ...] = (
         "Manage sites and CMS collections.",
         "https://mcp.webflow.com/mcp",
         "https://developers.webflow.com/mcp/reference/overview",
-    ),    _work(
+    ),
+    _work(
         "stripe",
         "Stripe",
         "Look up payments, customers and invoices.",
