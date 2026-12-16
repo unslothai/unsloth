@@ -2707,7 +2707,9 @@ def _select_main_scope_render(
             best_render = rendered
             best_visible = visible
             best_at = i
-    if best_render and not _H1_LINE.search(best_render):
+    if best_render and not _H1_LINE.search(
+        site_links.clean(best_render) if site_links is not None else best_render
+    ):
         best_render = (
             _headline_before(
                 source_html, renderer, best_at, best_visible, site_links, span_char_limit
@@ -2722,7 +2724,7 @@ def _select_main_scope_render(
     )
 
 
-_H1_LINE = re.compile(r"^#\s", re.MULTILINE)
+_H1_LINE = re.compile(r"^\[?#\s", re.MULTILINE)
 _PLAIN_H1 = re.compile(r"#[ \t]+[^\s\[]")
 _LINK_TEXT = re.compile(r"\[([^\[\]]*)\]\(")
 _LINK_ONLY_ITEM = re.compile(r"[ \t]*[*-] \[[^\]]*\]\([^)]*\)[ \t]*$")

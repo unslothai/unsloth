@@ -143,3 +143,14 @@ def test_unmatched_brackets_before_the_article_stay_linear():
     start = time.perf_counter()
     html_to_markdown(html, main_content = True)
     assert time.perf_counter() - start < 1.5
+
+
+@pytest.mark.parametrize("site", [False, True])
+def test_article_with_a_linked_title_is_unchanged(site):
+    html = (
+        "<body><div><h1>Latest News</h1></div><main><article>"
+        f"<a href='/story'><h1>Actual story title</h1></a>{_BODY}</article>{_SIDEBAR}</main></body>"
+    )
+    out = _convert(html, site)
+    assert out.startswith("[# Actual story title]")
+    assert "Latest News" not in out
