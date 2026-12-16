@@ -7270,26 +7270,38 @@ def _adopt_hermes_entry(target: Path, entry: Path) -> None:
     typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
 
 
+def _hermes_copy_digest(path: Path) -> str:
+    if path.is_symlink() or _is_junction(path):
+        raise OSError(f"unexpected link in Hermes copy: {path}")
+    if path.is_dir():
+        digest = hashlib.sha256(b"dir")
+        for child in sorted(path.iterdir()):
+            digest.update(os.fsencode(child.name) + b"\0")
+            digest.update(_hermes_copy_digest(child).encode("ascii"))
+    elif path.is_file():
+        digest = hashlib.sha256(b"file")
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    else:
+        raise OSError(f"unexpected entry in Hermes copy: {path}")
+    return digest.hexdigest()
+
+
 def _link_hermes_user_files(home: Path) -> None:
-    # Hermes reads and writes memories, SOUL.md and skills under HERMES_HOME: link the user's so they load and what Hermes saves outlives the session.
     manifest = home / _HERMES_USER_FILES_MANIFEST
-    try:
-        linked = json.loads(manifest.read_text(encoding = "utf-8"))["entries"]
-    except (OSError, ValueError, TypeError, KeyError):
-        linked = []
+    previous = _read_json_object(manifest) or {}
     found = _hermes_source_home(home)
     for name in _HERMES_USER_FILES:
         target = home / name
         if target.is_symlink() or _is_junction(target):
             _remove_overlay_entry(target)
-        elif isinstance(linked, list) and name in linked and os.path.lexists(target):
-            # A copy where links are denied: keep what Hermes added to it, then refresh it.
-            if found is not None and target.is_dir():
-                with contextlib.suppress(OSError):
-                    _move_new_hermes_files(target, (found[0] / name).resolve(strict = False))
-            if os.path.lexists(target):
-                _remove_overlay_entry(target)
-    entries = []
+        elif name in previous and os.path.lexists(target):
+            # Leave changed copies for adoption or backup, just like pre-link sessions.
+            with contextlib.suppress(OSError):
+                if _hermes_copy_digest(target) == previous[name]:
+                    _remove_overlay_entry(target)
+    copies = {}
     for name in _HERMES_USER_FILES if found is not None else ():
         entry = (found[0] / name).resolve(strict = False)
         target = home / name
@@ -7302,10 +7314,11 @@ def _link_hermes_user_files(home: Path) -> None:
                 continue
             if not _link_codex_entry(entry, target):
                 raise OSError("no symlink or junction")
-            entries.append(name)
+            if not target.is_symlink() and not _is_junction(target):
+                copies[name] = _hermes_copy_digest(target)
         except OSError as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
-    _write_private_json(manifest, {"entries": entries})
+    _write_private_json(manifest, copies)
 
 
 def _hermes_env_key(line: str) -> str:

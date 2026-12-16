@@ -8559,6 +8559,38 @@ def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch):
     assert "unsloth-old" not in result.output
 
 
+def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+
+    def denied(self, *args, **kwargs):
+        raise OSError("no symlinks")
+
+    monkeypatch.setattr(start.Path, "symlink_to", denied)
+    monkeypatch.setattr(start, "_create_directory_junction", lambda *_: False)
+    home = tmp_path / "agents" / "hermes"
+    argv = ["hermes", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, argv).exit_code == 0
+    (home / "SOUL.md").write_text("Edited personality.\n")
+    category = home / "skills" / "personal"
+    (category / "standup" / "SKILL.md").write_text("edited\n")
+    (category / "new").mkdir()
+    (category / "new" / "SKILL.md").write_text("new skill\n")
+
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    assert (home / "SOUL.md.unsloth-old").read_text() == "Edited personality.\n"
+    backup = home / "skills.unsloth-old" / "personal"
+    assert (backup / "standup" / "SKILL.md").read_text() == "edited\n"
+    assert (backup / "new" / "SKILL.md").read_text() == "new skill\n"
+    assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
+    assert (category / "standup" / "SKILL.md").read_text() == "standup\n"
+
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    assert "unsloth-old" not in result.output
+
+
 @pytest.mark.parametrize(("found", "warned"), [("v20.19.5", True), ("v22.19.0", False)])
 def test_pi_warns_when_node_is_older_than_it_needs(monkeypatch, capsys, found, warned):
     monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: "/usr/bin/node")
