@@ -120,3 +120,21 @@ def test_menu_toggle_does_not_block_the_noscript_fallback(panel, main_content):
         f'<div id="root"></div><noscript><article><p>{_INTRO}</p></article></noscript></body></html>'
     )
     assert "Pricing sentence 7" in html_to_markdown(html, main_content = main_content)
+
+
+def test_disclosed_article_does_not_replace_the_main_content():
+    answer = " ".join(f"Answer sentence {i} explains the refund terms." for i in range(8))
+    html = (
+        f"<html><body><main><h1>Pricing</h1><p>{_INTRO}</p>"
+        '<button aria-expanded="false" aria-controls="a">What is your refund policy?</button>'
+        f'<article id="a" hidden><p>{answer}</p></article>'
+        "<p>Free forever. No credit card.</p></main></body></html>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    for kept in (
+        "Pricing sentence 0",
+        "What is your refund policy?",
+        "Answer sentence 7",
+        "Free forever.",
+    ):
+        assert kept in out

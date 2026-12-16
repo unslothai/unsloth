@@ -2021,7 +2021,7 @@ class _MarkdownRenderer(HTMLParser):
 
         disclosure = _disclosure_targets(tag, attr_dict) if attr_dict else []
         if disclosure and (
-            self._hidden_marks or (_is_hidden_element(attr_dict) if hidden is None else hidden)
+            self._text_suppressed() or (_is_hidden_element(attr_dict) if hidden is None else hidden)
         ):
             disclosure = []
         self._disclosure_panels.update(disclosure)
