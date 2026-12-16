@@ -110,5 +110,6 @@ def test_cpu_resume_then_save_keeps_the_expert_lora_layout(tmp_path):
     saved = _run(tmp_path, "save")
     resumed = _run(tmp_path, "resume")
     assert saved["shapes"], saved
+    assert not saved["models_init_ran"], saved
     assert not resumed["models_init_ran"], resumed
     assert resumed["shapes"] == saved["shapes"]

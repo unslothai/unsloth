@@ -211,6 +211,24 @@ def _triton_missing():
     return False
 
 
+def _stub_package(sub):
+    """A bare unsloth.<sub> package (its __init__ not run), with a spec and bound on unsloth like a real import."""
+    import importlib.machinery
+    import sys
+
+    name = f"{__package__}.{sub}"
+    package = types.ModuleType(name)
+    package.__path__ = [os.path.join(os.path.dirname(os.path.abspath(__file__)), sub)]
+    package.__package__ = name
+    package.__spec__ = importlib.machinery.ModuleSpec(name, None, is_package = True)
+    package.__spec__.submodule_search_locations = package.__path__
+    sys.modules[name] = package
+    parent = sys.modules.get(__package__)
+    if parent is not None:
+        setattr(parent, sub, package)
+    return package
+
+
 def _import_without_triton(module, stub_models = False):
     """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton.
 
@@ -220,26 +238,17 @@ def _import_without_triton(module, stub_models = False):
     import sys
 
     name = f"{__package__}.{module}"
-    root = os.path.dirname(os.path.abspath(__file__))
-    models = f"{__package__}.models"
-    if stub_models and module.startswith("models.") and models not in sys.modules:
-        package = types.ModuleType(models)
-        package.__path__ = [os.path.join(root, "models")]
-        package.__package__ = models
-        sys.modules[models] = package
+    if stub_models and module.startswith("models.") and f"{__package__}.models" not in sys.modules:
+        _stub_package("models")
     try:
         return importlib.import_module(name)
     except ImportError:
         if not _triton_missing():
             raise
     for sub in ("kernels", "models"):
-        package_name = f"{__package__}.{sub}"
-        if package_name not in sys.modules:
-            # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
-            package = types.ModuleType(package_name)
-            package.__path__ = [os.path.join(root, sub)]
-            package.__package__ = package_name
-            sys.modules[package_name] = package
+        # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
+        if f"{__package__}.{sub}" not in sys.modules:
+            _stub_package(sub)
     return importlib.import_module(name)
 
 
