@@ -1229,9 +1229,34 @@ def _is_norm(module):
     return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
 
 
+def _task_head_weight_ids(model):
+    """Direct linear readouts of task models (score / classifier / qa_outputs), like lm_head an output layer."""
+    ids = set()
+    for module in model.modules():
+        name = type(module).__name__
+        for suffix, attrs in _TASK_HEADS:
+            if not name.endswith(suffix):
+                continue
+            for attr in attrs:
+                head = getattr(module, attr, None)
+                # Only the model's own attribute: inner MoE router "score" layers stay on Muon.
+                if isinstance(head, torch.nn.Linear):
+                    ids.add(id(head.weight))
+    return ids
+
+
+_TASK_HEADS = (
+    ("ForSequenceClassification", ("score", "classifier")),
+    ("ForTokenClassification", ("score", "classifier")),
+    ("ForQuestionAnswering", ("qa_outputs",)),
+)
+
+
 def _adamw_only_ids(model, legacy = False):
-    # legacy: routing from before norms and biases moved to AdamW, for old checkpoints.
+    # legacy: routing from before norms, biases and task heads moved to AdamW, for old checkpoints.
     ids = set(_embedding_weight_ids(model))
+    if not legacy:
+        ids |= _task_head_weight_ids(model)
     for module in model.modules():
         if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
             ids.update(id(p) for p in module.parameters(recurse = False))
@@ -4323,7 +4348,7 @@ def get_muon_cls_and_kwargs(args, model):
         print(
             "Unsloth: using Muon (optim = 'muon'): Newton-Schulz orthogonalized momentum for 2-D hidden "
             "weights (LoRA A / B included) and 3-D expert stacks (fused q / k / v and gate / up blocks each on "
-            "their own), AdamW for embeddings, lm_head, norms "
+            "their own), AdamW for embeddings, lm_head, classifier heads, norms "
             f"and biases. Muon lr is scaled by adjust_lr_fn = {kwargs.get('adjust_lr_fn', 'match_rms_adamw')!r}."
         )
     return UnslothMuon, kwargs
