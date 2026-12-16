@@ -121,8 +121,6 @@ def _post(
 ):
     def handle(request):
         if request.method == "GET" and request.url.path == "/v1/models":
-            # A custom connection may read the model listing before streaming (served context
-            # window, prompt-progress support): answer like a plain OpenAI-compatible server.
             return httpx.Response(200, json = {"object": "list", "data": []})
         assert request.method == "POST" and request.url.path == upstream
         assert json.loads(request.content)["stream"] is True
