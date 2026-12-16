@@ -628,14 +628,14 @@ export function useMcpMenu({
         label: server.display_name,
         url: server.url,
         displayName: server.display_name,
-        enabled: server.is_enabled,
+        enabled: server.is_enabled && mcpEnabledForChat,
         existing: server,
         hint: server.probe_error ?? undefined,
         icon: (
           <ConnectorLogo
             connectorId={entry?.id}
             name={server.display_name}
-            className="size-[calc(18px*var(--ui-space-scale,1))]"
+            className="size-[calc(16px*var(--ui-space-scale,1))]"
           />
         ),
         description,
