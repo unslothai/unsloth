@@ -541,13 +541,14 @@ async function recoverRun(
     metadata: Record<string, unknown>;
   }> = [];
   const generationRecoveries = new Map();
+  const approvals: string[] = [];
   const runtime = {
     models: [],
     registerThreadServerCancel() {},
     setThreadRunning() {},
     clearThreadServerCancel() {},
     // The real store has these; a stand-in missing them would make approval recovery look broken.
-    setToolConfirmation() {},
+    setToolConfirmation(_id: string, approval: string) { approvals.push(approval); },
     clearToolConfirmation() {},
     setLivePrefill() {},
     setLiveDecode() {},
@@ -672,6 +673,7 @@ async function recoverRun(
       shown.messages[0].message as { metadata?: { custom?: Record<string, unknown> } }
     ).metadata?.custom,
     imports,
+    approvals,
     replayFrom,
     snapshots,
   };
@@ -1884,4 +1886,40 @@ test("off-screen research keeps a store follower after creation or adoption", as
     assert.deepEqual(result.imports, []);
     assert.deepEqual(followed, [[run.id, run]]);
   }
+});
+
+test("the pending research placeholder keeps the search card without derived sources", async () => {
+  const events = [
+    { ...start("ws"), tool_name: "web_search" },
+    { ...end("ws"), result: "Title: Docs\nURL: https://docs.unsloth.ai/\nSnippet: guide" },
+    { ...start(), tool_name: "deep_research" },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+  ];
+  const settings = { inferenceRequest: { model: "local" } };
+  const ordinary = await recoverRun([], events.slice(0, 2), { researchSettings: settings });
+  assert.deepEqual(ordinary.content.map((part) => part.type), ["tool-call", "source"]);
+  for (const cursor of [0, events.length]) {
+    const recovered = await recoverRun(cursor ? ordinary.content : [], events, {
+      cursor,
+      researchSettings: settings,
+      context: {
+        getResearchThreadState: async () => ({ activeRun: null, hasRun: false }),
+        createResearchRun: async () => ({ id: "research", lastEventSeq: 1 }),
+      },
+    });
+    assert.equal(recovered.shownMetadata?.researchRunId, "research");
+    assert.deepEqual(recovered.content.map((part) => part.type), ["tool-call"]);
+  }
+});
+
+test("approval cards after the research marker still reach the user without the acknowledgment", async () => {
+  const result = await recoverRun([], [
+    { ...start(), tool_name: "deep_research" },
+    { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    { choices: [{ delta: { content: "Research started" } }] },
+    { ...start("next"), awaiting_confirmation: true, approval_id: "approve-next" },
+  ], { status: "running", researchSettings: { inferenceRequest: { model: "local" } } });
+  assert.deepEqual(result.approvals, ["approve-next"]);
+  assert.deepEqual(result.content.map((part) => part.type), ["tool-call"]);
+  assert.equal(result.content[0].toolName, "edit_file");
 });
