@@ -8320,10 +8320,8 @@ html[data-glass][data-glass-menus] .composer-plus-menu[data-slot],
 html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-menu[data-slot] {
   --plus-bg: var(--glass-page-popover);
   --plus-description: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
-  --plus-tint: color-mix(in srgb, var(--plus-bg) 15%, transparent);
+  --plus-tint: color-mix(in srgb, var(--plus-bg) 55%, transparent);
   --plus-heading-line: calc(var(--plus-font) * 18 / 13);
-  /* --glass-menu-fill at 85% of the menu floor, so strength and the readability floor still apply. */
-  background-color: color-mix(in srgb, var(--glass-page-popover) min(96%, calc(max(min(100%, calc(var(--glass-tint) + 30%)), var(--glass-read-floor, 0%), calc(var(--glass-menu-floor) * 0.85)) * var(--glass-opacity, 1))), transparent);
   background-image: linear-gradient(var(--plus-tint), var(--plus-tint));
 
   & > [data-slot="dropdown-menu-viewport"] {
@@ -8366,6 +8364,12 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   & [role="menuitem"]:not(.text-primary, .plus-customize-btn) {
     color: var(--popover-foreground);
   }
+}
+/* Frosted glass only: --glass-menu-fill at 85% of the menu floor, so strength and the readability
+   floor still apply. The Windows Transparent material has no data-glass, so it keeps the fill above. */
+html[data-glass][data-glass-menus] .composer-plus-menu[data-slot] {
+  --plus-tint: color-mix(in srgb, var(--plus-bg) 15%, transparent);
+  background-color: color-mix(in srgb, var(--glass-page-popover) min(96%, calc(max(min(100%, calc(var(--glass-tint) + 30%)), var(--glass-read-floor, 0%), calc(var(--glass-menu-floor) * 0.85)) * var(--glass-opacity, 1))), transparent);
 }
 /* Its fill is pinned (layered !important) to a surface resolved on <html>. */
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {
