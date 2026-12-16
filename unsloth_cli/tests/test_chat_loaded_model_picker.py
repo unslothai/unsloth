@@ -114,6 +114,47 @@ def test_enter_keeps_the_model_studio_has_loaded(studio):
     assert "Switching" not in result.output
 
 
+def test_picker_hides_the_resident_file_but_keeps_other_quants(studio, monkeypatch, tmp_path):
+    inference.ensure_studio_backend_path(seed_cache_env = False)
+    from hub.utils import gguf, gguf_sources
+
+    snapshot = tmp_path / "cache" / "snapshots" / "revision"
+    copy = tmp_path / "other" / "snapshots" / "revision"
+    snapshots = [snapshot, copy]
+    monkeypatch.setattr(gguf_sources, "gguf_cache_snapshots", lambda repo: snapshots if repo == LOADED else [])
+    variants = [
+        SimpleNamespace(quant = quant, filename = f"model-{quant}.gguf")
+        for quant in ("Q4_K_M", "Q8_0")
+    ]
+    monkeypatch.setattr(gguf, "list_local_gguf_variants", lambda path: (variants, False))
+    cached = str(snapshot / variants[0].filename)
+    other = str(snapshot / variants[1].filename)
+    rows = [
+        cat.ModelEntry("Downloaded", "cached copy", "Q4_K_M", cached),
+        cat.ModelEntry("Downloaded", "higher precision", "Q8_0", other),
+        cat.ModelEntry("Downloaded", "independent file", "Q4_K_M", QWEN),
+    ]
+    monkeypatch.setattr(cat, "list_chat_models", lambda: rows)
+    result = _chat("2\ny\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "cached copy" not in result.output
+    assert "independent file" in result.output
+    assert [load["model_path"] for load in studio["loads"]] == [other]
+
+    # Status cannot distinguish revisions. Keep the explicit path selectable.
+    snapshots.append(tmp_path / "cache" / "snapshots" / "older")
+    assert cached not in chatmod._resident_targets(LOADED, "Q4_K_M")
+
+
+def test_picker_lists_a_loaded_local_path_once(studio, monkeypatch):
+    studio["status"] = {**BUSY, "model_identifier": QWEN}
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Enter = 1" in result.output
+    assert "Qwen3-0.6B-GGUF" not in result.output
+    assert [load["model_path"] for load in studio["loads"]] == [QWEN]
+
+
 def test_picking_another_model_asks_before_unloading_the_loaded_one(studio):
     result = _chat("2\nn\n")
 

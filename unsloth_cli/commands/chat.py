@@ -158,6 +158,37 @@ def _drain_available_stdin() -> None:
         return
 
 
+def _resident_targets(loaded: str, quant: str) -> set[str]:
+    """Include the cached file only when the Hub id and quant identify one revision."""
+    targets = {loaded}
+    if not quant:
+        return targets
+    from unsloth_cli.commands.start import _is_hub_model_id
+
+    repo = loaded.removesuffix(f":{quant}")
+    if not _is_hub_model_id(repo):
+        return targets
+    try:
+        from hub.utils.gguf import list_local_gguf_variants
+        from hub.utils.gguf_sources import gguf_cache_snapshots
+
+        # Two cache roots can hold the same revision. A different revision or
+        # checkpoint is a real choice, even if the picker labels are identical.
+        matches = {}
+        for snapshot in gguf_cache_snapshots(repo):
+            variants, _ = list_local_gguf_variants(str(snapshot))
+            for variant in variants:
+                if variant.quant and variant.quant.casefold() == quant.casefold():
+                    key = (snapshot.name, variant.filename)
+                    matches.setdefault(key, set()).add(str(snapshot / variant.filename))
+        if len(matches) == 1:
+            targets.update(next(iter(matches.values())))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        # An unavailable cache should never prevent attaching to a live model.
+        pass
+    return targets
+
+
 def _pick_model(console, status: Optional[dict] = None) -> str:
     ensure_studio_backend_path()
     from unsloth_cli._model_catalog import ModelEntry, list_chat_models
@@ -170,7 +201,9 @@ def _pick_model(console, status: Optional[dict] = None) -> str:
     quant = status.get("gguf_variant") or ""
     name = loaded.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].removesuffix(f":{quant}")
     current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
-    entry = pick_model_entry(console, entries = [current, *list_chat_models()])
+    targets = _resident_targets(loaded, quant)
+    alternatives = [row for row in list_chat_models() if row.model not in targets]
+    entry = pick_model_entry(console, entries = [current, *alternatives])
     if entry is current or status.get("multi_model_mode") not in (None, "off"):
         return entry.model
     console.print(f"Switching the Unsloth server from {name} to {entry.name}.", markup = False)
