@@ -13350,6 +13350,8 @@ async def _maybe_auto_switch_model(
         # Only the owner's resident, loaded and advertised under other names, needs the source
         # comparison; a managed account keeps the reload and its access checks. A resident launched
         # with more than its files (extra args, vision off, a template) is not what the folder loads.
+        probed_intent = getattr(backend, "last_load_intent", None)
+        probed_alias = getattr(backend, "_openai_advertised_id", None)
         target_sources = (
             await asyncio.to_thread(
                 _local_gguf_load_identity,
@@ -13361,8 +13363,8 @@ async def _maybe_auto_switch_model(
                     backend.model_identifier,
                     getattr(backend, "_gguf_path", None),
                     getattr(backend, "hf_variant", None),
-                    getattr(backend, "_openai_advertised_id", None),
-                    getattr(backend, "last_load_intent", None),
+                    probed_alias,
+                    probed_intent,
                 ),
             )
             if target_is_gguf
@@ -13375,7 +13377,7 @@ async def _maybe_auto_switch_model(
             and not getattr(backend, "_chat_template_override", None)
             and {
                 backend.model_identifier.lower(),
-                (getattr(backend, "_openai_advertised_id", None) or "").lower(),
+                (probed_alias or "").lower(),
             }.isdisjoint({target_id.lower(), override_id.lower()})
             else None
         )
@@ -13468,6 +13470,9 @@ async def _maybe_auto_switch_model(
                 if (
                     not target_sources
                     or not target_sources[0]
+                    # A load can finish during the probe or while waiting for the swap gates.
+                    or backend.last_load_intent is not probed_intent
+                    or advertised != probed_alias
                     or not _looks_like_local_path(backend.model_identifier)
                     or resident != target_sources
                 ):

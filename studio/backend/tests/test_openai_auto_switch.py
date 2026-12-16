@@ -543,6 +543,35 @@ def test_folder_reuse_checks_the_engram_table(monkeypatch, tmp_path, loaded, sav
     assert [call.engram_precision for call in rec.calls] == ([saved] if reload else [])
 
 
+def test_folder_reuse_does_not_inherit_a_concurrent_loads_template(monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    previous = weights.with_name("abliterated-Q4_K_M.gguf")
+    previous.write_bytes(weights.read_bytes())
+    backend.model_identifier = backend._gguf_path = str(previous)
+    backend.hf_variant = "Q4_K_M"
+    backend._gguf_load_identity = LlamaCppBackend._gguf_load_source_identity(str(previous))
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(str(previous))
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+
+    @asynccontextmanager
+    async def waited_load_gate():
+        # A Chat load finishes while the folder request waits for the gate.
+        backend.model_identifier = backend._gguf_path = str(weights)
+        backend.hf_variant = "Q6_K"
+        backend._gguf_load_identity = LlamaCppBackend._gguf_load_source_identity(str(weights))
+        backend._chat_template_override = "{{ messages }}"
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), chat_template_override = backend._chat_template_override
+        )
+        yield
+
+    monkeypatch.setattr(kw, "model_load_gate", waited_load_gate)
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
 def _one_companion_root(monkeypatch, tmp_path):
     """Both sides search one empty root, so only the check under test can refuse the reuse."""
     from utils.models import model_config
