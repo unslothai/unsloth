@@ -499,6 +499,50 @@ export async function deleteLocalModel(path: string, id?: string): Promise<void>
   }
 }
 
+export const MOVABLE_LOCAL_SOURCES: ReadonlySet<string> = new Set([
+  "hf_cache",
+  "custom",
+  "models_dir",
+  "lmstudio",
+]);
+
+export interface MoveLocalModelResult {
+  status: string;
+  source_path: string;
+  destination_path: string;
+  symlink_created?: boolean;
+}
+
+export async function getModelsFolder(): Promise<string> {
+  const response = await authFetch("/api/hub/models-folder");
+  const data = await parseJsonOrThrow<{ path?: string }>(response);
+  return typeof data?.path === "string" ? data.path : "";
+}
+
+export async function moveLocalModel(
+  path: string,
+  destinationDir: string,
+  options?: { id?: string; leaveSymlink?: boolean },
+): Promise<MoveLocalModelResult> {
+  const response = await authFetch("/api/hub/local/move", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path,
+      destination_dir: destinationDir,
+      id: options?.id,
+      leave_symlink: Boolean(options?.leaveSymlink),
+    }),
+  });
+  try {
+    const result = await parseJsonOrThrow<MoveLocalModelResult>(response);
+    bumpInventoryVersion();
+    return result;
+  } finally {
+    invalidateGgufVariantsCache();
+  }
+}
+
 export async function listScanFolders(): Promise<ScanFolderInfo[]> {
   const response = await authFetch("/api/hub/scan-folders");
   const data = await parseJsonOrThrow<{ folders?: ScanFolderInfo[] }>(

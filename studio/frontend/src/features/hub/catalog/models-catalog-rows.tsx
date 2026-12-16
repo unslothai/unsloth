@@ -13,6 +13,7 @@ import {
   type GgufVariantDetail,
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
+  MOVABLE_LOCAL_SOURCES,
   deleteCachedModel,
   deleteLocalModel,
   deleteUploadedDataset,
@@ -21,6 +22,7 @@ import {
   listGgufVariants,
   useGgufVariantsCacheVersion,
 } from "../inventory";
+import { FolderExportIcon } from "@/lib/folder-icons";
 import {
   classifyUnslothSupport,
   formatBytes,
@@ -64,6 +66,7 @@ import type {
 } from "../types";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
 import { inventoryPinId } from "./inventory-pin";
+import { MoveModelDialog } from "./move-model-dialog";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
 
@@ -779,12 +782,55 @@ export const InventoryRow = memo(function InventoryRow({
       }
     : undefined;
   const localMenuRow = Boolean(localActionPath) && row.kind === "local";
+  const [moveOpen, setMoveOpen] = useState(false);
+  const movePath = isDataset
+    ? null
+    : row.kind === "cache"
+      ? (row.cachePath || null)
+      : MOVABLE_LOCAL_SOURCES.has(row.source) && row.path
+        ? row.path
+        : null;
+  const moveModelId = row.kind === "local" ? (row.loadId ?? undefined) : undefined;
+  const moveSource = isDataset
+    ? undefined
+    : row.kind === "cache"
+      ? "hf_cache"
+      : row.source;
+  const moveMenuItems = movePath
+    ? [
+        {
+          key: "move-to-folder",
+          label: "Move to folder…",
+          icon: (
+            <HugeiconsIcon
+              icon={FolderExportIcon}
+              strokeWidth={1.75}
+              className="size-icon"
+            />
+          ),
+          disabled: downloading,
+          onSelect: () => setMoveOpen(true),
+        },
+      ]
+    : undefined;
+  const moveDialog = movePath ? (
+    <MoveModelDialog
+      open={moveOpen}
+      onOpenChange={setMoveOpen}
+      modelLabel={rowModelId || title}
+      sourcePath={movePath}
+      source={moveSource}
+      modelId={moveModelId}
+      onMoved={() => onChange?.()}
+    />
+  ) : null;
   const rowMenu =
     deletableRepoId || (pinId && !localMenuRow) ? (
       <ModelRowMenu
         ariaLabel={`More options for ${deletableRepoId ?? rowModelId}`}
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
+        items={moveMenuItems}
         cachePath={
           isDataset || !deletableRepoId
             ? undefined
@@ -863,6 +909,7 @@ export const InventoryRow = memo(function InventoryRow({
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
         onReveal={() => revealLocalModel(localActionPath, row.loadId)}
+        items={moveMenuItems}
         del={
           DELETABLE_LOCAL_SOURCES.has(row.source)
             ? {
@@ -892,8 +939,82 @@ export const InventoryRow = memo(function InventoryRow({
 
   if (compact) {
     return (
+      <>
+        <CatalogRow
+          variant="flat"
+          selected={selected}
+          tooltip={tooltip}
+          label={title}
+          onClick={handleClick}
+        >
+          <div
+            className={cn(
+              "flex w-full items-center gap-2.5 transition-opacity",
+              dimmed && "opacity-25 group-hover/row:opacity-60",
+            )}
+          >
+            <OwnerAvatar
+              owner={row.owner}
+              repoName={title}
+              className="size-8 shrink-0 rounded-sm text-ui-12"
+              remote={false}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-ui-12p5 font-semibold leading-ui-16 text-foreground">
+                  {title}
+                </span>
+                {compactMarkers}
+              </div>
+              <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-ui-10p5 leading-ui-14 text-muted-foreground/75">
+                <span className="flex min-w-0 items-center gap-1">
+                  <span className="truncate">{subLabel}</span>
+                  {subLabel.toLowerCase() === "unsloth" && (
+                    <span
+                      aria-label="Verified Unsloth"
+                      className="hub-verified-badge size-3 shrink-0 text-verified"
+                    />
+                  )}
+                </span>
+                {formatLabel && (
+                  <>
+                    <MetaDivider />
+                    <span className="shrink-0">{formatLabel}</span>
+                  </>
+                )}
+                {paramLabel && (
+                  <>
+                    <MetaDivider />
+                    <span className="shrink-0 tabular-nums">{paramLabel}</span>
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2 text-ui-10p5 tabular-nums text-muted-foreground/70">
+              {row.kind === "cache" ? (
+                <CachedSizeChip
+                  repoId={row.repoId}
+                  totalBytes={row.bytes}
+                  isGguf={row.isGguf}
+                  isDataset={isDataset}
+                  cachePath={row.cachePath}
+                />
+              ) : trailing ? (
+                <span>{trailing}</span>
+              ) : null}
+              {rowMenu}
+            </div>
+          </div>
+        </CatalogRow>
+        {moveDialog}
+      </>
+    );
+  }
+
+  return (
+    <>
       <CatalogRow
-        variant="flat"
+        variant="card"
         selected={selected}
         tooltip={tooltip}
         label={title}
@@ -901,48 +1022,31 @@ export const InventoryRow = memo(function InventoryRow({
       >
         <div
           className={cn(
-            "flex w-full items-center gap-2.5 transition-opacity",
+            "flex w-full items-center gap-3 transition-opacity",
             dimmed && "opacity-25 group-hover/row:opacity-60",
           )}
         >
-          <OwnerAvatar
-            owner={row.owner}
-            repoName={title}
-            className="size-8 shrink-0 rounded-sm text-ui-12"
-            remote={false}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-ui-12p5 font-semibold leading-ui-16 text-foreground">
-                {title}
-              </span>
-              {compactMarkers}
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <OwnerAvatar
+              owner={row.owner}
+              repoName={title}
+              className="size-9 rounded-md"
+              remote={false}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-ui-13p5 font-semibold leading-ui-17 text-foreground">
+                  {title}
+                </span>
+                {statusMarkers}
+              </div>
+              {ownerLine}
             </div>
-            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-ui-10p5 leading-ui-14 text-muted-foreground/75">
-              <span className="flex min-w-0 items-center gap-1">
-                <span className="truncate">{subLabel}</span>
-                {subLabel.toLowerCase() === "unsloth" && (
-                  <span
-                    aria-label="Verified Unsloth"
-                    className="hub-verified-badge size-3 shrink-0 text-verified"
-                  />
-                )}
-              </span>
-              {formatLabel && (
-                <>
-                  <MetaDivider />
-                  <span className="shrink-0">{formatLabel}</span>
-                </>
-              )}
-              {paramLabel && (
-                <>
-                  <MetaDivider />
-                  <span className="shrink-0 tabular-nums">{paramLabel}</span>
-                </>
-              )}
-            </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2 text-ui-10p5 tabular-nums text-muted-foreground/70">
+
+          {metaChips}
+
+          <div className="flex w-[calc(96px*var(--ui-space-scale,1))] shrink-0 items-center justify-end text-right">
             {row.kind === "cache" ? (
               <CachedSizeChip
                 repoId={row.repoId}
@@ -952,74 +1056,23 @@ export const InventoryRow = memo(function InventoryRow({
                 cachePath={row.cachePath}
               />
             ) : trailing ? (
-              <span>{trailing}</span>
+              <span className="truncate text-ui-11p5 tabular-nums text-muted-foreground/70">
+                {trailing}
+              </span>
+            ) : sourceLabel ? (
+              <span className="truncate text-ui-11p5 text-muted-foreground/55">
+                {sourceLabel}
+              </span>
             ) : null}
+          </div>
+
+          <div className="flex w-9 shrink-0 items-center justify-end">
             {rowMenu}
           </div>
         </div>
       </CatalogRow>
-    );
-  }
-
-  return (
-    <CatalogRow
-      variant="card"
-      selected={selected}
-      tooltip={tooltip}
-      label={title}
-      onClick={handleClick}
-    >
-      <div
-        className={cn(
-          "flex w-full items-center gap-3 transition-opacity",
-          dimmed && "opacity-25 group-hover/row:opacity-60",
-        )}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <OwnerAvatar
-            owner={row.owner}
-            repoName={title}
-            className="size-9 rounded-md"
-            remote={false}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-ui-13p5 font-semibold leading-ui-17 text-foreground">
-                {title}
-              </span>
-              {statusMarkers}
-            </div>
-            {ownerLine}
-          </div>
-        </div>
-
-        {metaChips}
-
-        <div className="flex w-[calc(96px*var(--ui-space-scale,1))] shrink-0 items-center justify-end text-right">
-          {row.kind === "cache" ? (
-            <CachedSizeChip
-              repoId={row.repoId}
-              totalBytes={row.bytes}
-              isGguf={row.isGguf}
-              isDataset={isDataset}
-              cachePath={row.cachePath}
-            />
-          ) : trailing ? (
-            <span className="truncate text-ui-11p5 tabular-nums text-muted-foreground/70">
-              {trailing}
-            </span>
-          ) : sourceLabel ? (
-            <span className="truncate text-ui-11p5 text-muted-foreground/55">
-              {sourceLabel}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex w-9 shrink-0 items-center justify-end">
-          {rowMenu}
-        </div>
-      </div>
-    </CatalogRow>
+      {moveDialog}
+    </>
   );
 });
 

@@ -566,3 +566,30 @@ test("while a set is pinned, picking or loading another uses it once", () => {
     /if \(name === pinnedSet\) \{[\s\S]{0,120}pickSet\(wasSelected \? null : selectedSet, null\);/,
   );
 });
+
+test("moving a local folder preserves remembered, named and selected settings", () => {
+  const from = "/models/A/model.gguf";
+  const to = "/other/A/model.gguf";
+  perModel.savePerModelConfig(from, "Q4", config(32768));
+  saved.saveRunSettings(from, "Long", config(32768));
+  saved.setSelectedRunSettings(from, "Q4", "Long");
+  saved.setPinnedRunSettings(from, "Q4", "Long");
+  saved.saveRunSettings("/models/Another", "Short", config(4096));
+  saved.retargetLocalRunSettings("/models/A", "/other/A");
+  assert.equal(resolveInitialConfig(to, "Q4").config.customContextLength, 32768);
+  assert.equal(resolveInitialConfig(from, "Q4").remembered, false);
+  assert.equal(saved.listSavedRunSettings(to)[0]?.name, "Long");
+  assert.equal(saved.getSelectedRunSettings(to, "Q4"), "Long");
+  assert.equal(saved.getPinnedRunSettings(to, "Q4"), "Long");
+  assert.equal(saved.listSavedRunSettings("/models/Another").length, 1);
+});
+
+test("moving settings keeps existing destination sets and selections", () => {
+  saved.saveRunSettings("/old/a", "Long", config(32768));
+  saved.saveRunSettings("/new/a", "Long", config(8192));
+  saved.setSelectedRunSettings("/old/a", "Q4", "Long");
+  saved.setSelectedRunSettings("/new/a", "Q4", null);
+  saved.retargetLocalRunSettings("/old/a", "/new/a");
+  assert.equal(saved.listSavedRunSettings("/new/a")[0]?.config.customContextLength, 8192);
+  assert.equal(saved.getSelectedRunSettings("/new/a", "Q4"), null);
+});

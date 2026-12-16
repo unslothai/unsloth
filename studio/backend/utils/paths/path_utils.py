@@ -84,6 +84,14 @@ def drop_shadowed_appledouble_names(
     return [f for f in files if not (is_appledouble_name(f) and key(_shadowed_name(f)) in present)]
 
 
+MOVE_STAGING_PREFIX = ".unsloth-move-"
+
+
+def is_move_staging_name(name: str) -> bool:
+    """Whether *name* is a temporary staging entry created during a cross-device model move."""
+    return str(name).startswith(MOVE_STAGING_PREFIX)
+
+
 # Per-process cache to avoid repeated cache-dir scans for the same identifier.
 _CACHE_CASE_RESOLUTION_MEMO: dict[str, str] = {}
 

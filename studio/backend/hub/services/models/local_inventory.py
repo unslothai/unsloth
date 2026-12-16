@@ -48,7 +48,7 @@ from hub.services.models import common as model_common
 from hub.services.models.hermes import scan_hermes_dir
 from hub.services.models.ollama import scan_ollama_dir
 from utils.hidden_models import is_hidden_model
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, is_move_staging_name
 from utils.paths.scan_folder_health import (
     annotate_scan_folders,
     clear_scan_slow,
@@ -259,8 +259,11 @@ def _payload_evidence(scan_path: Path) -> tuple[bool, bool, tuple]:
     """Whether weights / quants could be torn (numbered shard, index, empty weight), plus a fingerprint of every file."""
     weights = quants = False
     fingerprint = []
-    for dirpath, _dirnames, filenames in os.walk(scan_path):
+    for dirpath, dirnames, filenames in os.walk(scan_path):
+        dirnames[:] = [d for d in dirnames if not is_move_staging_name(d)]
         for name in filenames:
+            if is_move_staging_name(name):
+                continue
             path = os.path.join(dirpath, name)
             try:
                 st = os.stat(path)
@@ -446,6 +449,8 @@ def _scan_models_dir(
         visited += 1
         if entry_limit is not None and visited > entry_limit:
             break
+        if is_move_staging_name(child.name):
+            continue
         try:
             is_dir = child.is_dir()
             # A loose mmproj, MTP drafter or imatrix is a companion, not a model of its own.
@@ -1085,6 +1090,8 @@ def _scan_lmstudio_dir(
     for child in children:
         if _consume_visit():
             break
+        if is_move_staging_name(child.name):
+            continue
         try:
             if not child.is_dir():
                 if (
@@ -1124,6 +1131,8 @@ def _scan_lmstudio_dir(
                 if _consume_visit():
                     exhausted = True
                     break
+                if is_move_staging_name(model_dir.name):
+                    continue
                 try:
                     if model_dir.is_dir():
                         has_model = _has_immediate_model_signal(model_dir)
@@ -1754,7 +1763,10 @@ def _scan_custom_folder(
             + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
         )
         if _is_listed(m)
-        if not any(p in (".studio_links", "ollama_links") for p in Path(m.path).parts)
+        if not any(
+            p in (".studio_links", "ollama_links") or is_move_staging_name(p)
+            for p in Path(m.path).parts
+        )
     ]
     if nested_roots:
         generic += [
