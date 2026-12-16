@@ -788,12 +788,16 @@ class UnslothTrainingArguments(_SFTConfig):
         loraplus_lr_ratio = None,
         **kwargs,
     ):
-        # Same positional order as the GPU class; Q-GaLore and LoRA+ are GPU-only, so they must stay unset.
-        if q_galore_config is not None or loraplus_lr_ratio is not None:
+        if q_galore_config is not None:
             raise NotImplementedError(
-                "Unsloth: q_galore_config / loraplus_lr_ratio are not supported on the CPU backend."
+                "Unsloth: q_galore_config is not supported on the CPU backend."
+            )
+        if loraplus_lr_ratio is not None and not loraplus_lr_ratio > 0:
+            raise ValueError(
+                f"Unsloth: loraplus_lr_ratio must be a positive number, got {loraplus_lr_ratio!r}."
             )
         self.embedding_learning_rate = embedding_learning_rate
+        self.loraplus_lr_ratio = loraplus_lr_ratio
         from unsloth.optimizers.muon import (
             _MUON_PLACEHOLDER,
             is_muon,
@@ -837,7 +841,8 @@ class UnslothTrainingArguments(_SFTConfig):
 class UnslothTrainer(_SFTTrainer):
     def create_optimizer(self, *args, **kwargs):
         embedding_lr = getattr(self.args, "embedding_learning_rate", None)
-        if embedding_lr is None or self.optimizer is not None:
+        ratio = getattr(self.args, "loraplus_lr_ratio", None)
+        if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return super().create_optimizer(*args, **kwargs)
         model = self.model
         decay = set(self.get_decay_parameter_names(model))
@@ -850,7 +855,8 @@ class UnslothTrainer(_SFTTrainer):
             )
         if any(key in optimizer_kwargs for key in ("params", "model", "optimizer_dict")):
             raise NotImplementedError(
-                f"Unsloth: embedding_learning_rate cannot be combined with optim = {self.args.optim!r} on CPU."
+                "Unsloth: embedding_learning_rate / loraplus_lr_ratio cannot be combined with "
+                f"optim = {self.args.optim!r} on CPU."
             )
         getter_ids = set()
         modules = [
@@ -864,8 +870,11 @@ class UnslothTrainer(_SFTTrainer):
             weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             if weight is not None:
                 getter_ids.add(id(weight))
-        row_ids = _trainable_token_row_ids(model)
+        # LoRA+ alone keeps the GPU's plain embedding split (by name or getter) at the base rate.
+        split_embeddings = embedding_lr is not None
+        row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
         embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids
+        lora_b_ids = set()
         groups, previous_groups, module_groups = {}, {}, {}
         layout_changed = False
         for name, param in model.named_parameters():
@@ -875,6 +884,10 @@ class UnslothTrainer(_SFTTrainer):
             was_embedding = (
                 name.endswith("modules_to_save.default.weight") or id(param) in getter_ids
             )
+            if not split_embeddings:
+                is_embedding = was_embedding
+            if ratio is not None and not is_embedding and ".lora_B." in name:
+                lora_b_ids.add(id(param))
             decays = name in decay
             groups.setdefault((is_embedding, decays), []).append(param)
             previous_groups.setdefault((was_embedding, decays), []).append(param)
@@ -883,18 +896,38 @@ class UnslothTrainer(_SFTTrainer):
             module_groups.setdefault((by_module, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
+        if ratio is not None and not lora_b_ids:
+            raise ValueError(
+                "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
+                "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
+            )
+        lr = optimizer_kwargs.get("lr", self.args.learning_rate)
+        if embedding_lr is None:
+            embedding_lr = lr
+
         def layout(groups):
-            # Match the GPU optimizer's parameter order.
-            return [
-                {
-                    "params": params,
-                    "lr": embedding_lr if is_embedding else self.args.learning_rate,
-                    "weight_decay": self.args.weight_decay if decays else 0.0,
-                }
-                for (is_embedding, decays), params in sorted(
-                    groups.items(), key = lambda kv: (kv[0][0], not kv[0][1])
-                )
-            ]
+            # Match the GPU optimizer's param-group order: base, LoRA+ B factors, embeddings; decay first.
+            result = []
+            for is_embedding, plus, group_lr in (
+                (False, False, lr),
+                (False, True, lr * (ratio or 1.0)),
+                (True, False, embedding_lr),
+            ):
+                for decays in (True, False):
+                    params = [
+                        param
+                        for param in groups.get((is_embedding, decays), ())
+                        if (id(param) in lora_b_ids) is plus
+                    ]
+                    if params:
+                        result.append(
+                            {
+                                "params": params,
+                                "lr": group_lr,
+                                "weight_decay": self.args.weight_decay if decays else 0.0,
+                            }
+                        )
+            return result
 
         grouped = layout(groups)
         if layout_changed:
