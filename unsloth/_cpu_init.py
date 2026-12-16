@@ -1216,9 +1216,11 @@ def _install_cpu_ademamix_layout_record():
 
     @functools.wraps(save)
     def _save_optimizer_and_scheduler(self, *args, **kwargs):
+        # Unwrapped here, not through models.portable_resume: importing unsloth.models applies Zoo's patches,
+        # which then read a Llama 4 stock PEFT expert LoRA as factor-swapped and rewrite every later save of it.
         inner = getattr(self, "optimizer", None)
-        if inner is not None:
-            inner = _import_without_triton("models.portable_resume")._inner(inner)
+        while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
+            inner = inner.optimizer
         register = getattr(inner, "register_state_dict_post_hook", None)
         if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
             return save(self, *args, **kwargs)
