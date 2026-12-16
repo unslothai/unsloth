@@ -196,3 +196,23 @@ def test_article_heading_after_a_code_block_is_its_title():
     )
     out = html_to_markdown(html, main_content = True)
     assert "# Story title" in out and "How to install Foo" not in out
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_headline_across_source_lines_is_sliced_at_the_right_offsets(newline):
+    html = newline.join(
+        [
+            "<body>",
+            "<div class='hero'>",
+            "  <h1>Grippe saisonnière : ce qu’il faut savoir</h1>",
+            "  <p>Par Zoë Martin</p>",
+            "</div>",
+            "<div><button aria-expanded='false' aria-controls='p'>Plus</button><div id='p' hidden>x</div></div>",
+            f"<article>{_BODY}</article>",
+            "</body>",
+        ]
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert out.startswith(
+        "# Grippe saisonnière : ce qu’il faut savoir\n\nPar Zoë Martin\n\nBody paragraph 0"
+    )
