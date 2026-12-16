@@ -93,6 +93,18 @@ def test_misaligned_layer_leaves_the_graph(monkeypatch, out_features, breaks):
     assert (sum(counters["graph_break"].values()) > 0) is breaks
 
 
+def test_misaligned_layer_stays_traced_under_fullgraph(monkeypatch):
+    # A graph break is Unsupported under fullgraph=True, so the layer keeps the traced path there.
+    peft, mod = _load(monkeypatch)
+    layer = _dora_layer(peft, 4, torch.bfloat16, "cpu")
+    x = torch.randn(2, 5, 64, dtype = torch.bfloat16)
+    fn = _fn(layer)
+    eager = fn(x)
+    torch._dynamo.reset()
+    traced = torch.compile(fn, backend = "eager", fullgraph = True)(x)
+    torch.testing.assert_close(traced, eager)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "Inductor pad_mm on CUDA")
 def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     peft, mod = _load(monkeypatch)

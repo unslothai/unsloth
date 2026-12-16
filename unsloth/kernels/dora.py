@@ -774,6 +774,26 @@ def _pad_mm_slices(base_result):
     return int(base_result.shape[-1]) % align != 0
 
 
+def _graph_break_is_fatal_now():
+    # fullgraph=True / error_on_graph_break on the tracing root; unknown (no tracer API) counts as fatal.
+    try:
+        from torch._dynamo.symbolic_convert import InstructionTranslator
+        tx = InstructionTranslator.current_tx()
+    except Exception:
+        return True
+    if tx is None:
+        return True
+    return bool(getattr(tx, "one_graph", True)) or bool(getattr(tx, "error_on_graph_break", False))
+
+
+# Evaluated at trace time (Dynamo cannot trace the tracer lookup); fullgraph is fixed per compile call.
+_graph_break_is_fatal = (
+    torch.compiler.assume_constant_result(_graph_break_is_fatal_now)
+    if hasattr(torch.compiler, "assume_constant_result")
+    else _graph_break_is_fatal_now
+)
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
@@ -805,13 +825,15 @@ def patch_peft_dora_factored_norm():
     ):
         if (
             base_result is not None
-            and _pad_mm_slices(base_result)
             and torch.compiler.is_compiling()
+            and _pad_mm_slices(base_result)
+            and not _graph_break_is_fatal()
         ):
             # Inductor's pad_mm pads this layer's output columns and hands back a strided slice, which the
             # combine saves for backward. With dynamic shapes the compiled backward then asserts that slice's
             # stride from the first traced length (e.g. Qwen4's 4-wide block_inject_weight on a T4:
-            # "expected size 2==2, stride 376==512"). Run this layer eagerly so the slice leaves the graph.
+            # "expected size 2==2, stride 376==512"). Run this layer eagerly so the slice leaves the graph;
+            # a fullgraph=True compile keeps it traced, since the break would be Unsupported there.
             return _eager_dora_forward(
                 self,
                 x,
