@@ -2130,6 +2130,8 @@ def install_portable_resume(trainer):
         finally:
             handle.remove()
 
+    # Only adds the layout record: the async checkpoint writer still treats this trainer as unsharded.
+    _save_optimizer_and_scheduler._unsloth_layout_record_only = prior_save is None
     trainer.__dict__["_load_optimizer_and_scheduler"] = _load_optimizer_and_scheduler
     if callable(getattr(type(trainer), "_save_optimizer_and_scheduler", None)):
         trainer.__dict__["_save_optimizer_and_scheduler"] = _save_optimizer_and_scheduler

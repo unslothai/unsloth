@@ -114,3 +114,33 @@ def test_trainer_save_records_the_layout(mods, monkeypatch, tmp_path):
     assert saved[KEY] is True
     # The hook is only held during the save.
     assert KEY not in opt.state_dict()
+
+
+def test_layout_save_wrapper_keeps_async_checkpoints(mods):
+    # A 1-GPU trainer stays unsharded for UNSLOTH_ASYNC_CHECKPOINT: the save wrapper only adds the record.
+    bo, pr = mods
+    from _rfx_models import _async_checkpoint as ac
+
+    class Trainer:
+        args = None
+
+        def _load_optimizer_and_scheduler(self, checkpoint):
+            pass
+
+        def _save_optimizer_and_scheduler(self, output_dir):
+            pass
+
+    trainer = Trainer()
+    trainer.model = torch.nn.Linear(4, 4)
+    trainer.optimizer = torch.optim.AdamW(trainer.model.parameters())
+    assert not ac._sharded(trainer)
+    assert pr.install_portable_resume(trainer)
+    assert "_save_optimizer_and_scheduler" in trainer.__dict__
+    assert not ac._sharded(trainer)
+    # A trainer that already replaced the save (tensor / expert parallel) stays sharded.
+    other = Trainer()
+    other.model = trainer.model
+    other.optimizer = trainer.optimizer
+    other._save_optimizer_and_scheduler = lambda output_dir: None
+    assert pr.install_portable_resume(other)
+    assert ac._sharded(other)

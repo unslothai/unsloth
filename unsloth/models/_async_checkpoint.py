@@ -129,7 +129,9 @@ def _sharded(trainer):
         return True
     # Tensor / pipeline / expert parallel trainers replace these per instance.
     for name in ("_save_optimizer_and_scheduler", "save_model", "_save"):
-        if name in trainer.__dict__:
+        if name in trainer.__dict__ and not getattr(
+            trainer.__dict__[name], "_unsloth_layout_record_only", False
+        ):
             return True
     model = getattr(trainer, "model", None)
     if not isinstance(model, torch.nn.Module):
