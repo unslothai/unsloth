@@ -4870,7 +4870,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
     elif sys.platform.startswith("linux"):
-        # No gcc / clang (fresh WSL, no root): Triton's kernels need one; use the installer's zig cc.
         from core._linux_cc import ensure_linux_c_compiler
         ensure_linux_c_compiler(logger)
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Linux host with no C compiler (fresh WSL, no root) gets zig cc for Triton; one with a compiler is untouched."""
-
 import logging
 import os
 import subprocess
@@ -36,7 +34,6 @@ def clean_env(monkeypatch, tmp_path):
 
 
 def _fake_zig(tmp_path: Path) -> str:
-    """A `zig` that echoes its argv, standing in for the ziglang wheel's binary."""
     zig = tmp_path / "ziglang" / "zig"
     zig.parent.mkdir(parents = True)
     zig.write_text('#!/bin/sh\necho "zig $*"\n')
@@ -61,7 +58,6 @@ def test_explicit_cc_is_left_alone(clean_env, monkeypatch):
 
 
 def test_plain_cc_only_is_named_for_triton(clean_env, monkeypatch):
-    # Triton looks for gcc then clang only, so a host with just `cc` raised before.
     _which_only(monkeypatch, {"cc": "/usr/bin/cc"})
     assert _linux_cc.ensure_linux_c_compiler(_log) == "/usr/bin/cc"
     assert os.environ["CC"] == "/usr/bin/cc"
@@ -77,7 +73,6 @@ def test_no_compiler_uses_zig_cc_shim(clean_env, monkeypatch):
     out = subprocess.run([shim, "-O3", "-shared", "a b.c"], capture_output = True, text = True)
     assert out.returncode == 0
     assert out.stdout.strip() == "zig cc -O3 -shared a b.c"
-    # Idempotent: a second call keeps the same file.
     mtime = os.stat(shim).st_mtime_ns
     monkeypatch.delenv("CC")
     assert _linux_cc.ensure_linux_c_compiler(_log) == shim
@@ -85,7 +80,6 @@ def test_no_compiler_uses_zig_cc_shim(clean_env, monkeypatch):
 
 
 def test_zig_on_a_headerless_python_warns(clean_env, monkeypatch, caplog):
-    # A distro Python without its -dev package: the compiler is there, Python.h is not.
     _which_only(monkeypatch, {})
     zig = _fake_zig(clean_env)
     monkeypatch.setattr(_linux_cc, "ziglang_binary", lambda: zig)
@@ -116,7 +110,6 @@ def test_unwritable_first_dir_falls_back(clean_env, monkeypatch):
 
 
 def test_shared_dir_writable_by_others_is_skipped(clean_env, monkeypatch):
-    # A world-writable /tmp/unsloth-cc-<uid> pre-created by another user must not hold our compiler.
     squatted = clean_env / "squatted"
     squatted.mkdir()
     squatted.chmod(0o777)

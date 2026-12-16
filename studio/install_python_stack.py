@@ -11186,8 +11186,7 @@ def _triton_kernels_step() -> None:
     )
 
 
-# Triton builds a C launcher per kernel with $CC, gcc or clang. A host with none (fresh WSL, minimal
-# image) and no root to apt-install gcc gets zig cc from this wheel; core/_linux_cc.py wires it up.
+# ziglang's zig cc stands in for gcc/clang on hosts with none; core/_linux_cc.py wires it up.
 ZIGLANG_SPEC = "ziglang>=0.13.0"
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
 
@@ -11202,7 +11201,6 @@ def _host_has_c_compiler() -> bool:
 
 
 def _ensure_user_c_compiler() -> None:
-    """Install the ziglang wheel only on a Linux host without any C compiler. Warn only."""
     if not IS_LINUX or _host_has_c_compiler():
         return
     if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):

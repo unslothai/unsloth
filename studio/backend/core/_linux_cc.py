@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A C compiler for Triton on Linux hosts that have none (fresh WSL, minimal images, no sudo).
-
-Triton builds a small C launcher the first time it compiles a kernel and picks `$CC`, else `gcc`,
-else `clang`; with none of them every Unsloth kernel dies with "Failed to find C compiler". The
-installer then puts the `ziglang` wheel into Studio's venv, and this module points `CC` at a
-`zig cc` wrapper. A host with a compiler, or an explicit `CC`, is left exactly as it is.
-"""
+"""Fallback C compiler for Triton on Linux hosts without gcc or clang: `cc`, else a `zig cc` shim."""
 
 from __future__ import annotations
 
@@ -22,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
 SHIM_NAME = "unsloth-zig-cc"
-# Triton's own lookup is gcc, then clang; `cc` alone is not tried, so a host with only `cc` fails too.
+# Triton tries gcc then clang only, not a bare `cc`.
 _TRITON_COMPILERS = ("gcc", "clang")
 
 MISSING_COMPILER_HINT = (
@@ -43,7 +37,6 @@ def _fallback_enabled() -> bool:
 
 
 def system_c_compiler() -> str | None:
-    """The compiler Triton would pick on its own, or None when it would raise."""
     explicit = (os.environ.get("CC") or "").strip()
     if explicit:
         return explicit
@@ -55,7 +48,6 @@ def system_c_compiler() -> str | None:
 
 
 def ziglang_binary() -> str | None:
-    """The `zig` executable the `ziglang` wheel ships, located without importing the package."""
     try:
         spec = importlib.util.find_spec("ziglang")
     except (ImportError, ValueError):
@@ -74,7 +66,6 @@ def _shim_text(target: str, subcommand: str | None) -> str:
 
 
 def _shim_dirs() -> list[str]:
-    """The venv's bin first (it holds the zig it wraps), then a per-user temp dir."""
     dirs = [os.path.join(sys.prefix, "bin")]
     try:
         uid = os.getuid()
@@ -85,7 +76,7 @@ def _shim_dirs() -> list[str]:
 
 
 def _dir_is_trusted(directory: str) -> bool:
-    """Ours or root's, writable by no other user (a umask-002 private group is fine); /tmp may be squatted."""
+    """Ours or root's, not writable by others (our own group is fine, e.g. umask 002); /tmp may be squatted."""
     try:
         st = os.lstat(directory)
     except OSError:
@@ -101,7 +92,6 @@ def _dir_is_trusted(directory: str) -> bool:
 
 
 def write_shim(target: str, subcommand: str | None = "cc") -> str | None:
-    """Write (or keep) an executable wrapper running `target [subcommand] "$@"`; None if no dir is writable."""
     text = _shim_text(target, subcommand)
     for directory in _shim_dirs():
         path = os.path.join(directory, SHIM_NAME)
@@ -164,11 +154,7 @@ def _clear_triton_compiler_cache() -> None:
 
 
 def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
-    """Give Triton a C compiler when the host has none. Returns the compiler Triton will use, or None.
-
-    Order: an explicit `CC`, `gcc`, `clang` (untouched); `cc` alone (Triton skips it, so `CC` names it);
-    the `zig cc` of a `ziglang` wheel in this environment. With none, logs how to get one.
-    """
+    """Return the C compiler Triton will use; sets CC to a fallback when the host has none, else None."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None
@@ -199,7 +185,6 @@ def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
 
 
 def explain_missing_c_compiler(message: str) -> str:
-    """Append the fix to Triton's bare "Failed to find C compiler" error; anything else unchanged."""
     if (
         "failed to find c compiler" in (message or "").lower()
         and MISSING_COMPILER_HINT not in message
