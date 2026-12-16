@@ -3547,6 +3547,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll inspect the code path that runs when you pick a file.",
             "I'll search the docs now. If you'd like a summary afterwards, I'll provide one too.",
             "I'll query the API and wait to hear back from the server before reporting the result.",
+            'I\'ll update the button label to:\n"Approve"',
+            "I'll rename the action to:\n`approve`",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
