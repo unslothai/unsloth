@@ -572,6 +572,9 @@ def _video_race_won(ms: dict, flash: bool) -> bool:
     return 0 < ms["int8"] < 0.85 * incumbent
 
 
+_GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
+
+
 def install_gfx1151_video_auto(
     transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
 ) -> int:
@@ -659,6 +662,8 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
+        # finish_h3_int8_auto puts these back if the exact start then fails
+        transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
         installed = True
         return count
     except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
@@ -935,6 +940,7 @@ def finish_h3_int8_auto(
         if not install_int8_exact_start(transformer, pipe, steps, logger = logger):
             raise RuntimeError("no INT8 attention processor took it")
         reason = f"{_i8.resolved_entry(policy, status_pipe)[2]}, the first {int(steps)} denoise steps on 16-bit attention"
+        getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, None)
         return modules, reason
     except Exception as exc:  # noqa: BLE001 -- back to 16-bit attention
         try:
@@ -942,6 +948,9 @@ def finish_h3_int8_auto(
         except Exception:  # noqa: BLE001
             pass
         _i8.remove_int8_attention(transformer)
+        # the gfx1151 video route replaced the stock processors only for INT8: put them back
+        for m, proc in getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, {}).items():
+            m.set_processor(proc)
         if logger is not None:
             logger.warning(
                 "video.h3_attn: INT8 attention exact start failed, INT8 attention off: %s", exc

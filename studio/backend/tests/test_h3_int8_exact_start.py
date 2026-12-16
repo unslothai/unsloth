@@ -696,6 +696,18 @@ def test_gfx1151_video_race_reruns_when_the_kernel_layout_changes(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
+def test_gfx1151_video_failed_exact_start_restores_the_stock_processors(monkeypatch):
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 80.0})
+    assert install() == 50 and A.strided_attention_count(model) == 50
+    monkeypatch.setattr(A, "install_int8_exact_start", lambda *a, **kw: 0)
+    modules, reason = A.finish_h3_int8_auto(
+        model, _Pipe(), 4, modules = 50, policy = I8.resolve_policy(None), status_pipe = None
+    )
+    assert modules == 0 and reason.startswith("Auto turned it off for this load")
+    assert all(m.processor is old for m, old in saved.items())
+    assert A.strided_attention_count(model) == 0 and A._GFX1151_STOCK_ATTR not in model.__dict__
+
+
 def test_video_race_must_beat_both_routes_on_a_flash_load():
     ms = {"native": 100.0, "flash": 90.0, "int8": 80.0}
     assert A._video_race_won(ms, False)
