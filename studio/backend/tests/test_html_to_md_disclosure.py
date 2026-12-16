@@ -230,3 +230,15 @@ def test_heading_panel_shows_regardless_of_cache(main_content):
     first = html_to_markdown(html, main_content = main_content)
     assert "Answer" in first
     assert html_to_markdown(html, main_content = main_content) == first
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_noscript_probe_counts_spaces_like_visible_text(main_content):
+    toggles = "".join(
+        f'<button aria-expanded="false" aria-controls="n{i}">Menu section number {i}</button>'
+        f'<nav id="n{i}" hidden><a href="/{i}">Link</a></nav>'
+        for i in range(15)
+    )
+    para = " ".join(["Plan costs ten per seat."] * 9) + " Refunds ok."
+    html = f'<html><body>{toggles}<div id="root"></div><noscript><p>{para}</p></noscript></body></html>'
+    assert "Refunds ok." in html_to_markdown(html, main_content = main_content)

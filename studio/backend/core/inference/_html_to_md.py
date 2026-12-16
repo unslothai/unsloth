@@ -2897,7 +2897,7 @@ def _noscript_text_chars(source_html: str) -> int:
             start = match.end() if start is None else start
         elif start is not None:
             body = source_html[start : match.start()]
-            total += len("".join(_ANY_TAG.sub(" ", body).split()))
+            total += len(" ".join(_ANY_TAG.sub(" ", body).split()))
             start = None
     return total
 
