@@ -315,6 +315,23 @@ test("an Auto LoRA reload replans dense weights before a cache-only load", async
   }
 });
 
+test("an Auto reload that overrides encoder or VAE files replans before a cache-only load", async () => {
+  const body = reloadCallback();
+  for (const advanced of [{ text_encoder_file: ["te/model.safetensors"] }, { vae_file: "vae.safetensors" }]) {
+    const replanned: unknown[] = [];
+    const load = new Function(
+      "pendingRecalledGeneration", "replanReloadRef", "status", "setExternalModelId", body,
+    )(
+      { current: null },
+      { current: async (_id: string, _opts: unknown, snapshot: unknown) => (replanned.push(snapshot), true) },
+      { resolved: { transformer_quant: { source: "auto" } } },
+      () => assert.fail("reload bypassed the download plan"),
+    );
+    assert.equal(await load("org/model", { kind: "pipeline" }, advanced, undefined, true), true);
+    assert.deepEqual(replanned, [advanced]);
+  }
+});
+
 test("a local pipeline plans new adapters against the local path", async () => {
   const adapter = { ...companion, repo_id: "org/style", files: ["style.safetensors"] };
   const opts = { kind: "pipeline", displayRepoId: "org/model" };

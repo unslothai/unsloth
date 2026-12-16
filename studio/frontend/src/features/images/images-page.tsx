@@ -4282,8 +4282,9 @@ export function ImagesPage({
       reload = false,
     ): Promise<boolean> => {
       if (reload && pinned) {
-        // Baking a LoRA can require dense weights even with both precisions on Auto.
+        // Baking a LoRA can require dense weights even with both precisions on Auto; a new component file needs fetching.
         if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
+          pinned.text_encoder_file?.length || pinned.vae_file ||
           status?.resolved?.text_encoder_quant?.source === "explicit" ||
           status?.resolved?.transformer_quant?.source === "explicit") {
           const pending = pendingRecalledGeneration.current;
