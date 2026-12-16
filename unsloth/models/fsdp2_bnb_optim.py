@@ -243,10 +243,11 @@ def _ademamix_saved_offset(absmax, n, device):
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
+    if device in ("flat", "row"):
+        # Recorded wins: the flat kernel never writes the last slot, so a row-era value can linger there.
+        return n // _BLOCKSIZE if device == "flat" else blocks
     if absmax.reshape(-1)[2 * blocks - 1].item() != 0:
         return blocks
-    if device in ("flat", "row"):
-        return n // _BLOCKSIZE if device == "flat" else blocks
     return _ademamix_second_offset(n, blocks, device)
 
 
@@ -255,15 +256,15 @@ def relayout_ademamix_state1(
     device,
     recorded = None,
 ):
-    """AdEMAMix 8-bit state1 / absmax1 relaid for `device`'s kernel; None when already so, not ragged, or unknown
-    (`recorded`: the writer's "flat" / "row", else read off the scales)."""
+    """AdEMAMix 8-bit state1 / absmax1 relaid for `device`'s kernel from the writer's `recorded` "flat" / "row";
+    None when already so, not ragged, or unrecorded."""
     codes, absmax = raw.get("state1"), raw.get("absmax1")
-    if not torch.is_tensor(absmax) or absmax.dim() != 2 or "qmap1" not in raw:
-        return None
+    if recorded is None or not torch.is_tensor(absmax) or absmax.dim() != 2 or "qmap1" not in raw:
+        return None  # unrecorded checkpoints load as before
     n, blocks = codes[0].numel(), absmax.shape[1]
     if n == 0 or n % _BLOCKSIZE == 0:
         return None
-    source = _ademamix_saved_offset(absmax, n, recorded or device)
+    source = _ademamix_saved_offset(absmax, n, recorded)
     target = _ademamix_second_offset(n, blocks, device)
     if source == target:
         return None

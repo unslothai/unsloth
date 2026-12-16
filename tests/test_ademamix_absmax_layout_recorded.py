@@ -159,13 +159,25 @@ def test_recorded_flat_layout_switches_to_32bit_on_cpu(mods):
     torch.testing.assert_close(raw["state1"][1], expected, rtol = 0, atol = 0)
 
 
-def test_nonzero_tail_overrides_a_flat_record(mods):
+def test_a_flat_record_wins_over_a_stale_tail(mods):
+    # The flat kernel never writes the last slot, so a value left by an earlier row layout must not flip it.
     bo, _ = mods
     absmax = torch.arange(1, 35, dtype = torch.float32).view(2, 17)
-    assert bo._ademamix_saved_offset(absmax, 4097, "flat") == 17
-    zero_tail = absmax.clone()
-    zero_tail[1, -1] = 0
-    assert bo._ademamix_saved_offset(zero_tail, 4097, "flat") == 16
+    assert bo._ademamix_saved_offset(absmax, 4097, "flat") == 16
+    assert bo._ademamix_saved_offset(absmax, 4097, "row") == 17
+    # Unrecorded: a nonzero tail still proves the row layout.
+    assert bo._ademamix_saved_offset(absmax, 4097, torch.device("cpu")) == 17
+
+
+def test_unrecorded_8bit_state_is_not_relaid(mods, monkeypatch):
+    bo, pr = mods
+    model, opt, _ = _flat_checkpoint()
+    saved = opt.state_dict()
+    raw = opt.state[model.weight]
+    raw["absmax1"].view(-1)[-1] = 99.0  # stale row-era tail on a CUDA-written state
+    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: True)
+    receiver = bnb.optim.AdEMAMix8bit([model.weight], lr = 1e-3)
+    assert pr._adapt_bnb_moment_precision(receiver, saved) is saved
 
 
 def test_mixed_device_kinds_record_nothing(mods, monkeypatch):
