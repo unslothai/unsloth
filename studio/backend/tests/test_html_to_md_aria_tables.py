@@ -114,3 +114,34 @@ def test_anchor_cells_and_rows_keep_their_links():
     ):
         assert "| [Starter](https://example.com/starter) | $5 |\n" in out
         assert "| [Pro](https://example.com/pro) | $20 |\n" in out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<div role="row"><a href="/basic"><div role="gridcell">Basic</div></a>'
+        '<div role="gridcell">$5</div></div>',
+        '<a href="/basic"><div role="row"><div role="gridcell">Basic</div>'
+        '<div role="gridcell">$5</div></div></a>',
+    ],
+)
+def test_anchor_wrapping_a_cell_or_row_links_the_first_cell(body):
+    page = (
+        f'<main>{_INTRO}<div role="grid"><div role="row"><div role="columnheader">Plan</div>'
+        f'<div role="columnheader">Price</div></div>{body}</div>{_INTRO}</main>'
+    )
+    out = html_to_markdown(page, main_content = True)
+    assert "| Plan | Price |\n| --- | --- |\n| [Basic](/basic) | $5 |\n" in out
+
+
+@pytest.mark.parametrize("roles", [True, False])
+def test_native_table_wrapped_by_an_aria_grid_keeps_its_columns(roles):
+    r = (lambda role: f' role="{role}"') if roles else (lambda role: "")
+    page = (
+        f'<main>{_INTRO}<div role="grid"><table{r("presentation")}>'
+        f'<tr{r("row")}><th{r("columnheader")}>Plan</th><th{r("columnheader")}>Price</th></tr>'
+        f'<tr{r("row")}><td{r("gridcell")}>Basic</td><td{r("gridcell")}>$5</td></tr>'
+        f"</table></div>{_INTRO}</main>"
+    )
+    out = html_to_markdown(page, main_content = True)
+    assert "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n" in out

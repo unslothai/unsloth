@@ -1900,6 +1900,29 @@ class _MarkdownRenderer(HTMLParser):
         for name in reversed(names):
             self._close_rendered_tag(name)
 
+    def _release_aria_wrappers(self, target: int) -> None:
+        # a native table directly inside an ARIA grid or rowgroup is the real table, not one nested in a cell
+        i = len(self._aria_table_at)
+        while i and self._aria_table_at[i - 1][0] > target:
+            depth, part = self._aria_table_at[i - 1]
+            if part not in ("table", "tbody"):
+                return
+            if part == "table":
+                self._finish_table()
+            self._aria_table_at[i - 1] = (depth, "div")
+            i -= 1
+
+    def _take_table_link(self) -> str | None:
+        # an anchor wrapping a row or cell links the first cell, else its text would land outside the cells
+        if not self._in_link:
+            return None
+        cell, table_depth = self._link_open_state[4:6]
+        if cell != -1 or table_depth != self._table_depth():
+            return None
+        href = self._link_href
+        self._finish_link_closed_at(self._link_depth)
+        return href
+
     def _prepare_heading_start(self, tag: str) -> None:
         if tag not in _HEADING_TAGS or not self._open_tags:
             return
@@ -1915,6 +1938,7 @@ class _MarkdownRenderer(HTMLParser):
         tables = self._open_at.get("table")
         target = tables[-1] if tables else -1
         if self._aria_table_at and self._aria_table_at[-1][0] > target:
+            self._release_aria_wrappers(target)
             return False
         if target < 0:
             return True
@@ -2197,11 +2221,12 @@ class _MarkdownRenderer(HTMLParser):
             self._start_table()
 
         elif tag == "tr":
+            taken = self._take_table_link()
             self._finish_cell()
             self._finish_row()
             self._in_row = True
             # a row anchor links its first cell, as Markdown cannot link a whole row
-            self._row_link = anchor_href
+            self._row_link = anchor_href or taken
 
         elif tag in ("thead", "tbody", "tfoot"):
             self._finish_cell()
@@ -2209,6 +2234,7 @@ class _MarkdownRenderer(HTMLParser):
             self._row_spans = {}
 
         elif tag in ("th", "td"):
+            taken = self._take_table_link()
             self._finish_cell()
             self._cell_parts = []
             self._in_cell = True
@@ -2220,7 +2246,7 @@ class _MarkdownRenderer(HTMLParser):
             if tag == "th":
                 self._row_has_th = True
             row_href, self._row_link = self._row_link, None
-            anchor_href = anchor_href or row_href
+            anchor_href = anchor_href or row_href or taken
             if anchor_href is not None:
                 self._start_link(anchor_href)
 
