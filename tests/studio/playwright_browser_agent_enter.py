@@ -117,7 +117,9 @@ def agent_enter(open_form, source, html, how):
     page.evaluate(source)
 
     def run(op, **args):
-        return page.evaluate("(c) => window[Symbol.for('unsloth.agent')].run(c)", {"op": op, **args})
+        return page.evaluate(
+            "(c) => window[Symbol.for('unsloth.agent')].run(c)", {"op": op, **args}
+        )
 
     ref = re.search(r'\[(r\d+)\] textbox "Query"', run("snapshot")["text"]).group(1)
     if how == "press":
