@@ -65,15 +65,15 @@ def test_extension_decision_sees_the_gguf_llama3_scaling(tmp_path):
 
 
 _CPU_PROBE = r"""
-import json, sys
+import json, sys, tempfile
 import torch
 import unsloth
 from unsloth import FastLanguageModel
 ids = torch.randint(5, 512, (2, 96), generator = torch.Generator().manual_seed(321))
 out = {"device_type": unsloth.DEVICE_TYPE}
 
-def run(folder, packed, msl, rope_scaling = None):
-    model, _ = FastLanguageModel.from_pretrained(
+def run(folder, packed, msl, rope_scaling = None, reload_adapter = False):
+    model, tokenizer = FastLanguageModel.from_pretrained(
         folder, gguf_file = "tiny.gguf", max_seq_length = msl, load_in_4bit = False, gguf_packed = packed,
         dtype = torch.float32, rope_scaling = rope_scaling,
     )
@@ -94,13 +94,23 @@ def run(folder, packed, msl, rope_scaling = None):
         opt.step()
         opt.zero_grad()
     row["update"] = (torch.cat([p.detach().reshape(-1) for p in params]) - start).tolist()
+    if reload_adapter:
+        with tempfile.TemporaryDirectory() as checkpoint:
+            model.save_pretrained(checkpoint)
+            tokenizer.save_pretrained(checkpoint)
+            reloaded, _ = FastLanguageModel.from_pretrained(
+                checkpoint, gguf_file = "tiny.gguf", gguf_packed = packed, max_seq_length = msl,
+                load_in_4bit = False, dtype = torch.float32,
+            )
+            row["reloaded_inv_freq"] = reloaded.get_base_model().model.rotary_emb.inv_freq.float().tolist()
+            row["reloaded_window"] = reloaded.config.max_position_embeddings
     return row
 
 for packed in (True, False):
     try:
         out[str(packed)] = {
             "native": run(sys.argv[1], packed, 256),
-            "auto": run(sys.argv[1], packed, 512),
+            "auto": run(sys.argv[1], packed, 512, reload_adapter = True),
             "linear": run(sys.argv[1], packed, 512, {"rope_type": "linear", "factor": 2.0}),
             "plain": run(sys.argv[2], packed, 512),
         }
@@ -170,6 +180,9 @@ def test_cpu_route_keeps_native_llama3_past_the_window(tmp_path):
         if "transformers >=" in error or "predates" in error:
             continue  # packed GGUF loading needs a newer transformers: the dense load still runs
         _check_routes(probe[packed], base, factors, packed)
+        auto = probe[packed]["auto"]
+        assert auto["reloaded_window"] == auto["window"]
+        assert auto["reloaded_inv_freq"] == auto["inv_freq"]
         checked.append(packed)
     if not checked:
         pytest.skip(probe["True"]["error"])

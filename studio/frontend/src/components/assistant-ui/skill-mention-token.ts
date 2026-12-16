@@ -24,6 +24,11 @@ export function replaceMentionToken(
   };
 }
 
+export function skillMentionText(current: string, name: string): string {
+  const gap = current && !/\s$/.test(current) ? " " : "";
+  return `${current}${gap}@${name} `;
+}
+
 type MentionSkill = {
   name: string;
   description: string;

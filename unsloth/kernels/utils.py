@@ -877,9 +877,23 @@ def _nf4_kernels_failed(error):
     return True
 
 
+def _inference_mode_unless_traced(f):
+    """inference_mode, except while compiling with grad on: AOT can't trace an inference-mode region and a
+    dequant saved for backward can't be an inference tensor."""
+    inference = torch.inference_mode()(f)
+
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        if torch.compiler.is_compiling() and torch.is_grad_enabled():
+            return f(*args, **kwargs)
+        return inference(*args, **kwargs)
+
+    return wrapper
+
+
 if DEVICE_TYPE == "xpu" and HAS_XPU_STREAM:
 
-    @torch.inference_mode
+    @_inference_mode_unless_traced
     def fast_dequantize(
         W,
         quant_state = None,
@@ -1155,7 +1169,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
 
 else:
 
-    @torch.inference_mode
+    @_inference_mode_unless_traced
     def fast_dequantize(
         W,
         quant_state = None,

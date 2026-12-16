@@ -64,7 +64,7 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
-from .diffusion_step_noise import seeded_scheduler_step
+from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -2897,6 +2897,74 @@ def _install_gguf_dim_restore(logger: Any) -> None:
             sfm.load_model_dict_into_meta = _restoring_loader
     except Exception as exc:  # noqa: BLE001 - loader-compat shim only, never fail the load
         logger.warning("diffusion.gguf: dim-restore shim not installed: %s", exc)
+
+
+@contextmanager
+def _packed_inpaint_mask_only(pipe: Any, call: dict):
+    """Qwen-Image and FLUX.1 blend with the original image latents and the packed mask."""
+    if (
+        type(pipe).__name__ not in ("QwenImageInpaintPipeline", "FluxInpaintPipeline")
+        or "prepare_mask_latents" in vars(pipe)
+        or "masked_image_latents" in (call.get("callback_on_step_end_tensor_inputs") or ())
+        or call.get("masked_image_latents") is not None
+        or os.environ.get("UNSLOTH_PACKED_INPAINT_MASK_ONLY", "1") == "0"
+    ):
+        yield
+        return
+
+    import diffusers
+    import torch
+
+    # Deterministic Euler reads no generator after the initial noise, so skipping the posterior draw is safe.
+    stock = getattr(diffusers, type(pipe).__name__, None)
+    if (
+        diffusers.__version__ not in ("0.41.0", "0.42.1")
+        or stock is None
+        or type(pipe) not in (stock, _no_recast_pipeline_class(stock))
+        or type(pipe.scheduler) is not diffusers.FlowMatchEulerDiscreteScheduler
+        or pipe.scheduler.config.stochastic_sampling
+    ):
+        yield
+        return
+
+    def mask_only(
+        mask,
+        masked_image,
+        batch_size,
+        num_channels_latents,
+        num_images_per_prompt,
+        height,
+        width,
+        dtype,
+        device,
+        generator,
+    ):
+        if mask.shape[0] != 1:
+            return stock.prepare_mask_latents(
+                pipe,
+                mask,
+                masked_image,
+                batch_size,
+                num_channels_latents,
+                num_images_per_prompt,
+                height,
+                width,
+                dtype,
+                device,
+                generator,
+            )
+        scale = 2 * pipe.vae_scale_factor
+        h, w = 2 * (int(height) // scale), 2 * (int(width) // scale)
+        mask = torch.nn.functional.interpolate(mask, size = (h, w), mode = "nearest")
+        rows = batch_size * num_images_per_prompt
+        mask = mask.to(device = device, dtype = dtype).repeat(rows, num_channels_latents, 1, 1)
+        return pipe._pack_latents(mask, rows, num_channels_latents, h, w), None
+
+    pipe.prepare_mask_latents = mask_only
+    try:
+        yield
+    finally:
+        del pipe.prepare_mask_latents
 
 
 def _family_model_class(diffusers: Any, name: str) -> Any:
@@ -13031,6 +13099,12 @@ class DiffusionBackend:
                                     )
                                     self._raise_if_load_cancelled(_load_token)
                                 _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
+                                # Offline, staging may resolve the base in the import-time cache root after a
+                                # Settings cache change (one root only, else None); Krea assembles from that
+                                # snapshot then. Online it still resolves its components by repository id.
+                                component_dir = _base_local_dir
+                                if fam.name == KREA2_FAMILY_NAME and not local_files_only:
+                                    component_dir = None
                                 # A hosted pre-cast fp8 text encoder skips the dense TE download; the cast re-applies idempotently.
                                 pipe_kwargs.update(
                                     te_prequant_pipe_kwargs(
@@ -13042,19 +13116,9 @@ class DiffusionBackend:
                                         hf_token = hf_token,
                                         logger = logger,
                                         local_files_only = local_files_only,
-                                        # krea assembles from fetch_base below, never the staged dir
-                                        dense_source = (
-                                            None
-                                            if fam.name == KREA2_FAMILY_NAME
-                                            else _base_local_dir
-                                        )
+                                        dense_source = component_dir
                                         or (fetch_base if local_files_only else None),
-                                        # the config from the dir assembly reads, the id for checkpoint compatibility
-                                        config_source = (
-                                            None
-                                            if fam.name == KREA2_FAMILY_NAME
-                                            else _base_local_dir
-                                        ),
+                                        config_source = component_dir,
                                         dense_twins = _twins_ok,
                                     )
                                 )
@@ -13371,7 +13435,7 @@ class DiffusionBackend:
                                     try:
                                         # fp32 on an fp16-only card would widen the DiT to 51 GB in host RAM.
                                         small_host = self._small_host_decision(
-                                            fetch_base,
+                                            component_dir or fetch_base,
                                             pipe_kwargs,
                                             target,
                                             dtype,
@@ -13379,7 +13443,7 @@ class DiffusionBackend:
                                             dense_denoiser = small_host_dense,
                                             fetch = _per_component_small_host_fetch(
                                                 fetch_base,
-                                                None,
+                                                component_dir,
                                                 local_files_only,
                                                 hub_token,
                                                 skip = tuple(pipe_kwargs),
@@ -13387,7 +13451,7 @@ class DiffusionBackend:
                                             ),
                                         )
                                         pipe = load_krea2_pipeline(
-                                            fetch_base,
+                                            component_dir or fetch_base,
                                             dtype,
                                             hf_token = hf_token,
                                             check_cancelled = lambda: self._raise_if_load_cancelled(
@@ -20174,10 +20238,14 @@ class DiffusionBackend:
                         cross_forward_render(pipe, enabled = "callback_on_step_end" in chunk_kwargs),
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
+                        edit_row_seeds(pipe, chunk_kwargs),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
-                        with batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)):
+                        with (
+                            _packed_inpaint_mask_only(pipe, chunk_kwargs),
+                            batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
+                        ):
                             return pipe(**chunk_kwargs).images
 
                 # Re-check an AUTO cache decision against the ACTUAL step count; explicit choices never toggle.

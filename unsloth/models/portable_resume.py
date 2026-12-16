@@ -498,6 +498,12 @@ def _like(value, shape):
     return value
 
 
+def _recorded_ademamix_layout(state_dict):
+    from .fsdp2_bnb_optim import ADEMAMIX_FLAT_KEY
+    flat = state_dict.get(ADEMAMIX_FLAT_KEY) if isinstance(state_dict, dict) else None
+    return None if flat is None else ("flat" if flat else "row")
+
+
 def _normalize_entry(
     entry,
     eps = 1e-8,
@@ -1050,8 +1056,7 @@ def as_named_state(
         is_local_shard_bnb_optimizer(inner)
         and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
     )
-    # AdEMAMix 8-bit codes carry their absmax1 layout; only an all-zero tail falls back to where this run steps.
-    stepped_on = next(
+    stepped_on = _recorded_ademamix_layout(state_dict) or next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,
     )
@@ -1776,6 +1781,7 @@ def _adapt_bnb_moment_precision(inner, saved):
         _state_lead,
         _v_floor_module,
         is_local_shard_bnb_optimizer,
+        relayout_ademamix_state1,
     )
 
     if is_local_shard_bnb_optimizer(inner) or not getattr(inner.args, "block_wise", True):
@@ -1803,6 +1809,14 @@ def _adapt_bnb_moment_precision(inner, saved):
                 continue
             cfg = inner.get_config(gi, pi, live)
             want8 = cfg["optim_bits"] == 8 and p.numel() >= cfg["min_8bit_size"]
+            if want8 and stacked and raw["state1"].dtype == torch.uint8:
+                relaid = relayout_ademamix_state1(raw, p.device, _recorded_ademamix_layout(saved))
+                if relaid is not None:
+                    state[index] = (
+                        {**entry, _BNB_WRAPPED: relaid} if _BNB_WRAPPED in entry else relaid
+                    )
+                    changed = True
+                continue
             if want8 == (raw["state1"].dtype == torch.uint8):
                 continue
             if not want8 and not all("qmap" + i in raw and "absmax" + i in raw for i, _ in maps):
@@ -1825,7 +1839,8 @@ def _adapt_bnb_moment_precision(inner, saved):
                         value, out[qmap], out[key], out[scale], device = p.device, v_floor = floor
                     )
                 else:
-                    out[key] = _dequantize(raw, key, value.device, stepped_on = p.device)
+                    layout = _recorded_ademamix_layout(saved) or p.device
+                    out[key] = _dequantize(raw, key, value.device, stepped_on = layout)
                     del out[qmap], out[scale]
             state[index] = {**entry, _BNB_WRAPPED: out} if _BNB_WRAPPED in entry else out
             changed = True
@@ -2102,6 +2117,29 @@ def install_portable_resume(trainer):
                 else:
                     scheduler.load_state_dict = scheduler_load
 
+    prior_save = trainer.__dict__.get("_save_optimizer_and_scheduler")
+
+    def _save_optimizer_and_scheduler(*args, **kwargs):
+        save = prior_save or type(trainer)._save_optimizer_and_scheduler.__get__(trainer)
+        inner = (
+            _inner(trainer.optimizer) if getattr(trainer, "optimizer", None) is not None else None
+        )
+        register = getattr(inner, "register_state_dict_post_hook", None)
+        if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
+            return save(*args, **kwargs)
+        from .fsdp2_bnb_optim import ademamix_layout_hook
+
+        handle = register(ademamix_layout_hook)
+        try:
+            return save(*args, **kwargs)
+        finally:
+            handle.remove()
+
     trainer.__dict__["_load_optimizer_and_scheduler"] = _load_optimizer_and_scheduler
+    if callable(getattr(type(trainer), "_save_optimizer_and_scheduler", None)):
+        trainer.__dict__["_save_optimizer_and_scheduler"] = _save_optimizer_and_scheduler
+        if prior_save is None:
+            # Only adds the layout record: the async checkpoint writer still treats this trainer as unsharded.
+            trainer.__dict__["_unsloth_layout_save"] = _save_optimizer_and_scheduler
     trainer.__dict__["_unsloth_portable_resume"] = True
     return True

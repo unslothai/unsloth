@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  PlusItemText,
   afterPlusPanelCloses,
 } from "@/components/assistant-ui/plus-menu-parts";
 import {
@@ -29,8 +28,14 @@ import {
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
 import { cn, formatCompact } from "@/lib/utils";
-import { Settings01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  CheckmarkCircle02Icon,
+  Download01Icon,
+  ImageIcon,
+  Navigation05Icon,
+} from "@hugeicons/core-free-icons";
+import { ArrowRightIcon } from "lucide-react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -62,12 +67,23 @@ const FORMAT_DOT = {
   checkpoint: "bg-format-checkpoint",
 } as const;
 
-function PickerSection({ children }: { children: string }) {
+function PickerSection({
+  icon,
+  children,
+}: {
+  icon: IconSvgElement;
+  children: string;
+}) {
   return (
     <DropdownMenuLabel
-      className="plus-menu-section"
-      style={{ position: "static" }}
+      className="plus-menu-section flex items-center gap-1.5"
+      style={{ position: "static", paddingLeft: "calc(13px * var(--ui-space-scale, 1))", fontSize: "var(--plus-font)" }}
     >
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.75}
+        className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0"
+      />
       {children}
     </DropdownMenuLabel>
   );
@@ -143,7 +159,7 @@ function ImageModelRow({
         ))}
         {loaded ? <CreateImageEject /> : downloaded ? <OnDeviceDot /> : null}
       </span>
-      <span className="ml-auto flex shrink-0 items-center gap-1">
+      <span className="ml-auto flex shrink-0 items-center gap-2">
         <span className="flex w-[calc(42px*var(--ui-space-scale,1))] shrink-0 items-center justify-end">
           {params ? (
             <span
@@ -200,9 +216,9 @@ function QuantRow({
       {quant.isDefault ? (
         <span className="plus-item-desc">Recommended</span>
       ) : null}
-      <span className="ml-auto flex shrink-0 items-center gap-1">
+      <span className="ml-auto flex shrink-0 items-center gap-2">
         <span
-          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
+          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
           title={quant.sizeBytes > 0 ? "This file only. The text encoder and VAE it needs can add more." : undefined}
         >
           {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes) : ""}
@@ -446,6 +462,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   // Children of the panel, not a wrapper: the headings take the panel's background.
   return (
     <>
+      <div className="create-image-top-fade" aria-hidden="true" />
       <div
         className="plus-menu-empty flex items-center gap-1"
         data-create-image-picker=""
@@ -463,38 +480,40 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
             className="size-[calc(14px*var(--ui-space-scale,1))]"
           />
         </button>
-        Pick a model to create images
+        <span className="text-[calc(var(--plus-font)-1px*var(--plus-s))]">
+          Pick a model to create images
+        </span>
+        {/* A menu item so the arrow keys reach it. */}
+        <DropdownMenuItem
+          title="Open the Images page"
+          onSelect={() =>
+            afterPlusPanelCloses(() => void navigate({ to: "/images" }))
+          }
+          className="create-image-open-page"
+        >
+          <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} />
+          Images
+          <ArrowRightIcon strokeWidth={1.75} />
+        </DropdownMenuItem>
       </div>
-      {loadedChoice ? <PickerSection>Loaded</PickerSection> : null}
+      {loadedChoice ? <PickerSection icon={CheckmarkCircle02Icon}>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}
-      {onDevice.length > 0 ? <PickerSection>On device</PickerSection> : null}
+      {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>On device</PickerSection> : null}
       {rows(onDevice, true)}
-      <PickerSection>Recommended</PickerSection>
+      <PickerSection icon={Navigation05Icon}>Discover models</PickerSection>
       {rows(recommended, false)}
-      <DropdownMenuItem
-        onSelect={() => {
-          afterPlusPanelCloses(() => void navigate({ to: "/images" }));
-        }}
-      >
-        <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} />
-        <PlusItemText
-          label="Manage image models"
-          description="On the Images page"
-        />
-      </DropdownMenuItem>
-      <div
-        className="plus-menu-footer flex flex-wrap items-center gap-x-3 gap-y-1"
-        aria-hidden="true"
-      >
-        <span>
-          <kbd className="plus-item-kbd">Esc</kbd> Close
-        </span>
-        <span>
-          <kbd className="plus-item-kbd">↑↓</kbd> Select
-        </span>
-        <span>
-          <kbd className="plus-item-kbd">Enter</kbd> Pick
-        </span>
+      <div className="plus-menu-dock" />
+      <div className="create-image-hints" aria-hidden="true">
+        {[
+          ["↑↓", "navigate"],
+          ["↵", "pick"],
+          ["esc", "close"],
+        ].map(([key, action]) => (
+          <span key={key}>
+            <kbd>{key}</kbd>
+            {action}
+          </span>
+        ))}
       </div>
     </>
   );
