@@ -549,7 +549,7 @@ import {
   plusOffText,
   PlusMenuFooter,
   PlusSubContent,
-  PlusMenuNoResults,
+  PlusMenuGroup,
   PlusMenuQueryContext,
   PlusMenuSection,
   matchesPlusQuery,
@@ -557,6 +557,7 @@ import {
   plusMenuGroups,
   usePlusMenuPlacement,
   usePlusMenuSearch,
+  usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
 import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
@@ -7831,7 +7832,8 @@ const ComposerToolsMenu: FC<{
       rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
     }))
     .filter((group) => group.rows.length > 0);
-  const noResults = !!query && groups.length === 0;
+  const noResults = !!query && groups.length === 0 && !imagePickerOpen;
+  usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (
     <>
@@ -7881,7 +7883,8 @@ const ComposerToolsMenu: FC<{
         }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
         ref={search.contentRef}
-        data-plus-flat={flatMenu && !query ? "" : undefined}
+        data-plus-flat={flatMenu || query ? "" : undefined}
+        data-plus-quiet={noResults ? "" : undefined}
                 data-plus-plain={plusDescriptions ? undefined : ""}
         onKeyDown={search.onKeyDown}
         {...search.contentProps}
@@ -7897,9 +7900,8 @@ const ComposerToolsMenu: FC<{
       >
         {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
-        {noResults ? <PlusMenuNoResults query={query} /> : null}
         {groups.map((group, index) => (
-          <Fragment key={group.heading ?? `top-${index}`}>
+          <PlusMenuGroup key={group.heading ?? `top-${index}`}>
             {query || !group.heading ? null : (
               <PlusMenuSection>{plusHeadingLabel(group.heading, headingLabels)}</PlusMenuSection>
             )}
@@ -7908,7 +7910,7 @@ const ComposerToolsMenu: FC<{
                 {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
               </Fragment>
             ))}
-          </Fragment>
+          </PlusMenuGroup>
         ))}
         </PlusMenuQueryContext.Provider>
         )}
