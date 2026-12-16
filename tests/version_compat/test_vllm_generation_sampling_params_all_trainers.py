@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 0.28 builds vLLM SamplingParams inside VLLMGeneration for GRPO, RLOO, Distillation and the
-experimental RL trainers. Every generated Unsloth trainer that owns a VLLMGeneration must hand it the
-user's args.vllm_sampling_params, or stop / min_p / ignore_eos / penalties are silently dropped."""
+"""Every trainer owning a VLLMGeneration must forward args.vllm_sampling_params, or TRL >= 0.28 silently drops them."""
 
 from __future__ import annotations
 
@@ -36,7 +34,6 @@ def test_post_init_binds_user_sampling_params():
     )
     exec(_post_init_code(), {"self": trainer})
     assert getattr(trainer.vllm_generation, _ATTR) is user
-    # Trainers without a VLLMGeneration (TRL < 0.28, use_vllm = False) are untouched.
     bare = SimpleNamespace(args = SimpleNamespace(vllm_sampling_params = user))
     exec(_post_init_code(), {"self": bare})
     assert not hasattr(bare, "vllm_generation")
@@ -88,6 +85,5 @@ def test_every_vllm_generation_trainer_forwards_sampling_params(tmp_path):
     result = json.loads(lines[-1][len("PROBE ") :])
     built = {k: v for k, v in result.items() if isinstance(v, bool)}
     if not built:
-        # TRL < 0.28 builds SamplingParams in the trainer itself (covered by the rl.py source replacement).
         pytest.skip(reason = f"this TRL builds no VLLMGeneration: {result}")
     assert all(built.values()), result
