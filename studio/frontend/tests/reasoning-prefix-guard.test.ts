@@ -94,3 +94,23 @@ test("every effort-shortcut path goes through the guard", () => {
   assert.doesNotMatch(body, /state\.setReasoningEffort\(/);
   assert.equal(body.match(/guardReasoningChange\(/g)?.length, 2);
 });
+
+test("a locked-on model with thinking stored off still asks before changing effort", async () => {
+  useChatRuntimeStore.setState({
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    supportsReasoningOff: false,
+    reasoningEnabled: false,
+    reasoningEffort: "high",
+    reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffortDefault: "high",
+    reasoningPrefixGroups: { low: 0, medium: 1, high: 2 },
+    contextUsage: { contextTokens: 9000 } as never,
+  });
+  let applied = 0;
+  guardReasoningChange({ enabled: true, effort: "low" }, () => applied++);
+  await tick();
+  assert.equal(applied, 0);
+  assert.ok(useReasoningPrefixGuardStore.getState().pending);
+  useReasoningPrefixGuardStore.setState({ pending: null });
+});

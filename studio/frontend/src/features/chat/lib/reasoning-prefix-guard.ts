@@ -19,7 +19,12 @@ export function guardReasoningChange(
     s.reasoningEffortLevels.length > 0
       ? clampReasoningEffortToLevels(s.reasoningEffort, s.reasoningEffortLevels, s.reasoningEffortDefault)
       : s.reasoningEffort;
-  const from = { enabled: s.reasoningEnabled, effort };
+  const lockedOn = s.supportsReasoning && (s.reasoningAlwaysOn || !s.supportsReasoningOff);
+  // A locked-on model with thinking stored off is sent no effort, so it runs at the launch default.
+  const from =
+    s.reasoningEnabled || !lockedOn
+      ? { enabled: s.reasoningEnabled, effort }
+      : { enabled: true, effort: s.reasoningEffortDefault ?? effort };
   const usage = s.contextUsage;
   const tokens =
     usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? 0;
