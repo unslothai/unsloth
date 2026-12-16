@@ -352,7 +352,9 @@ def _sanitize_request(
         if (
             not request.deep_research_armed
             or set(settings) - allowed
-            or _contains_sensitive_key(settings)
+            # Like message content, prompt text can contain JSON examples.
+            or not isinstance(settings.get("instructions"), (str, type(None)))
+            or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
         ):
             raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
         sanitized["research_handoff"] = settings

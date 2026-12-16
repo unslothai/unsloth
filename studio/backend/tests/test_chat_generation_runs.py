@@ -1303,3 +1303,16 @@ def test_stop_after_completion_only_fences_a_pending_research_handoff(chat_home,
                 config = {},
             )
         assert not research_runs_db.has_thread_claim("thread-1")
+
+
+def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
+    from fastapi import HTTPException
+
+    request = _model(deep_research_armed = True)
+    example = '{"token":"placeholder"}'
+    request.researchSettings = {"instructions": example, "inferenceRequest": {"model": "local"}}
+    assert _sanitize_request(request)["research_handoff"]["instructions"] == example
+    for invalid in [{"instructions": {"token": "placeholder"}}, {"inferenceRequest": example}]:
+        request.researchSettings = invalid
+        with pytest.raises(HTTPException, match = "Invalid research"):
+            _sanitize_request(request)

@@ -617,7 +617,7 @@ async function recoverRun(
     forgetServerActiveGenerationRun() {},
     ChatGenerationStalledError,
     getResearchThreadState: async () => ({ activeRun: null, hasRun: true }),
-    ingestResearchUpdate() {},
+    ensureResearchRunFollowed() {},
     isPermanentResearchError: () => false,
     toast: { error() {} },
     ...options.context,
@@ -1861,5 +1861,27 @@ test("Stop cancels a matching research run found during either lookup", async ()
     });
     assert.deepEqual(cancelled, ["other-tab"]);
     assert.equal(result.shownMetadata?.researchRunId, undefined);
+  }
+});
+
+test("off-screen research keeps a store follower after creation or adoption", async () => {
+  for (const adopt of [false, true]) {
+    const run = { id: "research", assistantMessageId: "msg", userMessageId: "user", lastEventSeq: 1 };
+    const followed: unknown[] = [];
+    const result = await recoverRun([], [
+      { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
+    ], {
+      hidden: true,
+      researchSettings: { inferenceRequest: { model: "local" }, stopWhenUnattended: true },
+      context: {
+        getResearchThreadState: async () => ({ activeRun: adopt ? run : null, hasRun: adopt }),
+        createResearchRun: async () => run,
+        ensureResearchRunFollowed: (id: string, initialRun: unknown) => {
+          followed.push([id, initialRun]);
+        },
+      },
+    });
+    assert.deepEqual(result.imports, []);
+    assert.deepEqual(followed, [[run.id, run]]);
   }
 });

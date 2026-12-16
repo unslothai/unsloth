@@ -163,6 +163,7 @@ import {
 } from "./stores/chat-runtime-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 import {
+  ensureResearchRunFollowed,
   ingestResearchUpdate,
   useResearchRunStore,
 } from "./stores/research-run-store";
@@ -2086,7 +2087,8 @@ function scheduleGenerationRecovery(
           if (researchRun && stopped) {
             await cancelResearchRun(researchRun.id);
           } else if (researchRun) {
-            ingestResearchUpdate(researchRun);
+            // The user may have switched threads, leaving no mounted message to follow the run.
+            ensureResearchRunFollowed(researchRun.id, researchRun);
             await commit(
               {
                 ...currentMetadata,
