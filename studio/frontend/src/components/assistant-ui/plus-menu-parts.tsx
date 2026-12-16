@@ -213,7 +213,7 @@ export const PLUS_ITEM_DESCRIPTIONS = {
   createImage: "Visualize anything",
   deepResearch: "Get a detailed, cited report",
   chatWithFiles: "Ask questions about your docs",
-  browserUse: "Let the model drive a browser",
+  browserUse: "Control the in-app browser",
   computerUse: "Control your desktop",
   mcp: "Connect servers and plugins",
   skills: "Load agent skills when relevant",
