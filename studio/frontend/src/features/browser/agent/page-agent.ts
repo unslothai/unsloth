@@ -1369,8 +1369,7 @@ export function installPageAgent(): PageAgent {
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
-  // Lexical and Slate take an edit only from a beforeinput they cancel. execCommand fires none,
-  // except in WebKit, where it would be a second one.
+  // Lexical and Slate apply only a beforeinput they cancel; execCommand fires one only in WebKit.
   const edit = (el: Element, inputType: string, data: string | null, command: () => boolean): boolean => {
     const selection = window.getSelection();
     const targetRanges = selection?.rangeCount ? [new StaticRange(selection.getRangeAt(0))] : [];

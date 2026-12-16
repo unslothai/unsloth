@@ -1075,8 +1075,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
-    // Focused a beat ahead, as a person clicks and then types: an editor that renders what focus
-    // changed (Slate, Draft.js) would otherwise place the text where its caret was before.
+    // Slate and Draft.js move their caret on focus; typing before that lands at the old caret.
     const focused = await pageCall(ready, { op: "focus", ref });
     if (!focused.ok) return { ok: false, error: focused.error };
     await sleep(FOCUS_SETTLE_MS);

@@ -300,8 +300,7 @@ def test_input_switch_reads_aria_checked(form):
     assert page.locator("input").get_attribute("aria-checked") == "false"
 
 
-# Like Slate and Lexical: the editor applies each edit from a beforeinput it cancels, and puts its
-# own text back over any DOM change it did not make.
+# Slate/Lexical: edits come from a cancelled beforeinput; other DOM changes are overwritten.
 MODEL_EDITOR = """
 <div id="ed" contenteditable="true" role="textbox" aria-label="Message"></div>
 <script>{
@@ -348,8 +347,7 @@ def test_typing_into_a_rich_editor_reaches_its_model_once(form, start):
     assert page.locator("#ed").text_content() == model()
 
 
-# Like Draft.js: text comes from textInput and keys by keyCode, both cancelled and applied to the
-# editor's own text.
+# Draft.js: text from textInput, keys by keyCode.
 KEYCODE_EDITOR = """
 <div id="ed" contenteditable="true" role="textbox" aria-label="Message"></div>
 <script>{
