@@ -12486,7 +12486,7 @@ def stale_kernel_hint(package: str, error) -> str:
     # Only a stable release matches the wheel; a nightly or rc of the same minor has its own ABI.
     stable = re.fullmatch(r"(\d+)\.(\d+)\.\d+", public)
     minor = ".".join(stable.groups()) if stable else ""
-    # torch 2.15 loads the torch2.14 wheels unchanged (Studio's wheel_utils serves them the same way).
+    # torch 2.15 loads the torch2.14 wheels unchanged (as in Studio's wheel_utils).
     minor = {"2.15": "2.14"}.get(minor, minor)
     loose = re.match(r"(\d+)\.(\d+)", public)
     torch_minor = tuple(int(x) for x in loose.groups()) if loose else (0, 0)

@@ -87,7 +87,6 @@ def test_win_amd64_outside_the_published_cells_resolves_to_nothing(overrides):
 
 @pytest.mark.parametrize("platform_tag", ["win_amd64", "linux_x86_64", "linux_aarch64"])
 def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
-    # Measured: the torch2.14 wheels import and pass their own tests on torch 2.15.0+cu132.
     e = env(
         platform_tag = platform_tag,
         torch_mm = "2.15",
@@ -106,7 +105,7 @@ def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
         {"python_tag": "cp312", "abi_tag": "cp312"},  # only cp313 is published for 2.14
         {"abi_tag": "cp313t"},
         {"cuda_major": "12"},
-        {"torch_mm": "2.16", "torch_version": "2.16.0+cu132"},  # an unmeasured minor stays out
+        {"torch_mm": "2.16", "torch_version": "2.16.0+cu132"},
     ],
 )
 def test_torch_2_15_reuse_stays_inside_the_measured_cells(overrides):
@@ -118,7 +117,6 @@ def test_torch_2_15_reuse_stays_inside_the_measured_cells(overrides):
 
 
 def test_win_arm64_torch_2_15_keeps_its_own_cells():
-    # NVIDIA's cu135 torch on Windows on ARM: no reuse; only the 2.14 cells are ours there.
     e = env(
         platform_tag = "win_arm64", torch_mm = "2.15", torch_version = "2.15.0+cu135", cuda_version = "13.5"
     )

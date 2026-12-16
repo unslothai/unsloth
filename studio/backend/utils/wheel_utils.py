@@ -202,7 +202,7 @@ def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
 # Keyed on the torch minor, and exact rather than a floor: a wheel is built against one minor and there is no evidence any future one will load it, which is exactly the assumption that made the upstream wheels stop working here. A new torch minor adds a row only after the workflow has built and smoke-tested it.
 _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
 
-# torch minors served by an older minor's assets, per platform. torch 2.15 left the extension ABI these wheels use unchanged: every libtorch / c10 symbol the torch2.14 wheels import is still exported by 2.15.0 (linux_x86_64, linux_aarch64, win_amd64), and on a GPU they import and pass each project's own tests on torch 2.15.0+cu132 the same as on the 2.14.1+cu130 control (see the PR). Only platforms measured on a GPU are listed; win_arm64 keeps its own cells (NVIDIA's cu135 torch, built natively).
+# torch minors served by an older minor's assets, per platform: the torch2.14 wheels load and pass their tests on torch 2.15 on these GPU-measured platforms; win_arm64 keeps its own cells.
 _UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
     ("linux_x86_64", "2.15"): "2.14",
     ("win_amd64", "2.15"): "2.14",
@@ -326,7 +326,6 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
         return None
     platform_tag = str(env.get("platform_tag") or "")
     torch_mm = str(env.get("torch_mm"))
-    # The torch minor whose assets this env gets: its own, or the one listed as reused for it.
     asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
     extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
     if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
