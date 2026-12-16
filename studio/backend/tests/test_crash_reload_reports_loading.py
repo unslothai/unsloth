@@ -172,3 +172,29 @@ def test_token_count_checks_the_recovered_resident_before_using_it(monkeypatch):
         asyncio.run(inference_route.chat_count_tokens(payload, current_subject = "tester"))
     assert resident == MODEL
     assert exc.value.status_code == 404
+
+
+def test_disconnect_releases_only_the_waiter_that_cancels_on_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    backend = SimpleNamespace(crash_reload_model = MODEL)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    client = SimpleNamespace(is_disconnected = AsyncMock(return_value = True))
+
+    async def exercise():
+        ordinary = inference_route._DisconnectPolicyRequest(client, cancel_on_disconnect = True)
+        resumable = inference_route._DisconnectPolicyRequest(client, cancel_on_disconnect = False)
+        other = asyncio.create_task(inference_route._await_crash_reload(resumable))
+        await asyncio.sleep(0)
+        try:
+            with pytest.raises(inference_route.HTTPException) as exc:
+                await asyncio.wait_for(inference_route._await_crash_reload(ordinary), 1)
+            assert exc.value.status_code == 499
+            assert not other.done()
+            assert backend.crash_reload_model == MODEL
+        finally:
+            backend.crash_reload_model = None
+            await asyncio.wait_for(other, 1)
+
+    asyncio.run(exercise())

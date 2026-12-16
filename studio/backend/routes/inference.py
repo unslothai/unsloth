@@ -10329,12 +10329,17 @@ async def _await_crash_reload(request: Optional[Request] = None) -> None:
     if getattr(llama_backend, "crash_reload_model", None) is None:
         return
     cancelled = getattr(getattr(request, "state", None), "generation_cancel_event", None)
+    disconnected = getattr(request, "is_disconnected", None)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _CRASH_RELOAD_WAIT_S
     # Keep the executor free for status and generation bookkeeping during a long reload.
-    while llama_backend.crash_reload_model is not None:
+    while True:
         if cancelled is not None and cancelled.is_set():
             raise HTTPException(status_code = 409, detail = "Generation cancelled")
+        if disconnected is not None and await disconnected():
+            raise HTTPException(status_code = 499, detail = "Client disconnected")
+        if llama_backend.crash_reload_model is None:
+            return
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise HTTPException(status_code = 503, detail = "Model recovery timed out. Try again.")
