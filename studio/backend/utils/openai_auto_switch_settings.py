@@ -977,15 +977,48 @@ def resolve_override_for_load(
     load_id: str,
     alias_id: Optional[str] = None,
     variant: Optional[str] = None,
+    *,
+    folder_fallback: bool = True,
 ) -> tuple[Optional[str], dict]:
     """``(key, override)`` the load would apply, or ``(None, {})``. Resolution belongs here rather than in a client: the folding rules are Python's (casefold is not toLowerCase), and an ambiguous fold deliberately matches nothing. A managed account without its own row falls back to the owner's (same machine)."""
-    for key in override_lookup_candidates(load_id, alias_id, variant):
+    candidates = override_lookup_candidates(load_id, alias_id, variant)
+    for key in candidates:
         override = get_model_override(key)
         if override:
             return resolve_model_override_key(key) or key, override
+    # Last, on a miss only (it reads the folder); owner-only, so managed accounts never read owner file rows.
+    weights = folder_quant_fallback_key(load_id, variant) if folder_fallback else None
+    if weights and weights not in candidates:
+        override = get_model_override(weights)
+        if override:
+            return resolve_model_override_key(weights) or weights, override
     if not is_owner_context():
-        return run_as(OWNER, resolve_override_for_load, load_id, alias_id, variant)
+        return run_as(
+            OWNER, resolve_override_for_load, load_id, alias_id, variant, folder_fallback = False
+        )
     return None, {}
+
+
+def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The picked .gguf whose saved row a load of this folder's quant falls back to, for the owner."""
+    if (
+        not variant
+        or not is_owner_context()
+        or not _looks_like_filesystem_path(load_id)
+        or not os.path.isdir(load_id)
+    ):
+        return None
+    from utils.models.gguf_lora import resolve_gguf_lora
+    from utils.models.model_config import _find_local_gguf_by_variant
+
+    try:
+        weights = _find_local_gguf_by_variant(load_id, variant)
+        # A GGUF LoRA folder (manifest or an adapter stamped for this file) loads the adapter.
+        if weights and resolve_gguf_lora(load_id, weights) is None:
+            return weights
+    except Exception:
+        pass
+    return None
 
 
 def resolve_model_override_key(model_id: str) -> Optional[str]:
