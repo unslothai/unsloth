@@ -28,7 +28,7 @@ const statsGrid = () =>
   );
 const timingRow = () => between("studio.progress.elapsed", "<LiveGpuPanel");
 const progressRow = () =>
-  between('<div className="flex flex-col gap-2">', "<MilestoneCallout");
+  between('<div className="flex flex-col gap-1.5">', "<MilestoneCallout");
 
 test("the drafter phase hides main-run loss, LR and grad norm but keeps Model and Method", () => {
   const grid = statsGrid();
@@ -63,7 +63,7 @@ test("the drafter phase hides main-run loss, LR and grad norm but keeps Model an
 test("Model and Method split the row in half during the drafter phase", () => {
   assert.match(
     statsGrid(),
-    /!isDrafter && \(data\.projectName \? "xl:grid-cols-6" : "xl:grid-cols-5"\)/,
+    /!isDrafter &&\s*\(metricColumns === 7/,
   );
 });
 
@@ -92,7 +92,7 @@ test("the drafter phase keeps Elapsed but hides ETA, steps/s and tokens", () => 
 test("the label row above the bar stays during the drafter phase so the card keeps its height", () => {
   const row = progressRow();
   const labelRow = row.indexOf(
-    '<div className="flex justify-between text-xs text-muted-foreground">',
+    '<div className="flex items-baseline justify-between">',
   );
   assert.ok(
     labelRow >= 0 && labelRow < row.indexOf("<Progress"),
