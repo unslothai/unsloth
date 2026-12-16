@@ -288,6 +288,9 @@ def _safetensors_numel_split(folder: Path) -> tuple[int, int]:
     quantizable = 0
     retained = 0
     for path in sorted(Path(folder).glob("*.safetensors")):
+        # Match mflux's shard selection on volumes with AppleDouble metadata.
+        if path.name.startswith("._"):
+            continue
         with open(path, "rb") as fh:
             (n,) = struct.unpack("<Q", fh.read(8))
             if n > 100_000_000:
@@ -1160,6 +1163,8 @@ def _holds_base_components(snapshot: str) -> bool:
         folder = root / sub
         shards: set[str] = set()
         for index in folder.glob("*.safetensors.index.json"):
+            if index.name.startswith("._"):
+                continue
             try:
                 shards.update(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
             except (OSError, ValueError, KeyError, AttributeError):
@@ -1167,7 +1172,7 @@ def _holds_base_components(snapshot: str) -> bool:
         if shards:
             if not all((folder / shard).is_file() for shard in shards):
                 return False
-        elif not any(folder.glob("*.safetensors")):
+        elif not any(not p.name.startswith("._") for p in folder.glob("*.safetensors")):
             return False
     return True
 

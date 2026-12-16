@@ -1921,6 +1921,46 @@ def test_online_companions_land_under_one_cache_root(monkeypatch, tmp_path):
     assert Path(out) == Path(live) / "snapshots" / "abc"
 
 
+def test_appledouble_files_leave_the_16gb_mlx_plan_unchanged(env, monkeypatch, tmp_path):
+    backend, runtime, calls = env
+    _clear_quant_env(monkeypatch)
+    base = tmp_path / "base"
+    for name, shape in (("text_encoder", (3072, 1024, 1280)), ("vae", (80, 1024, 1024))):
+        _header_only_safetensors(base / name / "model.safetensors", {"w": shape})
+        (base / name / "._model.safetensors").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
+    monkeypatch.setattr(mb.convert, "planned_output_bytes", lambda path, *a, **k: dict(ZIMAGE_Q4_0))
+    monkeypatch.setattr(mb, "_total_ram_bytes", lambda: 16 * GIB)
+    monkeypatch.setattr(mb, "working_set_bytes", lambda ram_bytes = None: int(10.67 * GIB))
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_VAE_TILING", raising = False)
+    monkeypatch.setattr(runtime, "vae_tiled", lambda: False, raising = False)
+    assert _load(backend)["phase"] == "ready"
+    assert runtime.builds[-1]["te_bits"] == 8 and calls["dense_bits"] == 0
+    assert backend.status()["mlx"]["timings"]["quant_plan"]["source"] == "plan"
+
+
+def test_offline_mlx_snapshot_ignores_only_appledouble_files(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    import utils.hf_cache_settings as cache_settings
+
+    cache = tmp_path / "hub"
+    root = cache / "models--Tongyi-MAI--Z-Image-Turbo"
+    revision = "a" * 40
+    snapshot = Path(_companion_snapshot(root / "snapshots" / revision))
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text(revision)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    monkeypatch.setattr(mb, "prefer_ungated_mirror", lambda base, tok = None, **k: base)
+    monkeypatch.setattr(cache_settings, "active_hf_hub_cache", lambda: str(cache))
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+    (snapshot / "text_encoder" / "._model.safetensors.index.json").write_bytes(b"\x00\x05\x16\x07")
+    assert Path(mb.fetch_base_snapshot(BASE, None, local_files_only = True)) == snapshot
+    vae = snapshot / "vae" / "diffusion_pytorch_model.safetensors"
+    vae.rename(vae.with_name("._" + vae.name))
+    with pytest.raises(LocalEntryNotFoundError):
+        mb.fetch_base_snapshot(BASE, None, local_files_only = True)
+
+
 def test_cache_only_companions_skip_a_snapshot_without_tokenizer_config(monkeypatch, tmp_path):
     # AutoTokenizer cannot resolve the tokenizer class without tokenizer_config.json.
     import huggingface_hub
