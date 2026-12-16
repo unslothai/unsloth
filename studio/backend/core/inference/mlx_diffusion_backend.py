@@ -1225,7 +1225,6 @@ def fetch_base_snapshot(
                 except LocalEntryNotFoundError as exc:
                     missing = exc
                     # Online we fetch by info.sha, which leaves no refs/main on a fresh cache.
-                    # Prefer a normal branch hit in either root before considering a pinned copy.
                     root = Path(cache_dir)
                     ref = root / ("models--" + repo.replace("/", "--")) / "refs" / "main"
                     if _offline_cache_enabled() and not ref.exists():
@@ -1241,8 +1240,7 @@ def fetch_base_snapshot(
                     f"'{repo}' is cached without a complete text_encoder / tokenizer / vae"
                 )
         if len(pinned) == 1:
-            # Never guess between revisions or assemble files across roots. Let the Hub library
-            # check its cached tree for this exact commit as it does for a branch hit.
+            # Never guess between revisions or assemble files across roots.
             (repo, revision), cache_dir = next(iter(pinned.items()))
             snapshot = snapshot_download(
                 repo,
