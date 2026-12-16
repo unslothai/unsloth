@@ -26,6 +26,7 @@ export {
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 
 const MODEL_STORAGE_KEY_PREFIX = "v2:";

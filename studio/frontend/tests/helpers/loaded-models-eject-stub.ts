@@ -10,7 +10,9 @@ export const state = {
   active: null as string | null,
   loaded: [] as string[],
   servingCheckpoints: [] as string[],
+  servingQuants: [] as (string | null)[],
   embeddingLoaded: false,
+  media: { loaded: false } as { loaded: boolean; repo_id?: string; resident_load_id?: string | null },
   generating: false,
   confirmAnswer: { proceed: true, forceCancelActive: false },
   confirmCalls: [] as { action: string; effect: string; model?: string }[],
@@ -22,13 +24,16 @@ export function resetStub({
   active = null as string | null,
   loaded = [] as string[],
   servingCheckpoints = [] as string[],
+  servingQuants = [] as (string | null)[],
   embeddingLoaded = false,
   generating = false,
 } = {}): void {
   state.active = active;
   state.loaded = [...loaded];
   state.servingCheckpoints = [...servingCheckpoints];
+  state.servingQuants = [...servingQuants];
   state.embeddingLoaded = embeddingLoaded;
+  state.media = { loaded: false };
   state.generating = generating;
   state.confirmAnswer = { proceed: true, forceCancelActive: false };
   state.confirmCalls = [];
@@ -41,6 +46,7 @@ export async function getInferenceStatus() {
     active_model: state.active,
     loaded: [...state.loaded],
     serving_checkpoints: [...state.servingCheckpoints],
+    serving_quants: [...state.servingQuants],
   };
 }
 
@@ -63,9 +69,18 @@ export async function unloadModel(payload: UnloadPayload): Promise<void> {
   }
   state.generating = false;
   state.loaded = state.loaded.filter((name) => name !== payload.model_path);
-  state.servingCheckpoints = state.servingCheckpoints.filter(
-    (checkpoint) => checkpoint !== payload.model_path,
-  );
+  // A bare repo id or its :QUANT form reaches the same slot.
+  const kept = state.servingCheckpoints
+    .map((checkpoint, i) => ({ checkpoint, quant: state.servingQuants[i] }))
+    .filter(
+      ({ checkpoint, quant }) =>
+        checkpoint !== payload.model_path &&
+        `${checkpoint}:${quant}` !== payload.model_path,
+    );
+  state.servingCheckpoints = kept.map(({ checkpoint }) => checkpoint);
+  if (state.servingQuants.length > 0) {
+    state.servingQuants = kept.map(({ quant }) => quant ?? null);
+  }
   if (state.active === payload.model_path) state.active = null;
 }
 
@@ -91,13 +106,13 @@ export const useChatRuntimeStore = {
 };
 
 export async function getDiffusionStatus() {
-  return { loaded: false };
+  return state.media;
 }
 export async function unloadDiffusionModel() {
   return { loaded: false };
 }
 export async function getVideoStatus() {
-  return { loaded: false };
+  return state.media;
 }
 export async function unloadVideoModel() {
   return { loaded: false };

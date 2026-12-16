@@ -208,6 +208,11 @@ class ToolLaunchPlan:
     cancel_event: Any = None
     # Network only through a per-call proxy that refuses metadata and local addresses; unhonoured if unsupported.
     egress_proxy: bool = False
+    # Host paths the user approved for this launch only, vetted by tools.py; a backend never infers them.
+    approved_read_paths: tuple[str, ...] = ()
+    approved_write_paths: tuple[str, ...] = ()
+    # Scratch outside a chosen project folder, owned by tools.py: a backend never deletes it.
+    private_temp_dir: str | None = None
 
 
 @dataclass
@@ -1499,11 +1504,38 @@ def prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         return _prepare_tool_launch(plan)
 
 
+def _never_broad_grants(paths) -> tuple[str, ...]:
+    """Last check before any backend: a root, the home folder or one above it, or Studio state is never granted."""
+    try:
+        home = os.path.realpath(os.path.expanduser("~"))
+    except (OSError, ValueError):
+        return ()
+    kept = []
+    for path in paths:
+        if (
+            isinstance(path, str)
+            and os.path.isabs(path)
+            and not _is_filesystem_root(path)
+            and not (home and _is_within(home, path))
+            and not overlaps_studio_state(path)
+        ):
+            kept.append(path)
+        else:
+            logger.warning("Approved path %r is not granted inside the sandbox", path)
+    return tuple(kept)
+
+
 def _prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     if plan.cancel_event is not None and plan.cancel_event.is_set():
         raise SandboxBuildError("execution cancelled before sandbox preparation")
     if plan.requested_mode not in TOOL_EXECUTION_MODES:
         raise SandboxUnavailableError(f"unknown tool execution mode: {plan.requested_mode!r}")
+    if plan.approved_read_paths or plan.approved_write_paths:
+        plan = replace(
+            plan,
+            approved_read_paths = _never_broad_grants(plan.approved_read_paths),
+            approved_write_paths = _never_broad_grants(plan.approved_write_paths),
+        )
 
     if plan.requested_mode == "full":
         return PreparedSandboxLaunch(

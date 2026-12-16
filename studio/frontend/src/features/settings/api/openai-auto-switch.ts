@@ -4,6 +4,9 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
+// Fired after any write, so every mounted copy of these rows re-reads.
+export const AUTO_SWITCH_UPDATED_EVENT = "unsloth-auto-switch-updated";
+
 export type OpenAIAutoSwitchSettings = {
   enabled: boolean;
   autoUnloadIdleSeconds: number;

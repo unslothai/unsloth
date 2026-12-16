@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -32,6 +33,7 @@ from core.inference.diffusion_families import (
     DiffusionModelReplacedError,
     require_pinned_checkpoint,
     LoadIdentity,
+    _cached_revisions,
     _is_local_path,
     canonical_base,
     detect_family_for_pick,
@@ -45,7 +47,7 @@ from core.inference.diffusion_families import (
     resolve_local_gguf_child,
     supported_family_names,
 )
-from core.inference import mlx_diffusion_convert as convert
+from core.inference import hub_reachability, mlx_diffusion_convert as convert
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -286,6 +288,9 @@ def _safetensors_numel_split(folder: Path) -> tuple[int, int]:
     quantizable = 0
     retained = 0
     for path in sorted(Path(folder).glob("*.safetensors")):
+        # Match mflux's shard selection on volumes with AppleDouble metadata.
+        if path.name.startswith("._"):
+            continue
         with open(path, "rb") as fh:
             (n,) = struct.unpack("<Q", fh.read(8))
             if n > 100_000_000:
@@ -597,6 +602,200 @@ def _int8_prefill_resolved(info: Optional[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# LyCORIS LoKr tensors sit under the same module stem a LoRA's lora_B / lora_up does.
+_LOKR_SUFFIXES = (
+    "lokr_w1",
+    "lokr_w2",
+    "lokr_w1_a",
+    "lokr_w1_b",
+    "lokr_w2_a",
+    "lokr_w2_b",
+    "lokr_t2",
+)
+_LORA_UP_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora_up.default.weight",
+    ".lora.up.weight",
+)
+
+
+def _adapter_keys(path: str) -> list[str]:
+    import struct
+    with open(path, "rb") as fh:
+        (n,) = struct.unpack("<Q", fh.read(8))
+        if n > 100_000_000:
+            raise ValueError(f"{Path(path).name}: implausible safetensors header")
+        header = json.loads(fh.read(n))
+    return [key for key in header if key != "__metadata__"]
+
+
+def adapter_has_lokr(path: str) -> bool:
+    return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
+
+
+def _lycoris_names(stem: str) -> list[str]:
+    """Includes the lycoris__ spelling, which mflux's Flux mapping reads."""
+    if stem.startswith("lora_unet_"):
+        rest = stem[len("lora_unet_") :]
+    else:
+        rest = stem
+        for prefix in ("diffusion_model.", "transformer."):
+            if rest.startswith(prefix):
+                rest = rest[len(prefix) :]
+                break
+        rest = rest.replace(".", "_")
+    return ["lycoris_" + rest, "lycoris__" + rest]
+
+
+def with_lokr_patterns(targets: list[Any]) -> list[Any]:
+    """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
+    "Missing required LoRA matrices". Fused attention.qkv targets get no LoKr: a Kronecker factor cannot be split."""
+    import dataclasses
+
+    out = []
+    for target in targets:
+        if (
+            target.up_transform is not None
+            or target.down_transform is not None
+            or target.possible_lokr_w1_patterns
+            or target.possible_lokr_w2_patterns
+        ):
+            out.append(target)
+            continue
+        stems: list[str] = []
+        for pattern in target.possible_up_patterns:
+            for suffix in _LORA_UP_SUFFIXES:
+                if not pattern.endswith(suffix):
+                    continue
+                stem = pattern[: -len(suffix)]
+                names = [stem, *_lycoris_names(stem)]
+                stems.extend(name for name in names if name not in stems)
+                break
+        if not stems:
+            out.append(target)
+            continue
+        alpha = list(target.possible_alpha_patterns)
+        alpha.extend(f"{stem}.alpha" for stem in stems if f"{stem}.alpha" not in alpha)
+        out.append(
+            dataclasses.replace(
+                target,
+                possible_alpha_patterns = alpha,
+                possible_lokr_w1_patterns = [f"{stem}.lokr_w1" for stem in stems],
+                possible_lokr_w2_patterns = [f"{stem}.lokr_w2" for stem in stems],
+            )
+        )
+    return out
+
+
+# Every tensor name mflux's loader derives from a lokr_w1 / lokr_w2 pattern (LoRALoader._lokr_factor_pattern_matches).
+_LOKR_FACTORS = {
+    "lokr_w1": ("lokr_w1", "lokr_w1_a", "lokr_w1_b"),
+    "lokr_w2": ("lokr_w2", "lokr_w2_a", "lokr_w2_b", "lokr_t2"),
+}
+_FUSED_QKV = re.compile(r"(?:^|[._])attention[._]qkv\.")
+
+
+def check_lokr_adapter(path: str, targets: list[Any]) -> None:
+    """Refuse a LoKr file mflux would only partly apply (it skips unnamed tensors with a warning)."""
+    name = Path(path).name
+    keys = _adapter_keys(path)
+    lokr = sorted(key for key in keys if key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES)
+    if not lokr:
+        return
+    dora = sorted(key for key in keys if key.endswith(".dora_scale"))
+    if dora:
+        # mflux folds the user scale and alpha / dim outside the DoRA norm, which LyCORIS applies inside it.
+        raise ValueError(
+            f"{name}: LoKr modules trained with DoRA (dora_scale) are not supported "
+            f"({len(dora)} tensors, e.g. {dora[0]})"
+        )
+    fused = [key for key in lokr if _FUSED_QKV.search(key)]
+    if fused:
+        raise ValueError(
+            f"{name}: a fused attention.qkv LoKr layer cannot be split into to_q / to_k / to_v "
+            f"({len(fused)} tensors, e.g. {fused[0]})"
+        )
+    alternatives = []
+    for target in targets:
+        for patterns, full in (
+            (target.possible_lokr_w1_patterns, "lokr_w1"),
+            (target.possible_lokr_w2_patterns, "lokr_w2"),
+        ):
+            for pattern in patterns:
+                if not pattern.endswith("." + full):
+                    alternatives.append(pattern)
+                    continue
+                base = pattern[: -len(full)]
+                alternatives.extend(base + factor for factor in _LOKR_FACTORS[full])
+    # mflux's _match_pattern fills {block} with a number from the key, without leading zeros.
+    regex = re.compile(
+        "|".join(
+            re.escape(p).replace(re.escape("{block}"), "(?:0|[1-9][0-9]*)")
+            for p in dict.fromkeys(alternatives)
+        )
+    )
+    unmatched = [key for key in lokr if not regex.fullmatch(key)]
+    if unmatched:
+        raise ValueError(
+            f"{name}: {len(unmatched)} LoKr tensors name no layer of this model "
+            f"(e.g. {unmatched[0]}); the rest would apply only part of the adapter"
+        )
+
+
+_LOKR_INIT_PARAMS = (
+    "linear",
+    "output_dims",
+    "input_dims",
+    "lokr_w1",
+    "lokr_w2",
+    "dora_scale",
+    "scale",
+)
+
+
+@contextmanager
+def exact_lokr_width(lokr_cls: type, quantized_cls: type):
+    """While attaching LoKr: size it on a QuantizedLinear as packed_cols * 32 // bits. mflux's own
+    ``from_linear`` uses packed_cols * (32 // bits), 3600 instead of 3840 for the 5-bit layers a Q4_K_M /
+    Q5_K_* GGUF builds, and then refuses the Kronecker product. Same result for 2 / 4 / 8 bits and dense."""
+    try:
+        params = tuple(inspect.signature(lokr_cls.__init__).parameters)[1:]
+    except (TypeError, ValueError):
+        params = ()
+    original = lokr_cls.__dict__.get("from_linear")
+    if params != _LOKR_INIT_PARAMS or not isinstance(original, staticmethod):
+        yield False  # another mflux layout: leave its own sizing alone
+        return
+
+    def from_linear(
+        linear,
+        lokr_w1,
+        lokr_w2,
+        dora_scale = None,
+        scale = 1.0,
+    ):
+        output_dims, input_dims = linear.weight.shape
+        if isinstance(linear, quantized_cls):
+            input_dims = input_dims * 32 // linear.bits
+        return lokr_cls(
+            linear = linear,
+            output_dims = output_dims,
+            input_dims = input_dims,
+            lokr_w1 = lokr_w1,
+            lokr_w2 = lokr_w2,
+            dora_scale = dora_scale,
+            scale = scale,
+        )
+
+    lokr_cls.from_linear = staticmethod(from_linear)
+    try:
+        yield True
+    finally:
+        lokr_cls.from_linear = original
+
+
 class MfluxRuntime:
     """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
 
@@ -684,14 +883,26 @@ class MfluxRuntime:
         self.strip_loras(model)
         if not loras:
             return
+        mapping = ZImageLoRAMapping.get_mapping()
+        lokr = any(adapter_has_lokr(path) for path, _scale in loras)
         try:
-            LoRALoader.load_and_apply_lora(
-                lora_mapping = ZImageLoRAMapping.get_mapping(),
-                transformer = model.transformer,
-                lora_paths = [path for path, _scale in loras],
-                lora_scales = [float(scale) for _path, scale in loras],
-                bake_lora = False,
-            )
+            with ExitStack() as stack:
+                if lokr:
+                    # Only for LoKr files, so a plain LoRA keeps mflux's stock mapping and sizing.
+                    import mlx.nn as nn
+                    from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
+
+                    mapping = with_lokr_patterns(mapping)
+                    for path, _scale in loras:
+                        check_lokr_adapter(path, mapping)
+                    stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
+                LoRALoader.load_and_apply_lora(
+                    lora_mapping = mapping,
+                    transformer = model.transformer,
+                    lora_paths = [path for path, _scale in loras],
+                    lora_scales = [float(scale) for _path, scale in loras],
+                    bake_lora = False,
+                )
             mx.eval(model.transformer.parameters())
         except BaseException:
             self.strip_loras(model)
@@ -952,6 +1163,8 @@ def _holds_base_components(snapshot: str) -> bool:
         folder = root / sub
         shards: set[str] = set()
         for index in folder.glob("*.safetensors.index.json"):
+            if index.name.startswith("._"):
+                continue
             try:
                 shards.update(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
             except (OSError, ValueError, KeyError, AttributeError):
@@ -959,9 +1172,18 @@ def _holds_base_components(snapshot: str) -> bool:
         if shards:
             if not all((folder / shard).is_file() for shard in shards):
                 return False
-        elif not any(folder.glob("*.safetensors")):
+        elif not any(not p.name.startswith("._") for p in folder.glob("*.safetensors")):
             return False
     return True
+
+
+def _offline_cache_enabled() -> bool:
+    return os.environ.get("UNSLOTH_DIFFUSION_MLX_OFFLINE_CACHE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def fetch_base_snapshot(
@@ -983,6 +1205,7 @@ def fetch_base_snapshot(
         from huggingface_hub.errors import LocalEntryNotFoundError
         from utils.hf_cache_settings import active_hf_hub_cache
 
+        pinned: dict[tuple[str, str], str] = {}
         missing: Optional[Exception] = None
         incomplete: Optional[Exception] = None
         # The plan may have staged the mirror even when the upstream holds some weights: try both.
@@ -1001,12 +1224,34 @@ def fetch_base_snapshot(
                     )
                 except LocalEntryNotFoundError as exc:
                     missing = exc
+                    # Online we fetch by info.sha, which leaves no refs/main on a fresh cache.
+                    root = Path(cache_dir)
+                    ref = root / ("models--" + repo.replace("/", "--")) / "refs" / "main"
+                    if _offline_cache_enabled() and not ref.exists():
+                        for rev in _cached_revisions(root, repo):
+                            if not re.fullmatch(r"[0-9a-f]{40}", rev.name):
+                                continue
+                            if _holds_base_components(str(rev)):
+                                pinned.setdefault((repo, rev.name), cache_dir)
                     continue
                 if _holds_base_components(snapshot):
                     return snapshot
                 incomplete = incomplete or LocalEntryNotFoundError(
                     f"'{repo}' is cached without a complete text_encoder / tokenizer / vae"
                 )
+        if len(pinned) == 1:
+            # Never guess between revisions or assemble files across roots.
+            (repo, revision), cache_dir = next(iter(pinned.items()))
+            snapshot = snapshot_download(
+                repo,
+                revision = revision,
+                allow_patterns = list(BASE_ALLOW_PATTERNS),
+                token = hf_token,
+                local_files_only = True,
+                cache_dir = cache_dir,
+            )
+            if _holds_base_components(snapshot):
+                return snapshot
         raise incomplete or missing
     import fnmatch
 
@@ -1071,7 +1316,7 @@ def resolve_variant_base(
 ) -> str:
     """Base the diffusers loader resolves: trusted base_model tag, then named variant, then family
     default; shared by both engines; cache-only reads use recorded base, then name, then default"""
-    if local_files_only:
+    if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
         return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
     if Path(repo_id).expanduser().exists():
         named = _named_mlx_base(fam, repo_id, gguf_filename)
@@ -1262,6 +1507,8 @@ class MlxDiffusionBackend:
             )
         if model_kind and model_kind != "gguf":
             raise ValueError("The MLX engine loads GGUF checkpoints only.")
+        if _offline_cache_enabled() and hub_reachability.offline_mode():
+            local_files_only = True
         fam = detect_family_for_pick(repo_id, gguf_filename, family_override)
         if fam is None:
             raise ValueError(
@@ -1508,7 +1755,10 @@ class MlxDiffusionBackend:
             clear_exception_locals(exc)
             if self._load_token != _load_token or _cancel_event.is_set():
                 return
-            logger.error("mlx_diffusion.load_failed: %s", exc, exc_info = True)
+            try:
+                logger.error("mlx_diffusion.load_failed: %s", exc, exc_info = True)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata
@@ -2063,12 +2313,16 @@ def _progress(
 
 
 _mlx_diffusion_backend: Optional[MlxDiffusionBackend] = None
+_mlx_diffusion_backend_lock = threading.RLock()
 
 
 def get_mlx_diffusion_backend() -> MlxDiffusionBackend:
     global _mlx_diffusion_backend
     if _mlx_diffusion_backend is None:
-        _mlx_diffusion_backend = MlxDiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _mlx_diffusion_backend_lock:
+            if _mlx_diffusion_backend is None:
+                _mlx_diffusion_backend = MlxDiffusionBackend()
     return _mlx_diffusion_backend
 
 

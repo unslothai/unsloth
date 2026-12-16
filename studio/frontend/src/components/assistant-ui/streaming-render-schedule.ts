@@ -80,6 +80,12 @@ function hasLinkDefinition(text: string): boolean {
 }
 // A list marker needs trailing whitespace: `-[label]:` is prose, not a bullet.
 const CONTAINER_PREFIX = "[ \t]*(?:(?:>[ \t]*)|(?:(?:[-*+]|\\d{1,9}[.)])[ \t]+))*";
+// Streamdown's early footnote check only covers ASCII word characters and hyphens.
+// GFM also hides unreferenced definitions with punctuation or non-Latin labels.
+const FOOTNOTE_DEFINITION_LINE_RE = new RegExp(
+  String.raw`^${CONTAINER_PREFIX}\[\^(?:\\[^ \t\r\n]|[^ \t\r\n[\]\\]){1,999}\]:`,
+  "mu",
+);
 const LINK_DEFINITION_LINE_RE = new RegExp(
   `^${CONTAINER_PREFIX}${LINK_DEFINITION_RE.source}`,
   `m${LINK_DEFINITION_RE.flags}`,
@@ -275,6 +281,7 @@ function documentProse(markdown: string): string | null {
       .filter((block) => !isCodeBlock(block))
       .join("\n"),
   );
+  if (FOOTNOTE_DEFINITION_LINE_RE.test(prose)) return prose;
   return LINK_DEFINITION_LINE_RE.test(prose) &&
     (hasLinkReference(prose) ||
       hasShortcutReference(
@@ -910,9 +917,14 @@ export function hasIncompleteLinkRepair(
 // Skips only remend's link pass, whose placeholder renders as "[blocked]"; every other repair still runs.
 export const LITERAL_LINK_REMEND = { links: false, images: false } as const;
 
+export const SETTLED_FRAGMENT_REMEND = {
+  ...LITERAL_LINK_REMEND,
+  htmlTags: false,
+} as const;
+
 // A finished reply keeps remend's literal escapes (`- > 25`, `20~25`) but not its marker completions.
 export const FINISHED_TEXT_REMEND = {
-  ...LITERAL_LINK_REMEND,
+  ...SETTLED_FRAGMENT_REMEND,
   bold: false,
   boldItalic: false,
   inlineCode: false,

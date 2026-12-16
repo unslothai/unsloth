@@ -100,3 +100,36 @@ def test_h3_image_kohya_file_reads_as_the_dotted_one(tmp_path):
 def test_an_unknown_kohya_name_is_left_for_the_loader_to_refuse():
     assert video_lora.h3_kohya_module("lora_unet_blocks_0_attn_norm") is None
     assert video_lora.h3_kohya_module("blocks.0.attn.qkv_proj") is None
+
+
+def test_h3_image_time_embedder_kohya_keys_rename_to_diffusers(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    g = torch.Generator().manual_seed(7)
+    state = {}
+    for flat in ("time_embedder_proj_in", "time_embedder_proj_out"):
+        state[f"lora_unet_{flat}.lora_down.weight"] = torch.randn(4, 8, generator = g)
+        state[f"lora_unet_{flat}.lora_up.weight"] = torch.randn(8, 4, generator = g)
+        state[f"lora_unet_{flat}.alpha"] = torch.tensor(2.0)
+    path = tmp_path / "time_embedder.safetensors"
+    save_file(state, str(path))
+    got = h3i.native_lora_deltas(h3i.read_lora_deltas([(str(path), 0.7)]), 1, 128)
+    assert sorted(got) == ["time_embedder.linear_1", "time_embedder.linear_2"]
+
+
+def test_h3_zero_alpha_reads_as_alpha_equal_rank(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    zero = tmp_path / "zero.safetensors"
+    rank_alpha = tmp_path / "rank.safetensors"
+    save_file(_state(lambda m: "lora_unet_" + m.replace(".", "_"), alpha = 0.0), str(zero))
+    save_file(_state(lambda m: "lora_unet_" + m.replace(".", "_"), alpha = 4.0), str(rank_alpha))
+
+    _same(
+        video_lora.read_deltas([(str(zero), 0.7)], family = H3),
+        video_lora.read_deltas([(str(rank_alpha), 0.7)], family = H3),
+    )
+    _same(
+        h3i.native_lora_deltas(h3i.read_lora_deltas([(str(zero), 0.7)]), 1, 128),
+        h3i.native_lora_deltas(h3i.read_lora_deltas([(str(rank_alpha), 0.7)]), 1, 128),
+    )

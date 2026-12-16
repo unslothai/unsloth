@@ -14,8 +14,8 @@ import pytest
 EOS, PAD = 2, 0
 
 
-def _trl_method_source(name):
-    spec = importlib.util.find_spec("trl.trainer.grpo_trainer")
+def _trl_method_source(name, module = "grpo_trainer"):
+    spec = importlib.util.find_spec(f"trl.trainer.{module}")
     if spec is None or spec.origin is None:
         pytest.skip("trl is not installed")
     with open(spec.origin, "r", encoding = "utf-8") as fh:
@@ -23,11 +23,15 @@ def _trl_method_source(name):
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return ast.get_source_segment(source, node)
-    pytest.skip(f"this trl has no GRPOTrainer.{name}")
+    pytest.skip(f"this trl has no {module}.{name}")
 
 
-def _transform(name):
+def _transform(name, module = "grpo_trainer"):
     from unsloth.models import rl_replacements
+    if module == "rloo_trainer":
+        return getattr(
+            rl_replacements, "rloo_trainer_truncation_check", lambda name, function: function
+        )
     return {
         "_generate": rl_replacements.grpo_trainer__generate,
         "_generate_and_score_completions": rl_replacements.grpo_trainer__generate_and_score_completions,
@@ -56,10 +60,11 @@ def _is_truncated(
     completions,
     trainer,
     prompts = None,
+    module = "grpo_trainer",
 ):
     from unsloth.models import rl_replacements
 
-    source = _transform(name)(name, _trl_method_source(name))
+    source = _transform(name, module)(name, _trl_method_source(name, module))
     if "eos_and_pad" not in source:
         pytest.skip("this trl does not detect truncation from the last token")
     match = re.search(r"is_truncated = torch\.tensor\(([^\n]*), device=device\)", source)
@@ -186,3 +191,21 @@ def test_server_mode_reads_the_served_max_model_len_once(name, status, monkeypat
     assert _is_truncated(name, completions, trainer, prompts) == expected
     assert _is_truncated(name, completions, trainer, prompts) == expected
     assert calls == ["http://10.0.0.1:8000/v1/models"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_rloo_matches_grpo_truncation(name):
+    from unsloth.models import rl_replacements
+
+    assert rl_replacements._unsloth_grpo_is_truncated.__name__ in "\n".join(
+        rl_replacements.RL_PRE_ITEMS["rloo_trainer"]
+    )
+    completions = [[5] * 85, [5] * 128, [5] * 40 + [EOS], [5] * 32]
+    prompts = [[7] * 20, [7] * 20, [7] * 20, [7] * 480]
+    trainer = _trainer(128, max_model_len = 512)
+    assert _is_truncated(name, completions, trainer, prompts, module = "rloo_trainer") == [
+        False,
+        True,
+        False,
+        True,
+    ]

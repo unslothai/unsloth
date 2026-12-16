@@ -502,6 +502,7 @@ def test_download_progress_hides_the_cache_dir_it_measured(
 _ROUTES_WITHOUT_HOST_PATHS = {
     "remove_scan_folder_endpoint": "status and id only",
     "get_gguf_variants": "filenames and quant labels, no directory",
+    "get_checkpoint_update": "the repo id and a boolean",
     "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
@@ -630,10 +631,10 @@ def test_a_scan_folder_is_listed_by_id_and_not_by_where_it_points(
 
 
 def test_the_compat_local_scan_is_not_disclosed(monkeypatch):
-    async def _scan(models_root, sources):
-        return []
+    async def _scan(models_dir = "./models", **_kwargs):
+        return LocalModelListResponse(models_dir = models_dir)
 
-    monkeypatch.setattr(models_routes, "_shared_compat_local_inventory_scan", _scan)
+    monkeypatch.setattr(local_inventory, "list_local_models_response", _scan)
     payload = (
         _models(via_api_key = True).get("/api/models/local", params = {"models_dir": "./models"}).json()
     )

@@ -87,10 +87,11 @@ export function useResidentRunTarget(
   );
   const models = useChatRuntimeStore((s) => s.models);
   const loras = useChatRuntimeStore((s) => s.loras);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
+  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
   return useMemo(() => {
     const { id, ggufVariant: monitorVariant } = monitorSelection(activeModel);
-    // The picker's own test for handing Run settings the live config (runtimeIsResident).
-    if (!id || checkpoint == null || publicModelId(checkpoint) !== id) {
+    if (!id || checkpoint == null) {
       return null;
     }
     const model = models.find((entry) => entry.id === checkpoint);
@@ -107,7 +108,12 @@ export function useResidentRunTarget(
       nativePathToken,
       nativePathExpiresAtMs,
     };
-    return residentMatchesMonitor(resident, { id, ggufVariant: monitorVariant })
+    return residentMatchesMonitor(resident, {
+      id,
+      ggufVariant: monitorVariant,
+      checkpoint: residentCheckpoint,
+      served: loadedModels,
+    })
       ? resident
       : null;
   }, [
@@ -121,5 +127,7 @@ export function useResidentRunTarget(
     nativePathExpiresAtMs,
     models,
     loras,
+    residentCheckpoint,
+    loadedModels,
   ]);
 }

@@ -20,11 +20,14 @@ from .loader import (
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     _PLANNED_DEVICE_MAPS,
+    _tokenizer_revision,
+    _tokenizer_wants_local_only,
     is_distributed,
     requested_device_map,
     unmarked_device_map,
 )
 from ..device_type import DEVICE_TYPE, xpu_keeps_explicit_bf16
+from ..tokenizers_compat import has_rust_backend
 from ._utils import (
     config_return_dict,
     is_bfloat16_supported,
@@ -270,6 +273,58 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
     SentenceTransformer.save = save
 
 
+def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs):
+    """The padding side the tokenizer was saved with; its own source is tried before `model_name`, which can differ."""
+    from transformers.models.auto.tokenization_auto import get_tokenizer_config
+
+    # FastModel's offline window has closed; a cache-only load must not reach the Hub.
+    hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
+    # The ref FastModel loaded this tokenizer at (unstamped = default branch), not the weights' revision.
+    loaded = {**hub_kwargs, "revision": _tokenizer_revision(text_tokenizer)}
+    sources = []
+    source = getattr(text_tokenizer, "name_or_path", None)
+    if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
+        sources.append((str(source), "", loaded))
+        sources.append((model_name, subfolder, hub_kwargs))
+    else:
+        sources.append((model_name, subfolder, loaded))
+    default = getattr(type(text_tokenizer), "padding_side", None)
+    for name, folder, kwargs in sources:
+        try:
+            config = get_tokenizer_config(name, subfolder = folder, **kwargs)
+            side = config.get("padding_side")
+            if side is None and has_rust_backend(text_tokenizer):
+                side = _tokenizer_json_padding_side(name, folder, **kwargs)
+        except Exception as exception:
+            logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
+            continue
+        if side in ("left", "right"):
+            return side
+        if config or side == "":
+            # The tokenizer's own files set no side: like stock, its default applies, not the weights'.
+            return default
+    return default
+
+
+def _tokenizer_json_padding_side(name, subfolder, **hub_kwargs):
+    from transformers.utils import cached_file
+
+    path = cached_file(
+        name,
+        "tokenizer.json",
+        subfolder = subfolder,
+        _raise_exceptions_for_missing_entries = False,
+        _raise_exceptions_for_connection_errors = False,
+        **hub_kwargs,
+    )
+    if path is None:
+        return None
+    with open(path, encoding = "utf-8") as file:
+        padding = json.load(file).get("padding")
+    # "" = the file exists but serializes no direction.
+    return str(padding.get("direction") or "").lower() if isinstance(padding, dict) else ""
+
+
 def _ensure_sentence_attention_masks(model):
     """Match Gemma3's advertised backend to its patched SDPA implementation."""
     config = getattr(model, "config", None)
@@ -513,6 +568,28 @@ def _save_pretrained_torchao(
         pass
 
 
+def _folder_file_stamps(folder):
+    stamps = {}
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+            stamps[rel] = (st.st_mtime_ns, st.st_size)
+    return stamps
+
+
+def _files_written_since(folder, before):
+    """Glob-escape paths: upload_folder allow_patterns are globs."""
+    import glob
+
+    after = _folder_file_stamps(folder)
+    return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
+
+
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -528,6 +605,8 @@ def _save_pretrained_gguf(
     **kwargs,
 ):
     """Saves the SentenceTransformer model to GGUF format by saving the inner transformer model, converting it, and placing the resulting GGUF files in the save directory."""
+    # save_directory is also the repo id: snapshot so earlier exports stay out of the push.
+    before_export = _folder_file_stamps(save_directory) if push_to_hub else None
     self.save_pretrained(save_directory)
 
     # Extract the inner transformer model; PEFT merge is handled by the gguf saver.
@@ -640,6 +719,7 @@ def _save_pretrained_gguf(
                 folder_path = save_directory,
                 repo_id = repo_id,
                 commit_message = "Upload GGUF and SentenceTransformer model",
+                allow_patterns = _files_written_since(save_directory, before_export),
             )
             print(f"Unsloth: Uploaded to https://huggingface.co/{repo_id}")
         except Exception as e:
@@ -698,7 +778,7 @@ def _push_to_hub_gguf(
             * "q5_0"    : Higher accuracy, higher resource usage and slower inference.
             * "q5_1"    : Even higher accuracy, resource usage and slower inference.
             * "q5_k_s"  : Uses Q5_K for all tensors
-            * "q6_k"    : Uses Q8_K for all tensors
+            * "q6_k"    : Uses Q6_K for all tensors
         first_conversion (str, optional): The initial conversion format before quantization.
         token (str, optional): Hugging Face token. Uses cached token if not provided.
         private (bool, optional): Whether the repo should be private.
@@ -1461,6 +1541,20 @@ class FastSentenceTransformer(FastModel):
         if not isinstance(getattr(type(transformer_module), "tokenizer", None), property):
             transformer_module.tokenizer = tokenizer
         transformer_module.do_lower_case = getattr(tokenizer, "do_lower_case", False)
+
+        # FastModel left-pads for generation; CLS pooling and absolute positions need the checkpoint's side.
+        text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+        padding_side = _checkpoint_padding_side(
+            text_tokenizer,
+            model_name,
+            module_subfolder,
+            cache_dir = cache_dir,
+            token = token,
+            revision = revision,
+        )
+        if padding_side in ("left", "right"):
+            text_tokenizer.padding_side = padding_side
+            text_tokenizer._unsloth_keep_padding_side = True
 
         # sentence-transformers only passes along known keys to model.forward.
         preinit_model_forward_params = getattr(transformer_module, "model_forward_params", set())
@@ -3237,7 +3331,8 @@ class FastSentenceTransformer(FastModel):
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = False,  # Changed default: conflicts with torch.compile
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,
         use_rslora = False,
         use_dora = False,
@@ -3334,12 +3429,10 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed the adapter init like FastModel.get_peft_model: random_state was ignored on this
-                # path, so the LoRA matrices depended on whatever ran before, and every torchrun rank
-                # drew its own.
-                from transformers import set_seed as transformers_set_seed
-
-                transformers_set_seed(random_state)
+                # Seed the adapter init like FastModel.get_peft_model; None keeps the caller's RNG (#14327).
+                if random_state is not None:
+                    from transformers import set_seed as transformers_set_seed
+                    transformers_set_seed(random_state)
                 lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,

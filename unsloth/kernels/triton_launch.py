@@ -11,6 +11,19 @@ import os
 import torch
 import triton
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "launch",
     "relaunch",
@@ -22,7 +35,7 @@ __all__ = [
 _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 _ENABLED = (
     _raw_stream is not None
-    and torch.version.hip is None
+    and not is_rocm_torch(torch)
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
@@ -70,7 +83,7 @@ def relaunch(entry, grid, device_index, args):
 def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     """kernel[grid](*args, **constexprs, **options) on the current stream of device_index, which
     must be the current device. args are the runtime arguments in signature order, before every
-    constexpr: n_tensors tensors, then integers. Returns the cache entry relaunch() takes, or None."""
+    constexpr: n_tensors tensors, then integers or floats. Returns the cache entry relaunch() takes, or None."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
         key = (
@@ -79,7 +92,12 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             tuple(constexprs.values()),
             tuple(options.values()),
             tuple([(arg.dtype, arg.data_ptr() & 15) for arg in args[:n_tensors]]),
-            tuple([(arg == 1, arg & 15, arg < (1 << 31)) for arg in args[n_tensors:]]),
+            tuple(
+                [
+                    (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
+                    for arg in args[n_tensors:]
+                ]
+            ),
         )
         entry = _CACHE.get(key)
         if entry is not None:

@@ -622,6 +622,22 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 return
             if reap_message:
                 logger.info(reap_message)
+        if getattr(backend, "_qat_export_applied", False) and not (
+            export_type == "merged" and cmd.get("compressed_method") == "qat"
+        ):
+            # Re-applying QAT rounded the base weights in place, so other formats need a fresh load.
+            _send_response(
+                resp_queue,
+                {
+                    "type": response_type,
+                    "success": False,
+                    "message": "This model was prepared for a QAT export. Load it again to export "
+                    "it in another format.",
+                    "output_path": None,
+                    "ts": time.time(),
+                },
+            )
+            return
         backend._local_export_path = None
         if export_type == "merged":
             success, message, output_path = backend.export_merged_model(
@@ -633,6 +649,8 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 private = cmd.get("private", False),
                 compressed_method = cmd.get("compressed_method"),
                 install_missing_dependencies = cmd.get("install_missing_dependencies", False),
+                qat_scheme = cmd.get("qat_scheme"),
+                qat_distill = cmd.get("qat_distill"),
             )
         elif export_type == "base":
             success, message, output_path = backend.export_base_model(
@@ -828,6 +846,14 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         from core.import_guards import ensure_real_packages
 
         ensure_real_packages("unsloth_zoo", "unsloth")
+
+        # As in the training worker: CPU-training hosts override the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
+        # ensure_hardware_detected never raises, so a failed probe cannot break a GPU export.
+        from utils.hardware import hardware as _hw
+
+        _hw.ensure_hardware_detected()
+        if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
+            os.environ["UNSLOTH_FORCE_CPU"] = "1"
 
         from core.export.export import ExportBackend
 

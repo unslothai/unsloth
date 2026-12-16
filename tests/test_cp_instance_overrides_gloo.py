@@ -80,6 +80,8 @@ def _case(rank, world, tmp, ckpt):
         m = AutoModelForCausalLM.from_pretrained(
             ckpt, torch_dtype = torch.float32, attn_implementation = "sdpa"
         )
+        # A frozen base under reentrant checkpointing (TRL 0.x's default) needs inputs that require grad.
+        m.enable_input_require_grads()
         torch.manual_seed(1)
         return get_peft_model(
             m, LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", lora_dropout = 0.0)

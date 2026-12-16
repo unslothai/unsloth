@@ -23,6 +23,8 @@ DEFAULT_CONNECT_TIMEOUT = 90.0
 DEFAULT_HTTP_STALL_TIMEOUT = 180.0
 # Xet worker attempts per download; finished shards are skipped on retry.
 DEFAULT_XET_ATTEMPTS = 2
+# A kill restarts the in-flight Xet file from byte zero, so once bytes flowed wait out hf_xet's own 300s read timeout.
+XET_DATA_PATIENCE = 300.0
 
 _shared: Any = None
 _shared_available: Optional[bool] = None
@@ -562,6 +564,39 @@ def available_ram_bytes() -> "tuple[Optional[int], int]":
     return (available if available > 0 else None, floor)
 
 
+def xet_parallel_workers(wanted: int, cache_dir: "Optional[str]" = None) -> int:
+    """Xet downloads that may run side by side, at most ``wanted``. Each Xet child sizes its buffer from total RAM, not
+    from what its peers took, so the count keeps every child's full buffer limit plus the zoo's Xet RAM floor inside
+    free RAM net of what running downloads were promised (the ``clamp_to_available_ram`` ledger). Xet forced off
+    keeps ``wanted`` (HTTP holds no such buffers); no zoo or unmeasurable RAM answers 1."""
+    wanted = max(1, int(wanted))
+    if wanted == 1:
+        return 1
+    if (health := _env_xet_health()) is not None and not health.use_xet:
+        return wanted
+    module = _load_optional("unsloth_zoo.hf_xet_tuning")
+    overrides = getattr(module, "xet_env_overrides", None)
+    profile_of = getattr(module, "system_profile", None)
+    if overrides is None or profile_of is None:
+        return 1
+    try:
+        profile = profile_of(cache_dir)
+        available = int(getattr(profile, "available_ram_bytes", 0) or 0)
+        limit = _as_int(dict(overrides(profile, fail_fast = True)).get(_BUFFER_LIMIT_KEY, "")) or 0
+        # A value already in the environment (the user's, or one the zoo applied) reaches the child as is.
+        limit = max(limit, _as_int(os.environ.get(_BUFFER_LIMIT_KEY, "")) or 0)
+        floor = int(getattr(module, "MIN_XET_RAM_BYTES", 4_000_000_000) or 4_000_000_000)
+        if available <= 0 or limit <= 0:
+            return 1
+        with _budget_lock:
+            unclaimed = max(0, available - _live_reserved_locked())
+        return max(1, min(wanted, (unclaimed - floor) // limit))
+    except Exception as exc:  # noqa: BLE001 - a RAM probe must not break a load; serial is the safe answer
+        import logging as _logging
+        _logging.getLogger(__name__).debug("xet_parallel_workers failed: %s", exc)
+        return 1
+
+
 def free_ram_pressure_reason() -> "Optional[str]":
     """Tests the Xet RAM floor of the zoo against free RAM minus unresident promises; None keeps Xet. Capabilities probe and resolve_auto_use_xet must agree."""
     try:
@@ -589,6 +624,18 @@ def child_should_disable_xet(config: dict) -> bool:
 def is_data_phase_stall(message: str) -> bool:
     """Whether the watchdog fired after bytes flowed; a pre-first-byte trip is not a data-phase stall."""
     return "did not start" not in (message or "")
+
+
+def xet_stall_window() -> float:
+    try:
+        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or DEFAULT_STALL_TIMEOUT)
+    except ValueError:
+        return DEFAULT_STALL_TIMEOUT
+    return value if 0 < value < float("inf") else DEFAULT_STALL_TIMEOUT
+
+
+def xet_data_patience() -> float:
+    return max(xet_stall_window(), XET_DATA_PATIENCE)
 
 
 def xet_attempts() -> int:
@@ -749,6 +796,7 @@ def _supported_kwargs(fn: Any, kwargs: "dict[str, Any]") -> "dict[str, Any]":
 def start_watchdog(**kwargs: Any) -> Any:
     """Drops kwargs the zoo lacks: passing one raises TypeError into the except clause, so the watchdog never starts and stalled Xet is never retried over HTTP."""
     impl = _shared.start_watchdog if _load_shared() else _degraded_start_watchdog
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     return impl(**_supported_kwargs(impl, kwargs))
 
 
@@ -796,6 +844,7 @@ __all__ = [
     "cached_xet_health",
     "is_data_phase_stall",
     "xet_attempts",
+    "xet_data_patience",
     "get_hf_download_state",
     "record_xet_outcome",
     "start_watchdog",
@@ -804,6 +853,7 @@ __all__ = [
     "clamp_to_available_ram",
     "available_ram_bytes",
     "free_ram_pressure_reason",
+    "xet_parallel_workers",
     "bind_worker_budget",
     "xet_health",
     "xet_health_is_forced",
@@ -911,9 +961,9 @@ def hf_hub_download_with_xet_fallback(
         except Exception:  # noqa: BLE001 - an optimisation only: the normal download follows
             pass
     # Omit rather than forward None: an older unsloth_zoo hands `interval` straight to Event.wait()
-    optional: dict[str, Any] = {}
-    if stall_timeout is not None:
-        optional["stall_timeout"] = stall_timeout
+    optional: dict[str, Any] = {
+        "stall_timeout": xet_data_patience() if stall_timeout is None else stall_timeout
+    }
     if interval is not None:
         optional["interval"] = interval
     from hub.utils.hf_tokens import call_with_anonymous_retry
@@ -943,6 +993,7 @@ def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:
     if kwargs.get("cache_dir") is None:
         from utils.hf_cache_settings import get_hf_cache_paths
         kwargs["cache_dir"] = str(get_hf_cache_paths().hub_cache)
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     kwargs.setdefault(
         "prepare_for_http_fn",
         partial(_studio_prepare_for_http, cache_dir = kwargs["cache_dir"]),

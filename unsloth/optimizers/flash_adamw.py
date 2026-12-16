@@ -37,6 +37,19 @@ import sys
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 FLASH_ADAMW_NAME = "adamw_flash"
 _FLASH_ADAMW_PLACEHOLDER = "adamw_torch"
 _FLASH_ADAMW_MARKER = "unsloth_adamw_flash"
@@ -395,7 +408,7 @@ def get_flash_adamw_cls_and_kwargs(args):
     # flashoptim supports only Linux with NVIDIA CUDA; ROCm also reports torch.cuda.is_available().
     if (
         not torch.cuda.is_available()
-        or getattr(torch.version, "hip", None)
+        or is_rocm_torch(torch)
         or not sys.platform.startswith("linux")
     ):
         raise NotImplementedError(

@@ -151,3 +151,7 @@ test("eject checks running chats on the quant it unloads", () => {
   assert.match(SOURCE, /loadedModels\.length > 1\s*\? target\s*: undefined;/);
   assert.match(SOURCE, /model_path: target,/);
 });
+
+test("a refresh renames a loaded row whose id the server changed", () => {
+  assert.match(SOURCE, /return prev && prev\.id === id && prev\.quant === quant/);
+});

@@ -278,9 +278,18 @@ def _pad_rows(input_ids, labels, extra, pad):
     return torch.cat([input_ids, take(input_ids)]), labels, out
 
 
+# Scale tensors of unsloth_zoo's packed expert stacks: a move of `.data` leaves them behind.
+_STACK_COMPANIONS = ("packed_scales", "packed_global", "mxfp4_scales")
+
+
+def _companions(param):
+    found = ((name, param.__dict__.get(name)) for name in _STACK_COMPANIONS)
+    return [(name, t) for name, t in found if isinstance(t, torch.Tensor)]
+
+
 def _move(module, device, skip):
     """Every parameter / buffer of `module` not in `skip` (ids) to `device`, in place (Params4bit with its
-    QuantState)."""
+    QuantState, a packed expert stack with its scales)."""
     for sub in module.modules():
         for param in sub._parameters.values():
             if param is None or id(param) in skip:
@@ -290,6 +299,9 @@ def _move(module, device, skip):
             state = getattr(param, "quant_state", None)
             if state is not None and hasattr(state, "to"):
                 state.to(device)
+            for name, t in _companions(param):
+                if t.device != device:
+                    setattr(param, name, t.to(device))
         for name, buf in list(sub._buffers.items()):
             if buf is not None and id(buf) not in skip and buf.device != device:
                 sub._buffers[name] = buf.to(device)
@@ -324,9 +336,12 @@ def _kept_bytes(stage):
     seen, total = set(), 0
     for _, _, module, _ in stage._kept or ():
         for t in list(module.parameters()) + list(module.buffers()):
-            if id(t) in seen or t.device.type != "cpu":
+            if id(t) in seen:
                 continue
             seen.add(id(t))
+            total += sum(_tensor_bytes(c) for _, c in _companions(t) if c.device.type == "cpu")
+            if t.device.type != "cpu":
+                continue
             total += _tensor_bytes(t)
             state = getattr(t, "quant_state", None)
             if state is not None:
@@ -761,6 +776,18 @@ def pp_trainer_refusals(
             f"Unsloth: {layout.env_vars} (pipeline parallel): Trainer(compute_loss_func = ...) would be skipped, "
             f"the pipeline schedule computes the causal LM loss on `labels`.{hint}"
         )
+    from ._qat_distill import qat_distill_config
+
+    qad = qat_distill_config(model) or getattr(
+        getattr(model, "module", None), "_unsloth_qat_distill", None
+    )
+    if qad is not None and qad.get("coef", 0) > 0:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars} (pipeline parallel): qat_distill (coef = {qad['coef']:g}) would be "
+            "skipped, the pipeline schedule computes the plain causal LM loss on `labels` without "
+            "Trainer.compute_loss. Train with qat_scheme alone (qat_distill = 0) or without pipeline "
+            f"parallel.{hint}"
+        )
     _resolve_text_only(layout, model, train_dataset, eval_dataset, data_collator)
     problems = []
     if args is None:
@@ -768,8 +795,12 @@ def pp_trainer_refusals(
     if getattr(args, "label_smoothing_factor", 0) or 0:
         problems.append("label_smoothing_factor (the pipeline computes the plain causal LM loss)")
     loss_type = getattr(args, "loss_type", None)
-    if isinstance(loss_type, str) and loss_type.lower() != "nll" and "SFT" in type(args).__name__:
-        # TRL's SFTTrainer.compute_loss applies DFT (and later variants); the pipeline schedule never calls it.
+    if (
+        isinstance(loss_type, str)
+        and loss_type.lower() != "nll"
+        and any("SFT" in cls.__name__ for cls in type(args).__mro__)
+    ):
+        # MRO: UnslothTrainingArguments lacks "SFT"; SFTTrainer.compute_loss applies DFT, the schedule never calls it.
         problems.append(
             f'SFTConfig(loss_type = "{loss_type}") (the pipeline computes the plain causal LM loss; use "nll")'
         )
@@ -779,9 +810,12 @@ def pp_trainer_refusals(
         problems.append(
             "accelerate FSDP / ParallelismConfig (UNSLOTH_FSDP2=1 shards the dp dimension)"
         )
-    for flag in ("load_best_model_at_end", "push_to_hub"):
-        if getattr(args, flag, False):
-            problems.append(flag)
+    if getattr(args, "load_best_model_at_end", False) and getattr(args, "save_only_model", False):
+        problems.append(
+            "load_best_model_at_end with save_only_model = True (no per-rank checkpoints)"
+        )
+    if getattr(args, "push_to_hub", False):
+        problems.append("push_to_hub")
     config = getattr(args, "accelerator_config", None)
     if getattr(config, "dispatch_batches", None):
         problems.append("accelerator_config.dispatch_batches")
@@ -1947,12 +1981,9 @@ def _dp_gather(accelerator, stage):
             tensor = tensor.clone()[None]
         if dp == 1:
             return tensor
-        import torch.distributed as dist
+        from .tp_native import _dp_gather_rows
 
-        work = tensor.contiguous()
-        out = [torch.empty_like(work) for _ in range(dp)]
-        dist.all_gather(out, work, group = mesh.get_group())
-        return torch.cat(out, dim = 0)
+        return _dp_gather_rows(tensor, dp, mesh.get_group())
 
     def gather(tensor):
         return recursively_apply(one, tensor, error_on_other_type = True)
@@ -2026,6 +2057,7 @@ def pp_trainer_setup(trainer):
         _TP_DATA,
         _dp_sync_before_step,
         _install_tp_accelerate_hooks,
+        _tp_load_best_model,
         _tp_load_optimizer_and_scheduler,
         _tp_save_optimizer_and_scheduler,
         _tp_train_sampler,
@@ -2055,6 +2087,7 @@ def pp_trainer_setup(trainer):
         ("_save_optimizer_and_scheduler", _pp_save_optimizer_and_scheduler),
         ("_load_optimizer_and_scheduler", _tp_load_optimizer_and_scheduler),
         ("_load_from_checkpoint", _pp_load_from_checkpoint),
+        ("_load_best_model", _tp_load_best_model),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False

@@ -364,6 +364,23 @@ def test_save_directory_becomes_the_merge_base(tmp_path):
     assert saved.get("num_experts", saved.get("num_local_experts")) == 12
 
 
+def test_gguf_reuses_the_pruned_copy_of_a_merged_model(tmp_path):
+    peft = pytest.importorskip("peft")
+    from unsloth import save as unsloth_save
+
+    lora = peft.get_peft_model(_qwen3_moe(), peft.LoraConfig(r = 2, target_modules = ["q_proj"]))
+    merged = lora.merge_and_unload()
+    reap.reap_prune(
+        merged,
+        None,
+        sparsity = 0.25,
+        dataset = _samples(),
+        device = "cpu",
+        save_directory = str(tmp_path / "pruned"),
+    )
+    assert unsloth_save._gguf_reuses_loaded_checkpoint(merged)
+
+
 @pytest.mark.parametrize(
     "build",
     [

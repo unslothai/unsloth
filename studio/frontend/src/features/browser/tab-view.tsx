@@ -478,6 +478,7 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
       scale={tab.zoom}
       tabId={tab.id}
       reloadNonce={tab.reloadKey}
+      diff={entry.diff}
     />
   );
 }

@@ -376,8 +376,8 @@ def get_visible_gpu_utilization(
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
     try:
-        # .max, not .current: an idle GPU downshifts its link (a T4 reads Gen1 at rest).
-        extended_fields = query_fields + ",memory.free,pcie.link.width.max,pcie.link.gen.max"
+        # Use max link gen, not current: the current gen downshifts at idle.
+        extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
             result = gpu_query.run_nvidia_smi(
                 [
@@ -598,9 +598,8 @@ def has_nvidia_driver() -> bool:
 _CHECKPOINT_QUANT_MIN_CAPABILITY = (("fp8", (8, 9)), ("nvfp4", (10, 0)))
 
 
-def get_checkpoint_quant_formats() -> list[str]:
-    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
-    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+def _min_compute_capability() -> Optional[tuple[int, int]]:
+    """Compute capability of the least capable NVIDIA card; None when unreadable or there is none."""
     try:
         result = gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "--query-gpu=compute_cap", "--format=csv,noheader"],
@@ -613,9 +612,9 @@ def get_checkpoint_quant_formats() -> list[str]:
             **_windows_hidden_subprocess_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
     if result.returncode != 0:
-        return []
+        return None
     capabilities: list[tuple[int, int]] = []
     for line in result.stdout.strip().splitlines():
         cap = line.strip()
@@ -625,12 +624,31 @@ def get_checkpoint_quant_formats() -> list[str]:
             continue
         major, _, minor = cap.partition(".")
         if not (major.isdigit() and minor.isdigit()):
-            return []
+            return None
         capabilities.append((int(major), int(minor)))
     if not capabilities:
+        return None
+    return min(capabilities)
+
+
+def get_checkpoint_quant_formats() -> list[str]:
+    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
+    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+    floor = _min_compute_capability()
+    if floor is None:
         return []
-    floor = min(capabilities)
     return [fmt for fmt, needed in _CHECKPOINT_QUANT_MIN_CAPABILITY if floor >= needed]
+
+
+# Core's int8 training layers take 16-bit weights; below 8.0 (no bfloat16) a full finetune upcasts them
+# to float32, so nothing would convert.
+_INT8_FULL_FINETUNING_MIN_CAPABILITY = (8, 0)
+
+
+def int8_full_finetuning_hardware() -> bool:
+    """Whether every NVIDIA card here can run float8_training = 'int8' (compute capability 8.0+)."""
+    floor = _min_compute_capability()
+    return floor is not None and floor >= _INT8_FULL_FINETUNING_MIN_CAPABILITY
 
 
 def _fp8_rowwise_gemm_runs() -> bool:
@@ -836,6 +854,63 @@ for ordinal in range(count.value):
 """
 
 
+# Read in a child: this process must never hold a CUDA context.
+_CUDA_FREE_MIB_SCRIPT = r"""
+import ctypes, sys
+try:
+    lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+except OSError:
+    sys.exit(2)
+if lib.cuInit(0) != 0:
+    sys.exit(3)
+count = ctypes.c_int(0)
+if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
+    sys.exit(4)
+mem_info = lib.cuMemGetInfo_v2
+mem_info.argtypes = [ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+for ordinal in range(count.value):
+    dev, ctx = ctypes.c_int(0), ctypes.c_void_p()
+    free, total = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    if (
+        lib.cuDeviceGet(ctypes.byref(dev), ordinal) != 0
+        or lib.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), dev) != 0
+    ):
+        print("ERR")
+        continue
+    ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
+    lib.cuDevicePrimaryCtxRelease(dev)
+    print(free.value // (1024 * 1024) if ok else "ERR")
+"""
+
+
+def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
+    """CUDA's own free MiB per ordinal (None: no answer), read now in a driver-API child; None if unread.
+    Uncached: free memory moves, so only call it where one launch needs the live figure."""
+    import sys
+
+    from utils.child_stdio import utf8_child_env
+
+    try:
+        child = subprocess.run(
+            [sys.executable, "-c", _CUDA_FREE_MIB_SCRIPT],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 15,
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if child.returncode != 0:
+        return None
+    lines = [line.strip() for line in child.stdout.strip().splitlines()]
+    if not all(line == "ERR" or line.isdigit() for line in lines):
+        return None
+    return [None if line == "ERR" else int(line) for line in lines]
+
+
 _CUDA_DEVICE_INFO_RETRY_S = 60.0
 _CUDA_DEVICE_INFO_CACHE: dict[tuple, tuple[Optional[float], Any]] = {}
 
@@ -959,10 +1034,121 @@ def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
     return bus_ids
 
 
+_REMAP_FIELDS = (
+    "gpu_uuid",
+    "gpu_bus_id",
+    "remapped_rows.correctable",
+    "remapped_rows.uncorrectable",
+    "remapped_rows.pending",
+    "remapped_rows.failure",
+)
+REMAP_PENDING_WARNING = "pending row remap: reboot the GPU"
+REMAP_FAILURE_WARNING = "row remap failure"
+
+
+def _remap_flag(raw: str) -> Optional[bool]:
+    value = raw.strip().lower()
+    if value in ("yes", "1", "true"):
+        return True
+    if value in ("no", "0", "false"):
+        return False
+    # "[N/A]", "[Not Supported]", "[Unknown Error]": no answer, never read as healthy.
+    return None
+
+
+def _remap_count(raw: str) -> Optional[int]:
+    value = raw.strip()
+    return int(value) if value.isdigit() else None
+
+
+def parse_row_remap_rows(stdout: str) -> list[dict[str, Any]]:
+    devices = []
+    for line in (stdout or "").strip().splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) != len(_REMAP_FIELDS) or not parts[0].startswith("GPU-"):
+            continue
+        pending, failure = _remap_flag(parts[4]), _remap_flag(parts[5])
+        warnings = []
+        if pending:
+            warnings.append(REMAP_PENDING_WARNING)
+        if failure:
+            warnings.append(REMAP_FAILURE_WARNING)
+        if warnings:
+            status = "warning"
+        elif pending is False and failure is False:
+            status = "ok"
+        else:
+            status = "unknown"
+        devices.append(
+            {
+                "uuid": parts[0],
+                "pci_bus_id": parts[1],
+                "remapped_rows_correctable": _remap_count(parts[2]),
+                "remapped_rows_uncorrectable": _remap_count(parts[3]),
+                "remap_pending": pending,
+                "remap_failure": failure,
+                "status": status,
+                "warnings": warnings,
+            }
+        )
+    return devices
+
+
+def get_row_remap_health() -> dict[str, Any]:
+    checked_at = time.time()
+    try:
+        result = gpu_query.run_nvidia_smi(
+            [
+                _nvidia_smi_executable(),
+                "--query-remapped-rows=" + ",".join(_REMAP_FIELDS),
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 5,
+            env = child_env_without_native_path_secret(),
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {
+            "status": "unknown",
+            "devices": [],
+            "warnings": [],
+            "checked_at": checked_at,
+            "error": type(e).__name__,
+        }
+    if result.returncode != 0:
+        return {
+            "status": "unknown",
+            "devices": [],
+            "warnings": [],
+            "checked_at": checked_at,
+            "error": "unsupported",
+        }
+    devices = parse_row_remap_rows(result.stdout)
+    warnings = [
+        f"{device['uuid']}: {warning}" for device in devices for warning in device["warnings"]
+    ]
+    if warnings:
+        status = "warning"
+    elif devices and all(device["status"] == "ok" for device in devices):
+        status = "ok"
+    else:
+        status = "unknown"
+    return {
+        "status": status,
+        "devices": devices,
+        "warnings": warnings,
+        "checked_at": checked_at,
+        "error": None,
+    }
+
+
 def get_physical_gpu_inventory() -> dict[str, Any]:
-    """Every NVIDIA GPU the driver enumerates, with no visibility mask and no torch. Display-only inventory: ``index`` is nvidia-smi's own row number, a physical id and NOT something a caller may pin, because the whole point of this probe is that PyTorch cannot open these devices. A failed probe comes back as a structured unavailable result, so this never raises out of an endpoint."""
+    """Display-only: ``index`` is nvidia-smi's row number, not an id a caller may pin."""
     rows = _query_gpu_inventory("get_physical_gpu_inventory")
-    # Either way the CLI could not answer. The kernel driver publishes its cards regardless, and on a cold start there is no settled verdict for the resulting unknown to protect.
     if (rows is NVIDIA_SMI_ABSENT or rows is None) and _linux_nvidia_procfs_gpu_count():
         # The kernel driver is loaded and enumerating cards; only the CLI is missing. _has_usable_nvidia_gpu() reads the same directory, so without this the installer can repair a CUDA wheel on a host the backend insists has no card. No name and no capacity: procfs gives neither, and an invented one would be worse than an honest blank.
         return {

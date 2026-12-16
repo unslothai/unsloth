@@ -270,6 +270,59 @@ def test_only_masked_passes_padding_mask_crop(fake_runtime, tmp_path, monkeypatc
     assert out["inpaint_only_masked"] is None
 
 
+def test_klein_only_masked_matches_the_one_megapixel_overlay_canvas(
+    fake_runtime, tmp_path, monkeypatch
+):
+    import base64
+    import io
+
+    import diffusers
+    from PIL import Image
+    from test_diffusion_backend import _FakePipeline, _FakeTransformer
+
+    def png(image):
+        buf = io.BytesIO()
+        image.save(buf, format = "PNG")
+        return base64.b64encode(buf.getvalue()).decode()
+
+    monkeypatch.setattr(diffusers, "Flux2KleinPipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(diffusers, "Flux2KleinInpaintPipeline", _CropInpaintPipeline, raising = False)
+    monkeypatch.setattr(diffusers, "Flux2Transformer2DModel", _FakeTransformer, raising = False)
+    backend = _loaded_backend(tmp_path, family_override = "flux.2-klein")
+    image = Image.new("RGB", (1920, 1088), "red")
+    mask = Image.new("L", image.size)
+    mask.paste(255, (1536, 704, 1728, 896))
+    req = DiffusionGenerateRequest(
+        prompt = "a door", steps = 4, init_image = png(image), mask_image = png(mask)
+    ).model_dump(exclude_unset = True)
+    monkeypatch.delenv("UNSLOTH_KLEIN_CROP_ALIGN", raising = False)
+    backend.generate(**req, inpaint_only_masked = True)
+    call = _FakeInpaintPipe.last_kwargs
+    size = (1360, 770)
+    assert call["image"].size == call["mask_image"].size == size
+    assert call["mask_image"].tobytes() == mask.resize(size, Image.NEAREST).tobytes()
+    assert call["padding_mask_crop"] == 32
+    backend.generate(**req, inpaint_only_masked = True, mask_blur = 4)
+    call = _FakeInpaintPipe.last_kwargs
+    expected = diffusion_mask.blur_mask(mask, 4).resize(size, Image.BILINEAR)
+    assert call["mask_image"].tobytes() == expected.tobytes()
+    backend.generate(**req, inpaint_only_masked = False)
+    assert _FakeInpaintPipe.last_kwargs["image"].size == image.size
+    monkeypatch.setenv("UNSLOTH_KLEIN_CROP_ALIGN", "0")
+    backend.generate(**req, inpaint_only_masked = True)
+    call = _FakeInpaintPipe.last_kwargs
+    assert call["image"].size == call["mask_image"].size == image.size
+    monkeypatch.delenv("UNSLOTH_KLEIN_CROP_ALIGN")
+    small = Image.new("RGB", (1024, 1024), "red")
+    small_mask = Image.new("L", small.size)
+    small_mask.paste(255, (700, 300, 900, 500))
+    small_req = dict(req, init_image = png(small), mask_image = png(small_mask))
+    backend.generate(**small_req, inpaint_only_masked = True)
+    call = _FakeInpaintPipe.last_kwargs
+    assert call["image"].tobytes() == small.tobytes()
+    assert call["mask_image"].tobytes() == small_mask.tobytes()
+
+
 def test_status_flag_false_when_nothing_loaded():
     from core.inference.diffusion import DiffusionBackend
     assert DiffusionBackend().status().get("supports_inpaint_only_masked", False) is False
@@ -377,8 +430,9 @@ def test_only_masked_with_blur_is_not_overlaid_twice(fake_runtime, tmp_path, mon
     assert out["images"][0].getpixel((2, 2)) == (0, 200, 0)
 
 
+@pytest.mark.parametrize("mark, radius", [(0, 4), (255, 16)])
 def test_only_masked_with_an_empty_mask_runs_as_a_plain_inpaint(
-    fake_runtime, tmp_path, monkeypatch
+    fake_runtime, tmp_path, monkeypatch, mark, radius
 ):
     import base64
     import io
@@ -390,7 +444,10 @@ def test_only_masked_with_an_empty_mask_runs_as_a_plain_inpaint(
     monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _CropInpaintPipeline, raising = False)
     backend = _loaded_backend(tmp_path)
     buf = io.BytesIO()
-    Image.new("L", (64, 64), 0).save(buf, format = "PNG")
+    mask = Image.new("L", (64, 64), 0)
+    mask.putpixel((32, 32), mark)
+    assert diffusion_mask.mask_is_empty(diffusion_mask.blur_mask(mask, radius))
+    mask.save(buf, format = "PNG")
     out = backend.generate(
         prompt = "a red door",
         steps = 4,
@@ -400,7 +457,7 @@ def test_only_masked_with_an_empty_mask_runs_as_a_plain_inpaint(
         mask_image = base64.b64encode(buf.getvalue()).decode(),
         strength = 0.7,
         inpaint_only_masked = True,
-        mask_blur = 4,
+        mask_blur = radius,
     )
     assert _FakeInpaintPipe.last_kwargs.get("padding_mask_crop") is None
     assert out["inpaint_only_masked"] is None and out["inpaint_padding"] is None

@@ -41,7 +41,8 @@ from core.inference.llama_server_args import (
 from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
-from utils.account_context import is_owner_context
+from utils.account_context import is_owner_context, via_api_key_context
+from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
     ChatForkActiveGenerationError,
@@ -53,11 +54,13 @@ from storage.studio_db import (
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
     ProjectWorkspaceError,
+    ProjectWorkspaceUnavailableError,
     build_chat_history_export,
     clear_chat_history,
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
     record_clear_operation_reap_scope,
+    reclaim_free_space,
     unreaped_clear_operation_image_ids,
     count_chat_threads,
     count_forks_for_message,
@@ -156,6 +159,7 @@ class ChatThreadSettings(BaseModel):
     ] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -185,6 +189,11 @@ class ChatThreadSettings(BaseModel):
     minPMode: Optional[Literal["server-default", "custom"]] = None
     repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2)
     presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2)
+    temperatureEdited: Optional[bool] = None
+    topPEdited: Optional[bool] = None
+    topKEdited: Optional[bool] = None
+    minPEdited: Optional[bool] = None
+    presencePenaltyEdited: Optional[bool] = None
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
@@ -212,6 +221,8 @@ class ChatThread(BaseModel):
     scheduledTaskId: Optional[str] = None
     # Server-set on rename, move or (un)archive.
     modifiedAt: Optional[int] = None
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
 
     @field_serializer("settings")
@@ -307,6 +318,9 @@ class ChatThreadPatch(BaseModel):
     updatedAt: Optional[SqliteInt] = None
     openaiCodeExecContainerId: Optional[str] = None
     anthropicCodeExecContainerId: Optional[str] = None
+    # Null wakes the chat.
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     # Replaces the whole snapshot, except for anything the client could not read.
     settings: Optional[ChatThreadSettings] = None
     # Apply explicit edits, with fallback values for fields this chat has never saved.
@@ -328,6 +342,9 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+ProjectMemoryMode = Literal["default", "project_only", "off"]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
@@ -341,6 +358,9 @@ class ChatProject(BaseModel):
     workingFolderStatus: Optional[str] = None
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
+    sandboxWorkingFolder: bool = False
+    # Default: personal and project facts; project_only: this project's facts only; off: none.
+    memoryMode: ProjectMemoryMode = "default"
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -421,6 +441,8 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    sandboxWorkingFolder: Optional[bool] = None
+    memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -454,6 +476,7 @@ class ChatSidebarRowsRequest(BaseModel):
     manualOrder: Optional[list[str]] = None
     limit: int = Field(default = 20, ge = 1, le = SIDEBAR_ROWS_MAX_LIMIT)
     cursor: Optional[str] = Field(default = None, max_length = 4096)
+    sleeping: bool = False
 
 
 class ChatSidebarRow(BaseModel):
@@ -471,6 +494,10 @@ class ChatSidebarRow(BaseModel):
     isScheduled: Optional[bool] = None
     threadTitles: Optional[list[str]] = None
     projectId: Optional[str] = None
+    sleepUntil: Optional[int] = None
+    sleepEvent: Optional[str] = None
+    # An awake row whose sleep ended and no client has cleared yet.
+    wokeAt: Optional[int] = None
 
 
 class ChatSidebarRowsResponse(BaseModel):
@@ -479,6 +506,8 @@ class ChatSidebarRowsResponse(BaseModel):
     hasMore: bool
     total: int
     threadPatchGuards: bool = False
+    # Advertised so a client hides Sleep on a server without it.
+    sleep: bool = False
 
 
 class ChatSidebarThreadRowsResponse(BaseModel):
@@ -644,6 +673,7 @@ class ChatSettingsPayload(BaseModel):
     reasoningEnabled: Optional[bool] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -887,10 +917,11 @@ def list_sidebar_rows(
             manual_order = payload.manualOrder,
             limit = payload.limit,
             cursor = payload.cursor,
+            sleeping = payload.sleeping,
         )
     except SidebarCursorError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
-    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS)
+    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS, sleep = True)
 
 
 _SIDEBAR_THREAD_ROWS_MAX = 500
@@ -1090,6 +1121,12 @@ def _cancel_active_generations(thread_ids: list[str]) -> None:
     if not thread_ids:
         return
     try:
+        # Before the sandbox goes: each task holds its session in flight until it exits.
+        from core.inference.tool_tasks import stop_threads
+        stop_threads(thread_ids)
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not stop background tasks of deleted chats", exc_info = True)
+    try:
         from state import active_generations
     except Exception:  # noqa: BLE001 - never block a delete on this
         return
@@ -1133,6 +1170,7 @@ async def delete_threads(
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
 
 
@@ -1440,6 +1478,7 @@ def delete_attachment(
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Attachment not found")
     chat_originals.sweep()
+    reclaim_free_space()
     return {"ok": True}
 
 
@@ -1480,6 +1519,16 @@ def list_projects(
     )
 
 
+def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) -> HTTPException:
+    return log_and_http_error(
+        exc,
+        503,
+        str(exc),
+        event = "chat_history.project_workspace_unavailable",
+        log = logger,
+    )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
@@ -1488,16 +1537,21 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
+            ensure_chat_project_workspace(project["id"])
             return _project_out(upsert_chat_project(project))
         working_folder = _resolve_project_working_folder(lease)
         if payload.reuseExisting:
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
-                path, (device, inode) = working_folder
-                if existing.get("workingFolderIdentity") != f"{device}:{inode}":
+                path, identity = working_folder
+                stable_identity = project_working_folder_stable_identity(path, identity)
+                # Refresh device:inode too: the fallback for a failed stable probe compares against it.
+                if (
+                    stable_identity != existing.get("workingFolderStableIdentity")
+                    or existing.get("workingFolderIdentity") != f"{identity[0]}:{identity[1]}"
+                ):
                     existing = (
-                        set_chat_project_working_folder(existing["id"], path, (device, inode))
-                        or existing
+                        set_chat_project_working_folder(existing["id"], path, identity) or existing
                     )
                 return _project_out(existing)
         return _project_out(upsert_chat_project(project, working_folder = working_folder))
@@ -1505,14 +1559,16 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
         raise
     except ProjectWorkingFolderConflictError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
     except ProjectWorkspaceError as exc:
         # Only this project path error: the same upsert also opens the database elsewhere.
         raise log_and_http_error(
             exc,
             500,
             f"Could not create the project folder {exc.path}. Check that the "
-            "folder is writable, or set UNSLOTH_STUDIO_PROJECTS_HOME to another "
-            "location.",
+            "folder is available and writable. Change 'Default location for new projects' in "
+            "Settings > System > Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME.",
             event = "chat_history.create_project_workspace_failed",
             log = logger,
         ) from exc
@@ -1530,8 +1586,19 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
 
 
 @router.get("/projects/{project_id}", response_model = ChatProject)
-def get_project(project_id: str, current_subject: str = Depends(get_current_subject)):
-    project = ensure_chat_project_workspace(project_id)
+def get_project(
+    project_id: str,
+    current_subject: str = Depends(get_current_subject),
+    require_workspace: bool = True,
+):
+    try:
+        project = (
+            ensure_chat_project_workspace(project_id)
+            if require_workspace
+            else get_chat_project(project_id)
+        )
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
     if project is None:
         raise HTTPException(
             status_code = 404,
@@ -1556,12 +1623,27 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "createdAt", "updatedAt"):
+    for field in (
+        "name",
+        "archived",
+        "sandboxWorkingFolder",
+        "memoryMode",
+        "createdAt",
+        "updatedAt",
+    ):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
-    project = update_chat_project(project_id, patch)
-    if project is not None:
+    # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.
+    if "sandboxWorkingFolder" in patch and via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
+        )
+    try:
         project = ensure_chat_project_workspace(project_id)
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
+    if project is not None:
+        project = update_chat_project(project_id, patch)
     if project is None:
         raise HTTPException(
             status_code = 404,
@@ -1608,7 +1690,12 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
 
 
 def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+    """Studio's own roots are reserved: they hold every account's data."""
     from core.inference.tools import shared_sandbox_root
+    from utils.project_workspace_settings import (
+        owner_project_workspaces_roots,
+        reserved_project_workspace_roots,
+    )
     from utils.paths.path_utils import is_path_within
     from utils.paths.storage_roots import (
         shared_project_workspaces_root,
@@ -1616,11 +1703,13 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
         studio_root,
     )
 
+    # A saved home may also hold unrelated repositories, so reserve actual workspaces only.
     for reserved in (
         studio_root(),
         shared_project_workspaces_root(),
         shared_sandbox_root(),
         shared_tmp_root(),
+        *reserved_project_workspace_roots(),
     ):
         reserved = os.path.realpath(str(reserved))
         if is_path_within(path, reserved, allow_root = True):
@@ -1635,6 +1724,13 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
                     "This folder contains Unsloth's own data, so it cannot be a project folder. "
                     "Choose a folder inside it instead."
                 ),
+            )
+    # Linking the home itself (or an ancestor) would expose future project workspaces.
+    for home in owner_project_workspaces_roots():
+        if is_path_within(os.path.realpath(str(home)), path, allow_root = True):
+            raise HTTPException(
+                status_code = 400,
+                detail = "Unsloth's own folders cannot be used as a project folder.",
             )
     if not os.access(path, os.W_OK):
         raise HTTPException(status_code = 400, detail = "The folder is not writable.")
@@ -1699,7 +1795,10 @@ def _project_files_root(project_id: str) -> tuple[str, bool]:
     project = get_chat_project(project_id)
     if project is None:
         raise HTTPException(status_code = 404, detail = f"Project {project_id} not found")
-    root = os.path.realpath(resolve_sandbox_workdir(project_session_id(project_id)))
+    try:
+        root = os.path.realpath(resolve_sandbox_workdir(project_session_id(project_id)))
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
     chosen = available_project_working_folder(project)
     return root, bool(chosen) and os.path.normcase(os.path.realpath(chosen)) == os.path.normcase(
         root
@@ -1822,6 +1921,7 @@ async def delete_project(
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
         from core.inference.tools import (
             finish_workspace_delete_when_idle,
@@ -2447,6 +2547,7 @@ async def clear_history(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
     )
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     # delete_files off by default, as in DELETE /threads: the files are the user's.
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
     # Reap uses the original clear's snapshot so a replay can't reach newer chats' images.
@@ -2627,6 +2728,7 @@ def fork_thread(
     """
     import uuid
 
+    from core.inference.tools import session_sandbox_has_files
     from hub.services.models import account_access
     from state import active_generations
 
@@ -2659,9 +2761,12 @@ def fork_thread(
     if forked is None:
         # Source can be deleted concurrently; report 404, not 500.
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} or fork message not found")
-    # Stub: v1 always starts a fresh container and surfaces the same warning for every provider.
     warning: Optional[str] = None
-    if source.get("openaiCodeExecContainerId") or source.get("anthropicCodeExecContainerId"):
+    if (
+        source.get("openaiCodeExecContainerId")
+        or source.get("anthropicCodeExecContainerId")
+        or (not source.get("projectId") and session_sandbox_has_files(thread_id))
+    ):
         warning = "Sandbox starts fresh in fork; files from parent are not carried over."
     created_before = _fork_document_cutoff(
         thread_id, forked.get("forkedFromMessageId"), payload.createdAt
@@ -2726,10 +2831,37 @@ def export_history(
 
 
 @router.get("/memory-context")
-def get_memory_context(
+async def get_memory_context(
+    request: Request,
     thread_id: str,
-    context_length: int = Query(4096, ge = 1, le = 10000000),
+    context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
+    provider_type: Optional[str] = Query(None, max_length = 64),
+    provider_id: Optional[str] = Query(None, max_length = 256),
+    model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
+    compaction_percent: Optional[int] = Query(None, ge = 10, le = 100),
+    context_window: Optional[int] = Query(None, ge = 1, le = 10000000),
 ):
-    from core.chat_memory import context
-    return context(thread_id, context_length)
+    from core.chat_memory import context, thread_context
+
+    # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
+    window = None
+    if (provider_type or provider_id) and await run_in_threadpool(thread_context, thread_id):
+        from routes.inference import connection_memory_window
+        window = await run_in_threadpool(
+            connection_memory_window, provider_type, provider_id, model
+        )
+        if window is None and provider_id and model:
+            from routes.inference import served_memory_window
+            from routes.providers import chat_served_window
+            window = await served_memory_window(
+                provider_type,
+                context_window,
+                context_length,
+                compaction_percent / 100 if compaction_percent else None,
+                lambda: chat_served_window(provider_id, model, thread_id, request),
+            )
+    requested = context_length or window or 4096
+    return await run_in_threadpool(
+        context, thread_id, min(requested, window) if window else requested
+    )

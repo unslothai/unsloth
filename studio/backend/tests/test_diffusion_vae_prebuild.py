@@ -381,6 +381,39 @@ def test_video_kick_runs_under_the_teardown_lock_after_the_token_check():
     assert src.count("maybe_kick_video(") == 1
 
 
+@pytest.mark.parametrize(
+    "module, cls, owner, before",
+    [
+        ("diffusion.py", "DiffusionBackend", "image", "resolve_batch_jobs"),
+        ("video.py", "VideoBackend", "video", "_state_device_target"),
+    ],
+)
+def test_a_render_yields_to_its_own_prebuild_child_before_it_allocates(module, cls, owner, before):
+    import ast
+
+    src = (BACKEND / "core" / "inference" / module).read_text(encoding = "utf-8")
+    klass = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == cls)
+    generate = next(
+        n for n in klass.body if isinstance(n, ast.FunctionDef) and n.name == "generate"
+    )
+    calls = [
+        (getattr(n.func, "attr", None) or getattr(n.func, "id", None), n.lineno, n.args)
+        for n in ast.walk(generate)
+        if isinstance(n, ast.Call)
+    ]
+    yields = [
+        ln
+        for name, ln, args in calls
+        if name == "yield_to_render"
+        and args
+        and isinstance(args[0], ast.Constant)
+        and args[0].value == owner
+    ]
+    assert len(yields) == 1, f"{cls}.generate never calls yield_to_render({owner!r})"
+    firsts = [ln for name, ln, _ in calls if name == before]
+    assert firsts and yields[0] < min(firsts), (yields, firsts)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")
 def test_child_outlives_the_load_thread_that_started_it(tmp_path):
     # The load thread returns right after kicking the prebuild; the child must keep building after it exits.

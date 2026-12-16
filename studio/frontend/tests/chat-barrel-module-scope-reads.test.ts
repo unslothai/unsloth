@@ -1216,7 +1216,6 @@ function barrelInitClosure(files: string[]): Set<string> {
 const KNOWN_DEEP_CYCLE_READS = new Map<string, number>([
   ["components/ui/sidebar.tsx: SIDEBAR_WIDTH_DEFAULT", 1],
   ["features/chat/attachment-content.ts: MAX_OPEN_DOCUMENT_ARCHIVE_BYTES", 1],
-  ["features/chat/presets/preset-load-config.ts: KV_CACHE_DTYPES", 1],
   ["features/training/stores/training-config-store.ts: TRAINING_CONFIG_PERSISTENCE_NAME", 1],
   ["features/training/stores/training-config-store.ts: TRAINING_CONFIG_PERSISTENCE_VERSION", 1],
 ]);

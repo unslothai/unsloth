@@ -2,9 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """MiniMax-H3 attention fast paths, each off at env var 0: UNSLOTH_H3_STRIDED_ATTN (permuted views),
-UNSLOTH_H3_FUSED_QKV (one int8 to_qkv), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation, act quant),
-UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
-UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); all but the arch pick are bit-identical."""
+UNSLOTH_H3_FUSED_QKV (one to_qkv: int8, or per-row fp8 on Blackwell), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation,
+act quant), UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
+UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); bit-identical except the arch pick and fp8 QKV (sm100 cuBLASLt
+reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 error)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
+from .diffusion_batched import is_oom_error
+from .diffusion_compiling import is_compiling as _thread_compiling
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -30,7 +33,7 @@ H3_FLASH_FASTER_ARCHS = frozenset({(8, 0), (8, 9)})
 H3_INT8_AUTO_OFF_ARCHS: frozenset = frozenset()
 
 # Wherever Auto engages INT8 attention for H3 video, the first N denoise steps of every render run the 16-bit kernel
-# and INT8 runs after (device-generic; Auto engages it only on the CUDA kernel today, never on ROCm). INT8 on every
+# and INT8 runs after (device-generic; also used for the gfx1151 video race). INT8 on every
 # step moved frames and audio past the fp32-reference gate on L4 and A100-40 alike (its drift from off is about the
 # same on every card); teacher-forced on L4, step 0 carried 4.2x the kernel-swap floor's audio velocity error and
 # later steps 0.8-1.6x. Regated against the fp32 reference with the bf16 kernel-swap floor as the margin (L4, A100-40,
@@ -263,11 +266,18 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_shared_qkv = False
         # a native pin skips the sdpa_kernel wrapper: no per-call cost, no Dynamo graph break
         _unsloth_native_kernel = False
+        # no kernel picked (an fp16 card's auto): the strided layout still runs, native SDPA called unwrapped
+        _unsloth_native_default = False
+        # a backend with no SDPA kernel to pin (ROCm flash_attn, native): attention runs the stock processor's own
+        # dispatch, so the shared Q / K / V quant is the only change (ROCm RDNA W8A8 Q / K / V)
+        _unsloth_stock_dispatch = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
         _unsloth_int8 = False
         _unsloth_int8_min_tokens = 0
+        _unsloth_gfx1151_video = False
+        _unsloth_int8_image_2k = False
         # {secondary card: its own race's floor} (diffusion_int8_attention.card_floor); replaced per install, never
         # mutated in place
         _unsloth_int8_cards: dict = {}
@@ -287,11 +297,19 @@ def _strided_processor_for(base: Any) -> Any:
             name = _backend_value(self._attention_backend)
             kernel = kernels.get(name)
             dispatch = None
-            if kernel is None and self._unsloth_sage and name in STRIDED_SAGE_BACKENDS:
+            if kernel is None and (
+                (self._unsloth_sage and name in STRIDED_SAGE_BACKENDS)
+                or self._unsloth_stock_dispatch
+            ):
                 dispatch = getattr(base_module, "dispatch_attention_fn", None)
             sage = dispatch is not None
             if (
-                (kernel is None and not sage and not self._unsloth_int8)
+                (
+                    kernel is None
+                    and not sage
+                    and not self._unsloth_int8
+                    and not self._unsloth_native_default
+                )
                 or attention_mask is not None
                 or self._parallel_config is not None
             ):
@@ -304,6 +322,14 @@ def _strided_processor_for(base: Any) -> Any:
                     qkv = int8_gemm.shared_rotq_linears(
                         hidden_states, (attn.to_q, attn.to_k, attn.to_v)
                     )
+                elif (
+                    self._unsloth_native_default
+                    and hidden_states.dtype == torch.float16
+                    and not _thread_compiling()
+                    and _enabled(SHARED_QKV_ENV)
+                ):
+                    from .diffusion_minimax_h3_image import _shared_fp16_qkv
+                    qkv = _shared_fp16_qkv(attn, hidden_states)
                 if qkv is not None:
                     query, key, value = qkv
                 else:
@@ -320,6 +346,16 @@ def _strided_processor_for(base: Any) -> Any:
                 and self._unsloth_qk_rope
                 and _fusable_norm(attn.norm_q)
                 and _fusable_norm(attn.norm_k)
+                # The fused op has no backward, so gradient calls take the stock norm + rope.
+                and not (
+                    torch.is_grad_enabled()
+                    and (
+                        query.requires_grad
+                        or key.requires_grad
+                        or attn.norm_q.weight.requires_grad
+                        or attn.norm_k.weight.requires_grad
+                    )
+                )
             ):
                 # Through torch.ops, not the Python wrapper: dynamo graph-breaks inside the wrapper's lru_cache.
                 cos, sin = rotary_emb
@@ -341,6 +377,15 @@ def _strided_processor_for(base: Any) -> Any:
                 # installed and at least the floor on this call's card (a secondary card that lost its own race keeps
                 # this processor's 16-bit path below, the incumbent it raced against)
                 _i8.takes_int8(self, query)
+                and (
+                    not self._unsloth_gfx1151_video
+                    or (query.shape[0] == 1 and query.shape[1] <= 20000)
+                )
+                # The gfx1151 image race covers a single 4096-patch canvas plus a short prompt.
+                and (
+                    not self._unsloth_int8_image_2k
+                    or (query.shape[0] == 1 and query.shape[1] <= 4608)
+                )
                 # no backward in the kernel: gradient calls run native here, not inside the op (autograd cannot see in)
                 and not (
                     torch.is_grad_enabled()
@@ -365,7 +410,8 @@ def _strided_processor_for(base: Any) -> Any:
                     )
                 hidden_states = hidden_states.flatten(2, 3).type_as(query)
             elif sage:
-                # NHD in and out via guarded dispatch; calls Sage cannot take still run native.
+                # NHD in and out via guarded dispatch; calls Sage cannot take still run native. The stock dispatch
+                # (``_unsloth_stock_dispatch``) is this same call with the processor's own backend.
                 hidden_states = dispatch(
                     query,
                     key,
@@ -452,9 +498,15 @@ def install_strided_attention(
     logger: Any = None,
     qk_rope: Optional[bool] = None,
     qk_rope_rounding: str = "eager",
+    shared_qkv: Optional[bool] = None,
+    native_default: bool = False,
+    stock_dispatch: bool = False,
 ) -> int:
     """Swap every H3 attention processor for the strided one, keeping its backend. Returns the count.
     ``qk_rope=False`` keeps the stock q/k norm + rope; ``None`` follows UNSLOTH_H3_QK_ROPE.
+    ``shared_qkv=False`` keeps each projection's own forward (``None`` follows UNSLOTH_H3_SHARED_QKV_QUANT).
+    ``native_default``: no kernel is picked; the strided layout calls native SDPA unwrapped instead of the stock path.
+    ``stock_dispatch``: a backend with no SDPA kernel to pin runs the stock processor's own attention dispatch.
     ``qk_rope_rounding="once"``: the fused q/k norm + rope rounds the rotation once, as the reference kernel."""
     if not _enabled(STRIDED_ATTN_ENV):
         return 0
@@ -487,7 +539,9 @@ def install_strided_attention(
         new = cls()
         new._unsloth_qk_rope = qk_rope_on
         new._unsloth_qk_rope_once = qk_rope_on and qk_rope_rounding == "once"
-        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV)
+        new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV) and shared_qkv is not False
+        new._unsloth_native_default = bool(native_default)
+        new._unsloth_stock_dispatch = bool(stock_dispatch)
         new._unsloth_native_kernel = native_kernel
         new._unsloth_sage = _enabled(STRIDED_SAGE_ENV)
         new._attention_backend = getattr(old, "_attention_backend", None)
@@ -497,6 +551,131 @@ def install_strided_attention(
     if logger is not None and swapped:
         logger.info("video.h3_attn: strided SDPA layout on %d attention modules", swapped)
     return swapped
+
+
+# 864x480x124 at 24 fps packs 14985 video + 414 stereo audio + prompt rows.
+# Use a ragged length so timing includes the last partial key tile.
+_GFX1151_VIDEO_ROWS = 15431
+GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
+_GFX1151_VIDEO_RACES: dict = {}
+
+
+def _video_race_layout(index: int) -> tuple:
+    """Read per call: flipping any of these re-races this card."""
+    return (_i8.vblk_enabled(), _i8.native_p_enabled(), (index, 128, "triton") in _i8._VBLK_BROKEN)
+
+
+def _video_race_won(ms: dict, flash: bool) -> bool:
+    # The ROCm flash guard can reroute a length to native. Beat both when it can.
+    incumbent = min(ms["native"], ms["flash"]) if flash else ms["native"]
+    return 0 < ms["int8"] < 0.85 * incumbent
+
+
+_GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
+
+
+def install_gfx1151_video_auto(
+    transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
+) -> int:
+    """Race only the resident, hosted Linux H3 video blocks. Leave the refiner alone."""
+    import sys
+    import torch
+
+    if (
+        sys.platform != "linux"
+        or not _enabled(GFX1151_VIDEO_RACE_ENV)
+        or dtype != torch.bfloat16
+        or not is_rocm_torch(torch)
+        or _i8.mode(policy) != "auto"
+        or type(transformer).__name__ != "MiniMaxH3Transformer3DModel"
+    ):
+        return 0
+
+    from .diffusion_int8_gemm import rdna_native_rotated
+
+    saved = {}
+    installed = False
+    try:
+        dev = torch.device(device)
+        if dev.type != "cuda":
+            return 0
+        index = _i8._device_index(dev)
+        if _i8._gfx_arch(index) != "gfx1151" or _i8._secondary_cards(index, transformer):
+            return 0
+        modules = [block.attn for block in transformer.transformer_blocks]
+        if len(modules) != 50 or not all(
+            m.heads == 56
+            and m.head_dim == 128
+            and type(m.processor) is _diffusers_h3_processor()
+            and m.processor._parallel_config is None
+            and all(
+                rdna_native_rotated(p) and p.weight_q.device.index == index
+                for p in (m.to_q, m.to_k, m.to_v)
+            )
+            for m in modules
+        ):
+            return 0
+        backends = {_backend_value(m.processor._attention_backend) for m in modules}
+        if backends not in ({None}, {"native"}, {"flash"}):
+            return 0
+        flash = "flash" in backends
+        native = None if None in backends else "native"
+        with torch.no_grad(), torch.cuda.device(dev):
+            check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
+            if not check.get("ok") or not (check.get("long") or {}).get("ok"):
+                return 0
+            key = (index, flash, native) + _video_race_layout(index)
+            if key not in _GFX1151_VIDEO_RACES:
+                q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+                arms = {
+                    "native": lambda: _video_dispatch(q, k, v, native),
+                    "int8": lambda: _i8.int8_attention(q, k, v),
+                }
+                if flash:
+                    arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+                ms = _i8._median_ms(arms)
+                del q, k, v, arms
+                _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                logger.info("video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms)
+            if not _GFX1151_VIDEO_RACES[key]:
+                return 0
+
+        # The speed and accuracy checks cover only the attention kernel. Keep
+        # stock QKV, normalization, RoPE and the original dispatch on exact steps.
+        saved = {m: m.processor for m in modules}
+        if install_strided_attention(
+            torch.nn.ModuleList(modules), qk_rope = False, shared_qkv = False, stock_dispatch = True
+        ) != len(modules):
+            return 0
+        count = _i8.install_int8_attention(
+            transformer,
+            device = dev,
+            dtype = dtype,
+            modules = modules,
+            policy = policy,
+            floor = lambda *_: (check, 15000),
+            logger = logger,
+        )
+        if count != len(modules):
+            return 0
+        for m in modules:
+            m.processor._unsloth_gfx1151_video = True
+        # finish_h3_int8_auto puts these back if the exact start then fails
+        transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
+        installed = True
+        return count
+    except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
+        logger.info("video.h3_attn: gfx1151 video race skipped: %s", exc)
+        return 0
+    finally:
+        if not installed:
+            for m, proc in saved.items():
+                m.set_processor(proc)
+
+
+def _video_dispatch(q: Any, k: Any, v: Any, backend: Optional[str]) -> Any:
+    from diffusers.models.transformers.transformer_minimax_h3 import dispatch_attention_fn
+    return dispatch_attention_fn(q, k, v, backend = backend).contiguous()
 
 
 def strided_attention_count(transformer: Any) -> int:
@@ -515,7 +694,16 @@ def strided_attention_count(transformer: Any) -> int:
 _EXACT_OP = "unsloth_h3::int8_attention_exact_start"
 _TICK_OP = "unsloth_h3::int8_exact_start_tick"
 # the processor's 16-bit kernel as an op argument: 0 = SDPA's own pick
-_EXACT_KERNELS = (None, _CUDNN, _FLASH, "_native_efficient", "_native_math")
+_EXACT_KERNELS = (
+    None,
+    _CUDNN,
+    _FLASH,
+    "_native_efficient",
+    "_native_math",
+    "rdna_native",
+    "rdna_flash",
+    "rdna_default",
+)
 _EXACT_HOOK_ATTR = "_unsloth_h3_int8_exact_start"
 # the denoiser attribute diffusion_cuda_graph reads to refuse graphs (block or whole forward) for this load
 GRAPH_UNSAFE_ATTR = "_unsloth_cuda_graph_unsafe"
@@ -539,6 +727,10 @@ def _exact_attention(q: Any, k: Any, v: Any, kernel: int) -> Any:
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     name = _EXACT_KERNELS[kernel] if 0 <= kernel < len(_EXACT_KERNELS) else None
+    if name == "rdna_default":
+        return _video_dispatch(q, k, v, None)
+    if name in ("rdna_native", "rdna_flash"):
+        return _video_dispatch(q, k, v, name.removeprefix("rdna_"))
     backend = {
         _CUDNN: SDPBackend.CUDNN_ATTENTION,
         _FLASH: SDPBackend.FLASH_ATTENTION,
@@ -709,6 +901,8 @@ def install_int8_exact_start(
     weakref.finalize(transformer, _EXACT_REGISTRY.pop, key, None)
     for proc in procs:
         name = h3_int8_exact_kernel(getattr(proc, "_attention_backend", None))
+        if getattr(proc, "_unsloth_gfx1151_video", False):
+            name = "rdna_" + (_backend_value(proc._attention_backend) or "default")
         proc._unsloth_int8_exact_kernel = (
             _EXACT_KERNELS.index(name) if name in _EXACT_KERNELS else 0
         )
@@ -744,6 +938,7 @@ def finish_h3_int8_auto(
         if not install_int8_exact_start(transformer, pipe, steps, logger = logger):
             raise RuntimeError("no INT8 attention processor took it")
         reason = f"{_i8.resolved_entry(policy, status_pipe)[2]}, the first {int(steps)} denoise steps on 16-bit attention"
+        getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, None)
         return modules, reason
     except Exception as exc:  # noqa: BLE001 -- back to 16-bit attention
         try:
@@ -751,6 +946,8 @@ def finish_h3_int8_auto(
         except Exception:  # noqa: BLE001
             pass
         _i8.remove_int8_attention(transformer)
+        for m, proc in getattr(transformer, "__dict__", {}).pop(_GFX1151_STOCK_ATTR, {}).items():
+            m.set_processor(proc)
         if logger is not None:
             logger.warning(
                 "video.h3_attn: INT8 attention exact start failed, INT8 attention off: %s", exc
@@ -781,7 +978,12 @@ def strided_sage_count(transformer: Any) -> int:
 
 def shared_qkv_count(transformer: Any) -> int:
     """Engagement census: unfused attention modules whose Q / K / V take the shared rotation + act quant."""
-    from .diffusion_int8_gemm import _swapped_rec
+    from .diffusion_int8_gemm import (
+        _swapped_rec,
+        cuda_native_rotated,
+        cuda_native_shared_rotq_on,
+        rdna_native_rotated,
+    )
 
     count = 0
     for m in _h3_attention_modules(transformer):
@@ -790,6 +992,11 @@ def shared_qkv_count(transformer: Any) -> int:
         if not getattr(getattr(m, "processor", None), "_unsloth_shared_qkv", False):
             continue
         parts = [getattr(m, n, None) for n in ("to_q", "to_k", "to_v")]
+        if all(rdna_native_rotated(p) for p in parts) or (
+            cuda_native_shared_rotq_on() and all(cuda_native_rotated(p) for p in parts)
+        ):
+            count += 1
+            continue
         recs = [None if p is None else _swapped_rec(p) for p in parts]
         if all(r is not None and r[2] for r in recs) and len({(r[0], r[1]) for r in recs}) == 1:
             count += 1
@@ -812,6 +1019,23 @@ def _per_token_int8(weight: Any) -> bool:
         from .diffusion_int8_fused import _plain_int8_weight
         return _plain_int8_weight(weight)
     return False
+
+
+def _cuda_index(device: Any) -> Optional[int]:
+    if getattr(device, "type", None) != "cuda":
+        return None
+    import torch
+    return device.index if device.index is not None else torch.cuda.current_device()
+
+
+def _fp8_rows(parts: tuple) -> bool:
+    """Per-row fp8 on a card ``card_ok`` admits (Blackwell; UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0 off, =1 forced)."""
+    from . import diffusion_merged_quant_linear as mql
+
+    if not mql.mergeable(tuple(parts)):
+        return False
+    index = _cuda_index(parts[0].weight.qdata.device)
+    return index is not None and mql.card_ok(index)
 
 
 def _same_attr(a: Any, b: Any) -> bool:
@@ -894,7 +1118,7 @@ def _fusable_parts(module: Any) -> Optional[tuple]:
     # never a wrapper: an unpadded token refiner (PadToMinM) hits _int_mm's M > 16 assert on a short compiled prompt
     if not all(isinstance(p, nn.Linear) for p in parts):
         return None
-    if not all(_per_token_int8(getattr(p, "weight", None)) for p in parts):
+    if not all(_per_token_int8(getattr(p, "weight", None)) for p in parts) and not _fp8_rows(parts):
         return None
     if any(getattr(p, "bias", None) is not None for p in parts):
         return None
@@ -934,17 +1158,49 @@ def _self_check(parts: tuple, fused: Any) -> bool:
     return out.shape == ref.shape and torch.equal(out, ref)
 
 
+# engagement census since import
+FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
+
+
+def _empty_cuda_cache() -> None:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fuse_parts(to_q: Any, to_k: Any, to_v: Any, group: Optional[int], kind: str) -> Any:
+    from torch import nn
+
+    from .diffusion_convrot import _install_rotation
+
+    if kind == "fp8":
+        from . import diffusion_merged_quant_linear as mql
+
+        # the parts now read views of the merged codes: a refusal below leaves them valid
+        rec = mql.merge((to_q, to_k, to_v))
+        if rec is None:
+            raise ValueError("fp8 projections did not merge")
+        return rec.module
+    weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
+    linear = nn.Linear(int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta")
+    linear.weight = nn.Parameter(weight, requires_grad = False)
+    if group is not None:
+        _install_rotation(linear, group)
+    return linear
+
+
 def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
     """Fuse ``to_q``/``to_k``/``to_v`` into ``to_qkv`` in place where ``_fusable_parts`` allows and ``_self_check``
     passes; one module at a time, so the transient extra memory is one block's QKV."""
     if not _enabled(FUSED_QKV_ENV):
         return 0
-    from torch import nn
-
-    from .diffusion_convrot import _install_rotation
-
     fused = 0
     for module in _h3_attention_modules(transformer):
+        # release what an unfused previous module still holds
+        spec = to_q = to_k = to_v = linear = part = None
         try:
             spec = _fusable_parts(module)
         except Exception:  # noqa: BLE001 -- not this layout
@@ -952,35 +1208,45 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         if spec is None:
             continue
         to_q, to_k, to_v, group = spec
+        kind = "int8" if _per_token_int8(getattr(to_q, "weight", None)) else "fp8"
+        for attempt in (0, 1):
+            try:
+                linear = _fuse_parts(to_q, to_k, to_v, group, kind)
+                break
+            except Exception as exc:  # noqa: BLE001
+                linear = None
+                if attempt or not is_oom_error(exc):
+                    if logger is not None:
+                        logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
+                    break
+            _empty_cuda_cache()
+        if linear is None:
+            continue
         try:
-            weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
-            linear = nn.Linear(
-                int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
-            )
-            linear.weight = nn.Parameter(weight, requires_grad = False)
-            if group is not None:
-                _install_rotation(linear, group)
             if not _self_check((to_q, to_k, to_v), linear):
+                FUSED_QKV_STATS["refused"] += 1
                 raise ValueError("fused output differs from the three projections")
         except Exception as exc:  # noqa: BLE001 -- leave this module unfused
             if logger is not None:
-                logger.info("video.h3_attn: QKV left unfused: %s", exc)
+                logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
             continue
+        FUSED_QKV_STATS[kind] += 1
         module.to_qkv = linear
         module.fused_projections = True
         for name in ("to_q", "to_k", "to_v"):
             delattr(module, name)
+        # torchao's quantize_ binds extra_repr to the module, a cycle only a full GC frees
+        for part in (to_q, to_k, to_v):
+            part.__dict__.pop("extra_repr", None)
         fused += 1
+        # free now: as allocator cache these blocks cannot hold the next, 3x larger fused weight (+3.5 GB peak)
+        spec = to_q = to_k = to_v = linear = part = None
+        _empty_cuda_cache()
     if fused:
         # The freed per-projection blocks are fragments the larger fused weights cannot reuse (~5.8 GB on G4).
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        _empty_cuda_cache()
         if logger is not None:
-            logger.info("video.h3_attn: fused int8 QKV on %d attention modules", fused)
+            logger.info("video.h3_attn: fused QKV on %d attention modules", fused)
     return fused
 
 

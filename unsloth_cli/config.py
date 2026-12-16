@@ -123,6 +123,10 @@ class Config(BaseModel):
                     errors.append(f"  - {flag}: {err.get('msg', 'invalid value')}")
         if errors:
             raise ConfigError("\n".join(["Invalid command line options:", *errors]))
+        if kwargs.get("local_dataset") is not None and kwargs.get("dataset") is None:
+            self.data.dataset = None
+        elif kwargs.get("dataset") is not None and kwargs.get("local_dataset") is None:
+            self.data.local_dataset = None
         # --target-modules beats the config's vision_all_linear unless --vision-all-linear is passed.
         if (
             split_target_modules(kwargs.get("target_modules"))
@@ -177,6 +181,8 @@ class Config(BaseModel):
             "warmup_steps": self.training.warmup_steps,
             "max_steps": self.training.max_steps,
             "save_steps": self.training.save_steps,
+            # Preserve the CLI's existing unlimited retention.
+            "save_total_limit": 0,
             "weight_decay": self.training.weight_decay,
             "random_seed": self.training.random_seed,
             "packing": self.training.packing,

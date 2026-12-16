@@ -59,6 +59,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
   "./generation-length.ts": generationLength,
   "./gguf-variants-request": {},
   "./padded-response": {},
+  "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
   "@/features/hf-auth": {},
   "@/features/igpu-carveout": {},
   "@/features/hub/lib/abort-signals": {},
@@ -163,7 +164,7 @@ test("a llama.cpp model that fills its window is also pointed at a q8_0 KV cache
   );
   assert.match(
     source,
-    /const kvCacheHint =\s*!isExternalRequest &&\s*offersKvCacheHint\(runtime\.loadedIsGguf, runtime\.loadedKvCacheDtype\);/,
+    /const kvCacheHint =\s*!isExternalRequest &&\s*offersKvCacheHint\(\s*runtime\.loadedIsGguf,[^)]*runtime\.loadedEffectiveKvCacheDtype \?\? runtime\.loadedKvCacheDtype,\s*\);/,
   );
 });
 

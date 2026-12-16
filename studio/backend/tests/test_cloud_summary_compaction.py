@@ -176,6 +176,13 @@ def _bodies(
     return chunks, summaries, chats
 
 
+def _client_stays(monkeypatch) -> None:
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+
+
 def _saved_thread(thread_id: str) -> str:
     studio_db.upsert_chat_thread(
         {"id": thread_id, "title": "t", "modelType": "base", "modelId": "a-model", "createdAt": 1}
@@ -437,7 +444,15 @@ def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(4.096)
 
 
-def test_a_summary_that_never_ends_hits_the_total_limit_and_closes_the_stream(monkeypatch):
+@pytest.fixture(params = [False, True], ids = ["native", "py310"])
+def timeout_branch(request, monkeypatch):
+    if request.param:
+        monkeypatch.delattr(asyncio, "timeout_at", raising = False)
+
+
+def test_a_summary_that_never_ends_hits_the_total_limit_and_closes_the_stream(
+    monkeypatch, timeout_branch
+):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.5)
     closed = []
@@ -585,7 +600,8 @@ def _fork(thread_id: str, message_id: str) -> str:
     return fork_id
 
 
-def test_a_fork_of_a_compacted_chat_keeps_its_summary_with_auto_compact_off():
+def test_a_fork_of_a_compacted_chat_keeps_its_summary_with_auto_compact_off(monkeypatch):
+    _client_stays(monkeypatch)
     chat = _long_chat()
     ids = _saved_chat("thread-fork-compacted", chat)
     _, [_], _ = _bodies(
@@ -719,7 +735,7 @@ def test_a_cloud_summary_keeps_the_providers_thinking_default():
     assert "reasoning" not in summary_call and "reasoning_effort" not in summary_call
 
 
-def test_a_server_still_reading_the_prompt_is_waited_for(monkeypatch):
+def test_a_server_still_reading_the_prompt_is_waited_for(monkeypatch, timeout_branch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.1)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 2.0)
 
@@ -786,7 +802,9 @@ def test_a_responses_connection_gets_the_widened_read_timeout_too(monkeypatch):
     assert seen and seen[0].read == 4_000.0
 
 
-def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(monkeypatch):
+def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(
+    monkeypatch, timeout_branch
+):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.3)
@@ -798,6 +816,24 @@ def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(m
         yield 'data: {"choices":[{"delta":{"content":"read"},"finish_reason":"stop"}]}'
 
     assert asyncio.run(cloud_compaction.collect_summary(stream())) == "read"
+
+
+def test_stop_is_not_lost_when_it_lands_on_a_completed_read(timeout_branch):
+    async def stream():
+        for _ in range(200):
+            await asyncio.sleep(0)
+            yield 'data: {"choices":[{"delta":{"content":"more "}}]}'
+
+    async def stop_after(ticks: int) -> None:
+        summary = asyncio.create_task(cloud_compaction.collect_summary(stream()))
+        for _ in range(ticks):
+            await asyncio.sleep(0)
+        summary.cancel()
+        await summary
+
+    for ticks in range(1, 16):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(stop_after(ticks))
 
 
 class _AnthropicAnswering(_AnthropicCompactingHandler):
@@ -1187,7 +1223,10 @@ def test_a_summarised_chat_recalls_the_exact_wording_the_newest_turn_asks_for(
     assert truncation["summarized"] is True and truncation["recalled_chunks"] > 0
 
 
-def test_a_reused_summary_still_recalls_for_the_newest_turn(rag_home, rag_conn, stub_embeddings):
+def test_a_reused_summary_still_recalls_for_the_newest_turn(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    _client_stays(monkeypatch)
     thread = "thread-summary-recall-reuse"
     chat = _recall_chat(thread)
     _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
@@ -1197,12 +1236,74 @@ def test_a_reused_summary_still_recalls_for_the_newest_turn(rag_home, rag_conn, 
         {"role": "user", "content": "Check the cardiology report again for the telefono."},
     ]
     chunks, summaries, [sent] = _bodies(
-        _SummarisingHandler, messages = later, thread_id = thread, **_SMALL_TRIGGER
+        _SummarisingHandler,
+        messages = later,
+        thread_id = thread,
+        max_tool_calls_per_message = 0,
+        **_SMALL_TRIGGER,
     )
     assert summaries == []
     assert "055 794 3321" in str(sent["messages"][-1]["content"])
     [truncation] = _truncations(chunks)
     assert truncation["recalled_chunks"] > 0
+
+
+def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offered(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-prefix-cache"
+    chat = _recall_chat(thread)
+    _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
+    turn2 = [
+        *chat,
+        {"role": "assistant", "content": "I cannot see one."},
+        {"role": "user", "content": "Check the cardiology report again for the telefono."},
+    ]
+    chunks2, summaries2, [sent2] = _bodies(
+        _SummarisingHandler, messages = turn2, thread_id = thread, **_SMALL_TRIGGER
+    )
+    turn3 = [
+        *turn2,
+        {"role": "assistant", "content": "Still checking."},
+        {"role": "user", "content": "What else did the cardiology report mention?"},
+    ]
+    chunks3, summaries3, [sent3] = _bodies(
+        _SummarisingHandler, messages = turn3, thread_id = thread, **_SMALL_TRIGGER
+    )
+    assert summaries2 == [] and summaries3 == []
+    for sent, chunks in ((sent2, chunks2), (sent3, chunks3)):
+        tool_names = {(t.get("function") or {}).get("name") for t in (sent.get("tools") or ())}
+        assert "search_conversation" in tool_names
+        assert "<recalled_conversation>" not in json.dumps(sent["messages"])
+        [truncation] = _truncations(chunks)
+        assert "recalled_chunks" not in truncation
+    assert sent3["messages"][: len(sent2["messages"])] == sent2["messages"]
+
+
+def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    from test_cloud_evict_compaction import _RefusesToolsHandler
+
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-refused-tools"
+    chat = _recall_chat(thread)
+    _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
+    later = [
+        *chat,
+        {"role": "assistant", "content": "I cannot see one."},
+        {"role": "user", "content": "Check the cardiology report again for the telefono."},
+    ]
+    chunks, summaries, chats = _bodies(
+        _RefusesToolsHandler, messages = later, thread_id = thread, **_SMALL_TRIGGER
+    )
+    assert summaries == []
+    refused, resent = chats
+    assert refused.get("tools") and not resent.get("tools")
+    assert "<recalled_conversation>" not in json.dumps(refused["messages"])
+    assert "055 794 3321" in str(resent["messages"][-1]["content"])
+    assert not [c for c in chunks if "error" in c]
 
 
 def _long_system_prompt_chat(thread: str) -> list[dict]:
@@ -1229,8 +1330,9 @@ def test_a_summary_that_still_needs_trimming_recalls_the_summarised_wording(
 
 
 def test_a_saved_summary_trimmed_after_a_failed_one_recalls_the_summarised_wording(
-    rag_home, rag_conn, stub_embeddings
+    rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
+    _client_stays(monkeypatch)
     thread = "thread-summary-trim-recall-after-failure"
     chat = _long_system_prompt_chat(thread)
     _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)

@@ -40,6 +40,13 @@ def _discrete_host(monkeypatch):
     monkeypatch.setattr(utils.hardware, "is_apple_silicon", lambda: False)
 
 
+@pytest.fixture(autouse = True)
+def _no_cgroup_cpu_quota(monkeypatch):
+    """The runner's own cgroup cpu.max would cap the decode threads; tests that price a quota pin their own."""
+    import core.inference.cpu_quota as cpu_quota
+    monkeypatch.setattr(cpu_quota, "_cgroup_cpu_limit", lambda *a, **k: None)
+
+
 @pytest.fixture(scope = "session")
 def sparse_adapter(tmp_path_factory):
     """Truncate a sparse 3 GiB file rather than write it: only st_size is read, and zeros spike RSS."""
@@ -1349,7 +1356,7 @@ def test_default_thread_override_uses_native_logical_count(monkeypatch):
     assert llama_mod._spilled_decode_threads(extra_args = ["--threads", "-1"]) is None
 
 
-def test_inherited_linux_cpu_affinity_declines_spill_pricing(monkeypatch):
+def test_inherited_linux_cpu_affinity_caps_spill_pricing(monkeypatch):
     monkeypatch.setattr(llama_mod, "_linux_math_core_count", lambda: 8)
     monkeypatch.setattr(llama_mod.sys, "platform", "linux")
     monkeypatch.setattr(
@@ -1360,13 +1367,13 @@ def test_inherited_linux_cpu_affinity_declines_spill_pricing(monkeypatch):
     )
     monkeypatch.setattr(llama_mod.os, "sched_getaffinity", lambda _pid: {0, 1}, raising = False)
     monkeypatch.setitem(sys.modules, "psutil", _SmtHost)
-    assert llama_mod._spilled_decode_threads() is None
+    assert llama_mod._spilled_decode_threads() == 2
 
     monkeypatch.setattr(llama_mod.os, "sched_getaffinity", lambda _pid: set(range(16)))
     assert llama_mod._spilled_decode_threads() == 8
 
 
-def test_inherited_linux_arm_cpu_affinity_declines_spill_pricing(monkeypatch):
+def test_inherited_linux_arm_cpu_affinity_caps_spill_pricing(monkeypatch):
     class _ArmHost:
         @staticmethod
         def cpu_count(logical = True):
@@ -1383,7 +1390,61 @@ def test_inherited_linux_arm_cpu_affinity_declines_spill_pricing(monkeypatch):
         llama_mod.os, "sched_getaffinity", lambda _pid: set(range(4)), raising = False
     )
     monkeypatch.setitem(sys.modules, "psutil", _ArmHost)
-    assert llama_mod._spilled_decode_threads() is None
+    assert llama_mod._spilled_decode_threads() == 4
+
+
+def _restricted_x86_host(
+    monkeypatch,
+    allowed,
+    quota = None,
+):
+    """A 16-logical / 8-core x86 host whose process may use only ``allowed`` CPUs (taskset, cpuset, cgroup)."""
+    import core.inference.cpu_quota as cpu_quota
+
+    monkeypatch.setattr(llama_mod, "_linux_math_core_count", lambda: 8)
+    monkeypatch.setattr(llama_mod.sys, "platform", "linux")
+    monkeypatch.setattr(
+        llama_mod.os, "uname", lambda: SimpleNamespace(machine = "x86_64"), raising = False
+    )
+    monkeypatch.setattr(
+        llama_mod.os, "sched_getaffinity", lambda _pid: set(range(allowed)), raising = False
+    )
+    monkeypatch.setattr(cpu_quota, "_cgroup_cpu_limit", lambda *a, **k: quota)
+    monkeypatch.setitem(sys.modules, "psutil", _SmtHost)
+
+
+@pytest.mark.parametrize(
+    "allowed, quota, threads", [(4, None, 4), (16, 3, 3), (6, 5, 5), (12, None, 8)]
+)
+def test_a_restricted_cpu_set_plans_with_the_allowed_threads(monkeypatch, allowed, quota, threads):
+    """Docker / Kubernetes / Slurm / taskset: the plan prices the CPUs the process may use, and the launch passes them."""
+    _restricted_x86_host(monkeypatch, allowed, quota)
+    import core.inference.offload_planner as planner_mod
+
+    priced = []
+    real = planner_mod.plan_placement
+    monkeypatch.setattr(
+        planner_mod,
+        "plan_placement",
+        lambda *a, **kw: priced.append(kw["opts"].host.threads) or real(*a, **kw),
+    )
+    plan = _plan(_Stub(), free_mib = 14 * 1024)
+    assert plan is not None and plan.spills_anything
+    assert priced == [threads]
+    assert llama_mod._restricted_cpu_default_threads() == threads
+    # An explicit CPU mask is the user's placement: the launch adds no --threads.
+    assert llama_mod._restricted_cpu_default_threads(["-C", "0-3"]) is None
+    assert llama_mod._restricted_cpu_default_threads(["--cpu-range=0-3"]) is None
+    # The launch default reaches the planner as n_threads and still prices.
+    assert _plan(_Stub(), free_mib = 14 * 1024, n_threads = threads) is not None
+    # More threads than the process may run on is oversubscription, which stays unpriced.
+    assert _plan(_Stub(), free_mib = 14 * 1024, extra_args = ["--threads", str(threads + 1)]) is None
+
+
+def test_an_unrestricted_host_keeps_llama_cpp_default_threads(monkeypatch):
+    _restricted_x86_host(monkeypatch, 16)
+    assert llama_mod._restricted_cpu_default_threads() is None
+    assert llama_mod._spilled_decode_threads() == 8
 
 
 def test_oversubscribed_decode_threads_decline_spill_planning(monkeypatch):

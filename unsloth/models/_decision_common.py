@@ -312,8 +312,17 @@ def _row_images(row: dict) -> list:
     images = _parsed(row.get("images"))
     if images is None:
         return []
+    try:
+        from unsloth_zoo.vision_utils import _refuse_network_share_image
+    except ImportError:
+        _refuse_network_share_image = None
     found = []
     for image in images if isinstance(images, (list, tuple)) else [images]:
+        if _refuse_network_share_image is not None:
+            if isinstance(image, str):
+                _refuse_network_share_image(image)
+            elif isinstance(image, dict) and image.get("bytes") is None and image.get("path"):
+                _refuse_network_share_image(image["path"])
         if isinstance(image, dict) and set(image) <= {"bytes", "path"}:
             import io
 

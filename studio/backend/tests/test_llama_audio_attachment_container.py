@@ -115,6 +115,27 @@ def test_wma_and_amr_decode_with_no_librosa(monkeypatch):
         assert np.max(np.abs(samples)) > 0
 
 
+def test_pyav_keeps_audio_past_a_sample_rate_change(monkeypatch):
+    av = pytest.importorskip("av")
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+    monkeypatch.setitem(sys.modules, "librosa", None)
+
+    def adts(rate: int) -> bytes:
+        buf = io.BytesIO()
+        with av.open(buf, mode = "w", format = "adts") as out:
+            stream = out.add_stream("aac", rate = rate, layout = "mono")
+            tone = (0.3 * np.sin(np.arange(2 * rate) * 0.06)).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(tone, format = "flt", layout = "mono")
+            frame.sample_rate = rate
+            for packet in [*stream.encode(frame), *stream.encode(None)]:
+                out.mux(packet)
+        return buf.getvalue()
+
+    samples, sample_rate = inference_route._decode_audio_mono(adts(44_100) + adts(48_000))
+    assert sample_rate == 44_100
+    assert len(samples) / sample_rate > 3.9
+
+
 def test_pyav_output_is_not_held_twice(monkeypatch):
     """Blocks are written into one output as decoded, since np.concatenate would hold two full copies."""
     raw = _encode_amr()
@@ -188,6 +209,35 @@ def test_soundfile_duration_limit_stops_before_concatenating(monkeypatch):
         raise AssertionError("expected SoundFile to stop at the decoded-duration limit")
 
     assert decoded_blocks == [4, 1]
+
+
+@pytest.mark.parametrize("winerror", [4551, 126])
+def test_audio_input_recovers_only_from_a_windows_policy_refusal(monkeypatch, winerror):
+    import builtins
+
+    raw = inference_route._mono_f32_to_wav_bytes(np.ones(4800, dtype = np.float32) * 0.25, 48000)
+    encoded = base64.b64encode(raw).decode("ascii")
+    real_import = builtins.__import__
+
+    def import_with_refusal(name, *args, **kwargs):
+        if name == "torchaudio":
+            cause = OSError("native load failed")
+            cause.winerror = winerror
+            raise OSError("Could not load this library") from cause
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(inference_route, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(builtins, "__import__", import_with_refusal)
+    if winerror == 126:
+        with pytest.raises(OSError, match = "Could not load this library"):
+            inference_route._decode_audio_base64(encoded)
+        return
+
+    pytest.importorskip("av")
+    samples = inference_route._decode_audio_base64(encoded)
+    assert samples.shape == (1600,)
+    assert samples.dtype == np.float32
+    np.testing.assert_allclose(samples[32:-32], 0.25, atol = 1e-4)
 
 
 def test_audio_input_decode_is_bounded_by_the_duration_limit(monkeypatch):

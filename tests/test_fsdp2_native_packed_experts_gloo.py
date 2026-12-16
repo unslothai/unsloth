@@ -37,6 +37,7 @@ def _case_fsdp2_packed(
     fmt,
     shard_frozen,
     refuse = False,
+    shard_packed = False,
 ):
     import torch.distributed as dist
     from torch.distributed.tensor import DTensor
@@ -57,6 +58,13 @@ def _case_fsdp2_packed(
     with torch.no_grad():
         want_loss = sum(float(ep._sum_loss(ref, i, lab)) for i, lab in rows) / n
 
+    if shard_packed:
+        os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
+    codes = {
+        _clean(k): (type(p), p.detach().clone(), dict(p.__dict__))
+        for k, p in ref.named_parameters()
+        if pe.is_packed_expert_param(p)
+    }
     model = ep._lora(_quantized(fmt))
     if refuse:
         native._supports_ignored_params = lambda fully_shard: False
@@ -84,8 +92,37 @@ def _case_fsdp2_packed(
             g = g.clone()
             dist.all_reduce(g)
         got[_clean(k)] = g.detach().clone()
+    from torch.distributed.fsdp import FSDPModule
+
+    exact, local_bytes = [], 0
+    for p in stacks:
+        local = p.to_local() if isinstance(p, DTensor) else p
+        local_bytes += local.numel() * local.element_size()
+    for prefix, unit in model.named_modules():
+        if not isinstance(unit, FSDPModule) or unit is model:
+            continue
+        unit.unshard()
+        for k, p in unit.named_parameters():
+            full = _clean(f"{prefix}.{k}")
+            if full in codes:
+                cls, want_codes, attrs = codes[full]
+                exact.append(
+                    type(p) is cls
+                    and torch.equal(p.detach().view(torch.uint8), want_codes.view(torch.uint8))
+                    and all(
+                        torch.equal(getattr(p, a), v)
+                        if isinstance(v, torch.Tensor)
+                        else getattr(p, a) == v
+                        for a, v in attrs.items()
+                    )
+                )
+        unit.reshard()
     return {
         "shard": "ok",
+        "exact": exact,
+        "local_packed_bytes": local_bytes,
+        "full_packed_bytes": sum(c.numel() * c.element_size() for _, c, _ in codes.values()),
+        "stacks_sharded": sum(isinstance(p, DTensor) for p in stacks),
         "stacks": len(stacks),
         "packed": sum(pe.is_packed_expert_param(p) and not isinstance(p, DTensor) for p in stacks),
         "sharded": sum(isinstance(p, DTensor) for p in model.parameters()),
@@ -193,3 +230,27 @@ def test_fsdp2_packed_expert_stacks_refused_without_ignored_params():
         assert r is not None and "error" not in r, r
         assert r["shard"].startswith("RuntimeError") and "ignored_params" in r["shard"], r["shard"]
         assert "packed" in r["shard"], r["shard"]
+
+
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8", "mxfp4"])
+def test_fsdp2_shards_packed_expert_stacks_byte_exact(fmt):
+    import inspect
+
+    from torch.distributed.fsdp import fully_shard
+
+    if "ignored_params" not in inspect.signature(fully_shard).parameters:
+        pytest.skip("torch without fully_shard(ignored_params) (2.7+)")
+    results = _spawn("_case_fsdp2_packed", fmt = fmt, shard_frozen = None, shard_packed = True)
+    for rank, r in enumerate(results):
+        assert r is not None and "error" not in r, r
+        assert r["shard"] == "ok", (rank, r["shard"])
+        assert r["stacks"] == 4 and r["stacks_sharded"] == 4 and r["packed"] == 0, (rank, r)
+        assert r["local_packed_bytes"] * 2 <= r["full_packed_bytes"] + 4 * 1024, (rank, r)
+        assert r["exact"] and all(r["exact"]) and len(r["exact"]) == 4, (rank, r["exact"])
+        assert r["engaged"] > 0, (rank, r["engaged"])
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-5), r["loss"]
+        got, want = r["grads"]
+        assert set(got) == set(want), sorted(set(got) ^ set(want))[:6]
+        for k in want:
+            torch.testing.assert_close(got[k], want[k], rtol = 1e-4, atol = 1e-6, msg = k)

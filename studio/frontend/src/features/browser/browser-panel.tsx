@@ -42,6 +42,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
@@ -75,6 +76,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   CodeXmlIcon,
+  GitCompareIcon,
   Refresh01Icon,
   Search01Icon,
   ArrowUpRight01Icon,
@@ -94,6 +96,7 @@ import {
   SmartPhone01Icon,
   StarIcon,
   Tablet01Icon,
+  ThreeDViewIcon,
   UndoIcon,
   ViewIcon,
   VolumeMute02Icon,
@@ -115,7 +118,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { fileNameFromUrl, hostOf, isLoopbackUrl, resolveAddress } from "./address";
+import { fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
 import { OtherSurfaceError, canPrintFrames, printPage, screenshotPage } from "./capture";
 import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
@@ -151,6 +154,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
+import { isEditorPreviewTab } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -167,6 +171,7 @@ import {
   DEFAULT_FILE_VIEW,
   MAX_TAB_TITLE_CHARS,
   type DeviceMode,
+  type FileViewMode,
   type FileViewState,
   browserFile,
   cachedPage,
@@ -306,9 +311,9 @@ function IconButton({
         {shortcut ? (
           <span className="flex items-center gap-1.5">
             {label}
-            <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
+            <ShortcutKbd>
               {shortcut}
-            </kbd>
+            </ShortcutKbd>
           </span>
         ) : (
           label
@@ -324,7 +329,7 @@ function CircleButton(props: ButtonProps) {
       {...props}
       className={cn(
         PILL,
-        "size-8",
+        "size-8 rounded-full",
         props.className,
       )}
     />
@@ -362,6 +367,7 @@ const INTERNAL_PAGE_ICONS = {
   history: Clock01Icon,
   downloads: Download01Icon,
   bookmarks: StarIcon,
+  editor: ThreeDViewIcon,
 } as const;
 
 function TabIcon({ tab }: { tab: BrowserTab }) {
@@ -633,7 +639,8 @@ function TabStrip({
   activeTabId,
   active,
   floatable,
-}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean }) {
+  allowFullView,
+}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean; allowFullView: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
   const fullView = useBrowserStore((state) => state.fullView);
@@ -648,7 +655,7 @@ function TabStrip({
       const state = useBrowserStore.getState();
       state.setFullView(!state.fullView);
     },
-    { enabled: active },
+    { enabled: active && allowFullView },
   );
   const listRef = useRef<HTMLDivElement>(null);
   const tabDrag = useTabDrag(listRef, tabs.length);
@@ -762,19 +769,21 @@ function TabStrip({
         <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
       </IconButton>
       <span aria-hidden={true} data-slot="browser-tab-divider" className="mx-1 h-4 w-px shrink-0 bg-border" />
-      <IconButton
-        label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
-        shortcut={fullViewShortcut}
-        onClick={() => setFullView(!fullView)}
-        className={STRIP_BUTTON}
-      >
-        {/* Its marks sit inside the box, so it is drawn larger to match the plus. */}
-        <HugeiconsIcon
-          icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
-          strokeWidth={1.75}
-          className="size-[calc(var(--icon-size)*1.2)]"
-        />
-      </IconButton>
+      {allowFullView ? (
+        <IconButton
+          label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
+          shortcut={fullViewShortcut}
+          onClick={() => setFullView(!fullView)}
+          className={STRIP_BUTTON}
+        >
+          {/* Marks sit inside the box; drawn larger to match the plus. */}
+          <HugeiconsIcon
+            icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
+            strokeWidth={1.75}
+            className="size-[calc(var(--icon-size)*1.2)]"
+          />
+        </IconButton>
+      ) : null}
       <IconButton
         label={t("browser.close")}
         onClick={floatable ? closeOrFloatBrowser : closePanel}
@@ -806,6 +815,17 @@ function AddressBar({
   const address = tabAddress(tab);
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
+  const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
+  // Typing a local address is what lets it open: never a link, a redirect or the agent.
+  function openTypedUrl(url: string) {
+    if (!tab) return;
+    const open = () => useBrowserStore.getState().navigate(tab.id, { url });
+    if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+      void grantLocalOrigin(tab.id, url).then(open).catch((reason) => toast.error(String(reason)));
+    } else if (useNativeBrowser.getState().enabled && isLoopbackUrl(url)) {
+      void grantLocalOrigin(tab.id, url).then(open, open);
+    } else open();
+  }
   const shown = editing ? value : address;
 
   useEffect(() => {
@@ -825,10 +845,9 @@ function AddressBar({
         event.preventDefault();
         const url = resolveAddress(value, engine);
         if (!url || !tab) return;
-        const open = () => useBrowserStore.getState().navigate(tab.id, { url });
-        // Typing a local address is what lets it open: never a link, a redirect or the agent.
-        if (useNativeBrowser.getState().enabled && isLoopbackUrl(url)) void grantLocalOrigin(tab.id, url).then(open, open);
-        else open();
+        if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+          setPendingLanUrl(url);
+        } else openTypedUrl(url);
         setEditing(false);
         inputRef.current?.blur();
       }}
@@ -880,6 +899,22 @@ function AddressBar({
         </div>
         {editing ? null : actions}
       </div>
+      <AlertDialog open={pendingLanUrl !== null} onOpenChange={(open) => { if (!open) setPendingLanUrl(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("browser.lanGrant.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("browser.lanGrant.description", { origin: pendingLanUrl ? new URL(pendingLanUrl).origin : "" })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (pendingLanUrl) openTypedUrl(pendingLanUrl); }}>
+              {t("browser.agent.allow")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </form>
   );
 }
@@ -1239,6 +1274,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const fileTab = tab !== undefined && currentEntry(tab).kind === "file";
   const device = useBrowserStore((state) => state.device);
   const [clearOpen, setClearOpen] = useState(false);
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
@@ -1374,7 +1410,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
               {t("browser.menu.screenshot")}
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuSeparator />
+          {fileTab && !canScreenshot() ? null : <DropdownMenuSeparator />}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>{t("browser.pages.bookmarks")}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="browser-menu min-w-60 rounded-lg p-1 [&_[data-slot=dropdown-menu-separator]]:mx-3 [&_[data-slot=dropdown-menu-separator]]:my-1.5">
@@ -1413,6 +1449,10 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => store.openInternal("history")}>
             {t("browser.pages.history")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => store.openInternal("editor")}>
+            {t("browser.pages.editor")}
+            {editorPreviewShortcut ? <DropdownMenuShortcut>{editorPreviewShortcut}</DropdownMenuShortcut> : null}
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setClearOpen(true)}>
             {t("browser.menu.clearData")}
@@ -1501,7 +1541,7 @@ const FLOATING_GLYPH = "size-3.5";
 function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
-  const chatOnRight = useBrowserStore((state) => state.chatSide === "right");
+  const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
   const { setFloating, setFullView, closePanel } = useBrowserStore.getState();
   useShortcut(
@@ -1648,6 +1688,62 @@ function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: bo
   );
 }
 
+const FILE_VIEW_ICONS: Record<FileViewMode, IconSvgElement> = {
+  preview: ViewIcon,
+  source: CodeXmlIcon,
+  changes: GitCompareIcon,
+};
+
+function fileViewModes(hasSource: boolean, diff: string | undefined, rendered = false): FileViewMode[] {
+  const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? [rendered ? "preview" : "source"] : [];
+  return diff ? [...base, "changes"] : base;
+}
+
+function FileViewTabs({
+  modes,
+  current,
+  onSelect,
+  className,
+}: {
+  modes: FileViewMode[];
+  current: FileViewMode;
+  onSelect: (mode: FileViewMode) => void;
+  className: string;
+}) {
+  const t = useT();
+  if (modes.length < 2) return null;
+  // A file with no preview reads "preview" as its source.
+  const selected = modes.includes(current) ? current : modes[0];
+  return (
+    <div role="tablist" aria-label={t("browser.file.viewMode")} className={className}>
+      {modes.map((mode) => (
+        <Tooltip key={mode}>
+          <TooltipTrigger asChild={true}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selected === mode}
+              aria-label={t(`browser.file.${mode}`)}
+              onClick={() => onSelect(mode)}
+              className={cn(
+                "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                selected === mode
+                  ? "bg-background text-foreground shadow-sm dark:bg-card"
+                  : "hover:text-foreground",
+              )}
+            >
+              <HugeiconsIcon icon={FILE_VIEW_ICONS[mode]} strokeWidth={1.75} className="size-4" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" className="tooltip-compact">
+            {t(`browser.file.${mode}`)}
+          </TooltipContent>
+        </Tooltip>
+      ))}
+    </div>
+  );
+}
+
 /** HTML and code use the browser chrome; other files keep the floating controls. */
 function usesBrowserChrome(entry: Extract<BrowserEntry, { kind: "file" }>): boolean {
   const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
@@ -1755,38 +1851,12 @@ function BrowserFileToolbar({
         actions={
           <>
             <ZoomBadge tab={tab} />
-            {hasSource ? (
-              <div role="tablist" aria-label={t("browser.file.viewMode")} className="flex shrink-0 items-center gap-0.5">
-                {(["preview", "source"] as const).map((mode) => (
-                  <Tooltip key={mode}>
-                    <TooltipTrigger asChild={true}>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={view.mode === mode}
-                        aria-label={t(`browser.file.${mode}`)}
-                        onClick={() => setView({ mode })}
-                        className={cn(
-                          "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          view.mode === mode
-                            ? "bg-background text-foreground shadow-sm dark:bg-card"
-                            : "hover:text-foreground",
-                        )}
-                      >
-                        <HugeiconsIcon
-                          icon={mode === "preview" ? ViewIcon : CodeXmlIcon}
-                          strokeWidth={1.75}
-                          className="size-4"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom" className="tooltip-compact">
-                      {t(`browser.file.${mode}`)}
-                    </TooltipContent>
-                  </Tooltip>
-                ))}
-              </div>
-            ) : null}
+            <FileViewTabs
+              modes={fileViewModes(hasSource, entry.diff)}
+              current={view.mode}
+              onSelect={(mode) => setView({ mode })}
+              className="flex shrink-0 items-center gap-0.5"
+            />
           </>
         }
       />
@@ -2040,7 +2110,7 @@ function FloatingFileToolbar({
           }
           className={cn(
             PILL,
-            "size-9 rounded-full p-0 text-foreground",
+            "size-8 rounded-full p-0 text-foreground",
             annotating && "text-primary hover:text-primary",
           )}
         >
@@ -2055,42 +2125,12 @@ function FloatingFileToolbar({
         aria-hidden={true}
         className="min-w-0 flex-1 pointer-events-none!"
       />
-      {hasSource ? (
-        <div
-          role="tablist"
-          aria-label={t("browser.file.viewMode")}
-          className={cn(PILL_SURFACE, "flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
-        >
-          {(["preview", "source"] as const).map((mode) => (
-            <Tooltip key={mode}>
-              <TooltipTrigger asChild={true}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view.mode === mode}
-                  aria-label={t(`browser.file.${mode}`)}
-                  onClick={() => setView({ mode })}
-                  className={cn(
-                    "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    view.mode === mode
-                      ? "bg-background text-foreground shadow-sm dark:bg-card"
-                      : "hover:text-foreground",
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={mode === "preview" ? ViewIcon : CodeXmlIcon}
-                    strokeWidth={1.75}
-                    className="size-4"
-                  />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="tooltip-compact">
-                {t(`browser.file.${mode}`)}
-              </TooltipContent>
-            </Tooltip>
-          ))}
-        </div>
-      ) : null}
+      <FileViewTabs
+        modes={fileViewModes(hasSource, entry.diff, kind === null)}
+        current={view.mode}
+        onSelect={(mode) => setView({ mode })}
+        className={cn(PILL_SURFACE, "flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
+      />
       <CopySplit tab={tab} entry={entry} blob={blob} copied={copied} onCopyContents={copyContents} />
       {timed ? null : (
         <ScaleMenu
@@ -2111,9 +2151,8 @@ function FloatingFileToolbar({
         icon={Download01Icon}
         disabled={!download}
         onClick={() => download && void saveBrowserDownload(download)}
-        className="size-9"
       />
-      <DownloadsButton className={cn(PILL, "size-9")} visible={visible} idleHidden={true} />
+      <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
   );
 }
@@ -2428,9 +2467,12 @@ function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
   const open = new Set(tabs.map((tab) => tab.id));
-  const typed = new Set(tabs.filter((tab) => tab.typedAt !== undefined).map((tab) => tab.id));
+  // Unmounting ends the editor preview's live session.
+  const kept = new Set(
+    tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
+  );
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
-  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || typed.has(id));
+  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
@@ -2471,7 +2513,8 @@ export const BrowserPanel = memo(function BrowserPanel({
   active = true,
   floating = false,
   floatable = false,
-}: { active?: boolean; floating?: boolean; floatable?: boolean }) {
+  allowFullView = true,
+}: { active?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
   const t = useT();
   const tabs = useBrowserStore(useShallow(chatTabs));
   const activeTabId = useBrowserStore((state) => state.activeTabId);
@@ -2583,7 +2626,7 @@ export const BrowserPanel = memo(function BrowserPanel({
       {floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
-        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} />
+        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} allowFullView={allowFullView} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">

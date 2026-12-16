@@ -6,6 +6,7 @@ import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
+import { terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -183,6 +184,28 @@ export async function listKnowledgeBaseDocuments(
     `/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
   );
   return data.documents ?? [];
+}
+
+const knowledgeBaseUploadsInFlight = new Map<string, number>();
+
+export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
+  "unsloth-knowledge-base-uploads-changed";
+
+export function noteKnowledgeBaseUpload(kbId: string, delta: number): void {
+  const next = (knowledgeBaseUploadsInFlight.get(kbId) ?? 0) + delta;
+  if (next > 0) {
+    knowledgeBaseUploadsInFlight.set(kbId, next);
+  } else {
+    knowledgeBaseUploadsInFlight.delete(kbId);
+  }
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, { detail: { kbId } }),
+  );
+}
+
+export function knowledgeBaseUploadCount(kbId: string): number {
+  return knowledgeBaseUploadsInFlight.get(kbId) ?? 0;
 }
 
 export function uploadKnowledgeBaseDocument(
@@ -557,7 +580,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
-          if (job.status === "completed" || job.status === "failed") {
+          if (terminalJobStatus(job.status)) {
             break;
           }
         } catch (error) {
