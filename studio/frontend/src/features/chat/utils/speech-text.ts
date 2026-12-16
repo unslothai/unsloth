@@ -299,6 +299,8 @@ function mathToSpeech(tex: string): string {
       }
       case "vec":
         return ` vector ${group()} `;
+      case "$":
+        return "$";
       case "operatorname":
         if (tex[at] === "*") at++;
         return " ";
@@ -350,6 +352,7 @@ function mathToSpeech(tex: string): string {
       if (power === "2") return " squared ";
       if (power === "3") return " cubed ";
       if (power === "circ") return " degrees ";
+      if (/^(prime\s*)+$/.test(power)) return ` ${power} `;
       return ` to the power of ${power} `;
     }
     if (char === "_") return ` sub ${group()} `;

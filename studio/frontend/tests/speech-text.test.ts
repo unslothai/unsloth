@@ -116,6 +116,8 @@ test("read-aloud keeps accents, roman-font math and limit bounds", () => {
     ["$\\sum\\limits_{i=1}^{n} i$", "sum from i equals 1 to n i"],
     ["$\\int\\nolimits_0^1 x$", "integral from 0 to 1 x"],
     ["$\\operatorname*{argmax}_x f$", "argmax sub x f"],
+    ["\\[\\boxed{\\$50}\\]", "$50"],
+    ["$f^{\\prime}(x) = 2x$", "f prime (x) equals 2x"],
     ["$$\\begin{array}{cc} 1 & 2 \\end{array}$$", "1 2"],
     ["$$\\begin{alignedat}{2} x &= 1 \\end{alignedat}$$", "x equals 1"],
   ];
