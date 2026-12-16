@@ -303,3 +303,16 @@ def test_a_reused_window_address_reads_the_current_mapping(tmp_path, monkeypatch
     got = sources.view(second)
     assert got is not None and torch.equal(got, second) and int(got[0]) == 2
     sources.close()
+
+
+def test_shared_copy_sources_hold_no_descriptor_between_views(tmp_path, monkeypatch, rocm_mapping):
+    import os
+
+    from core.inference.rocm_shared_mapping import SharedCopySources
+
+    dit, _whole = _mapped_dit(tmp_path)
+    before = len(os.listdir("/proc/self/fd"))
+    sources = SharedCopySources()
+    assert sources.view(dit.get_submodule("blocks.0.q").weight) is not None
+    del sources  # an interrupted build never calls close()
+    assert len(os.listdir("/proc/self/fd")) == before

@@ -281,11 +281,12 @@ def share_mapped_weights(
 
 class SharedCopySources:
     """Read-only shared views for one copy's source, never kept on a module; never raises (None = private source).
-    ``/proc/self/maps`` is reread per view: a cached map resolves reused window addresses to stale offsets."""
+    ``/proc/self/maps`` is reread per view: a cached map resolves reused window addresses to stale offsets. pagemap
+    is opened per view, so an interrupted build holds no descriptor."""
 
     def __init__(self) -> None:
         self._ready: Optional[bool] = None
-        self._fd: Optional[int] = None
+        self._pagemap = False
         self._dirty: Optional[list] = None
         self._cache: dict = {}
         self.views = 0
@@ -297,10 +298,11 @@ class SharedCopySources:
             try:
                 if shared_mapping_wanted():
                     try:
-                        self._fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+                        os.close(os.open("/proc/self/pagemap", os.O_RDONLY))
+                        self._pagemap = True
                     except OSError:
                         self._dirty = _dirty_ranges()
-                    self._ready = self._fd is not None or self._dirty is not None
+                    self._ready = self._pagemap or self._dirty is not None
             except Exception:  # noqa: BLE001
                 self._ready = False
         return bool(self._ready)
@@ -308,15 +310,19 @@ class SharedCopySources:
     def view(self, tensor: Any) -> Optional[Any]:
         if not self._open():
             return None
+        fd: Optional[int] = None
         try:
             maps = _private_file_maps()
-            got = (
-                _shared_view(_plain(tensor), maps, self._fd, self._cache, self._dirty)
-                if maps
-                else None
-            )
+            if not maps:
+                return None
+            if self._pagemap:
+                fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+            got = _shared_view(_plain(tensor), maps, fd, self._cache, self._dirty)
         except Exception:  # noqa: BLE001
             return None
+        finally:
+            if fd is not None:
+                os.close(fd)
         if got is not None:
             self.views += 1
             self.bytes += got.numel() * got.element_size()
@@ -324,13 +330,9 @@ class SharedCopySources:
 
     def close(self) -> None:
         self._cache.clear()
-        if self._fd is not None:
-            try:
-                os.close(self._fd)
-            except OSError:
-                pass
-            self._fd = None
         self._ready = None
+        self._pagemap = False
+        self._dirty = None
 
 
 def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, int]:
