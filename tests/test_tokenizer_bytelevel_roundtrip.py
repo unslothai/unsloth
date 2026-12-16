@@ -102,6 +102,13 @@ def test_premise_transformers_v5_mangles_byte_level_llama(byte_level_llama_dir):
     if not TRANSFORMERS_V5:
         assert tok.decode(_ids(tok)) == PROBE
         pytest.skip(reason = "transformers < 5 loads tokenizer.json as-is")
+    if type(tok).__name__ == "TokenizersBackend":
+        # Later transformers (5.27) route a ByteLevel tokenizer.json away from LlamaTokenizerFast.
+        assert tok.decode(_ids(tok)) == PROBE
+    else:
+        assert tok.decode(_ids(tok)) != PROBE
+    # Naming the Llama class still rebuilds it with the Metaspace pre-tokenizer.
+    tok = transformers.LlamaTokenizerFast.from_pretrained(byte_level_llama_dir)
     assert tok.decode(_ids(tok)) != PROBE
 
 
@@ -188,8 +195,12 @@ def test_tokenizer_json_that_does_not_round_trip_is_left_alone(tmp_path):
 def test_repair_can_be_disabled(byte_level_llama_dir, monkeypatch):
     if not TRANSFORMERS_V5:
         pytest.skip(reason = "nothing to repair on transformers < 5")
+    # The Llama class itself: AutoTokenizer on later transformers (5.27) loads it unmangled.
+    tok = transformers.LlamaTokenizerFast.from_pretrained(byte_level_llama_dir)
+    fixed = tu._apply_post_load_tokenizer_fixes(tok, fix_tokenizer = True)
+    assert fixed.decode(_ids(fixed)) == PROBE
     monkeypatch.setenv("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "1")
-    tok = AutoTokenizer.from_pretrained(byte_level_llama_dir)
+    tok = transformers.LlamaTokenizerFast.from_pretrained(byte_level_llama_dir)
     tok = tu._apply_post_load_tokenizer_fixes(tok, fix_tokenizer = True)
     assert tok.decode(_ids(tok)) != PROBE
 
