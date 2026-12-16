@@ -136,7 +136,9 @@ def install(vae: Any, logger: Any = None) -> bool:
             dec = None
         if dec is None:
             # outside the handler, so the failed decode's tensors are freed first
-            _release(z)
+            from .diffusion_vae_oom import clear_partial_decode
+
+            clear_partial_decode(self, z)
             stats["oom_fallback"] += 1
             if logger is not None:
                 logger.warning(
@@ -181,12 +183,3 @@ def uninstall(vae: Any) -> None:
     for name in ("_unsloth_last_decode_tile", "_unsloth_wide_weights", STATS_ATTR):
         vae.__dict__.pop(name, None)
     vae._unsloth_video_seamfree = False
-
-
-def _release(z: Any) -> None:
-    try:
-        if getattr(z, "device", None) is not None and z.device.type == "cuda":
-            import torch
-            torch.cuda.empty_cache()
-    except Exception:  # noqa: BLE001
-        pass

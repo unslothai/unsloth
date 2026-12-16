@@ -55,14 +55,14 @@ def _wan22_5b():
             scale_factor_spatial = 16, in_channels = 12, out_channels = 12,
         ).eval()  # fmt: skip
     except TypeError:
-        pytest.skip("this diffusers has no patchified Wan VAE")
+        pytest.skip(reason = "this diffusers has no patchified (Wan2.2-TI2V-5B) AutoencoderKLWan")
     return _local(vae)
 
 
 def _hv15():
     cls = getattr(diffusers, "AutoencoderKLHunyuanVideo15", None)
     if cls is None:
-        pytest.skip("diffusers without AutoencoderKLHunyuanVideo15")
+        pytest.skip(reason = "this diffusers has no AutoencoderKLHunyuanVideo15")
     torch.manual_seed(0)
     vae = cls(
         in_channels = 3, out_channels = 3, latent_channels = 8, block_out_channels = (32,) * 5, layers_per_block = 1,
