@@ -153,7 +153,8 @@ class LoadRequest(BaseModel):
     )
 
     expected_resident: Optional[tuple[str, Optional[str]]] = Field(
-        None, description = "Only load if the model identifier and GGUF variant still match the picker."
+        None,
+        description = "Only load if the model identifier and GGUF variant still match the picker.",
     )
     require_idle: bool = Field(
         False, description = "Refuse this load if the chat server is occupied at admission."

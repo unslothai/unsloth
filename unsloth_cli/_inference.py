@@ -1379,9 +1379,12 @@ class HttpChatBackend:
                 current.get("load_in_flight")
                 or current.get("loading")
                 or current.get("yours") is False
-                or (current.get("model_identifier"), current.get("gguf_variant")) != expected_resident
+                or (current.get("model_identifier"), current.get("gguf_variant"))
+                != expected_resident
             ):
-                typer.echo("Studio changed while the picker was open. Run unsloth chat again.", err = True)
+                typer.echo(
+                    "Studio changed while the picker was open. Run unsloth chat again.", err = True
+                )
                 raise typer.Exit(code = 1)
             payload["expected_resident"] = expected_resident
         resident = self._serves(model, status)

@@ -121,10 +121,11 @@ def test_picker_hides_the_resident_file_but_keeps_other_quants(studio, monkeypat
     snapshot = tmp_path / "cache" / "snapshots" / "revision"
     copy = tmp_path / "other" / "snapshots" / "revision"
     snapshots = [snapshot, copy]
-    monkeypatch.setattr(gguf_sources, "gguf_cache_snapshots", lambda repo: snapshots if repo == LOADED else [])
+    monkeypatch.setattr(
+        gguf_sources, "gguf_cache_snapshots", lambda repo: snapshots if repo == LOADED else []
+    )
     variants = [
-        SimpleNamespace(quant = quant, filename = f"model-{quant}.gguf")
-        for quant in ("Q4_K_M", "Q8_0")
+        SimpleNamespace(quant = quant, filename = f"model-{quant}.gguf") for quant in ("Q4_K_M", "Q8_0")
     ]
     monkeypatch.setattr(gguf, "list_local_gguf_variants", lambda path: (variants, False))
     cached = str(snapshot / variants[0].filename)
@@ -217,7 +218,9 @@ def test_unsloth_start_load_refusal_says_why():
     assert start._http_error_detail(exc) == ACTIVE_GENERATIONS["message"]
 
 
-@pytest.mark.parametrize("change", [{"model_identifier": "other/repo"}, {"gguf_variant": "Q8_0"}, {"loading": ["other"]}])
+@pytest.mark.parametrize(
+    "change", [{"model_identifier": "other/repo"}, {"gguf_variant": "Q8_0"}, {"loading": ["other"]}]
+)
 def test_picker_rejects_a_stale_default(studio, monkeypatch, change):
     monkeypatch.setattr(chatmod, "studio_chat_status", lambda: BUSY)
     studio["status"].update(change)
