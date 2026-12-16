@@ -13,10 +13,10 @@ export type AgentCommand =
   | { op: "click"; ref: string; directLinks: boolean; x?: number; y?: number; expect?: string }
   | { op: "locate"; ref: string; scroll: boolean }
   | { op: "pointer"; phase: "down" | "move" | "up" | "cancel"; x: number; y: number; expect?: string }
-  | { op: "type"; ref: string; text: string; submit: boolean }
+  | { op: "type"; ref: string; text: string }
   | { op: "select"; ref: string; value: string }
   | { op: "scroll"; direction: "up" | "down"; ref?: string }
-  | { op: "press"; key: string }
+  | { op: "press"; key: string; ref?: string }
   | { op: "evaluate"; id: string; doc: string; script: string }
   | { op: "evaluated"; id: string }
   | { op: "status" };
@@ -822,7 +822,7 @@ export function installPageAgent(): PageAgent {
    *  in tree order (form.elements leaves out <input type=image>). */
   const defaultButton = (form: HTMLFormElement | null) =>
     form
-      ? (Array.from(document.querySelectorAll("button, input")).find(
+      ? (Array.from((form.getRootNode() as Document | ShadowRoot).querySelectorAll("button, input")).find(
           (node) => (node as HTMLInputElement).form === form && isSubmitter(node),
         ) as HTMLButtonElement | HTMLInputElement | undefined)
       : undefined;
@@ -1404,36 +1404,55 @@ export function installPageAgent(): PageAgent {
     }
   };
 
+  // Also on the target's root: submit and invalid do not leave a shadow root.
+  const watch = (on: Node, act: () => void): Set<string> => {
+    const seen = new Set<string>();
+    const mark = (event: Event) => seen.add(event.type);
+    const types = ["submit", "click", "invalid"];
+    const at = [window, on.getRootNode()];
+    at.forEach((where) => types.forEach((type) => where.addEventListener(type, mark, true)));
+    try {
+      act();
+    } finally {
+      at.forEach((where) => types.forEach((type) => where.removeEventListener(type, mark, true)));
+    }
+    return seen;
+  };
+  const sentOr = (seen: Set<string>, otherwise: Record<string, unknown>): Record<string, unknown> =>
+    seen.has("submit")
+      ? { ok: true, note: "Submitted the form." }
+      : seen.has("invalid")
+        ? { ok: false, error: "the form did not send: a field is empty or invalid; snapshot to see which." }
+        : otherwise;
+
   const press = (name: string, on?: Element): Record<string, unknown> => {
     const active = on ?? (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
     const target = active ?? document.body ?? document.documentElement;
     // WebKit acts on a synthetic keypress (implicit submit, a button's click), and so may the page's
     // own key handler: acting again would send the form or click the button twice.
-    let acted = false;
-    let submitted = false;
-    const mark = (event: Event) => {
-      acted = true;
-      if (event.type === "submit") submitted = true;
-    };
-    window.addEventListener("submit", mark, true);
-    window.addEventListener("click", mark, true);
-    let proceed: boolean;
-    try {
+    let proceed = false;
+    const seen = watch(target, () => {
       proceed = key(target, name);
-    } finally {
-      window.removeEventListener("submit", mark, true);
-      window.removeEventListener("click", mark, true);
-    }
-    if (!proceed || acted) return submitted ? { ok: true, note: "Submitted the form." } : { ok: true };
+    });
+    if (!proceed || seen.has("submit") || seen.has("click")) return sentOr(seen, { ok: true });
     const tag = target.tagName.toLowerCase();
     if (name === "Enter") {
       const field = target as HTMLInputElement;
       const inputType = tag === "input" ? (field.type || "text").toLowerCase() : "";
       // Only a text field sends its form on Enter, the case the panel gates as a submit.
       if (tag === "input" && field.form && !NOT_TEXT.has(inputType)) {
-        // With the button describe() gated, so its formaction and formmethod apply here too.
-        field.form.requestSubmit(defaultButton(field.form) ?? null);
-        return { ok: true, note: "Submitted the form." };
+        // As a real Enter: a click on the button describe() gated, so the page's click handlers run too.
+        const form = field.form;
+        const button = defaultButton(form);
+        if (button?.matches(":disabled")) {
+          return { ok: false, error: "Enter did not send the form: its submit button is disabled; snapshot to see what it still needs." };
+        }
+        const fields = Array.from(form.elements).filter((node) => node instanceof HTMLInputElement && TEXT_INPUTS.has(node.type));
+        if (!button && fields.length > 1) {
+          return { ok: false, error: "Enter does not send a form with several fields and no submit button; click the control that sends it." };
+        }
+        const pressed = watch(form, () => (button ? button.click() : form.requestSubmit()));
+        return sentOr(pressed, { ok: true, note: "Pressed the form's submit button." });
       }
       if (tag === "button" || tag === "a" || BUTTON_INPUTS.has(inputType)) (target as HTMLElement).click();
       // A synthetic Enter inserts no line break.
@@ -1491,7 +1510,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true };
   };
 
-  const type = (ref: string, text: string, submit: boolean): Record<string, unknown> => {
+  const type = (ref: string, text: string): Record<string, unknown> => {
     const el = lookup(ref);
     el.scrollIntoView({ block: "center" });
     (el as HTMLElement).focus?.({ preventScroll: true });
@@ -1523,7 +1542,7 @@ export function installPageAgent(): PageAgent {
     } else {
       return { ok: false, error: `${ref} is not a text field.` };
     }
-    return submit ? press("Enter", el) : { ok: true };
+    return { ok: true };
   };
 
   const findOption = (select: HTMLSelectElement, value: string): HTMLOptionElement | undefined => {
@@ -1647,13 +1666,13 @@ export function installPageAgent(): PageAgent {
         case "evaluated":
           return evaluated(String(command.id ?? ""));
         case "type":
-          return inOwnTab(() => type(ref, String(command.text ?? ""), command.submit === true));
+          return inOwnTab(() => type(ref, String(command.text ?? "")));
         case "select":
           return inOwnTab(() => choose(ref, String(command.value ?? "")));
         case "scroll":
           return scrollPage(String(command.direction ?? "down"), ref || undefined);
         case "press":
-          return inOwnTab(() => press(String(command.key ?? "")));
+          return inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined));
         case "mask":
           return mask(command.on === true);
         default:
