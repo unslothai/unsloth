@@ -1829,7 +1829,7 @@ class _MarkdownRenderer(HTMLParser):
                 if at != self._scope_at or self._scope_gap_min < at:
                     self._scope_parent += 1
                 self._scope_sig = (_scope_signature(attr_dict), self._scope_parent)
-                self._scope_at = at
+                self._scope_at = self._scope_gap_min = at
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -1868,7 +1868,6 @@ class _MarkdownRenderer(HTMLParser):
                 self.scope_dropped.append(self._dropped_chars - self._seg_dropped_start)
                 self.scope_heading_prose.append(self._seg_heading_prose())
                 self.scope_signatures.append(self._scope_sig)
-                self._scope_gap_min = self._scope_at
                 self._scope_seg_start = None
         return not suppressed
 
@@ -2677,7 +2676,7 @@ def _select_main_scope_render(
     site_links: SiteLinks | None,
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
-) -> tuple[int, str, int, int, list[tuple[int, int, int, str, tuple]]]:
+) -> tuple[int, str, int, int, list[tuple[int, int, str, str, tuple]]]:
     """return the best eligible score, subtree, count, visible length, and the non-empty segments; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
@@ -2718,9 +2717,7 @@ def _select_main_scope_render(
         prose = visible - scoring.scope_heading_prose[i]
         size = len(scored) + min(scoring.scope_dropped[i], len(scored))
         if seg.strip():
-            segments.append(
-                (size, scoring.scope_dropped[i], prose, rendered, renderer.scope_signatures[i])
-            )
+            segments.append((size, prose, rendered, scored, renderer.scope_signatures[i]))
         if prose < _MIN_MAIN_CONTENT_CHARS:
             continue
         if size > best_len:
@@ -2737,17 +2734,16 @@ def _select_main_scope_render(
 
 
 def _is_thread_pair(segments: list) -> bool:
-    (size0, dropped0, prose0, _, sig0), (size1, _, prose1, _, sig1) = segments
-    if (
-        sig0[1] != sig1[1]
-        or min(prose0, prose1) < _MIN_THREAD_POST_CHARS
-        or max(prose0, prose1) < _MIN_MAIN_CONTENT_CHARS
-    ):
-        return False
-    if any(part and part == other for part, other in zip(sig0[0], sig1[0])):
-        return True
-    # a shorter first post without header furniture opens the thread
-    return not dropped0 and size0 < size1 and prose1 >= _MIN_MAIN_CONTENT_CHARS
+    (_, prose0, _, text0, (shape0, parent0)), (_, prose1, _, text1, (shape1, parent1)) = segments
+    return (
+        parent0 == parent1
+        and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
+        and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
+        and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
+        # posts share a class and one whole attribute shape; a generic data-testid alone is not enough
+        and not set(shape0[0]).isdisjoint(shape1[0])
+        and any(part and part == other for part, other in zip(shape0, shape1))
+    )
 
 
 def _render_main_document(
@@ -2877,6 +2873,8 @@ def _destination_ends(line: str) -> dict:
 # Scoped conversions shorter than this are rejected as main content, e.g. an empty article stub
 _MIN_MAIN_CONTENT_CHARS = 200
 _MIN_THREAD_POST_CHARS = 40
+# link targets differ between copies of one story (tracking parameters), so duplicates compare without them
+_LINK_DESTINATION = re.compile(r"\]\([^()\n]*\)")
 # absent text = no such tag can tokenize, so that scope finds nothing and its pass is skipped
 _ARTICLE_START = re.compile(r"<article", re.IGNORECASE)
 _MAIN_START = re.compile(r"<main", re.IGNORECASE)
@@ -2933,7 +2931,7 @@ def html_to_markdown(
                 and _is_thread_pair(segments)
             ):
                 length = segments[0][0] + segments[1][0]
-                rendered = segments[0][3] + "\n\n" + segments[1][3]
+                rendered = segments[0][2] + "\n\n" + segments[1][2]
             if articles > 2 and main_length < _MIN_MAIN_CONTENT_CHARS:
                 main_length, full_rendered = _render_main_document(
                     source_html, site_links, span_limit, tokens

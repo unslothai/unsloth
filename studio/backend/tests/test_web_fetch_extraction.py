@@ -2615,6 +2615,42 @@ def test_empty_article_does_not_link_posts_under_different_parents():
     assert "Related: another story" not in out
 
 
+@pytest.mark.parametrize(
+    "second",
+    [
+        "<article class='recommended' data-testid='related'><p>{teaser}</p></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story?utm=m'>More</a></article>",
+    ],
+    ids = ["shared-data-name-only", "duplicate-copy", "duplicate-copy-tracking-link"],
+)
+@pytest.mark.parametrize("site", [False, True])
+def test_sibling_article_that_is_not_a_reply_is_not_paired(second, site):
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div><article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>"
+        + second.format(post = post, teaser = teaser)
+        + "</div></body>"
+    )
+    links = SiteLinks("https://news.example.com/a") if site else None
+    out = html_to_markdown(html, main_content = True, site_links = links)
+    assert out.count("The main story paragraph with") == 8
+    assert "Related: another story" not in out
+
+
+def test_misnested_close_still_separates_the_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div class='content'><article class='post'><p>{post}</p></div></article>"
+        f"<div class='sidebar'><article class='post'><p>{teaser}</p></article></div></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
 def test_post_body_outside_article_beats_author_bio_card():
     post = "Main post body paragraph with the actual story. " * 30
     bio = "Author bio describing the writer and their work. " * 6
