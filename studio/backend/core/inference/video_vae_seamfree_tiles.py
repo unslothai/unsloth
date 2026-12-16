@@ -23,8 +23,7 @@ MPS_OOM_ATTR = "_unsloth_video_mps_untiled_oom_px"
 MPS_UNTILED_ENV = "UNSLOTH_VIDEO_VAE_MPS_UNTILED"
 # fp32 untiled peak per latent pixel on an M5 Max; the causal decode makes it independent of frame count.
 _MPS_UNTILED_BYTES_PER_LATENT_PIXEL = {8: 1.5 * 2**20, 16: 6 * 2**20}
-# Headroom x the estimate, measured as the smallest that passed on the M5 Max: torch 2.15 1.25; torch 2.14.1 (Studio's
-# macOS pin) 2-2.5, its Metal convolutions holding far more outside the allocator.
+# Headroom x the estimate: torch 2.14's Metal convolutions hold far more outside the allocator than 2.15's.
 _MPS_MARGIN = 1.25
 _MPS_MARGIN_TORCH_214 = 3.0
 _MPS_MARGIN_BYTES = 2 * 2**30
