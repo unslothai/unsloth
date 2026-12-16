@@ -500,6 +500,11 @@
 	--icon-btn-inset: calc((2rem * var(--ui-space-scale, 1) - var(--icon-size)) / 2);
 }
 
+/* Standard light only: a hairline over a softened drop shadow and a faint halo. */
+:root:not([data-palette], .dark) {
+	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.028), 0 2px 8px -2px rgba(0, 0, 0, 0.11), 0 4px 20px rgba(0, 0, 0, 0.03);
+}
+
 /* SF Pro can't be bundled; Inter stays as the fallback. */
 html.client-mac {
 	--font-sans-default: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Inter Variable", ui-sans-serif, sans-serif;
@@ -4053,6 +4058,12 @@ html[data-chat-font] .aui-root {
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
+	/* Flat in light: a ring, not a border, which Chromium floors to one device pixel
+	   at fractional zoom. !important beats the every-dropdown shadow. */
+	html:not(.dark) .unsloth-plus-menu.composer-plus-menu[data-slot] {
+		border-width: 0 !important;
+		box-shadow: 0 0 0 1px rgb(0 0 0 / 0.075) !important;
+	}
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		background-color: var(--plus-bg);
 		border-color: rgb(255 255 255 / 0.08) !important;
@@ -4088,7 +4099,7 @@ html[data-chat-font] .aui-root {
 	}
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary):not(:hover, :focus, [data-highlighted], [data-state="open"]),
 	html:not(.dark) .unsloth-plus-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]):not(.text-primary):not([data-disabled]):not(:hover, :focus, [data-highlighted], [data-state="open"]) {
-		color: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
+		color: color-mix(in oklab, var(--popover-foreground) 78%, transparent);
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
 		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
@@ -4102,10 +4113,10 @@ html[data-chat-font] .aui-root {
 		z-index: 1;
 		background-color: inherit;
 		padding: calc(10px * var(--plus-s)) calc(10px * var(--plus-s)) calc(5px * var(--plus-s));
-		font-size: calc(var(--plus-font) - 1px * var(--plus-s));
+		font-size: calc(var(--plus-font) - 1.5px * var(--plus-s));
 		line-height: calc(var(--plus-font) * 18 / 13);
 		font-weight: 400;
-		color: color-mix(in oklab, var(--foreground) 49%, transparent);
+		color: color-mix(in oklab, var(--foreground) 54%, transparent);
 	}
 	.plus-menu-empty {
 		padding: calc(10px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(6px * var(--plus-s, 1));
@@ -4147,7 +4158,7 @@ html[data-chat-font] .aui-root {
 	.plus-item-label {
 		flex-shrink: 0;
 		white-space: nowrap;
-		font-weight: 500;
+		font-weight: 400;
 	}
 	/* Outranks the hover rule's `* { color: inherit }`, so the description stays muted. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
@@ -4156,7 +4167,7 @@ html[data-chat-font] .aui-root {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 400;
-		color: var(--plus-description, var(--muted-foreground)) !important;
+		color: var(--plus-description, color-mix(in oklab, var(--popover-foreground) 40%, transparent)) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
 		color: var(--plus-description, color-mix(in oklab, var(--popover-foreground) 37%, transparent)) !important;
@@ -4178,7 +4189,7 @@ html[data-chat-font] .aui-root {
 		letter-spacing: 0.01em;
 		white-space: nowrap;
 		color: inherit;
-		background: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1)));
+		background: rgb(0 0 0 / calc(0.07 * var(--contrast-wash-gain, 1)));
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
@@ -5653,7 +5664,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	border-inline: 4px solid transparent;
 	/* The inline borders subtract 4px only from the horizontal radius. */
 	border-radius: 8px / 4px;
-	background: rgb(99 99 99 / calc(0.4 * var(--contrast-wash-gain, 1))) padding-box;
+	background: rgb(99 99 99 / calc(0.16 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
