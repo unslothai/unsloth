@@ -430,8 +430,4 @@ Unsloth uses a dual-licensing model of Apache 2.0 and AGPL-3.0. The core Unsloth
 This structure helps support ongoing Unsloth development while keeping the project open source and enabling the broader ecosystem to continue growing.
 
 ### Thank You to
-- The [llama.cpp library](https://github.com/ggml-org/llama.cpp) that lets users run and save models with Unsloth
-- The Hugging Face team and their libraries: [transformers](https://github.com/huggingface/transformers) and [TRL](https://github.com/huggingface/trl)
-- The Pytorch and [Torch AO](https://github.com/unslothai/unsloth/pull/3391) team for their contributions
-- NVIDIA for their [NeMo DataDesigner](https://github.com/NVIDIA-NeMo/DataDesigner) library and their contributions
-- And of course for every single person who has contributed or has used Unsloth!
+Thank you to every single person who has contributed or has used Unsloth. Thanks to [llama.cpp](https://github.com/ggml-org/llama.cpp) that lets users run and save models with Unsloth, to the Hugging Face team and their libraries [transformers](https://github.com/huggingface/transformers), [TRL](https://github.com/huggingface/trl) and [diffusers](https://github.com/huggingface/diffusers), to [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) that powers image / video gen in Unsloth, to [audio.cpp](https://github.com/0xShug0/audio.cpp) that powers TTS and music models in Unsloth, to [assistant-ui](https://github.com/assistant-ui/assistant-ui) team for the chat interface library, to the Pytorch and [Torch AO](https://github.com/unslothai/unsloth/pull/3391) team for their contributions, and to NVIDIA for [NeMo DataDesigner](https://github.com/NVIDIA-NeMo/DataDesigner) and their contributions.
