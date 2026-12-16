@@ -10933,8 +10933,11 @@ def _kv_resident_flags(
 
 # Vulkan Qwen4 pins in the unslothai/llama.cpp prebuilt: #647 HC-down SiLU, #653 Q/K RMS pair, #664 GDN
 # beta/gate, #665 HC post-norm and #681 HC up-pre; MTP2 adds #663 GDN pending rows and #673 conv replay.
-# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201).
+# Resident Qwen4-35B-A3B UD-Q4_K_XL, one slot, one R9700 (RADV GFX1201). UD-IQ3_XXS matches the same target
+# graph (80 / 30 / 30 / 77 / 30 rows) and gets the five measured switches on MTP2 only: no #681, no #673.
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
+_QWEN4_VK_IQ3_ENV = "UNSLOTH_QWEN4_VK_IQ3"
+_QWEN4_VK_QUANTS = {"qwen4-35b-a3b-ud-q4_k_xl": "q4", "qwen4-35b-a3b-ud-iq3_xxs": "iq3"}
 _QWEN4_VK_CONV_REPLAY_ENV = "UNSLOTH_QWEN4_VK_CONV_REPLAY"
 _QWEN4_VK_HC_UP_PRE_ENV = "UNSLOTH_QWEN4_VK_HC_UP_PRE"
 _VK_QWEN4_FUSION_ENVS = (
@@ -10948,6 +10951,12 @@ _VK_CONV_REPLAY_ENV = "GGML_VK_CONV_REPLAY"
 _VK_HC_UP_PRE_ENV = "GGML_VK_HC_UP_PRE"
 
 
+def _qwen4_vk_quant(model_path: Optional[str]) -> Optional[str]:
+    """``"q4"`` or ``"iq3"`` for a Qwen4-35B-A3B GGUF the Vulkan pins cover, else None."""
+    name = os.path.basename(model_path or "").lower()
+    return next((quant for tag, quant in _QWEN4_VK_QUANTS.items() if tag in name), None)
+
+
 def _vk_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -10955,13 +10964,16 @@ def _vk_pin_env(
     lib_dir: Path,
     devices: Sequence[dict],
     switch_env: Optional[Mapping[str, str]] = None,
+    iq3: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
     inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the base switches gets none of them."""
+    build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
+    measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
     name = str((devices[0].get("name") if len(devices) == 1 else "") or "").upper()
     if (
         _moe_switch(_QWEN4_VK_FUSIONS_ENV, switch_env) == "off"
+        or (iq3 and _moe_switch(_QWEN4_VK_IQ3_ENV, switch_env) == "off")
         or len(devices) != 1
         or devices[0].get("index") != 0
         or not devices[0].get("type_known")
@@ -10986,7 +10998,8 @@ def _vk_pin_env(
         if _extra_args_spec_draft_n_max(cmd) != 2:
             return None
         keys += (_VK_GDN_PENDING_ENV,)
-    elif kinds and kinds != {"none"}:
+    elif iq3 or (kinds and kinds != {"none"}):
+        # IQ3 was measured with MTP2 only.
         return None
     # ggml dlopens libggml-vulkan.so by name; the libllama SONAME has shipped as both .so.0 and .so.1.
     checks = [(("libggml-vulkan.so",), key) for key in keys]
@@ -10997,6 +11010,8 @@ def _vk_pin_env(
         for globs, key in checks
     ):
         return None
+    if iq3:
+        return {**env, **dict.fromkeys(keys, "1")}
     if (
         _VK_GDN_PENDING_ENV in keys
         and _moe_switch(_QWEN4_VK_CONV_REPLAY_ENV, switch_env) != "off"
@@ -44961,6 +44976,7 @@ class LlamaCppBackend:
                                 _attempt_env,
                                 lib_dir = _llama_lib_dir(binary),
                                 devices = self._run_vulkan_probe(binary),
+                                iq3 = _qwen4_vk_quant(model_path) == "iq3",
                             )
                             if (
                                 sys.platform.startswith("linux")
@@ -44975,8 +44991,7 @@ class LlamaCppBackend:
                                 and self._architecture == "qwen4exp"
                                 and self._n_experts == 256
                                 and self._expert_used_count == 8
-                                and "qwen4-35b-a3b-ud-q4_k_xl"
-                                in os.path.basename(model_path or "").lower()
+                                and _qwen4_vk_quant(model_path) is not None
                                 and self._is_vulkan_backend(binary)
                             )
                             else None
