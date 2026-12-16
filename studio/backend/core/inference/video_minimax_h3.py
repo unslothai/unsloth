@@ -508,7 +508,14 @@ def h3_denoiser_component(task: Optional[str]) -> str:
     )
 
 
-def fit_h3_reference_image(image: Any, *, width: int, height: int, policy: str) -> Any:
+def fit_h3_reference_image(
+    image: Any,
+    *,
+    width: int,
+    height: int,
+    policy: str,
+    guard_aspect: bool = False,
+) -> Any:
     """Scale a reference to its policy limit without changing its aspect ratio or upscaling."""
     from PIL import Image
 
@@ -522,7 +529,17 @@ def fit_h3_reference_image(image: Any, *, width: int, height: int, policy: str) 
     snap = lambda v: max(  # noqa: E731
         H3_CANVAS_MULTIPLE, round(v * scale / H3_CANVAS_MULTIPLE) * H3_CANVAS_MULTIPLE
     )
-    return image.resize((snap(source_w), snap(source_h)), Image.LANCZOS)
+    fitted_w, fitted_h = snap(source_w), snap(source_h)
+    # Diffusers checks the fitted image before its resize hook. Independent grid
+    # rounding can push an in-range source past 4:1. Only shorten the long edge.
+    if (
+        guard_aspect
+        and max(source_w, source_h) <= H3_MAX_ASPECT_RATIO * min(source_w, source_h)
+        and os.environ.get("UNSLOTH_H3_REF_ASPECT_GUARD", "1") != "0"
+    ):
+        limit = H3_MAX_ASPECT_RATIO * min(fitted_w, fitted_h)
+        fitted_w, fitted_h = min(fitted_w, limit), min(fitted_h, limit)
+    return image.resize((fitted_w, fitted_h), Image.LANCZOS)
 
 
 @functools.lru_cache(maxsize = None)
