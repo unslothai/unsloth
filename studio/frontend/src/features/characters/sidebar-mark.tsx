@@ -62,7 +62,7 @@ export function CharacterChatMark({ threadId }: { threadId: string }) {
   useEffect(watchChatIndex, []);
   if (!ids || !first) return null;
   return (
-    <span className="relative -ml-1 flex shrink-0" aria-hidden={true} data-testid="character-chat-mark">
+    <span className="relative flex shrink-0" aria-hidden={true} data-testid="character-chat-mark">
       <Portrait
         subject={first}
         className="size-4.5 rounded-full text-[0.5rem]"
