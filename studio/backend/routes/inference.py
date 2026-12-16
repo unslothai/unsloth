@@ -32756,6 +32756,21 @@ def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], coun
     return count(resent) if resent is not conversation else 0
 
 
+def _fresh_recall_floor() -> int:
+    """One passage plus its wrapper for a turn without search_conversation."""
+    from core.rag import config as rag_config
+    return max(
+        0, min(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS, rag_config.CHUNK_TOKENS * 3 // 2)
+    )
+
+
+def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) -> bool:
+    from core.inference.llama_cpp import _kept_recall_cap
+    if not sent or offered:
+        return sent > target
+    return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
+
+
 def _recall_room(
     context_length: int,
     max_tokens: Optional[int],
@@ -32777,7 +32792,8 @@ def _recall_room(
         return room
     headroom = int(prompt_budget(context_length, max_tokens) * _effective_headroom_ratio(ratio))
     reserve = max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
-    return min(room, max(reserve - (prompt_tokens - fitted_tokens), room - headroom))
+    floor = _fresh_recall_floor() if sent_tokens else 0
+    return min(room, max(floor, reserve - (prompt_tokens - fitted_tokens), room - headroom))
 
 
 def _fit_external_context(
@@ -32905,10 +32921,20 @@ def _fit_external_context(
     target = prompt_budget(context_length, max_tokens)
     fitted, truncation = fit(sticky)
     sent_tokens = resent_tokens(fitted, truncation)
-    if sent_tokens > target and sticky and not sticky_manual:
+    if (
+        sticky
+        and not sticky_manual
+        and _recall_needs_compaction(
+            sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
+        )
+    ):
         # Out of room: start the next epoch, as the plain prompt outgrowing the boundary would.
         fitted, truncation = fit(0)
         sent_tokens = resent_tokens(fitted, truncation)
+        if sent_tokens and not sticky_is_checkpoint:
+            # A fresh rolling fit can pick the very same cut when the plain turns are small.
+            fitted, truncation = fit(sticky + 1)
+            sent_tokens = resent_tokens(fitted, truncation)
     keep_sent = sent_tokens <= target
     if truncation and _records_boundary(truncation):
         # From the fit, not the recalled list: inline recall swaps the latest user dict and the
@@ -33041,11 +33067,13 @@ def _plan_external_compaction(
     )
     plan.cut = plan.covered
     # Sent recall blocks go out again, so they count toward the next summary.
-    over = (
-        plan.budget is not None
-        and (_sent_recall_tokens(plan.current, thread_id, count) or count(plan.current))
-        > plan.budget
-    )
+    over = False
+    if plan.budget is not None:
+        sent_tokens = _sent_recall_tokens(plan.current, thread_id, count)
+        plain = count(plan.current)
+        over = plain > plan.budget or _recall_needs_compaction(
+            sent_tokens, plain, plan.budget, "search_conversation" in _catalog_names(tools)
+        )
     cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
     )

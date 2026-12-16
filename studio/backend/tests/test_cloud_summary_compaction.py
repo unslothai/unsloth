@@ -1310,6 +1310,8 @@ def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
         )
         if summaries:
             break
+        # Old passages alone leave a tool-less chat unable to retrieve newly requested facts.
+        assert "<recalled_conversation>" in body["messages"][-1]["content"]
         sent.append(body["messages"])
     assert len(sent) >= 3
     for before, after in zip(sent, sent[1:]):
