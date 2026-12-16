@@ -132,6 +132,57 @@ export function applyMacros(text: string, context: MacroContext): string {
     .join("");
 }
 
+// Canonical tokens for the macros `applyMacros` expands. Kept beside it so a caller comparing two
+// versions of a field (a translation, say) asks the same registry the prompt builder uses.
+const RUNTIME_MACRO_NAMES = new Set([
+  "char",
+  "user",
+  "original",
+  "group",
+  "charifnotgroup",
+  "time",
+  "date",
+  "weekday",
+  "isotime",
+  "isodate",
+  "newline",
+  "noop",
+  "trim",
+]);
+const RUNTIME_ARG_MACRO_NAMES = new Set(["random", "pick", "roll", "comment", "hidden_key", "reverse"]);
+const MACRO_OR_COMMENT = /<(?:BOT|CHAR|USER|GROUP|CHARIFNOTGROUP|START)>|\{\{([^{}]*)\}\}/gi;
+
+/** The runtime macros in `text`, canonicalised and sorted, so two strings compare equal exactly
+ *  when they expand the same macros with the same arguments. `<START>` is included because the
+ *  example-dialogue splitter reads it; `{{// …}}` comments are stripped before expansion and are
+ *  not counted. */
+export function runtimeMacros(text: string): string[] {
+  const found: string[] = [];
+  const scan = new RegExp(MACRO_OR_COMMENT.source, "gi");
+  for (const match of text.matchAll(scan)) {
+    const whole = match[0];
+    const inner = match[1];
+    if (inner === undefined) {
+      const name = whole.slice(1, -1).toLowerCase();
+      found.push(name === "bot" ? "char" : name);
+      continue;
+    }
+    if (inner.startsWith("//")) continue;
+    const raw = inner.trim();
+    const lower = raw.toLowerCase();
+    if (RUNTIME_MACRO_NAMES.has(lower)) {
+      found.push(lower);
+      continue;
+    }
+    const colon = raw.indexOf(":");
+    if (colon > 0) {
+      const name = raw.slice(0, colon).trim().toLowerCase();
+      if (RUNTIME_ARG_MACRO_NAMES.has(name)) found.push(`${name}:${raw.slice(colon + 1).trim()}`);
+    }
+  }
+  return found.sort();
+}
+
 /** Only the name macros, for text that must read the same on every send; not <CHAR>, as Vec<char> in a user turn is code. */
 export function applyNameMacros(text: string, char: string, user: string): string {
   return text.replace(/\{\{\s*(char|user)\s*\}\}|<(BOT|USER)>/gi, (_whole, braced: string | undefined, angled: string | undefined) =>

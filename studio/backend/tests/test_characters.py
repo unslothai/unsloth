@@ -1668,3 +1668,97 @@ def test_a_character_chat_list_says_when_older_chats_were_left_out(client):
     assert len(chats) == 2 and has_more
     assert characters_db.chats_for_character(character["id"], limit = 3)[1] is False
     assert client.get(f"/api/characters/{character['id']}/chats").json()["hasMore"] is False
+
+
+def test_translate_original_is_kept_and_never_exports(client):
+    """The snapshot a translated character is restored from: stored beside the character's own
+    app-local data, kept across edits, never exported, and dropped when a new card replaces it."""
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    # Nothing captured yet: the client reads null, so "Restore original" stays hidden.
+    assert character["translateOriginal"] is None
+
+    original = {
+        "description": "{{char}} tends the greenhouse.",
+        "personality": "patient",
+        "scenario": "A greenhouse at dusk.",
+        "firstMes": "Hello {{user}}, mind the ferns.",
+        "alternateGreetings": ["Oh, a visitor."],
+        "mesExample": "<START>\n{{user}}: Hi\n{{char}}: Hello.",
+        "systemPrompt": "",
+        "postHistoryInstructions": "",
+        "creatorNotes": "Gentle.",
+        "depthPrompt": None,
+        "tags": ["fantasy", "cozy"],
+        "characterBook": None,
+    }
+    patched = client.patch(
+        f"/api/characters/{character_id}",
+        json = {"description": "温室を守っている。", "translateOriginal": original},
+    ).json()
+    assert patched["description"] == "温室を守っている。"
+    assert patched["translateOriginal"] == original
+    # Stored as app-local data, so a card that only Studio reads can never set it.
+    assert patched["extensions"]["unsloth_translate_original"] == original
+    assert patched["extensions"]["custom_tool"] == {"keep": 1}
+
+    # A later edit must not disturb the snapshot.
+    again = client.patch(
+        f"/api/characters/{character_id}",
+        json = {"description": "温室を守っている（修正）。"},
+    ).json()
+    assert again["translateOriginal"] == original
+
+    # Restoring writes the snapshot back as ordinary settings.
+    restored = client.patch(
+        f"/api/characters/{character_id}",
+        json = {"description": original["description"], "tags": original["tags"]},
+    ).json()
+    assert restored["description"] == "{{char}} tends the greenhouse."
+    assert restored["tags"] == ["fantasy", "cozy"]
+
+    # A card shared after a translation carries only the translation.
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert "unsloth_translate_original" not in exported["data"]["extensions"]
+    png = client.get(f"/api/characters/{character_id}/export?format=png").content
+    assert b"unsloth_translate_original" not in png
+
+    # A duplicate is the same translated character, so it keeps the same way back.
+    copy = client.post(f"/api/characters/{character_id}/duplicate").json()
+    assert copy["translateOriginal"] == original
+
+    # A new card is a new original: the old snapshot no longer describes this character.
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["description"] = "A different character."
+    replaced = client.post(
+        f"/api/characters/{character_id}/replace?filename=m.json",
+        content = json.dumps(newer).encode(),
+    ).json()["character"]
+    assert replaced["translateOriginal"] is None
+    assert replaced["description"] == "A different character."
+
+
+def test_translate_original_clears_like_any_other_extension(client):
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    original = {"description": "Original.", "tags": []}
+    client.patch(f"/api/characters/{character_id}", json = {"translateOriginal": original})
+
+    cleared = client.patch(
+        f"/api/characters/{character_id}",
+        json = {"clear": ["translateOriginal"]},
+    ).json()
+    assert cleared["translateOriginal"] is None
+    assert "unsloth_translate_original" not in cleared["extensions"]
+    # Clearing it leaves the character's other extensions alone.
+    assert cleared["extensions"]["custom_tool"] == {"keep": 1}
+
+
+def test_a_card_cannot_smuggle_in_a_translate_original(client):
+    """The snapshot is what Studio restores from; a card claiming its own would overwrite the
+    only copy of the original text."""
+    smuggled = json.loads(json.dumps(V2))
+    smuggled["data"]["extensions"]["unsloth_translate_original"] = {"description": "From a card."}
+    imported = _import(client, json.dumps(smuggled).encode(), "m.json").json()["character"]
+    assert imported["translateOriginal"] is None
+    assert "unsloth_translate_original" not in imported["extensions"]

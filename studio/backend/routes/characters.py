@@ -45,6 +45,28 @@ class DepthPrompt(BaseModel):
     role: Literal["system", "user", "assistant"] = "system"
 
 
+class TranslateOriginal(BaseModel):
+    """A character's settings as they were before it was first translated. Only what the
+    translator writes is captured, so every field is optional and the rest is left alone."""
+
+    model_config = ConfigDict(extra = "ignore")
+
+    description: Optional[LongText] = None
+    personality: Optional[LongText] = None
+    scenario: Optional[LongText] = None
+    firstMes: Optional[LongText] = None
+    alternateGreetings: Optional[list[LongText]] = Field(
+        default = None, max_length = cards.MAX_GREETINGS
+    )
+    mesExample: Optional[LongText] = None
+    systemPrompt: Optional[LongText] = None
+    postHistoryInstructions: Optional[LongText] = None
+    creatorNotes: Optional[LongText] = None
+    depthPrompt: Optional[DepthPrompt] = None
+    tags: Optional[list[Tag]] = Field(default = None, max_length = cards.MAX_TAGS)
+    characterBook: Optional[dict[str, Any]] = None
+
+
 class CharacterVoice(BaseModel):
     """Read-aloud voice per engine: a saved Audio voice, a device voice or a connection voice."""
 
@@ -113,6 +135,7 @@ class CharacterFields(BaseModel):
     voice: Optional[CharacterVoice] = None
     assistant: Optional[AssistantConfig] = None
     model: Optional[CharacterModel] = None
+    translateOriginal: Optional[TranslateOriginal] = None
 
 
 class CharacterCreate(CharacterFields):
@@ -122,9 +145,9 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook", "voice", "assistant", "model"]] = Field(
-        default_factory = list
-    )
+    clear: list[
+        Literal["depthPrompt", "characterBook", "voice", "assistant", "model", "translateOriginal"]
+    ] = Field(default_factory = list)
 
 
 class PersonaCreate(BaseModel):
@@ -210,6 +233,7 @@ def _without_card(character: dict) -> dict:
     out["voice"] = extensions.get(cards.VOICE_EXTENSION)
     out["model"] = extensions.get(cards.MODEL_EXTENSION)
     out["assistant"] = cards.assistant_config(character.get("extensions"))
+    out["translateOriginal"] = extensions.get(cards.TRANSLATE_ORIGINAL_EXTENSION)
     if "card" in character:
         # Only on a single read: a group start resolves their macros on the client.
         out["groupOnlyGreetings"] = chats.group_only_greetings(character)
@@ -236,6 +260,7 @@ _EXTENSION_FIELDS = {
     "voice": cards.VOICE_EXTENSION,
     "model": cards.MODEL_EXTENSION,
     "assistant": cards.ASSISTANT_EXTENSION,
+    "translateOriginal": cards.TRANSLATE_ORIGINAL_EXTENSION,
 }
 
 
@@ -249,10 +274,17 @@ def _with_extensions(fields: dict, extensions: dict) -> dict:
             continue
         value = fields.pop(key)
         merged.pop(extension, None)
-        if value is not None:
-            kept = {k: v for k, v in value.items() if v not in (None, "")}
-            if kept or key == "assistant":
-                merged[extension] = kept
+        if value is None:
+            continue
+        if key == "translateOriginal":
+            # An original that was blank or absent is what restoring has to write back, so the
+            # snapshot keeps every field it was given. Dropping the empty ones would leave a
+            # translated value in place forever.
+            merged[extension] = value
+            continue
+        kept = {k: v for k, v in value.items() if v not in (None, "")}
+        if kept or key == "assistant":
+            merged[extension] = kept
     fields["extensions"] = merged
     return fields
 
@@ -347,9 +379,13 @@ def get_character(character_id: str):
 
 @router.patch("/{character_id}")
 def update_character(character_id: str, payload: CharacterUpdate):
-    fields = payload.model_dump(exclude_none = True, exclude = {"clear"})
+    fields = payload.model_dump(exclude_none = True, exclude = {"clear", "translateOriginal"})
     for cleared in payload.clear:
         fields[cleared] = None
+    # The snapshot is dumped in full: "there was no lorebook" is part of the original, and a
+    # restore that cannot say so leaves a later lorebook in place forever.
+    if payload.translateOriginal is not None:
+        fields["translateOriginal"] = payload.translateOriginal.model_dump()
     if any(key in fields for key in _EXTENSION_FIELDS):
         fields = _with_extensions(fields, _character_or_404(character_id).get("extensions") or {})
     updated = db.update_character(character_id, _with_normalized_book(fields))

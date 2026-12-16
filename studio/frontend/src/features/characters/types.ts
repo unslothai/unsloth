@@ -45,6 +45,23 @@ export interface DepthPrompt {
   role: "system" | "user" | "assistant";
 }
 
+/** A character's settings as they were before it was first translated. Every field is optional:
+ *  only what the translator writes is captured, and anything else is left as it is on restore. */
+export interface TranslateOriginal {
+  description?: string;
+  personality?: string;
+  scenario?: string;
+  firstMes?: string;
+  alternateGreetings?: string[];
+  mesExample?: string;
+  systemPrompt?: string;
+  postHistoryInstructions?: string;
+  creatorNotes?: string;
+  depthPrompt?: DepthPrompt | null;
+  tags?: string[];
+  characterBook?: Lorebook | null;
+}
+
 /** Read-aloud voice per engine in Settings → Voice; an unset field uses that setting. */
 export interface CharacterVoice {
   engine?: "system" | "studio" | "custom";
@@ -101,6 +118,8 @@ export interface Character {
   favorite: boolean;
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
+  /** The settings before the first translation; null until one ran. Studio-local, never exported. */
+  translateOriginal?: TranslateOriginal | null;
   voice?: CharacterVoice | null;
   assistant?: AssistantSettings | null;
   model?: CharacterModel | null;
