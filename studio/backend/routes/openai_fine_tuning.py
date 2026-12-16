@@ -710,6 +710,8 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.use_dora or request.use_loftq or request.use_pissa)
         # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
         and request.loraplus_lr_ratio is None
+        # The shared multi-LoRA trainer is supervised; a GRPO run trains on its own.
+        and request.rl_method is None
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
         and request.full_finetuning_precision == "default"
