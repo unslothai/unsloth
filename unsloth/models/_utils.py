@@ -14686,7 +14686,6 @@ def usable_cuda_bytes(device):
 
 
 def capped_cuda_free_bytes(device):
-    """Free bytes on `device`, capped at set_per_process_memory_fraction's budget (`fraction * total - allocated`)."""
     free, total = torch.cuda.mem_get_info(device)
     fraction = _memory_fraction(device)
     if 0.0 < fraction < 1.0:
