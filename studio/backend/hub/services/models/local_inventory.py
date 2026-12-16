@@ -888,7 +888,7 @@ def _scan_hf_cache(
         if not snapshot_partial and (
             (
                 hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads.
+                # A cached Fast FP8/INT8 checkpoint supplies the denoiser.
                 and not _prequant_stands_in(model_id)
             )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)

@@ -100,7 +100,6 @@ function ImageModelRow({
   onPick: (pick: CreateImagePick) => void;
   quantCount: number | null;
 }) {
-  // Same format as the Images page, so one model reads the same in both.
   const params = choice.totalParams ? formatCompact(choice.totalParams) : null;
   const gguf = choice.kind === "gguf" && !choice.filename;
   return (
@@ -221,8 +220,7 @@ type QuantListing =
   | { status: "ready"; rows: ImageQuantRow[] }
   | { status: "error"; message: string };
 
-// As the model picker reads a GGUF's quants: disk first when it is on device, then the Hub's, merged.
-// listGgufVariants caches, and a finished download clears that cache for its repo.
+// As the model picker reads a GGUF's quants: disk first when on device, then the Hub's.
 function readQuants(
   repoId: string,
   onDevice: boolean,
@@ -233,7 +231,6 @@ function readQuants(
   return loadPickerGgufVariants(
     (localOnly) => listGgufVariants(repoId, hfApiToken(getHfToken()), { localOnly }),
     { onDevice, canDiscoverRemote: () => !isHuggingFaceOffline() },
-    // The disk answer shows at once; a slow Hub lookup only adds to it.
     (listing) => onCached(rows(listing)),
   ).then(rows);
 }

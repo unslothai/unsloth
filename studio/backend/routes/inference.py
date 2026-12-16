@@ -6824,7 +6824,7 @@ def _computer_use_tool(
 
 
 def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
-    """Adds the Create image hint to the Unsloth tools server's generate_image, copying the cached dicts."""
+    """Appends the Create image hint to that server's generate_image, copying the cached dicts."""
     from core.inference.generate_image_tool import _CREATE_IMAGE_NOTE
 
     target = f"mcp__{server_id}__generate_image"

@@ -30,7 +30,7 @@ export async function trackCreateImageLoad(start: () => Promise<unknown>): Promi
   }
 }
 
-/** Turns Create image on. Deep Research runs its own tools, so it goes off, as it did for the Images pill. */
+/** Deep Research runs its own tools, so it goes off. */
 export function turnOnCreateImage(): void {
   useCreateImageStore.getState().setEnabled(true);
   const runtime = useChatRuntimeStore.getState();
