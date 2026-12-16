@@ -17,11 +17,9 @@ GEOMETRY_LATENTS = (32, 16, 4, 8)
 LOW_MEMORY_GEOMETRY_PX = (256, 128, 32, 64)
 LOW_MEMORY_ATTR = "_unsloth_video_seamfree_low_memory"
 STATS_ATTR = "_unsloth_video_seamfree_stats"
-# Apple MPS decodes a Wan VAE untiled when its peak fits: seam-free by construction and the fastest path there (M5 Max,
-# torch 2.14.1, fp32: Wan2.2-5B 1280x704x9 26 s untiled vs 48 s stock tiles vs 66 s seam-free tiles; Wan2.1 832x480x17
-# 14 s vs 24 s, where the seam-free tiles ran out of memory). "0" keeps the tiles.
+# Apple MPS: a Wan decode whose peak fits runs untiled (seam-free and fastest there); "0" keeps the tiles.
 MPS_UNTILED_ENV = "UNSLOTH_VIDEO_VAE_MPS_UNTILED"
-# fp32 untiled peak per latent pixel (causal, frame count free), measured there: 8x 8.7 GB at 60x104, 16x 19.6 GB at 44x80.
+# fp32 untiled peak per latent pixel on an M5 Max; the causal decode makes it independent of frame count.
 _MPS_UNTILED_BYTES_PER_LATENT_PIXEL = {8: 1.5 * 2**20, 16: 6 * 2**20}
 _MPS_MARGIN = 1.25
 _MPS_MARGIN_BYTES = 2 * 2**30
@@ -143,7 +141,7 @@ def tiled_decode(vae: Any, z: Any) -> Any:
 
 
 def _mps_untiled(vae: Any, z: Any, stats: dict) -> Optional[Any]:
-    """The untiled decode on MPS when it fits, else None (tiles follow); an OOM frees the partial decode first."""
+    """Untiled decode on MPS when it fits, else None; an OOM frees the partial decode first."""
     if not _mps_untiled_fits(vae, z):
         return None
     try:

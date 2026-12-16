@@ -198,7 +198,6 @@ def _on_mps(monkeypatch, free_bytes):
 
 @pytest.mark.parametrize("build", [_wan21, _wan22_5b])
 def test_mps_decodes_a_wan_vae_untiled_when_it_fits(monkeypatch, build):
-    # M5 Max, torch 2.14.1: untiled decoded Wan2.2-5B 1280x704x9 in 26 s vs 48 s stock tiles, 66 s seam-free tiles.
     vae = build()
     vae.enable_tiling()
     z = _latent(vae)
