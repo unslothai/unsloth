@@ -2728,12 +2728,20 @@ def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
 
 def _drop_fp8_dequantize_conversions(model):
     """Drop reverse FP8 conversions that would save unmarked FP8 weights as a 16-bit checkpoint."""
-    conversions = getattr(model, "_weight_conversions", None)
-    if not conversions:
-        return 0
     try:
         from transformers.integrations.finegrained_fp8 import Fp8Dequantize
+        import transformers.core_model_loading  # noqa: F401  (5.x conversion loader)
     except Exception:
+        return 0
+    state = getattr(model, "__dict__", {})
+    if "_weight_conversions" not in state and state.get("is_quantized") is False:
+        # Newer transformers (5.27) `remove_quantization_config` deletes the conversions with the config
+        # of a dequantizing load; from_pretrained otherwise always sets them. The weights are 16bit:
+        # mark them so the loader neither restores the fp8 config nor stamps bnb over them.
+        model._unsloth_fp8_dequantized = True
+        return 0
+    conversions = getattr(model, "_weight_conversions", None)
+    if not conversions:
         return 0
 
     def _targets(conversion):

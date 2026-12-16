@@ -229,6 +229,7 @@ model = AutoModelForCausalLM.from_pretrained({str(src)!r}, dtype = torch.bfloat1
 assert getattr(model.config, "quantization_config", None) is None
 print("DROPPED", _drop_fp8_dequantize_conversions(model))
 print("MARKED", int(getattr(model, "_unsloth_fp8_dequantized", False)))
+print("KEPT", int("_weight_conversions" in vars(model)))
 model.save_pretrained({str(dst)!r})
 dtypes = set()
 for name in os.listdir({str(dst)!r}):
@@ -244,10 +245,12 @@ print("DTYPES", ",".join(sorted(dtypes)))
     lines = dict(
         l.split(" ", 1)
         for l in out.stdout.splitlines()
-        if l.startswith(("DROPPED", "MARKED", "DTYPES"))
+        if l.startswith(("DROPPED", "MARKED", "KEPT", "DTYPES"))
     )
     assert "DTYPES" in lines, (out.stdout[-2000:], out.stderr[-2000:])
-    assert int(lines["DROPPED"]) > 0 and lines["MARKED"] == "1", lines
+    # Newer transformers delete the conversions of a dequantizing load themselves: nothing left to drop.
+    assert int(lines["DROPPED"]) > 0 or lines["KEPT"] == "0", lines
+    assert lines["MARKED"] == "1", lines
     assert lines["DTYPES"] == "BF16", lines
 
 
