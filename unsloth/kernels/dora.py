@@ -808,9 +808,8 @@ _COPY_ON_CPU = False  # tests: take the copy path on CPU
 
 def _pad_mm_device(t):
     device = t.device.type
-    return (
-        device == "cuda" or device == "xpu" or _COPY_ON_CPU
-    )  # pad_mm pads CUDA (ROCm too) and XPU matmuls only
+    # pad_mm pads CUDA (ROCm included) and XPU matmuls only.
+    return device == "cuda" or device == "xpu" or _COPY_ON_CPU
 
 
 def _pad_mm_copy(t):
