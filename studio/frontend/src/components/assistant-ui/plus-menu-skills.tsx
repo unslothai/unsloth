@@ -22,7 +22,6 @@ import {
 
 const MAX_SKILL_ROWS = 5;
 
-/** `browse` gates the no-query list on its own: it shows switched-off skills, so it ignores the Skills switch. */
 export function usePlusSkillMatches(
   query: string,
   enabled: boolean,
@@ -42,8 +41,6 @@ export function usePlusSkillMatches(
     if (searching && !loading) setSettled(true);
   }, [searching, loading]);
   const recent = useRecentSkills();
-  // An empty query lists the menu's Skills section: recently used or created first, switched off ones
-  // included (picking one switches it on), then enabled ones in catalog order.
   const matches = useMemo(() => {
     if (query) return enabled ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS) : [];
     if (!browse) return [];
@@ -95,7 +92,6 @@ export function PlusSkillRows({
         label={skill.name}
         description={
           skill.description ? (
-            // Skill descriptions run to a paragraph; a short clip keeps the row a glance.
             <span className="block max-w-[calc(240px*var(--ui-space-scale,1))] truncate">{skill.description}</span>
           ) : undefined
         }

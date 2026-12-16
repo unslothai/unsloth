@@ -27,7 +27,6 @@ function write(next: readonly string[]): void {
     if (next.length) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     else localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // Storage full or blocked: the order still holds for this session.
   }
   for (const listener of listeners) listener();
 }

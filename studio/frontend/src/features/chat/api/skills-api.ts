@@ -283,7 +283,6 @@ const SETTLE_TIMEOUT_MS = 3000;
 
 // Finish any in-flight fetch and re-read when the text names an unknown skill (pasted @mentions never refreshed).
 export async function settleSkillsForText(text: string): Promise<void> {
-  // Later mentions are the more recent ones.
   noteRecentSkills(Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2] ?? "").filter(Boolean).reverse());
   const deadline = new Promise<void>((resolve) =>
     setTimeout(resolve, SETTLE_TIMEOUT_MS),

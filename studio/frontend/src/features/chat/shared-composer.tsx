@@ -2904,7 +2904,6 @@ export function SharedComposer({
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
-    // Browsing lists switched-off skills too (picking one switches it on), so the switch does not gate it.
     supportsTools || !modelLoaded,
   );
   const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen;
