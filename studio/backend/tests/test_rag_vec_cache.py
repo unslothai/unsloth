@@ -402,9 +402,7 @@ def test_reembed_rechecks_absence_after_another_writer(rag_conn, monkeypatch):
     writer = rag_db.get_connection()
     try:
         # Same model stamp and chunks, but the other writer populated b's missing vector.
-        assert store.replace_document_vectors(
-            writer, "b", "old", ["b:0"], _vectors(1), "old", "m"
-        )
+        assert store.replace_document_vectors(writer, "b", "old", ["b:0"], _vectors(1), "old", "m")
     finally:
         writer.close()
     # Our own intervening commit must not make the stale snapshot trustworthy again.
