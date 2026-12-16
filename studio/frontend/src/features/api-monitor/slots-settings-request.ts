@@ -159,8 +159,15 @@ export function residentMatchesMonitor(
       selectedId,
       activeGgufVariant: monitor.ggufVariant,
     });
+  // An API request can rename the resident (auto-switch records its name), so the monitor's name
+  // may only reach the server's resident through the served model it labels.
+  const named = (monitor.served ?? []).filter((served) => modelIdsMatch(served.id, monitor.id));
   return (
     isResident(monitor.id) ||
+    (named.length === 1 &&
+      monitor.checkpoint != null &&
+      named[0].checkpoint === monitor.checkpoint &&
+      isResident(monitor.checkpoint)) ||
     (checkpointNamesMonitor(monitor.checkpoint, monitor.id) &&
       (monitor.served ?? []).filter(
         (served) =>

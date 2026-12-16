@@ -10188,6 +10188,70 @@ def _moe_layer_major_batch_env(
     return {**env, _LM_BATCH_ENV: str(batch)}
 
 
+# common_fit_apply_lm_batch raises n_batch to 4096 under a MoE cache. On a 16 GB CUDA card with Qwen4-35B-A3B
+# UD-Q4_K_XL, the MTP drafter and -ub 1024, the larger batch leaves no room for a layer-major group, so every prompt
+# runs one ubatch at a time ("546 MiB free, a group of 2 without staging needs 552 MiB"). Capping the batch at
+# 2 x -ub keeps n_batch at 2048, the ubatch boundaries do not move (greedy text identical), and pairs form on every
+# batch. RTX 4060 Ti 16 GB: pp8k +23.8%, pp32k +31.3%, 16K TTFT -21.5%. Only this plan was measured.
+# The Gemma-4 group rule above (_moe_layer_major_batch_env) runs first and keeps its own value: this rule is Qwen4
+# only and stands down on any LLAMA_MOE_LAYER_MAJOR_* already in the launch env, UNSLOTH_MOE_GROUPS=0 included.
+_LM_PAIR_BATCH_ENV = "UNSLOTH_MOE_LM_PAIR_BATCH"
+_LM_PAIR_UBATCH = 1024
+_LM_PAIR_VRAM_MIB = (16000, 16896)
+
+
+def _moe_lm_pair_batch_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    extra_args: Optional[Sequence[str]] = None,
+    *,
+    qwen4: bool,
+    studio_moe_cache: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+    platform: Optional[str] = None,
+) -> Optional[dict]:
+    """``env`` plus LLAMA_MOE_LAYER_MAJOR_BATCH = 2 x -ub for Studio's spilled Qwen4 MTP plan on one 16 GB CUDA
+    card, or None. ``studio_moe_cache``: Studio itself added ``--moe-cache-mib`` (experts in host RAM)."""
+    if (
+        not qwen4
+        or not studio_moe_cache
+        or not (platform or sys.platform).startswith("linux")
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not _LM_PAIR_VRAM_MIB[0] <= (total_mib or 0) <= _LM_PAIR_VRAM_MIB[1]
+        or _moe_switch(_LM_PAIR_BATCH_ENV, switch_env) == "off"
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_set_any_flag(extra_args, (*_BATCH_FLAGS, *_UBATCH_FLAGS))
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        spec = _last_flag_value(cmd, frozenset({"--spec-type"})) or ""
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
+    except ValueError:
+        return None
+    if not moe or moe.strip() == "0" or not any("mtp" in t for t in spec.lower().split(",")):
+        return None
+    batch = 2 * n_ubatch
+    if n_ubatch != _LM_PAIR_UBATCH or max(n_batch, n_ubatch) != batch:
+        return None
+    if not (
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_UNION_ENV)
+    ):
+        return None
+    return {**env, _LM_BATCH_ENV: str(batch)}
+
+
 def _moe_short_cpu_env(
     env: Mapping[str, str],
     switch_env: Optional[Mapping[str, str]] = None,
@@ -13287,6 +13351,31 @@ class LlamaCppBackend:
             return None
         counts[(width, height)] = count - base
         return counts[(width, height)]
+
+    def audio_tokens(self, audio_b64: str, audio_format: str) -> Optional[int]:
+        def tokens(client, content) -> Optional[int]:
+            reply = client.post(
+                f"{self.base_url}/v1/chat/completions/input_tokens",
+                json = {"messages": [{"role": "user", "content": content}]},
+            )
+            count = reply.json().get("input_tokens") if reply.status_code == 200 else None
+            return count if type(count) is int else None
+
+        text = {"type": "text", "text": "audio"}
+        clip = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+        try:
+            with httpx.Client(
+                timeout = 30,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            ) as client:
+                base = tokens(client, [text])
+                count = tokens(client, [text, clip]) if base is not None else None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("audio token count failed: %s", exc)
+            return None
+        return None if count is None or count <= base else count - base
 
     def _countable_messages(self, messages: list[dict]) -> list[dict]:
         """The counting copy for fitting and size probes, with priced media as text stand-ins."""
@@ -44586,6 +44675,35 @@ class LlamaCppBackend:
                                 "(set %s=0 to keep the library default).",
                                 _lm_env[_LM_BATCH_ENV],
                                 _MOE_GROUPS_ENV,
+                            )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _pair_env := _moe_lm_pair_batch_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    extra_args,
+                                    qwen4 = self._is_qwen4_model(model_path),
+                                    studio_moe_cache = bool(getattr(self, "_moe_cache_flags", None)),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _pair_env
+                            logger.info(
+                                "MoE expert cache: layer-major prompt pairs, batch %s "
+                                "(set %s=0 to keep the library default).",
+                                _pair_env[_LM_BATCH_ENV],
+                                _LM_PAIR_BATCH_ENV,
                             )
                         _pin_gpu_ids = [
                             int(_idx)

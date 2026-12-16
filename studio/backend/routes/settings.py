@@ -6850,9 +6850,16 @@ def get_learned_memory(
 ):
     from core import chat_memory
     from storage import studio_db
+
+    thread = studio_db.get_chat_thread(thread_id) if thread_id else None
+    # The chat's own project when a chat is named: Settings may be showing another project's memories.
+    project_mode = chat_memory.project_mode(
+        (thread or {}).get("projectId") if thread_id else project_id
+    )
     return {
         **chat_memory.read(project_id),
         "enabled": chat_memory.enabled(),
+        "project_mode": project_mode,
         "thread_enabled": not studio_db.get_app_setting("memory_disabled:" + thread_id, False)
         if thread_id
         else True,

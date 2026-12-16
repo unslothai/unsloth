@@ -123,6 +123,10 @@ class Config(BaseModel):
                     errors.append(f"  - {flag}: {err.get('msg', 'invalid value')}")
         if errors:
             raise ConfigError("\n".join(["Invalid command line options:", *errors]))
+        if kwargs.get("local_dataset") is not None and kwargs.get("dataset") is None:
+            self.data.dataset = None
+        elif kwargs.get("dataset") is not None and kwargs.get("local_dataset") is None:
+            self.data.local_dataset = None
         # --target-modules beats the config's vision_all_linear unless --vision-all-linear is passed.
         if (
             split_target_modules(kwargs.get("target_modules"))
