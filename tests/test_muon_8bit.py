@@ -268,7 +268,11 @@ def fake_kernel(monkeypatch):
     real_ones, real_empty = torch.ones, torch.empty
 
     def on_cpu(real):
-        def alloc(*a, device = None, **k):
+        def alloc(
+            *a,
+            device = None,
+            **k,
+        ):
             backend.allocated.append(torch.device(device) if device is not None else None)
             return real(*a, **k)
 
@@ -325,10 +329,14 @@ def test_capture_is_queried_on_the_gradient_device(fake_kernel, monkeypatch):
     monkeypatch.setattr(Q8, "_sr_enabled", _past_the_guard)
     with backend.device(torch.device("xpu", 0)):
         with pytest.raises(RuntimeError, match = "XPU graph capture"):
-            Q8.q8_update(types.SimpleNamespace(device = torch.device("xpu", 1)), None, None, 0.95, True, seed = 0)
+            Q8.q8_update(
+                types.SimpleNamespace(device = torch.device("xpu", 1)), None, None, 0.95, True, seed = 0
+            )
     with backend.device(torch.device("xpu", 1)):
         with pytest.raises(LookupError):
-            Q8.q8_update(types.SimpleNamespace(device = torch.device("xpu", 0)), None, None, 0.95, True, seed = 0)
+            Q8.q8_update(
+                types.SimpleNamespace(device = torch.device("xpu", 0)), None, None, 0.95, True, seed = 0
+            )
 
 
 def test_capture_query_missing_on_old_torch(fake_kernel, monkeypatch):
@@ -346,7 +354,9 @@ def test_kernel_paths_work_without_get_device_module(fake_kernel, monkeypatch, k
     assert Q8._kernel_ok(torch.device(kind, 0)) and launcher.launches == 1
     monkeypatch.setattr(Q8, "_sr_enabled", _past_the_guard)
     with pytest.raises(LookupError):
-        Q8.q8_update(types.SimpleNamespace(device = torch.device(kind, 0)), None, None, 0.95, True, seed = 0)
+        Q8.q8_update(
+            types.SimpleNamespace(device = torch.device(kind, 0)), None, None, 0.95, True, seed = 0
+        )
 
 
 def test_optim_args_turn_on_8bit_momentum():
