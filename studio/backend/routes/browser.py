@@ -2553,6 +2553,7 @@ async def _run_in_pool(
 
 
 def _page_user_agent(http_request: Request) -> str:
+    """The viewer's own browser user agent, which the page's scripts and subresources already report."""
     agent = http_request.headers.get("user-agent") or ""
     if len(agent) <= 512 and _BROWSER_UA_RE.fullmatch(agent):
         return agent
