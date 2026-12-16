@@ -11870,10 +11870,7 @@ class VideoBackend:
                     reuse_other_cache_root = True,
                 )
 
-            # A few files at a time, as the image load does (UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS=1: one by one): a small
-            # file no longer waits behind a multi-GB shard, and per-file Xet start-up and connection caps overlap.
-            # run_downloads checks the cancel before each file (a cached file returns without consulting the event)
-            # and keeps the results in this order.
+            # A cached file returns without consulting the event: run_downloads checks the cancel before each file.
             fetched = run_downloads(
                 [functools.partial(_fetch, name) for name, _ in files],
                 cancel = cancel,

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A video load's scoped base pull (VideoBackend._predownload_base) fetches a few files at a time, as the image load
-does (diffusion_download_pool): same files, same snapshot root, cancel and error handling unchanged;
-UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS=1 is the old one-by-one loop."""
+"""VideoBackend._predownload_base fetches a few files at a time; UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS=1 is the serial loop."""
 
 from __future__ import annotations
 
@@ -47,7 +45,6 @@ class _Api:
 
 @pytest.fixture
 def hub(monkeypatch, tmp_path):
-    """Fake Hub: every download writes its file under one snapshot dir and records the peak in-flight count."""
     import huggingface_hub
     import huggingface_hub.constants as hub_constants
 
