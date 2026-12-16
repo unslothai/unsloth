@@ -72,7 +72,7 @@ _DEFAULT_BROWSER_UA = next(
     agent for agent in _USER_AGENTS if _HOST_UA_PLATFORM in agent and "Chrome/" in agent
 )
 _BROWSER_UA_RE = re.compile(
-    r"Mozilla/5\.0 \([ -~]*?(?:\b(?:Chrome|Firefox)/\d|\bVersion/\d[\d.]* (?:Mobile/\w+ )?Safari/)[ -~]*",
+    r"Mozilla/5\.0 \([ -~]*?(?:\b(?:Chrome|Firefox|CriOS|FxiOS|EdgiOS)/\d|\bVersion/\d[\d.]* (?:Mobile/\w+ )?Safari/)[ -~]*",
     re.ASCII,
 )
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})

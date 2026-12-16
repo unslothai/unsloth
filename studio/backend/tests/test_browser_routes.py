@@ -753,6 +753,21 @@ def test_pages_load_with_the_viewers_browser_user_agent(monkeypatch):
 @pytest.mark.parametrize(
     "agent",
     [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15",
+    ],
+)
+def test_other_browsers_send_their_own_user_agent(monkeypatch, agent):
+    calls = _fetch(monkeypatch, (None, b"<html></html>", "text/html"))
+    _call(_Client(headers = {"user-agent": agent}))
+    assert calls[0]["extra_headers"]["User-Agent"] == agent
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
         None,
         "curl/8.5.0",
         # WebKitGTK's default names no browser version, which sites refuse as outdated.
