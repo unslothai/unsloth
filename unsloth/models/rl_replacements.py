@@ -8862,9 +8862,6 @@ def _unsloth_grpo_npr_settings():
 
 
 def _unsloth_grpo_npr_key(row):
-    """Stable identity of a dataset row for No-Positive-Resampling: the prompt, the other scalar columns
-    (an answer tells apart tasks sharing a prompt) and a content hash of every image / array in the row.
-    Media are a set, so TRL's singular `image` -> `images` normalisation keeps the key."""
     import hashlib
 
     if not isinstance(row, dict):
@@ -8899,6 +8896,15 @@ def _unsloth_grpo_npr_key(row):
         value = row[name]
         if name != "prompt" and isinstance(value, (str, int, float, bool)):
             scalars.append((name, value))
+        elif name not in ("prompt", "image", "images") and isinstance(value, (dict, list, tuple)):
+            import json
+            try:
+                encoded = json.dumps(value, sort_keys = True, separators = (",", ":"))
+            except (TypeError, ValueError):
+                pass  # Opaque objects have no stable repr; visit below still hashes their media.
+            else:
+                # The "json" tag keeps this apart from a string column holding the same text.
+                scalars.append((name, "json", encoded))
         visit(value)
     prompt = row.get("prompt", None)
     text = repr((_unsloth_grpo_npr_text(prompt), scalars, sorted(media)))
@@ -8982,15 +8988,28 @@ def _unsloth_grpo_npr_sampler(trainer, sampler):
             stacklevel = 2,
         )
         return sampler
+    from unsloth.utils.repeat_sampler import install_npr_checkpointing
+
+    install_npr_checkpointing(trainer)
     base = type(sampler)
 
     class _UnslothNPRSampler(base):
         def _unsloth_npr_indexes(self):
+            previous, rng = trainer.__dict__.pop("_unsloth_npr_replay", (None, None))
+            # Prompts solved during this epoch affect only the NEXT permutation.
+            solved = (
+                trainer.__dict__.get("_unsloth_npr_solved", ()) if previous is None else previous
+            )
+            solved = frozenset(solved)
+            generator = self.generator if self.shuffle else None
+            if generator is not None and rng is not None:
+                generator.set_state(torch.tensor(rng, dtype = torch.uint8, device = "cpu"))
+            start_rng = generator.get_state() if self.shuffle else None
+            trainer._unsloth_npr_epoch = (solved, generator, start_rng)
             if self.shuffle:
                 indexes = torch.randperm(self.num_samples, generator = self.generator).tolist()
             else:
                 indexes = list(range(self.num_samples))
-            solved = trainer.__dict__.get("_unsloth_npr_solved", None)
             if not solved:
                 return indexes
             keys = self.__dict__.setdefault("_unsloth_npr_keys", {})
