@@ -21,7 +21,6 @@ const QUEUED_SETTING_KEYS = [
   "toolsEnabled",
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
-  "imageToolsEnabled",
   "mcpEnabledForChat",
   "confirmToolCalls",
   "bypassPermissions",

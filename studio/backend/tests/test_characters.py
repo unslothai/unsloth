@@ -954,7 +954,7 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
     assert settings["mcpEnabledForChat"] is True
     assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
-    assert settings["webFetchToolsEnabled"] is False and settings["imageToolsEnabled"] is False
+    assert settings["webFetchToolsEnabled"] is False
 
     other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
     group = client.post(

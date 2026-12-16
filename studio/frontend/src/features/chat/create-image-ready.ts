@@ -9,7 +9,7 @@ import { notifyModelEjected } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { isAccountOwner } from "@/features/auth/account-session";
-import { localMediaReadyFromStatus } from "./stores/chat-runtime-store";
+import { localMediaReadyFromStatus, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { generatorName, useCreateImageStore } from "./stores/create-image-store";
 
 let preparing = 0;
@@ -30,14 +30,24 @@ export async function trackCreateImageLoad(start: () => Promise<unknown>): Promi
   }
 }
 
+/** Turns Create image on. Deep Research runs its own tools, so it goes off, as it did for the Images pill. */
+export function turnOnCreateImage(): void {
+  useCreateImageStore.getState().setEnabled(true);
+  const runtime = useChatRuntimeStore.getState();
+  if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
+}
+
 /** The route refuses image_generator to all but the owner, and to everyone once a managed account exists. */
 export function localCreateImageSwapAllowed(): boolean {
   return isAccountOwner() && getFullAccessAllowed();
 }
 
 export async function createImageGeneratorForTurn(): Promise<string | null> {
+  const ejectsAtStart = ejects;
   const stored = useCreateImageStore.getState().generator;
   const status = await getDiffusionStatus().catch(() => null);
+  // An Eject that landed during the read wins: this turn must not load the model back.
+  if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
   if (!status?.loaded) return stored;
   if (!localMediaReadyFromStatus(status, null).image) return null;
   const repoId = status.display_repo_id ?? status.repo_id ?? null;
