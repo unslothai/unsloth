@@ -10793,11 +10793,8 @@ class MLXInferenceBackend:
 
         from mlx_vlm import stream_generate as vlm_stream
 
-        # No transcription default: the reply answers with the caller's prompt, as GGUF's does. The
-        # default text also opened the clip's turn, so open an empty one when no user turn exists.
+        # No transcription default: the reply answers with the caller's prompt, as GGUF's does.
         turns = alternating_turns(messages, keep_reasoning = True) if tools is None else messages
-        if not any(isinstance(m, dict) and m.get("role") == "user" for m in turns):
-            turns = [*turns, {"role": "user", "content": ""}]
         audio_messages = messages_with_attached_image(
             turns,
             system_prompt = system_prompt,
