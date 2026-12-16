@@ -66,3 +66,19 @@ test("a quant larger than VRAM plus free RAM is still not recommended", () => {
   );
   assert.equal(pick(QWEN35_9B, 0, 6), "UD-IQ2_M");
 });
+
+test("a unified device cannot spill its weights back into the same RAM", async () => {
+  const { fitsDevice, hfModelFitsDevice } = await import(
+    "../src/features/model-picker/components/model-selector/recommended-fit.ts"
+  );
+  const sizeBytes = 18 * 1024 ** 3;
+  const budget = { gpuGb: 16, systemRamGb: 16 };
+  assert.equal(classifyGgufFit(sizeBytes, budget), "partial");
+  assert.equal(classifyGgufFit(sizeBytes, { ...budget, unifiedLoadBudgetGb: 12 }), "oom");
+  assert.equal(fitsDevice({ sizeBytes, ...budget, hostPooledMemory: true }), false);
+  assert.equal(fitsDevice({ sizeBytes, gpuGb: 0, systemRamGb: 24, hostPooledMemory: true }), true);
+  assert.equal(hfModelFitsDevice(
+    { id: "unsloth/Qwen3.6-27B-UD-MLX-4bit", curatedSizeBytes: sizeBytes },
+    { memoryTotalGb: 16, systemRamAvailableGb: 16, budgetKnown: true },
+  ), false);
+});
