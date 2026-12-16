@@ -245,7 +245,7 @@ def test_h3_upload_orientation_reaches_both_encoders_and_enhancer(monkeypatch, k
         from PIL import features
 
         if not features.check("webp"):
-            pytest.skip("Pillow has no WebP codec")
+            pytest.skip(reason = "Pillow was built without the WebP codec this case encodes with")
         buf = io.BytesIO()
         exif = PIL.Exif()
         exif[0x0112] = 6
