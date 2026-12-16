@@ -7246,8 +7246,21 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
 
 def _move_new_hermes_files(target: Path, entry: Path) -> None:
     for child in list(target.iterdir()):
-        if not os.path.lexists(entry / child.name):
-            shutil.move(str(child), str(entry / child.name))
+        if os.path.lexists(entry / child.name):
+            continue
+        # A relative link outside the moved tree would resolve against the new home.
+        links = [child] if child.is_symlink() else child.rglob("*")
+        for link in links:
+            if not link.is_symlink() or link.readlink().is_absolute():
+                continue
+            referent = link.resolve(strict = False)
+            if referent.is_relative_to(child):
+                continue
+            with tempfile.TemporaryDirectory(dir = link.parent) as stage:
+                replacement = Path(stage) / "link"
+                replacement.symlink_to(referent, target_is_directory = link.is_dir())
+                replacement.replace(link)
+        shutil.move(str(child), str(entry / child.name))
 
 
 def _adopt_hermes_entry(target: Path, entry: Path) -> None:
@@ -7306,17 +7319,31 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
         link.rename(target)
 
 
-def _link_hermes_user_files(home: Path, legacy_origin: Optional[str]) -> None:
+def _hermes_session_home(home: Path) -> Path:
+    # A previous recipe can still be running. Never retarget its links to another profile.
+    found = _hermes_source_home(home)
+    if found is None:
+        return home
+    source = found[0].resolve(strict = False)
+    previous = (_read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
+    if previous is None:
+        origin = _hermes_mcp_manifest(home)[0]
+        if origin is not None:
+            previous = str(_hermes_user_home(origin).resolve(strict = False))
+    if isinstance(previous, str) and Path(previous) != source:
+        suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
+        home = home.with_name(f"hermes-{suffix}")
+        home.mkdir(parents = True, exist_ok = True, mode = 0o700)
+    return home
+
+
+def _link_hermes_user_files(home: Path) -> None:
     found = _hermes_source_home(home)
     if found is None:
         return
     manifest = home / _HERMES_USER_FILES_MANIFEST
     state = _read_json_object(manifest) or {}
     source = found[0].resolve(strict = False)
-    previous = state.get("source")
-    if previous is None and legacy_origin is not None:
-        previous = str(_hermes_user_home(legacy_origin).resolve(strict = False))
-    switched = isinstance(previous, str) and Path(previous) != source
     state["source"] = str(source)
     for name in _HERMES_USER_FILES:
         entry = (source / name).resolve(strict = False)
@@ -7328,12 +7355,10 @@ def _link_hermes_user_files(home: Path, legacy_origin: Optional[str]) -> None:
                 continue
             if target.is_symlink() or _is_junction(target):
                 _remove_overlay_entry(target)
-            elif (switched or name in state) and os.path.lexists(target):
-                # Session-created files, like a new SOUL.md, have no copy digest.
+            elif name in state and os.path.lexists(target):
                 unchanged = False
-                if name in state:
-                    with contextlib.suppress(OSError):
-                        unchanged = _hermes_copy_digest(target) == state[name]
+                with contextlib.suppress(OSError):
+                    unchanged = _hermes_copy_digest(target) == state[name]
                 if unchanged:
                     _remove_overlay_entry(target)
                 else:
@@ -9895,17 +9920,17 @@ def hermes(
             )
         return
     with _session_config("hermes", launch, persist = persist) as home:
-        # HERMES_HOME relocates hermes' whole home dir (config.yaml, sessions, state) like CODEX_HOME; only memories, SOUL.md and skills link back to the user's.
-        # Older sessions recorded their origin only in the MCP manifest rewritten below.
-        legacy_origin = _hermes_mcp_manifest(home)[0]
-        write_hermes_config(
-            base,
-            entry,
-            home / "config.yaml",
-            server_options.request_body(),
-            keep_mcp_servers = True,
-        )
-        _link_hermes_user_files(home, legacy_origin)
+        # Serialize first use of the shared saved home until its source has been recorded.
+        with _locked_file(home / ".setup.lock"):
+            home = _hermes_session_home(home)
+            write_hermes_config(
+                base,
+                entry,
+                home / "config.yaml",
+                server_options.request_body(),
+                keep_mcp_servers = True,
+            )
+            _link_hermes_user_files(home)
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 

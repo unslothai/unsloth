@@ -8613,8 +8613,8 @@ def test_hermes_does_not_import_edited_copies_into_another_profile(
     assert result.exit_code == 0, result.output
     assert not (other / "skills" / skill).exists()
     assert not (other / "SOUL.md").exists()
-    assert (home / "skills.unsloth-old" / skill).read_text() == "edited\n"
-    assert (home / "SOUL.md.unsloth-old").read_text() == "first profile\n"
+    assert (home / "skills" / skill).read_text() == "edited\n"
+    assert (home / "SOUL.md").read_text() == "first profile\n"
 
 
 @pytest.mark.parametrize("switch_profile", [False, True])
@@ -8637,7 +8637,7 @@ def test_hermes_session_created_soul_stays_with_its_profile(
     assert result.exit_code == 0, result.output
     if switch_profile:
         assert not (other / "SOUL.md").exists()
-        assert (home / "SOUL.md.unsloth-old").read_text() == "session personality\n"
+        assert (home / "SOUL.md").read_text() == "session personality\n"
     else:
         assert (user / "SOUL.md").read_text() == "session personality\n"
 
@@ -8667,10 +8667,57 @@ def test_hermes_migrates_legacy_session_only_to_its_original_home(
     for name in files:
         if switch_profile:
             assert not (current / name).exists()
-            root, *rest = Path(name).parts
-            assert home.joinpath(root + ".unsloth-old", *rest).read_text() == "first profile"
+            assert (home / name).read_text() == "first profile"
         else:
             assert (source / name).read_text() == "first profile"
+
+
+def test_hermes_keeps_a_running_recipes_links_on_its_own_profile(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    argv = ["hermes", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, argv).exit_code == 0
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    (home / "memories" / "USER.md").write_text("first session")
+    assert not (other / "memories" / "USER.md").exists()
+    assert (user / "memories" / "USER.md").read_text() == "first session"
+    (second,) = home.parent.glob("hermes-*")
+    _assert_env_set(result.output, "HERMES_HOME", str(second))
+    result = CliRunner().invoke(start.start_app, argv)
+    _assert_env_set(result.output, "HERMES_HOME", str(second))
+    monkeypatch.delenv("HERMES_HOME")
+    result = CliRunner().invoke(start.start_app, argv)
+    _assert_env_set(result.output, "HERMES_HOME", str(home))
+
+
+def test_hermes_preserves_relative_links_in_saved_directories(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    (home / "memories").mkdir(parents = True)
+    (home / "skills").mkdir()
+    (home / "saved").mkdir()
+    (home / "saved" / "SKILL.md").write_text("saved skill")
+    (home / "skills" / "nested").mkdir()
+    (home / "notes.md").write_text("saved memory")
+    try:
+        (home / "skills" / "standup").symlink_to("../saved", target_is_directory = True)
+        (home / "skills" / "nested" / "SKILL.md").symlink_to("../../saved/SKILL.md")
+        (home / "memories" / "USER.md").symlink_to("../notes.md")
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (home / "memories" / "USER.md").read_text() == "saved memory"
+    assert (home / "skills" / "standup" / "SKILL.md").read_text() == "saved skill"
+    assert (home / "skills" / "nested" / "SKILL.md").read_text() == "saved skill"
 
 
 def test_hermes_preserves_edits_to_fallback_copies(fake_studio, tmp_path, monkeypatch):
