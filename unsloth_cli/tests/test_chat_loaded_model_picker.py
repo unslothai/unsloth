@@ -46,7 +46,9 @@ def studio(monkeypatch):
 
         def do_GET(self):
             if self.path.startswith("/api/inference/status"):
-                self._send(200, state["status"])
+                from urllib.parse import parse_qs, urlsplit
+                model = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+                self._send(200, state.get("kept", {}).get(model, state["status"]))
             else:
                 self._send(404, {"detail": "Not Found"})
 
@@ -414,3 +416,17 @@ def test_resident_uses_cached_config_only_for_adapters(studio, monkeypatch, tmp_
     assert resolved == [str(snapshot) if adapter else repo]
     assert studio["loads"][0]["model_path"] == repo
     assert studio["loads"][0]["expected_resident"] == [repo, None]
+
+
+@pytest.mark.parametrize("pick", ["", "2"])
+def test_empty_primary_shows_and_guards_the_kept_model(studio, pick):
+    studio["status"] = dict(
+        IDLE, serving_checkpoints = [LOADED], serving_quants = ["Q4_K_M"], multi_model_mode = "fit"
+    )
+    studio["kept"] = {LOADED: dict(BUSY, multi_model_mode = "fit")}
+    result = _chat(f"{pick}\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Loaded in Unsloth" in result.output
+    assert studio["loads"][0]["model_path"] == (GEMMA if pick else LOADED)
+    assert studio["loads"][0]["expected_resident"] == [LOADED, "Q4_K_M"]
+    assert "require_idle" not in studio["loads"][0]

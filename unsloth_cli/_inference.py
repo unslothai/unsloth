@@ -1372,7 +1372,7 @@ class HttpChatBackend:
         expected_resident: Optional[tuple[str, Optional[str]]] = None,
     ) -> None:
         typer.echo(f"Loading {model} on the Unsloth server", err = True)
-        status = self._inference_status()
+        status = self._picker_status() if expected_resident else self._inference_status()
         payload = {"model_path": model, "hf_token": hf_token}
         if max_seq_length is not None:
             payload["max_seq_length"] = max_seq_length
@@ -1450,8 +1450,23 @@ class HttpChatBackend:
             if serving and _path_key(serving[0]) == _path_key(self._model_id):
                 self._watched = (self._model_id, serving)
 
+    def _picker_status(self) -> Optional[dict]:
+        """An empty primary may still have a kept model. Ask its slot for load settings."""
+        status = self._inference_status()
+        if (
+            status
+            and status.get("yours") is not False
+            and not status.get("active_model")
+            and not status.get("model_identifier")
+            and not status.get("loading")
+            and not status.get("load_in_flight")
+            and status.get("serving_checkpoints")
+        ):
+            return self._inference_status(status["serving_checkpoints"][0])
+        return status
+
     def _native_status(self, expected: tuple) -> Optional[dict]:
-        status = self._inference_status() or {}
+        status = self._picker_status() or {}
         if (
             status.get("loading")
             or status.get("load_in_flight")
@@ -1793,4 +1808,4 @@ def studio_chat_status() -> Optional[dict]:
     if not base or not is_loopback_url(base) or not verify_studio_identity(base):
         return None
     token = _studio_token()
-    return HttpChatBackend(base, token)._inference_status() if token else None
+    return HttpChatBackend(base, token)._picker_status() if token else None

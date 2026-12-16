@@ -2512,3 +2512,58 @@ def test_native_turn_admission_pins_the_selected_load(backends, monkeypatch):
     assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) == "reply"
     assert seen == [before + 1]
     assert active_generations.count() == before
+
+
+def test_guard_uses_kept_slot_only_while_primary_is_empty(backends, monkeypatch):
+    primary, extra = backends
+    primary.unload_model()
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        if not llama.is_loaded:
+            return InferenceStatusResponse()
+        return InferenceStatusResponse(
+            active_model = llama.model_identifier,
+            model_identifier = llama.model_identifier,
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(
+        model_path = "org/B-GGUF", gguf_variant = "Q8_0", expected_resident = ("org/B-GGUF", "Q8_0")
+    )
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+    primary.is_loaded = primary.is_active = True
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_awaited_once()
+
+
+def test_native_picker_turn_keeps_the_selected_extra_slot(backends, monkeypatch):
+    from fastapi import Request
+    from models.inference import ChatCompletionRequest
+
+    primary, extra = backends
+    primary.unload_model()
+    extra.llama._native_grant_backed = True
+    extra.llama._native_load_id = "kept-load"
+    request = Request({"type": "http", "path": "/v1/chat/completions", "headers": []})
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "Hi"}],
+        stream = True,
+        expected_native_load_id = "kept-load",
+    )
+
+    async def produce(*args, **kwargs):
+        return inf.get_llama_cpp_backend()
+
+    monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
+    assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) is extra.llama
+    inf.disable_openai_auto_switch_for_request(request.scope)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
+    assert exc.value.status_code == 409

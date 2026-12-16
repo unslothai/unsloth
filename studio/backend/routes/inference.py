@@ -20744,6 +20744,16 @@ async def load_model_gated(
                 # load gate. Keep status routing local to its task.
                 current = await asyncio.create_task(get_status(current_subject))
                 if (
+                    isinstance(current, InferenceStatusResponse)
+                    and not current.active_model
+                    and not current.model_identifier
+                    and current.serving_checkpoints
+                ):
+                    # Mirror the picker when the primary was unloaded but a kept slot remains.
+                    current = await asyncio.create_task(
+                        get_status(current_subject, model = current.serving_checkpoints[0])
+                    )
+                if (
                     not isinstance(current, InferenceStatusResponse)
                     or (
                         current.model_identifier or current.native_load_id,
@@ -36553,6 +36563,14 @@ async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
     with ExitStack() as stack:
         async with inference_lifecycle_gate():
             backend = get_llama_cpp_backend()
+            if not backend.is_loaded and not _auto_switch_opted_out(request):
+                # Native turns omit the model name. Route by the selected load, not its label.
+                for slot in model_slots.visible():
+                    if getattr(slot.llama, "_native_load_id", None) == expected:
+                        routed_slot.set(slot)
+                        model_slots.mark_used(slot)
+                        backend = slot.llama
+                        break
             if (
                 not backend.is_loaded
                 or not getattr(backend, "_native_grant_backed", False)
