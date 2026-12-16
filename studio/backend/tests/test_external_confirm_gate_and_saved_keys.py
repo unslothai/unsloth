@@ -19,6 +19,12 @@ def _drive(coro):
 class FakeExternalClient:
     last: dict = {}
 
+    async def served_context_window(self, model):
+        return None
+
+    async def served_engine(self, model):
+        return None, None
+
     def __init__(self, **kwargs):
         FakeExternalClient.last = {"ctor": kwargs, "passthrough": None}
         self.provider_type = kwargs.get("provider_type")

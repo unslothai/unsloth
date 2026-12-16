@@ -223,7 +223,7 @@ def test_pdf_result_discarded_after_fetch_deadline(monkeypatch):
     clock = {"time": 1000.0}
     monkeypatch.setattr(tools.time, "monotonic", lambda: clock["time"])
 
-    def slow_extract(data):
+    def slow_extract(data, *_):
         clock["time"] += 10.0
         return "late PDF text"
 

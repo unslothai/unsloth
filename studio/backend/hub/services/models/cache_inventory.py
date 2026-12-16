@@ -31,6 +31,7 @@ from hub.utils.snapshot_filters import (
     snapshot_download_size,
 )
 from hub.services.models.common import (
+    PRECISION_FOLDERS_TRAIN_BLOCK_REASON,
     _capabilities_for_format,
     _classify_non_gguf_model_format,
     _diffusers_pipeline_artifact_kind,
@@ -349,8 +350,13 @@ def local_size_identity(size: int) -> str:
     return f"{_LOCAL_SIZE_IDENTITY_PREFIX}{int(size)}"
 
 
-def _repo_gguf_blob_map(repo_info, *, include_companions: bool = False) -> dict[str, set[str]]:
-    """Map each cached GGUF file's repo-relative name to the SET of its local identities across all revisions. An identity is the file's blob hash, or a size identity when the cache holds no blob (Windows without Developer Mode). BOTH old and new revision blobs are kept (a set), so the diff treats the file as current when the remote ``main`` blob is in any cached revision. Main GGUF only by default; update checks opt into companions to compare a shared mmproj/MTP blob too."""
+def _repo_gguf_blob_map(
+    repo_info,
+    *,
+    include_companions: bool = False,
+    snapshot_hashes = None,
+) -> dict[str, set[str]]:
+    """Map each cached GGUF file's repo-relative name to the SET of its local identities across all revisions. An identity is the file's blob hash; when the cache holds no blob (Windows without Developer Mode) it is the hash *snapshot_hashes* reports for the file at its snapshot commit, else a size identity. BOTH old and new revision blobs are kept (a set), so the diff treats the file as current when the remote ``main`` blob is in any cached revision. Main GGUF only by default; update checks opt into companions to compare a shared mmproj/MTP blob too."""
     blob_map: dict[str, set[str]] = {}
     repo_path = getattr(repo_info, "repo_path", None)
     for revision in repo_info.revisions:
@@ -365,6 +371,8 @@ def _repo_gguf_blob_map(repo_info, *, include_companions: bool = False) -> dict[
             if not blob_path:
                 continue
             identity = _cached_blob_hash(blob_path, repo_path)
+            if identity is None and snapshot_hashes is not None:
+                identity = snapshot_hashes(revision.commit_hash).get(name)
             if identity is None:
                 size = int(getattr(f, "size_on_disk", 0) or 0)
                 if size <= 0:
@@ -463,6 +471,7 @@ def _cache_inventory_fields(
     companion: bool = False,
     stt_only: bool = False,
     tts_only: bool = False,
+    precision_folder: Optional[Path] = None,
 ) -> dict:
     """Load identity plus the capability block for one cache row. The SOLE producer of a row's ``capabilities``: every flag is derived from the snapshot this row describes, so add new flags here rather than patching them on afterwards. *identity* is accepted already resolved so it cannot be resolved twice to different answers."""
     if identity is None:
@@ -474,7 +483,7 @@ def _cache_inventory_fields(
             payload_snapshots = payload_snapshots,
         )
     # The directory this row loads from: the non-GGUF scan passes only identity, so snapshot_path alone classified nothing.
-    classify_snapshot = identity.load_snapshot or snapshot_path
+    classify_snapshot = precision_folder or identity.load_snapshot or snapshot_path
     can_chat_override = None
     if classify_snapshot is not None:
         if model_format == "adapter":
@@ -488,6 +497,7 @@ def _cache_inventory_fields(
         requires_variant = requires_variant,
         # cached encoders classify their config; adapters classify the selected snapshot's exact base.
         can_chat_override = can_chat_override,
+        gguf_path = (gguf_snapshot or classify_snapshot) if model_format == "gguf" else None,
     ).model_dump()
     if model_format == "gguf" and (
         hf_cache_scan.snapshot_has_gguf_projector(gguf_snapshot)
@@ -507,6 +517,12 @@ def _cache_inventory_fields(
     # A VAE / text-encoder mirror holds no language model. Set HERE rather than left to the row's companion flag alone: startup auto-load filters on capabilities.can_chat, not on that flag.
     if companion:
         capabilities["can_chat"] = False
+    if precision_folder is not None:
+        capabilities.update(
+            can_train = False,
+            supports_lora = False,
+            train_block_reason = PRECISION_FOLDERS_TRAIN_BLOCK_REASON,
+        )
     return {
         "inventory_id": _local_inventory_id("cache", model_format, repo_id),
         "load_id": identity.load_id,
@@ -1074,6 +1090,11 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
                 payload_snapshots, complete = candidate_snapshots, candidate_complete
                 break
 
+    newest = _newest_snapshot_dir(complete or payload_snapshots)
+    repo_path = getattr(repo_info, "repo_path", None)
+    pick = hf_cache_scan.main_or_newest_checkpoint(Path(repo_path), newest) if repo_path else newest
+    if pick != newest and str(pick) not in _resolved_snapshot_ids(complete):
+        pick = newest
     if model_format == "adapter":
         selected_blobs = adapter_blobs
     elif model_format == "safetensors":
@@ -1087,7 +1108,7 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
         has_runnable_weights = model_format != "unknown",
         model_format = model_format,
         last_modified = max((mtime for _size, mtime in selected_blobs.values()), default = 0.0),
-        payload_snapshot = _newest_snapshot_dir(complete or payload_snapshots),
+        payload_snapshot = pick,
         payload_snapshots = _resolved_snapshot_ids(payload_snapshots),
     )
 
@@ -1196,9 +1217,18 @@ def _fields_dict(fields: tuple) -> dict:
     return {name: list(value) if name == "tags" else value for name, value in fields}
 
 
+# A card's front matter sits at its top; the README itself is the publisher's and can be any size.
+_CARD_READ_MAX_BYTES = 2 * 1024 * 1024
+
+
 def _read_model_card_frontmatter(path: Path) -> dict:
     try:
-        text = path.read_text(encoding = "utf-8")
+        with open(path, "rb") as handle:
+            raw = handle.read(_CARD_READ_MAX_BYTES + 1)
+        if len(raw) > _CARD_READ_MAX_BYTES:
+            # Whole lines only, so a cut multibyte character cannot fail the decode.
+            raw = raw[: raw.rfind(b"\n", 0, _CARD_READ_MAX_BYTES) + 1]
+        text = raw.decode("utf-8")
     except Exception:
         return {}
     lines = text.splitlines()
@@ -1377,6 +1407,17 @@ def _scan_cached_models(
                 # Flags are OR-ed over revisions, so no payload snapshot means no directory serves the row and it would reach for the Hub.
                 if not payload.payload_snapshots:
                     snapshot_partial = True
+                from hub.utils.mlx_variants import (
+                    folder_only_precision_folders,
+                    preferred_precision_folder,
+                )
+
+                # MLX precision folders and no root checkpoint load through a folder, as GGUF quants.
+                folders = folder_only_precision_folders(cached_id, repo_path)
+                precision_folder = None
+                if folders is not None:
+                    precision_folder = folders.get(preferred_precision_folder(folders))
+                    snapshot_partial = precision_folder is None
                 try:
                     from core.inference.native_audio import native_audio_type_from_local_path
                     native_audio_type = native_audio_type_from_local_path(str(load_snapshot or ""))
@@ -1474,8 +1515,13 @@ def _scan_cached_models(
                         companion = bool(row["companion"]),
                         stt_only = bool(is_whisper_stt),
                         tts_only = is_output_audio,
+                        requires_variant = precision_folder is not None,
+                        precision_folder = precision_folder,
                     )
                 )
+                # Another cache's folder loads by its path; a bare id resolves in the active cache first.
+                if precision_folder is not None and not row["active_cache"]:
+                    row["load_id"] = str(precision_folder)
                 # Pin the immutable snapshot, not the bare id: refs/main can move after this structural scan.
                 if row_task is None and pipeline_artifact_kind is not None:
                     row["load_id"] = str(load_snapshot)

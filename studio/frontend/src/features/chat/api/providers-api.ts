@@ -3,12 +3,13 @@
 
 import type forge from "node-forge";
 import { authFetch } from "@/features/auth/api";
-import { formatFastApiDetail } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import type { ModelCatalogSnapshotEntry } from "../model-catalog-snapshot";
 import type { CustomReasoningConfig } from "../custom-reasoning";
+import type { ProviderCompactionMode } from "../utils/auto-compaction";
 
 
-export type ProviderAuthKind = "api_key" | "chatgpt_oauth";
+export type ProviderAuthKind = "api_key" | "chatgpt_oauth" | "github_oauth";
 export type ProviderAuthStatus =
   | "disconnected"
   | "connected"
@@ -54,11 +55,16 @@ export interface ProviderConfig {
   auth_status?: ProviderAuthStatus;
   models?: string[];
   available_models?: string[];
+  manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
+  auto_compact_percent?: number | null;
+  auto_compact_percent_by_model?: Record<string, number>;
+  compaction_mode?: ProviderCompactionMode | null;
   reasoning_config?: CustomReasoningConfig | null;
   extra_headers?: Record<string, string>;
   shared?: boolean;
+  request_usage?: boolean;
   shared_by_owner?: boolean;
   created_at: string;
   updated_at: string;
@@ -113,21 +119,10 @@ export interface ProviderTestResult {
   error_kind?: ProviderTestErrorKind | null;
 }
 
-function parseErrorText(status: number, body: unknown): string {
-  if (body && typeof body === "object") {
-    const detail = (body as { detail?: unknown }).detail;
-    const formatted = formatFastApiDetail(detail);
-    if (formatted) return formatted;
-    const message = (body as { message?: unknown }).message;
-    if (typeof message === "string" && message) return message;
-  }
-  return `Request failed (${status})`;
-}
-
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(formatApiErrorBody(body) ?? `Request failed (${response.status})`);
   }
   return body as T;
 }
@@ -246,11 +241,16 @@ export async function createProviderConfig(payload: {
   apiType?: ConnectionApiType;
   models?: string[];
   availableModels?: string[];
+  manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
+  autoCompactPercent?: number | null;
+  autoCompactPercentByModel?: Record<string, number>;
+  compactionMode?: ProviderCompactionMode | null;
   reasoningConfig?: CustomReasoningConfig | null;
   extraHeaders?: Record<string, string>;
   shared?: boolean;
+  requestUsage?: boolean;
   apiKey?: string;
 }): Promise<ProviderConfig> {
   return withApiKeyEncryptionRetry(payload.apiKey ?? "", async (encryptedApiKey) => {
@@ -264,12 +264,24 @@ export async function createProviderConfig(payload: {
         ...(payload.apiType === undefined ? {} : { api_type: payload.apiType }),
         models: payload.models ?? [],
         available_models: payload.availableModels ?? [],
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.autoCompactPercent === undefined
+          ? {}
+          : { auto_compact_percent: payload.autoCompactPercent }),
+        ...(payload.autoCompactPercentByModel === undefined
+          ? {}
+          : { auto_compact_percent_by_model: payload.autoCompactPercentByModel }),
+        ...(payload.compactionMode === undefined
+          ? {}
+          : { compaction_mode: payload.compactionMode }),
         ...(payload.reasoningConfig === undefined
           ? {}
           : { reasoning_config: payload.reasoningConfig }),
@@ -277,6 +289,9 @@ export async function createProviderConfig(payload: {
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
         encrypted_api_key: encryptedApiKey,
       }),
     });
@@ -293,8 +308,7 @@ export async function deleteProviderConfig(providerId: string): Promise<void> {
     return;
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(await readFastApiError(response));
   }
 }
 
@@ -307,11 +321,16 @@ export async function updateProviderConfig(
     isEnabled?: boolean;
     models?: string[];
     availableModels?: string[];
+    manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
+    autoCompactPercent?: number | null;
+    autoCompactPercentByModel?: Record<string, number>;
+    compactionMode?: ProviderCompactionMode | null;
     reasoningConfig?: CustomReasoningConfig | null;
     extraHeaders?: Record<string, string>;
     shared?: boolean;
+    requestUsage?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
   },
@@ -329,12 +348,24 @@ export async function updateProviderConfig(
         ...(payload.availableModels === undefined
           ? {}
           : { available_models: payload.availableModels }),
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.autoCompactPercent === undefined
+          ? {}
+          : { auto_compact_percent: payload.autoCompactPercent }),
+        ...(payload.autoCompactPercentByModel === undefined
+          ? {}
+          : { auto_compact_percent_by_model: payload.autoCompactPercentByModel }),
+        ...(payload.compactionMode === undefined
+          ? {}
+          : { compaction_mode: payload.compactionMode }),
         ...(payload.reasoningConfig === undefined
           ? {}
           : { reasoning_config: payload.reasoningConfig }),
@@ -342,6 +373,9 @@ export async function updateProviderConfig(
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
         ...(payload.apiKey === undefined ? {} : { encrypted_api_key: encryptedApiKey }),
         ...(payload.clearApiKey === undefined ? {} : { clear_api_key: payload.clearApiKey }),
       }),
@@ -546,8 +580,7 @@ export async function cancelCodexOAuthFlow(
     { method: "DELETE" },
   );
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(await readFastApiError(response));
   }
 }
 
@@ -556,7 +589,40 @@ export async function cancelCodexOAuthFlow(
 export async function disconnectCodexOAuth(providerId: string): Promise<void> {
   const response = await authFetch(`/api/providers/${providerId}/oauth`, { method: "DELETE" });
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(await readFastApiError(response));
   }
+}
+
+
+export interface GitHubCopilotFlow {
+  flow_id: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export async function startGitHubCopilot(providerId: string | null): Promise<GitHubCopilotFlow> {
+  return parseJsonOrThrow(await authFetch(`/api/providers/${providerId ?? "new"}/github/start`, { method: "POST" }));
+}
+
+export async function pollGitHubCopilot(providerId: string | null, flowId: string): Promise<{
+  status: "pending" | "connected" | "expired" | "denied";
+  interval?: number;
+  provider_id?: string;
+}> {
+  return parseJsonOrThrow(await authFetch(`/api/providers/${providerId ?? "new"}/github/flows/${flowId}/poll`, { method: "POST" }));
+}
+
+export async function cancelGitHubCopilot(
+  providerId: string | null,
+  flowId: string,
+): Promise<{ provider_id: string } | null> {
+  const response = await authFetch(`/api/providers/${providerId ?? "new"}/github/flows/${flowId}`, { method: "DELETE" });
+  return response.status === 204 ? null : parseJsonOrThrow(response);
+}
+
+export async function disconnectGitHubCopilot(providerId: string): Promise<void> {
+  const response = await authFetch(`/api/providers/${providerId}/github`, { method: "DELETE" });
+  if (!response.ok) await parseJsonOrThrow(response);
 }

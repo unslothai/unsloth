@@ -134,19 +134,27 @@ export function ComposerSettings({ embedded = false }: { embedded?: boolean }) {
               ))}
             </div>
           </SettingsRow>
-          <SettingsRow
-            label={t("composerSettings.shareDraft")}
-            description={t("composerSettings.shareDraftDescription")}
-          >
-            <Switch
-              aria-label={t("composerSettings.shareDraft")}
-              checked={prefs.shareComposerDraft}
-              onCheckedChange={prefs.setShareComposerDraft}
-            />
-          </SettingsRow>
         </div>
       </SettingsSection>
     </div>
+  );
+}
+
+export function ShareDraftRow() {
+  const t = useT();
+  const checked = useChatPreferencesStore((s) => s.shareComposerDraft);
+  const setChecked = useChatPreferencesStore((s) => s.setShareComposerDraft);
+  return (
+    <SettingsRow
+      label={t("composerSettings.shareDraft")}
+      description={t("composerSettings.shareDraftDescription")}
+    >
+      <Switch
+        aria-label={t("composerSettings.shareDraft")}
+        checked={checked}
+        onCheckedChange={setChecked}
+      />
+    </SettingsRow>
   );
 }
 
@@ -156,15 +164,25 @@ export function ComposerFormatRows() {
   return (
     <>
       <SettingsRow
-        label={t("composerSettings.plainText")}
-        description={t("composerSettings.plainTextDescription")}
+        label={t("composerSettings.draftPreview")}
+        description={t("composerSettings.draftPreviewDescription")}
       >
+        {/* Inverted: the stored preference is plainTextComposer. */}
         <Switch
-          aria-label={t("composerSettings.plainText")}
-          checked={prefs.plainTextComposer}
-          onCheckedChange={prefs.setPlainTextComposer}
+          aria-label={t("composerSettings.draftPreview")}
+          checked={!prefs.plainTextComposer}
+          onCheckedChange={(on) => prefs.setPlainTextComposer(!on)}
         />
       </SettingsRow>
+    </>
+  );
+}
+
+export function RichTextPasteRow() {
+  const t = useT();
+  const prefs = useChatPreferencesStore();
+  return (
+    <>
       <SettingsRow
         label={t("composerSettings.richPaste")}
         badge={<Badge variant="secondary" className="h-4 px-1.5 text-ui-10 text-muted-foreground">{t("shell.beta")}</Badge>}

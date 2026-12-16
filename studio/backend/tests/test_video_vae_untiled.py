@@ -57,6 +57,7 @@ def test_untiled_when_it_fits(monkeypatch):
         "tiled": 0,
         "wide": 0,
         "oom_fallback": 0,
+        "paired": 0,
     }
 
 
@@ -221,6 +222,9 @@ def test_cpu_decode_untiled_only_when_host_ram_fits(monkeypatch):
     z = torch.zeros(1, 48, 2, 32, 56)  # Wan2.2 896x512, 5 frames
     need = U.untiled_decode_bytes(WAN, tuple(z.shape), itemsize = 4)
     gate_mib = int((need * U._MARGIN + U._MARGIN_BYTES) / 2**20)
+    monkeypatch.setenv(
+        U.STICKY_PLAN_ENV, "0"
+    )  # the gate itself, per call (a kept plan would repeat the first)
     vae = FakeVAE(dtype = torch.float32)
     U.install_untiled_decode(_pipe(vae), WAN)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: gate_mib + 1)

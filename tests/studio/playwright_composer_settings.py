@@ -35,7 +35,10 @@ def expect_submissions(
 
 
 def check_settings(page):
-    plain = page.get_by_role("switch", name = en_string("composerSettings.plainText"), exact = True)
+    # On = the formatted preview shows; it stores the inverse, plainTextComposer (default on).
+    draft_preview = page.get_by_role(
+        "switch", name = en_string("composerSettings.draftPreview"), exact = True
+    )
     context = page.get_by_role("switch", name = en_string("composerSettings.showContext"), exact = True)
     select = page.get_by_role(
         "combobox", name = en_string("composerSettings.sendShortcut"), exact = True
@@ -43,14 +46,14 @@ def check_settings(page):
     editor = page.get_by_role("textbox", name = "Message", exact = True)
     preview = page.get_by_role("region", name = "Formatted preview", exact = True)
     submitted = page.get_by_label("Submitted messages")
-    expect(plain).to_be_checked()
+    expect(draft_preview).not_to_be_checked()
     expect(context).to_be_checked()
     expect(page.get_by_role("button", name = "Queue", exact = True)).to_have_attribute(
         "aria-pressed", "true"
     )
     editor.fill("**Keep this literal**")
     expect(preview).to_have_count(0)
-    plain.click()
+    draft_preview.click()
     expect(preview.locator('[data-streamdown="strong"]')).to_have_text("Keep this literal")
     expect(editor).to_have_value("**Keep this literal**")
     requested = []
@@ -85,7 +88,7 @@ def check_settings(page):
     editor.press("Meta+Shift+Enter")
     assert expect_submissions(submitted, 2)[-1]["behavior"] == "queue"
     page.reload()
-    expect(plain).not_to_be_checked()
+    expect(draft_preview).to_be_checked()
     expect(context).not_to_be_checked()
     expect(select).to_contain_text(modified_label)
     expect(page.get_by_role("button", name = "Steer", exact = True)).to_have_attribute(
@@ -125,7 +128,7 @@ def check_settings(page):
         page.wait_for_timeout(250)
         page.screenshot(path = str(dest / "composer-settings-dark.png"), full_page = True)
     page.set_viewport_size({"width": 320, "height": 812})
-    expect(plain).to_be_visible()
+    expect(draft_preview).to_be_visible()
     assert page.evaluate(
         "document.documentElement.scrollWidth <= innerWidth"
     ), "mobile horizontal overflow"
@@ -163,7 +166,7 @@ def main():
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(base + PAGE)
                 page.get_by_role(
-                    "switch", name = en_string("composerSettings.plainText"), exact = True
+                    "switch", name = en_string("composerSettings.draftPreview"), exact = True
                 ).wait_for(state = "visible", timeout = 60_000)
                 check_settings(page)
                 assert not errors, errors

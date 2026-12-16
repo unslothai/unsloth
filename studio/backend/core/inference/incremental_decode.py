@@ -205,6 +205,11 @@ class IncrementalDecode:
         self._anchor_text = ""
         self._context_text = ""
 
+    @property
+    def stable_text(self):
+        """A prefix every later decode keeps."""
+        return self._anchor_text
+
     def _decode(self, ids):
         if self._fallback is not None:
             return self._fallback(ids)

@@ -113,13 +113,14 @@ def _build_fake_trl(
     generate_src,
     sync_src = _SYNC_WEIGHTS,
     version = "1.10.0",
+    init_src = _INIT_VLLM,
 ):
     """Installs the fake module through monkeypatch, so sys.modules reverts regardless of test order."""
     class_src = (
         "class VLLMGeneration:\n"
         + "\n".join(
             textwrap.indent(textwrap.dedent(src), "    ")
-            for src in (_INIT_VLLM, sync_src, generate_src)
+            for src in (init_src, sync_src, generate_src)
         )
         + "\n"
     )
@@ -497,7 +498,9 @@ class FakeSamplingParams:
         logprobs = None,
         stop = None,
         include_stop_str_in_output = False,
+        detokenize = True,
     ):
+        self.detokenize = detokenize
         self.n = n
         self.temperature = temperature
         self.min_p = min_p
@@ -568,6 +571,44 @@ def test_no_user_sampling_params_leaves_trl_untouched(monkeypatch):
     assert module.SamplingParams is FakeSamplingParams
 
 
+def test_colocated_rollouts_skip_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None)
+    cls.generate(self, ["hello"])
+    sent = _sent_sampling_params(log)
+    assert isinstance(sent, FakeSamplingParams)
+    assert sent.detokenize is False
+    assert (sent.max_tokens, sent.logprobs) == (64, 0)
+    assert module.SamplingParams is FakeSamplingParams
+
+
+def test_colocated_stop_strings_keep_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None)
+    self.generation_kwargs = {"stop": ["</answer>"]}
+    cls.generate(self, ["hello"])
+    sent = _sent_sampling_params(log)
+    assert sent.stop == ["</answer>"]
+    assert sent.detokenize is True
+
+
+def test_colocated_explicit_detokenize_is_kept(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None)
+    self.generation_kwargs = {"detokenize": True}
+    cls.generate(self, ["hello"])
+    assert _sent_sampling_params(log).detokenize is True
+
+
+def test_user_sampling_params_keep_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, FakeSamplingParams(min_p = 0.1))
+    cls.generate(self, ["hello"])
+    assert _sent_sampling_params(log).detokenize is True
+
+
+def test_server_mode_keeps_detokenize(monkeypatch):
+    cls, module, self, log = _sampling_generation(monkeypatch, None, shared_weights = False)
+    cls.generate(self, ["hello"])
+    assert _sent_sampling_params(log).detokenize is True
+
+
 def test_server_mode_ignores_user_sampling_params(monkeypatch):
     cls, module, self, log = _sampling_generation(
         monkeypatch, FakeSamplingParams(min_p = 0.1), shared_weights = False
@@ -583,3 +624,59 @@ def test_sampling_params_restored_when_generate_raises(monkeypatch):
     with pytest.raises(RuntimeError, match = "generate failed"):
         cls.generate(self, ["hello"])
     assert module.SamplingParams is FakeSamplingParams
+
+
+# TRL >= 1.18 reads `output.sampling_mask.token_ids` after every colocated generate.
+_INIT_VLLM_TRL_1_18 = """
+def _init_vllm(self, model):
+    if self.mode == "colocate":
+        self.llm = LLM(
+            model = model.name_or_path,
+            enable_sleep_mode = self.enable_sleep_mode,
+            **({"return_sampling_mask": True} if self.return_sampling_mask else {}),
+        )
+    else:
+        self.llm = None
+"""
+
+
+class _ModelConfig:
+    def __init__(self, return_sampling_mask):
+        self.return_sampling_mask = return_sampling_mask
+
+
+def _init_with_fast_inference_engine(cls, engine_returns_mask):
+    log = []
+    engine = FakeEngine(log)
+    engine.llm_engine = types.SimpleNamespace(model_config = _ModelConfig(engine_returns_mask))
+    model = types.SimpleNamespace(
+        name_or_path = "m", vllm_engine = engine, load_lora = lambda *a, **k: None
+    )
+    self = cls.__new__(cls)
+    self.mode = "colocate"
+    self.enable_sleep_mode = False
+    self.return_sampling_mask = True
+    cls._init_vllm(self, model)
+    assert self.llm is engine
+    return self
+
+
+def test_sampling_mask_request_dropped_for_an_engine_without_masks(monkeypatch):
+    """Otherwise TRL reads sampling_mask (None) and the first rollout raises AttributeError."""
+    _rl_replacements()  # import Unsloth against the real TRL before the fake one is installed
+    cls = _build_fake_trl(
+        monkeypatch, _GENERATE_TRL_1_10, version = "1.18.0", init_src = _INIT_VLLM_TRL_1_18
+    )
+    _rl_replacements().vllm_generation_init_patch()
+    self = _init_with_fast_inference_engine(cls, engine_returns_mask = False)
+    assert self.return_sampling_mask is False
+
+
+def test_sampling_mask_request_kept_for_an_engine_that_returns_masks(monkeypatch):
+    _rl_replacements()  # import Unsloth against the real TRL before the fake one is installed
+    cls = _build_fake_trl(
+        monkeypatch, _GENERATE_TRL_1_10, version = "1.18.0", init_src = _INIT_VLLM_TRL_1_18
+    )
+    _rl_replacements().vllm_generation_init_patch()
+    self = _init_with_fast_inference_engine(cls, engine_returns_mask = True)
+    assert self.return_sampling_mask is True

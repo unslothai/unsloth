@@ -331,7 +331,13 @@ def test_exact_count_endpoint_failover_preserves_short_chat_concurrency(monkeypa
                     reservation.cancel()
 
     asyncio.run(scenario())
-    assert calls.count("/v1/chat/completions/input_tokens") == 3
+    native_calls = calls.count("/v1/chat/completions/input_tokens")
+    if failed_path == "legacy":
+        # A native answer is kept per llama-server process, so identical chats racing here may share it.
+        assert 1 <= native_calls <= 3
+    else:
+        # A failed native count is never kept: every reservation asks the endpoint again.
+        assert native_calls == 3
     assert calls.count("/apply-template") == (0 if failed_path == "legacy" else 3)
 
 
@@ -735,3 +741,111 @@ def test_cancel_during_stream_admission_exits_tracker(monkeypatch):
             await asyncio.gather(task, return_exceptions = True)
 
     asyncio.run(scenario())
+
+
+def _screenshot_history(calls: int) -> list[dict]:
+    import base64
+    import io
+    import json as _json
+
+    from PIL import Image
+
+    from core.inference import mcp_images
+
+    history = [{"role": "user", "content": "go"}]
+    for index in range(calls):
+        buffer = io.BytesIO()
+        Image.new("RGB", (16 + index, 16)).save(buffer, format = "PNG")
+        image = {"data": base64.b64encode(buffer.getvalue()).decode(), "mimeType": "image/png"}
+        history += [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": f"c{index}",
+                        "type": "function",
+                        "function": {"name": "computer", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": f"c{index}",
+                "content": "ok\n" + mcp_images.SENTINEL + _json.dumps([image]),
+            },
+        ]
+    return history
+
+
+def test_a_compacting_chat_prices_and_replays_every_tool_picture():
+    """#18231: a compacting GGUF chat keeps every tool picture, so admission must charge them all
+    and the replay must restore them all; a non-compacting one keeps the cap."""
+    history = _screenshot_history(12)
+    compacting = SimpleNamespace(context_overflow = "truncate_oldest")
+    strict = SimpleNamespace(context_overflow = "error")
+
+    assert inference._mcp_replay_uncapped(compacting) is True
+    assert inference._mcp_replay_uncapped(strict) is False
+    _messages, uncapped = inference._openai_llama_admission_messages_for_estimate(
+        history, uncapped = True
+    )
+    _messages, capped = inference._openai_llama_admission_messages_for_estimate(history)
+    assert (uncapped, capped) == (12, inference._MCP_MAX_TOTAL_MODEL_IMAGES)
+
+
+@pytest.mark.parametrize(
+    ("gguf_name", "stream", "framed"),
+    [
+        ("Marco DeepResearch 8B", True, True),
+        ("Marco DeepResearch 8B", False, False),
+        ("Qwen3 8B", True, False),
+    ],
+    ids = ["marco-stream", "marco-json", "other-stream"],
+)
+def test_streamed_marco_admission_prices_the_answer_frame(gguf_name, stream, framed):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.marco_reasoning import _ANSWER_INSTRUCTION
+
+    backend = _backend(30)
+    backend._request_reasoning_kwargs = Mock(return_value = {"enable_thinking": True})
+    backend._gguf_name = gguf_name
+    backend._repair_marco_reasoning = lambda body: LlamaCppBackend._repair_marco_reasoning(
+        backend, body
+    )
+    payload = _payload()
+    payload.stream = stream
+
+    inference._count_gguf_admission_prompt(backend, payload, payload.messages)
+
+    counted = backend.count_chat_tokens.call_args.args[0]
+    assert any(_ANSWER_INSTRUCTION in str(m.get("content")) for m in counted) is framed
+
+
+def test_an_overlong_history_is_priced_from_a_newest_window(monkeypatch):
+    # A window counted past the pool reserves what the whole count would, without rendering it (#21257).
+    sizes = []
+
+    def count(messages, **_kwargs):
+        sizes.append(len(messages))
+        return sum(len(str(m.get("content", ""))) // 4 for m in messages)
+
+    backend = _backend(0)
+    backend.count_chat_tokens = Mock(side_effect = count)
+    payload = _payload()
+    history = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": f"t{index} " + "x" * 4000}
+        for index in range(201)
+    ]
+    fast = inference._count_gguf_admission_prompt(backend, payload, history, prove_over_budget = True)
+    assert fast > backend.context_length
+    assert sizes and max(sizes) < len(history)
+    sizes.clear()
+    full = inference._count_gguf_admission_prompt(backend, payload, history)
+    assert sizes == [len(history)] and full > backend.context_length
+    budget = backend.context_length
+    assert inference._openai_llama_admission_tokens(
+        payload, budget = budget, capacity = 3, counted_prompt_tokens = fast
+    ) == inference._openai_llama_admission_tokens(
+        payload, budget = budget, capacity = 3, counted_prompt_tokens = full
+    )

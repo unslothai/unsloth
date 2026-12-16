@@ -2,13 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { IconSvgElement } from "@hugeicons/react";
-import { BubbleChatIcon, FilterHorizontalIcon, TestTube01Icon } from "@hugeicons/core-free-icons";
+import { BubbleChatIcon, BubbleChatSpark01Icon, FilterHorizontalIcon, TestTube01Icon } from "@hugeicons/core-free-icons";
 
 // Drop the last 2 paths (interior bubbles).
 export const TestTubeOutlineIcon = TestTube01Icon.slice(
   0,
   3,
 ) as typeof TestTube01Icon;
+
+// Spark and bubble only: the last path is the three typing dots.
+export const AssistantIcon = BubbleChatSpark01Icon.slice(
+  0,
+  2,
+) as typeof BubbleChatSpark01Icon;
 
 export const MessageCircleIcon = BubbleChatIcon.slice(
   0,
@@ -146,4 +152,10 @@ export const LineWrapDisableIcon: IconSvgElement = [
   ["path", { d: "M20 3V21", ...wrapStroke, key: "0" }],
   ["path", { d: "M9.5 8H13.5C15.433 8 17 9.567 17 11.5C17 13.433 15.433 15 13.5 15H4", ...wrapStroke, key: "1" }],
   ["path", { d: "M7.5 11.5C7.5 11.5 4 14.08 4 15C4 15.92 7.5 18.5 7.5 18.5", ...wrapStroke, key: "2" }],
+];
+
+export const PersonalizationIcon: IconSvgElement = [
+  ["circle", { cx: "12", cy: "12", r: "9.25", ...speechStroke, key: "0" }],
+  ["path", { d: "M8.75 14.25C10.75 16.5 14.25 16.25 15.75 12.75", ...speechStroke, key: "1" }],
+  ["circle", { cx: "9", cy: "10", r: "0.6", fill: "currentColor", ...speechStroke, key: "2" }],
 ];

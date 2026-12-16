@@ -32,6 +32,7 @@ class FakeLlamaCppBackend:
     reasoning_budget = -1
     reasoning_budget_message = ""
     supports_preserve_thinking = False
+    cache_type_kv_auto_stepped = False
     tensor_parallel = False
     gpu_memory_mode = "auto"
     gpu_layers = -1

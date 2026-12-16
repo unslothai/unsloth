@@ -14,7 +14,7 @@ import {
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -46,6 +46,7 @@ import {
   useLocale,
   useT,
 } from "@/i18n";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { ScheduledTask } from "./api";
@@ -55,6 +56,7 @@ import {
   formatClock,
   formatRunDay,
   relativeTimeParts,
+  scheduleExtras,
   summarizeRepeats,
   summarizeSchedule,
 } from "./schedule";
@@ -110,7 +112,12 @@ function scheduleText(
   t: (key: TranslationKey, values?: InterpolationValues) => string,
 ): string {
   const summary = summarizeSchedule(schedule, locale);
-  return t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  const extras = scheduleExtras(schedule, locale);
+  let text = t(`scheduledTasks.schedule.${summary.key}`, summary.values);
+  if (extras.window) text = t("scheduledTasks.schedule.window", { schedule: text, ...extras.window });
+  if (extras.days) text = t("scheduledTasks.schedule.onDays", { schedule: text, days: extras.days });
+  if (extras.until) text = t("scheduledTasks.schedule.until", { schedule: text, date: extras.until });
+  return text;
 }
 
 function repeatsText(
@@ -122,6 +129,7 @@ function repeatsText(
   if (summary.key === "everyHours") {
     return t("scheduledTasks.schedule.everyHours", { hours: summary.hours });
   }
+  if ("interval" in summary) return t(`scheduledTasks.${summary.key}`, { interval: summary.interval });
   if (summary.key === "weekly") return summary.days;
   if (summary.key === "monthly") return t("scheduledTasks.monthlyDay", { day: summary.day });
   return t(`scheduledTasks.form.${summary.key}`);
@@ -348,14 +356,12 @@ export function TasksPage() {
   const [query, setQuery] = useState("");
   const [listed, setListed] = useState(false);
   const visibleTasks = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const terms = searchTerms(query);
     return tasks
       .filter(
         (task) =>
           shown.includes(task.status) &&
-          (needle === "" ||
-            task.title.toLocaleLowerCase().includes(needle) ||
-            task.prompt.toLocaleLowerCase().includes(needle)),
+          matchesSearch(terms, task.title, task.prompt),
       )
       .sort(compareTasks);
   }, [tasks, shown, query]);

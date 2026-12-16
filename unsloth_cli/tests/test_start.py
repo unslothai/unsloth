@@ -43,7 +43,9 @@ MODEL = {"id": "unsloth/gemma-4-26B-A4B-it-GGUF", "context_length": 131072}
 
 def _assert_env_set(output: str, name: str, value: str) -> None:
     needle = f'$env:{name} = "{value}"' if os.name == "nt" else f"export {name}={value}"
-    assert needle in output, f"{needle!r} not found in:\n{output}"
+    # Whole lines: a substring check let `export NAME=a` pass for `export NAME=a:suffix` on POSIX only.
+    lines = [line.strip() for line in output.splitlines()]
+    assert needle in lines, f"{needle!r} not found in:\n{output}"
 
 
 def _assert_env_unset(output: str, name: str) -> None:
@@ -959,6 +961,43 @@ def test_write_codex_config_profile(tmp_path, monkeypatch):
     assert config["model_providers"]["unsloth_api"]["env_key"] == "UNSLOTH_STUDIO_AUTH_TOKEN"
 
 
+@pytest.mark.parametrize("modern_codex", [False, True])
+def test_codex_lean_profile_and_stock_profile_use_separate_catalogs(
+    tmp_path, monkeypatch, modern_codex
+):
+    monkeypatch.setattr(start, "_codex_supports_model_catalog", lambda: True)
+    monkeypatch.setattr(start, "_codex_supports_patch_line_endings", lambda: True)
+    monkeypatch.setattr(start, "_agent_version_at_least", lambda *_: modern_codex)
+    lean_profile = start.write_codex_config(BASE, MODEL, tmp_path, lean = True)
+    stock_profile = start.write_codex_config(BASE, MODEL, tmp_path)
+    assert lean_profile == "unsloth_api_lean"
+    assert stock_profile == "unsloth_api"
+    settings = _parse_toml((tmp_path / f"{lean_profile}.config.toml").read_text())
+    stock = _parse_toml((tmp_path / f"{stock_profile}.config.toml").read_text())
+    assert settings["web_search"] == "disabled"
+    assert settings["model_provider"] == stock["model_provider"] == "unsloth_api"
+    assert settings["features"]["apply_patch_preserve_line_endings"] is True
+    assert settings["features"]["view_image"] is False
+    if modern_codex:
+        assert settings["agents"]["enabled"] is False
+        assert settings["features"]["multi_agent_v2"]["enabled"] is False
+        assert "multi_agent" not in settings["features"]
+    else:
+        assert settings["features"]["multi_agent"] is False
+    lean_catalog = tmp_path / settings["model_catalog_json"]
+    stock_catalog = tmp_path / stock["model_catalog_json"]
+    assert lean_catalog != stock_catalog
+    assert json.loads(lean_catalog.read_text())["models"][0]["base_instructions"] == (
+        start._CODEX_LEAN_PROMPT.read_text(encoding = "utf-8")
+    )
+
+    assert "web_search" not in stock
+    assert stock["features"] == {"apply_patch_preserve_line_endings": True}
+    assert json.loads(stock_catalog.read_text())["models"][0]["base_instructions"] == (
+        start._CODEX_FALLBACK_PROMPT.read_text(encoding = "utf-8")
+    )
+
+
 def test_write_codex_config_catalog_without_context_length(tmp_path, monkeypatch):
     monkeypatch.setattr(start, "_codex_supports_model_catalog", lambda: True)
     start.write_codex_config(BASE, {"id": "unsloth/no-window"}, tmp_path)
@@ -1618,6 +1657,8 @@ def fake_studio(tmp_path, monkeypatch):
             return {"object": "list", "data": state["models"]}
         if url.split("?")[0].endswith("/api/inference/status"):
             return {"is_gguf": True, "model_identifier": state["models"][0]["id"]}
+        if url.endswith("/api/auth/account"):
+            return {"account_id": "owner", "username": "unsloth", "role": "owner"}
         if url.endswith("/api/auth/api-keys"):
             if method == "GET":
                 return {"api_keys": [{"key_prefix": "feedface"}]}
@@ -2816,6 +2857,186 @@ def test_connect_codex_no_launch(fake_studio, tmp_path):
     assert (home / "unsloth_api.config.toml").exists()
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--profile", "work"],
+        ["--profile=work"],
+        ["-p", "work"],
+        ["-pwork"],
+        ["exec", "-p", "work", "Say hello."],
+    ],
+)
+def test_codex_layers_the_users_profile_into_its_own(fake_studio, tmp_path, monkeypatch, flags):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'model_verbosity = "low"\nmodel_provider = "openai"\nmodel = "gpt-5"\n\n'
+        "[features]\napply_patch_preserve_line_endings = false\nweb_search = true\n"
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", *flags])
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    profiles = [a for a in command if a.startswith(("--profile", "-p"))]
+    assert profiles == ["--profile"]
+    assert command[command.index("--profile") + 1] == "unsloth_api"
+    assert "work" not in command
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["model_verbosity"] == "low"
+    assert profile["model_provider"] == "unsloth_api"
+    assert profile["model"] == MODEL["id"]
+    assert profile["features"] == {"apply_patch_preserve_line_endings": True, "web_search": True}
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "model_verbosity" not in (home / "unsloth_api.config.toml").read_text()
+
+
+def test_codex_profile_without_a_file_is_dropped(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "--profile", "work"])
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    assert command.count("--profile") == 1
+    assert "work" not in command
+
+
+def test_codex_profile_paths_stay_relative_to_the_users_home(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'model_instructions_file = "instructions.md"\nlog_dir = "~/logs"\n'
+        'file_opener = "instructions.md"\njs_repl_node_path = "bin/node"\n'
+        'js_repl_node_module_dirs = ["node_modules"]\n\n'
+        f'[sandbox_workspace_write]\nwritable_roots = ["../shared", {json.dumps(str(tmp_path))}]\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "-p", "work"])
+    assert result.exit_code == 0, result.output
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["model_instructions_file"] == str(source_home / "instructions.md")
+    assert profile["log_dir"] == "~/logs"
+    assert profile["file_opener"] == "instructions.md"
+    assert profile["js_repl_node_path"] == str(source_home / "bin" / "node")
+    assert profile["js_repl_node_module_dirs"] == [str(source_home / "node_modules")]
+    assert profile["sandbox_workspace_write"]["writable_roots"] == [
+        str(tmp_path / "shared"),
+        str(tmp_path),
+    ]
+
+
+def test_codex_profile_paths_use_the_windows_dialect_under_wsl(tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    (tmp_path / "work.config.toml").write_text(
+        'model_instructions_file = "prompts/instructions.md"\n'
+        'experimental_compact_prompt_file = "C:/Users/me/compact.md"\n'
+    )
+    monkeypatch.setattr(start, "_wsl_windows_executable", lambda _: "/mnt/c/npm/codex")
+    monkeypatch.setattr(start, "_wsl_windows_path", lambda _: "C:\\Users\\me\\.codex")
+
+    settings = start._codex_user_profile(tmp_path, "work")
+    assert settings["model_instructions_file"] == "C:\\Users\\me\\.codex\\prompts\\instructions.md"
+    assert settings["experimental_compact_prompt_file"] == "C:/Users/me/compact.md"
+
+
+def test_codex_profile_cannot_replace_the_unsloth_provider(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        '[model_providers.unsloth_api]\nbase_url = "http://127.0.0.1:9/v1"\n\n'
+        '[model_providers.other]\nbase_url = "http://127.0.0.1:8/v1"\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "-p", "work"])
+    assert result.exit_code == 0, result.output
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["model_providers"] == {"other": {"base_url": "http://127.0.0.1:8/v1"}}
+
+
+def test_codex_profile_follows_a_managed_homes_origin(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text('sandbox_mode = "read-only"\n')
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "unsloth_mcp_servers.json").write_text(
+        json.dumps({"source": str(source_home), "origin": str(source_home), "tables": []})
+    )
+    monkeypatch.setenv("CODEX_HOME", str(managed))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "-p", "work"])
+    assert result.exit_code == 0, result.output
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["sandbox_mode"] == "read-only"
+
+
+def test_codex_profile_it_cannot_read_stops_with_its_path(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'shell_environment_policy = {\n  inherit = "core",\n}\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "--profile", "work"])
+    assert result.exit_code != 0
+    assert "work.config.toml" in result.output
+
+
+def test_codex_no_launch_recipes_keep_their_mode(fake_studio, tmp_path):
+    runner = CliRunner()
+    stock = runner.invoke(start.start_app, ["codex", "--no-launch"])
+    lean = runner.invoke(start.start_app, ["codex", "--lean", "--no-launch"])
+    assert stock.exit_code == lean.exit_code == 0, stock.output + lean.output
+    assert "codex --oss --profile unsloth_api" in stock.output
+    assert "codex --oss --profile unsloth_api_lean" in lean.output
+
+    home = tmp_path / "agents" / "codex"
+    lean_profile = home / "unsloth_api_lean.config.toml"
+    stock_profile = home / "unsloth_api.config.toml"
+    lean_settings = _parse_toml(lean_profile.read_text())
+    assert lean_settings["web_search"] == "disabled"
+    assert "web_search" not in _parse_toml(stock_profile.read_text())
+    stock_again = runner.invoke(start.start_app, ["codex", "--no-launch"])
+    assert stock_again.exit_code == 0, stock_again.output
+    assert _parse_toml(lean_profile.read_text()) == lean_settings
+
+
+def test_codex_lean_layers_the_users_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'sandbox_mode = "workspace-write"\nweb_search = "live"\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    result = CliRunner().invoke(
+        start.start_app, ["codex", "--lean", "--no-launch", "--profile", "work"]
+    )
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    assert command[command.index("--profile") + 1] == "unsloth_api_lean"
+    assert "work" not in command
+    profile = _parse_toml(
+        (tmp_path / "agents" / "codex" / "unsloth_api_lean.config.toml").read_text()
+    )
+    assert profile["sandbox_mode"] == "workspace-write"
+    assert profile["web_search"] == "disabled"
+
+
 def test_codex_keeps_the_users_mcp_servers(fake_studio, tmp_path, monkeypatch):
     tomllib = pytest.importorskip("tomllib")
     source_home = tmp_path / "user-codex"
@@ -3948,6 +4169,92 @@ def test_connect_model_flag_forwards_load_options(fake_studio):
     ]
 
 
+def _load_payloads(calls):
+    return [c[2] for c in calls if c[1].endswith("/api/inference/load")]
+
+
+@pytest.mark.parametrize(
+    "agent, options, sent",
+    [
+        (
+            "claude",
+            "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S --gpus 1,0 --parallel 2 "
+            "--speculative-type ngram --spec-draft-n-max 8 --engram Q8_0",
+            {
+                "model_path": "unsloth/Qwen3.8-Flash-Next-GGUF",
+                "gguf_variant": "UD-IQ1_S",
+                "gpu_ids": [1, 0],
+                "n_parallel": 2,
+                "speculative_type": "ngram",
+                "spec_draft_n_max": 8,
+                "engram_precision": "Q8_0",
+            },
+        ),
+        (
+            "opencode",
+            "unsloth/Qwen3-0.6B --engine vllm --engine-parallelism pipeline",
+            {
+                "model_path": "unsloth/Qwen3-0.6B",
+                "engine": "vllm",
+                "engine_precision": "auto",
+                "engine_parallelism": "pipeline",
+            },
+        ),
+        (
+            "opencode",
+            "unsloth/Qwen3-0.6B --engine auto",
+            {"model_path": "unsloth/Qwen3-0.6B", "engine": "auto", "load_in_4bit": True},
+        ),
+    ],
+)
+def test_connect_model_flag_forwards_run_load_options(fake_studio, agent, options, sent):
+    result = CliRunner().invoke(
+        start.start_app, [agent, "--no-launch", "--model", *options.split()]
+    )
+    assert result.exit_code == 0, result.output
+    assert _load_payloads(fake_studio) == [{**sent, "use_saved_settings": True}]
+
+
+def test_engine_options_are_not_claude_or_codex_options():
+    from typer.main import get_command
+    commands = get_command(start.start_app).commands
+    for agent, has_engine in (("claude", False), ("codex", False), ("opencode", True)):
+        names = {param.name for param in commands[agent].params}
+        assert {"gpus", "parallel", "speculative_type", "spec_draft_n_max", "engram"} <= names
+        assert ("engine" in names) is has_engine and ("engine_precision" in names) is has_engine
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        (
+            "unsloth/Qwen3-4B-GGUF:Q4_K_M --engine vllm",
+            "--engine vllm serves safetensors checkpoints",
+        ),
+        ("unsloth/Qwen3.8-Flash-Next-GGUF --engram Q8_0", "--engram applies to a GGUF quant"),
+        (
+            "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S --engram Q8_0 --engine sglang",
+            "--engine sglang serves safetensors checkpoints",
+        ),
+        (
+            "unsloth/Qwen3-0.6B --engine-parallelism data",
+            "--engine-parallelism applies only to --engine",
+        ),
+        ("unsloth/Qwen3-0.6B --gpus 0,x", "--gpus takes comma-separated"),
+    ],
+)
+def test_start_refuses_what_unsloth_run_refuses(fake_studio, monkeypatch, options, message):
+    monkeypatch.setattr(
+        start, "_start_studio_server", lambda *a, **k: pytest.fail("must refuse before a launch")
+    )
+    result = CliRunner().invoke(
+        start.start_app, ["opencode", "--no-launch", "--model", *options.split()]
+    )
+    assert result.exit_code != 0
+    assert message in " ".join(result.output.replace("│", " ").split())
+    assert _load_payloads(fake_studio) == []
+
+
 def test_connect_model_flag_matches_canonical_id(fake_studio, monkeypatch):
     requested = "Unsloth/Qwen3.5-35B-A3B"
     canonical = "unsloth/Qwen3.5-35B-A3B"
@@ -4157,6 +4464,43 @@ def test_start_studio_server_forwards_tool_flags_via_command_and_env(monkeypatch
     assert env["LLAMA_ARG_REASONING_EFFORT"] == "default"
     assert env["UNSLOTH_DISABLE_TOOL_CALL_HEALING"] == "1"
     assert env["UNSLOTH_TOOL_CALL_NUDGE"] == "0"
+
+
+@pytest.mark.parametrize(
+    "enable_tools,flag,default_only",
+    [
+        (None, "--disable-tools", True),
+        (False, "--disable-tools", False),
+        (True, "--enable-tools", False),
+    ],
+)
+def test_auto_served_tools_are_off_only_by_default_unless_the_flag_is_given(
+    monkeypatch, enable_tools, flag, default_only
+):
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            captured["command"] = command
+            captured["env"] = kwargs["env"]
+            self.pid = 1
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(start.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(start, "_studio_healthy", lambda base, timeout = 3.0: True)
+    monkeypatch.setattr(start, "_log_tail", lambda path, lines = 20: "API Key: sk-unsloth-x")
+    monkeypatch.setattr(start.time, "sleep", lambda _s: None)
+
+    start._start_studio_server(
+        "http://127.0.0.1:8888",
+        "unsloth/M-GGUF",
+        start.LoadOptions(),
+        start.ServerOptions(enable_tools = enable_tools),
+    )
+    assert flag in captured["command"]
+    assert (captured["env"].get("_UNSLOTH_START_TOOLS_DEFAULT") == "1") is default_only
 
 
 def test_start_studio_server_respects_inherited_tool_call_env(monkeypatch):
@@ -4475,6 +4819,42 @@ def test_codex_too_old_for_profile_files_stops_before_launch(
         assert "Codex 0.134.0 or newer is needed, but /bin/codex is 0.133.0" in result.output
         assert "Update it the way it was installed, or remove it" in result.output
         assert not any(call[1].endswith("/api/inference/load") for call in fake_studio)
+
+
+def test_codex_lean_requires_image_tool_feature_before_connecting(
+    fake_studio, launched, monkeypatch
+):
+    monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: "/bin/codex")
+    monkeypatch.setattr(start, "_require_agent_for_launch", lambda *args: "/bin/codex")
+    monkeypatch.setattr(start, "_codex_executable_version", lambda _: (0, 146, 0))
+    monkeypatch.setattr(start, "_codex_update_hint", lambda _: None)
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean"])
+    assert result.exit_code == 1, result.output
+    assert "Codex 0.147.0 or newer is needed for --lean" in result.output
+    assert not fake_studio
+    assert not launched
+
+
+@pytest.mark.parametrize("version", [(0, 109, 0), (0, 146, 0), (0, 147, 0), None])
+def test_codex_lean_recipe_works_before_installing_supported_codex(
+    version, fake_studio, launched, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        start, "_which_with_install_dirs", lambda _: "/bin/codex" if version else None
+    )
+    monkeypatch.setattr(start, "_codex_executable_version", lambda _: version)
+    monkeypatch.setattr(
+        start, "_install_agent", lambda *args, **kwargs: pytest.fail("Unexpected Codex install")
+    )
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "Codex 0.147.0 or newer in the shell that runs it" in result.stderr
+    assert "codex --oss --profile unsloth_api_lean" in result.stdout
+    home = tmp_path / "agents" / "codex"
+    profile = _parse_toml((home / "unsloth_api_lean.config.toml").read_text(encoding = "utf-8"))
+    assert (home / profile["model_catalog_json"]).is_file()
+    assert profile["features"]["view_image"] is False
+    assert not launched
 
 
 @pytest.mark.parametrize("after, launches", [((0, 134, 0), True), ((0, 133, 0), False)])
@@ -4802,6 +5182,20 @@ def test_connect_loaded_ollama_model_keeps_its_tag(fake_studio):
     _assert_env_set(result.output, "ANTHROPIC_MODEL", "ollama/qwen3:8b")
 
 
+def test_connect_a_loaded_quant_alias_still_splits_for_another_quant(fake_studio):
+    repo = MODEL["id"]
+    fake_studio.state["models"] = [
+        {"id": repo, "context_length": 4096},
+        {"id": f"{repo}:Q8_0", "quant": "Q8_0", "context_length": 4096},
+    ]
+    result = CliRunner().invoke(
+        start.start_app,
+        ["claude", "--no-launch", "--model", f"{repo}:Q8_0", "--gguf-variant", "Q4_K_M"],
+    )
+    loads = [c[2] for c in fake_studio if c[1].endswith("/api/inference/load")]
+    assert loads and loads[0]["model_path"] == repo and loads[0]["gguf_variant"] == "Q4_K_M"
+
+
 def test_connect_model_variant_suffix_defers_to_server_dedup(fake_studio):
     result = CliRunner().invoke(
         start.start_app, ["claude", "--no-launch", "--model", MODEL["id"] + ":UD-Q4_K_XL"]
@@ -4816,7 +5210,8 @@ def test_connect_model_variant_suffix_defers_to_server_dedup(fake_studio):
         )
     ]
     assert f"Reusing loaded model: {MODEL['id']}:UD-Q4_K_XL\n" in result.output
-    _assert_env_set(result.output, "ANTHROPIC_MODEL", MODEL["id"])
+    # The served quant is pinned (#19169), so the agent names that quant, as its --model does.
+    _assert_env_set(result.output, "ANTHROPIC_MODEL", MODEL["id"] + ":UD-Q4_K_XL")
 
 
 def test_connect_load_knobs_reach_server_even_when_id_loaded(fake_studio):
@@ -5307,6 +5702,13 @@ def _gguf_only_host(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _private_last_start(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        start, "_last_start_path", lambda: tmp_path / "last_start.json", raising = False
+    )
+
+
+@pytest.fixture(autouse = True)
 def _reset_auto_served():
     # Never leave a fake server in the module slot: the atexit backstop would signal it.
     yield
@@ -5372,6 +5774,36 @@ def test_start_studio_server_builds_command_and_waits(monkeypatch, capsys):
     assert "server ready" not in output
 
 
+def test_start_studio_server_passes_run_load_options(monkeypatch):
+    commands = []
+    fake = SimpleNamespace(pid = 1, poll = lambda: None)
+    monkeypatch.setattr(
+        start.subprocess, "Popen", lambda command, **k: commands.append(command) or fake
+    )
+    monkeypatch.setattr(start, "_studio_healthy", lambda base, timeout = 3.0: True)
+    monkeypatch.setattr(start, "_log_tail", lambda path, lines = 20: "API Key: sk-unsloth-x")
+    monkeypatch.setattr(start.time, "sleep", lambda _s: None)
+    load = start.LoadOptions(
+        gpus = "0,1",
+        parallel = 2,
+        speculative_type = "ngram",
+        spec_draft_n_max = 8,
+        engine = "vllm",
+        engine_precision = "fp8",
+        engine_parallelism = "data",
+    )
+    start._start_studio_server("http://127.0.0.1:8888", "unsloth/Qwen3-0.6B", load)
+    start._start_studio_server("http://127.0.0.1:8888", "unsloth/M-GGUF", start.LoadOptions())
+    assert (
+        commands[0][commands[0].index("unsloth/Qwen3-0.6B") + 1 :]
+        == (
+            "--gpus 0,1 --parallel 2 --speculative-type ngram --spec-draft-n-max 8 "
+            "--engine vllm --engine-precision fp8 --engine-parallelism data"
+        ).split()
+    )
+    assert commands[1][-1] == "unsloth/M-GGUF"
+
+
 def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     class FakePopen:
         pid = 4321
@@ -5390,8 +5822,8 @@ def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     class FakeProgress:
         downloaded_bytes = 0
 
-        def __init__(self, base, key, model, variant):
-            created.append((base, key, model, variant, "created"))
+        def __init__(self, base, key, model, variant, engram):
+            created.append((base, key, model, variant, engram, "created"))
 
         def poll(self):
             created.append("poll")
@@ -5416,11 +5848,11 @@ def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     returned_base, server = start._start_studio_server(
         BASE,
         "owner/model-GGUF",
-        start.LoadOptions(gguf_variant = "Q4_K_M"),
+        start.LoadOptions(gguf_variant = "Q4_K_M", engram = "Q8_0"),
     )
 
     assert (returned_base, server.pid) == (BASE, 4321)
-    assert (BASE, "sk-unsloth-early", "owner/model-GGUF", "Q4_K_M", "created") in created
+    assert (BASE, "sk-unsloth-early", "owner/model-GGUF", "Q4_K_M", "Q8_0", "created") in created
     assert created.count("poll") == 2
     assert created[-2:] == ["complete", "close"]
     assert not any(isinstance(event, tuple) and "server ready" in event[-1] for event in created)
@@ -5589,7 +6021,7 @@ def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
         BASE,
         "sk-test",
         "owner/model-GGUF",
-        start.LoadOptions(gguf_variant = "UD-Q4_K_XL"),
+        start.LoadOptions(gguf_variant = "UD-Q4_K_XL", engram = "Q8_0"),
         {"model_path": "owner/model-GGUF", "gguf_variant": "UD-Q4_K_XL"},
     )
 
@@ -5600,6 +6032,7 @@ def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
     progress_url = next(url for method, url, _ in calls if "gguf-download-progress" in url)
     assert "variant=UD-Q4_K_XL" in progress_url
     assert f"expected_bytes={4 * 1024**3}" in progress_url
+    assert "engram_precision=Q8_0" in progress_url
 
 
 # /api/inference/load commits its 200 early and pads; a late failure travels as `_deferred_error`.
@@ -6006,6 +6439,39 @@ def test_resolve_model_reload_option_keeps_the_resident_mlx_folder(monkeypatch, 
     assert [p.get("gguf_variant") for p in payloads] == ["6-bit"]
 
 
+_VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": "tensor"}
+
+
+@pytest.mark.parametrize(
+    "status, load, differs",
+    [
+        ({"requested_gpu_ids": [1]}, dict(gpus = "1"), False),
+        ({"requested_gpu_ids": [0, 1]}, dict(gpus = "1"), True),
+        ({"requested_gpu_ids": [1]}, dict(supplied = frozenset({"gpus"})), True),
+        ({"requested_parallel_slots": 2}, dict(parallel = 2), False),
+        ({"requested_parallel_slots": 4}, dict(parallel = 2), True),
+        ({"speculative_type": "ngram"}, dict(speculative_type = "ngram"), False),
+        ({"speculative_type": "auto"}, dict(speculative_type = "ngram"), True),
+        ({"spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
+        ({"spec_draft_n_max": 2}, dict(spec_draft_n_max = 8), True),
+        ({"speculative_type": "ngram"}, dict(spec_draft_n_max = 8), True),
+        ({"is_mlx": True, "speculative_type": "mtp"}, dict(speculative_type = "mtp+ngram"), True),
+        ({"engram_precision": "Q8_0"}, dict(engram = "q8_0"), False),
+        ({"engram_precision": None}, dict(engram = "Q8_0"), True),
+        (_VLLM_FP8, dict(engine = "vllm", engine_precision = "fp8"), False),
+        (_VLLM_FP8, dict(engine = "vllm"), True),
+        ({"engine": "auto", "is_gguf": True}, dict(engine = "auto"), False),
+        ({"engine": "vllm"}, dict(engine = "auto"), True),
+        ({"engine": "auto"}, dict(engine = "sglang"), True),
+        ({"engine": "vllm", "engine_precision": "auto"}, dict(engine_precision = "fp8"), False),
+    ],
+)
+def test_load_settings_differ_compares_run_load_options(status, load, differs):
+    status = {"is_gguf": False, "active_model": "m", **status}
+    load = start.LoadOptions(**load)
+    assert start._load_settings_differ(status, load, load.overrides()) is differs
+
+
 def test_an_unchanged_mlx_folder_is_not_a_settings_change():
     status = {"is_gguf": False, "is_mlx": True, "gguf_variant": "6-bit"}
     assert not start._load_settings_differ(
@@ -6311,7 +6777,7 @@ def test_attached_server_prints_stop_hint_after_agent_exits(fake_studio, monkeyp
 
     assert result.exit_code == 0, result.output
     assert f"Unsloth ready at {BASE} · model {MODEL['id']}\n" in result.output
-    assert f"Unsloth Studio is still running at {BASE}." in result.output
+    assert f"Unsloth is still running at {BASE}." in result.output
     assert "Stop it with: unsloth studio stop\n" in result.output
 
 
@@ -6334,7 +6800,7 @@ def test_nonzero_agent_exit_notes_code_before_stop_hint(fake_studio, monkeypatch
 
     assert result.exit_code == 3
     assert "The agent exited with code 3." in result.output
-    assert f"Unsloth Studio is still running at {BASE}." in result.output
+    assert f"Unsloth is still running at {BASE}." in result.output
 
 
 def test_redacted_log_tail_strips_minted_keys(tmp_path):
@@ -7715,6 +8181,96 @@ def test_write_hermes_config_preserves_and_idempotent(hermes_config):
     assert hermes_config.read_text() == before
 
 
+def _docker_hermes_config(
+    hermes_config,
+    yaml,
+    volumes = None,
+):
+    terminal = {"backend": "docker"}
+    if volumes is not None:
+        terminal["docker_volumes"] = volumes
+    hermes_config.write_text(yaml.safe_dump({"terminal": terminal}))
+
+
+def test_write_hermes_config_mounts_pastes_for_docker(hermes_config, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, ["/data:/data"])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    pastes = hermes_config.parent / "pastes"
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
+        "/data:/data",
+        f"{pastes}:/root/.hermes/pastes:ro",
+    ]
+    assert pastes.is_dir()
+    before = hermes_config.read_text()
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert hermes_config.read_text() == before
+
+
+@pytest.mark.parametrize("backend", [None, "local", "ssh"])
+def test_write_hermes_config_leaves_other_backends_alone(hermes_config, monkeypatch, backend):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    if backend:
+        hermes_config.write_text(yaml.safe_dump({"terminal": {"backend": backend}}))
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert "docker_volumes" not in (yaml.safe_load(hermes_config.read_text()).get("terminal") or {})
+    assert not (hermes_config.parent / "pastes").exists()
+
+
+@pytest.mark.parametrize(
+    "volume",
+    ["/mine:/root/.hermes/pastes", "C:\\mine:/root/.hermes/pastes/:rw"],
+)
+def test_write_hermes_config_keeps_user_pastes_mount(hermes_config, monkeypatch, volume):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, [volume])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [volume]
+
+
+def test_write_hermes_config_drops_pastes_mount_once_hermes_mounts_it(hermes_config, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: False)
+    _docker_hermes_config(hermes_config, yaml, ["/data:/data"])
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert len(yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"]) == 2
+    monkeypatch.setattr(start, "_hermes_mounts_pastes_itself", lambda: True)
+    start.write_hermes_config(BASE, MODEL, hermes_config)
+    assert yaml.safe_load(hermes_config.read_text())["terminal"]["docker_volumes"] == [
+        "/data:/data"
+    ]
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+def test_hermes_mounts_pastes_itself_reads_the_install(tmp_path, monkeypatch, mounted):
+    checkout = tmp_path / "hermes-agent"
+    (checkout / "terminal_backends").mkdir(parents = True)
+    entries = '    ("composer-pastes", "composer-pastes"),\n'
+    if mounted:
+        entries += '    ("pastes", "pastes"),\n'
+    (checkout / "terminal_backends" / "credential_files.py").write_text(
+        f"_CACHE_DIRS = [\n{entries}]\n", encoding = "utf-8"
+    )
+    launcher = checkout / ".hermes" / "bin" / "hermes"
+    launcher.parent.mkdir(parents = True)
+    launcher.write_text("", encoding = "utf-8")
+    stale = tmp_path / "home"
+    (stale / "hermes-agent" / "terminal_backends").mkdir(parents = True)
+    (stale / "hermes-agent" / "terminal_backends" / "credential_files.py").write_text(
+        "_CACHE_DIRS = []\n" if mounted else '_CACHE_DIRS = [("pastes", "pastes")]\n',
+        encoding = "utf-8",
+    )
+    monkeypatch.setattr(start, "_hermes_user_home", lambda configured = "": stale)
+    monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: str(launcher))
+    # The launched install wins over a stale default checkout.
+    assert start._hermes_mounts_pastes_itself() is mounted
+    monkeypatch.setattr(start.shutil, "which", lambda name, *a, **k: None)
+    assert start._hermes_mounts_pastes_itself() is not mounted
+
+
 def test_write_hermes_config_keeps_user_fields_on_the_provider(hermes_config):
     yaml = pytest.importorskip("yaml")
     start.write_hermes_config(BASE, MODEL, hermes_config, {"temperature": 0.2})
@@ -7945,6 +8501,350 @@ def test_connect_pi_no_launch(fake_studio, tmp_path, monkeypatch):
     settings = json.loads((home / ".pi" / "agent" / "settings.json").read_text())
     assert settings == {"packages": ["npm:pi-mine"]}
     assert not (user_agent_dir / "models.json").exists()
+
+
+def _pi_user_logins(user_agent_dir: Path) -> None:
+    (user_agent_dir / "extensions").mkdir()
+    (user_agent_dir / "extensions" / "mine.ts").write_text("export default () => {};\n")
+    (user_agent_dir / "auth.json").write_text(
+        json.dumps(
+            {
+                "openrouter": {"type": "api_key", "key": "sk-or-secret"},
+                "anthropic": {"type": "oauth", "refresh": "rt-secret"},
+            }
+        )
+    )
+    (user_agent_dir / "models-store.json").write_text('{"openrouter": {"models": ["or-new"]}}')
+    (user_agent_dir / "models.json").write_text(
+        """{
+  // my summarizer
+  "providers": {
+    "summarizer": {"baseUrl": "http://127.0.0.1:9/v1", "api": "openai-completions", "apiKey": "sk-sum-secret", "models": [{"id": "sum-1"}],},
+    "unsloth": {"baseUrl": "http://stale/v1", "apiKey": "stale"},
+  },
+}
+"""
+    )
+
+
+def _pi_session(tmp_path) -> Path:
+    agent_dir = tmp_path / "session" / ".pi" / "agent"
+    start.write_pi_config(BASE, "sk-unsloth-abc", MODEL, agent_dir / "models.json")
+    return agent_dir
+
+
+def _pi_providers(agent_dir: Path) -> dict:
+    return json.loads((agent_dir / "models.json").read_text())["providers"]
+
+
+def test_pi_keeps_user_logins_out_by_default(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    command = _capture_launch(monkeypatch, ["pi"])["command"]
+    assert command[1:] == ["--provider", "unsloth", "--model", MODEL["id"]]
+
+    result = CliRunner().invoke(start.start_app, ["pi", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    agent_dir = tmp_path / "agents" / "pi" / ".pi" / "agent"
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+    for name in (*start._PI_USER_PROVIDER_FILES, start._PI_USER_PROVIDERS_MANIFEST):
+        assert not os.path.lexists(agent_dir / name)
+
+
+def test_pi_share_providers_reaches_the_launched_session(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    seen = {}
+    real = start.write_pi_user_providers
+
+    def spy(agent_dir, share):
+        real(agent_dir, share)
+        seen["providers"] = _pi_providers(agent_dir)
+        seen["auth"] = json.loads((agent_dir / "auth.json").read_text())
+
+    monkeypatch.setattr(start, "write_pi_user_providers", spy)
+    captured = _capture_launch(monkeypatch, ["pi", "--share-providers"])
+    assert sorted(seen["providers"]) == ["summarizer", "unsloth"]
+    assert seen["providers"]["unsloth"]["apiKey"] == "sk-unsloth-feedfacefeedface"
+    assert seen["auth"]["openrouter"]["key"] == "sk-or-secret"
+    # The throwaway session is gone; the user's own files are not.
+    assert not Path(captured["env"]["PI_CODING_AGENT_DIR"]).exists()
+    assert json.loads((user_agent_dir / "auth.json").read_text())["anthropic"]["refresh"]
+    assert "stale" in (user_agent_dir / "models.json").read_text()
+
+    result = CliRunner().invoke(start.start_app, ["pi", "--share-providers", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "summarizer" in _pi_providers(tmp_path / "agents" / "pi" / ".pi" / "agent")
+
+
+def test_continue_replays_pi_share_providers(fake_studio, tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    _capture_launch(monkeypatch, ["pi", "--persist", "--share-providers"])
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert "summarizer" in _pi_providers(Path(resumed["env"]["PI_CODING_AGENT_DIR"]))
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "asserts POSIX symlinks")
+def test_write_pi_user_providers_links_logins_and_merges_providers(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert capsys.readouterr().err == ""
+
+    for name in start._PI_USER_PROVIDER_FILES:
+        assert (agent_dir / name).is_symlink()
+        assert (agent_dir / name).resolve() == (user_agent_dir / name).resolve()
+    providers = _pi_providers(agent_dir)
+    assert providers["summarizer"]["apiKey"] == "sk-sum-secret"
+    assert providers["unsloth"] == {
+        "api": "openai-completions",
+        "baseUrl": f"{BASE}/v1",
+        "apiKey": "sk-unsloth-abc",
+        "models": [{"id": MODEL["id"], "contextWindow": 131072, "maxTokens": 32000}],
+    }
+    assert json.loads((agent_dir / start._PI_USER_PROVIDERS_MANIFEST).read_text()) == {
+        "files": {name: {"mode": "symlink"} for name in start._PI_USER_PROVIDER_FILES},
+        "providers": {"summarizer": start._pi_entry_mark(providers["summarizer"])},
+    }
+    if os.name != "nt":
+        assert (agent_dir / "models.json").stat().st_mode & 0o077 == 0
+    # A login made inside the session is the user's own login.
+    (agent_dir / "auth.json").write_text('{"google": {"type": "api_key", "key": "g"}}')
+    assert json.loads((user_agent_dir / "auth.json").read_text()) == {
+        "google": {"type": "api_key", "key": "g"}
+    }
+    shutil.rmtree(agent_dir.parent.parent)
+    assert (user_agent_dir / "auth.json").is_file() and (user_agent_dir / "models.json").is_file()
+
+
+def test_write_pi_user_providers_refreshes_and_undoes_a_persisted_session(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    start.write_pi_user_providers(agent_dir, True)
+    config = json.loads((agent_dir / "models.json").read_text())
+    config["providers"]["session-only"] = {"baseUrl": "http://s/v1"}
+    (agent_dir / "models.json").write_text(json.dumps(config))
+    (user_agent_dir / "models.json").write_text(
+        json.dumps({"providers": {"replacement": {"baseUrl": "http://r/v1"}}})
+    )
+    (user_agent_dir / "models-store.json").unlink()
+
+    start.write_pi_config(BASE, "sk-unsloth-new", MODEL, agent_dir / "models.json")
+    start.write_pi_user_providers(agent_dir, True)
+
+    providers = _pi_providers(agent_dir)
+    assert sorted(providers) == ["replacement", "session-only", "unsloth"]
+    assert providers["unsloth"]["apiKey"] == "sk-unsloth-new"
+    assert not os.path.lexists(agent_dir / "models-store.json")
+    assert json.loads((agent_dir / "auth.json").read_text())["openrouter"]
+
+    start.write_pi_user_providers(agent_dir, False)
+
+    assert sorted(_pi_providers(agent_dir)) == ["session-only", "unsloth"]
+    for name in (*start._PI_USER_PROVIDER_FILES, start._PI_USER_PROVIDERS_MANIFEST):
+        assert not os.path.lexists(agent_dir / name)
+    assert json.loads((user_agent_dir / "auth.json").read_text())["openrouter"]
+
+
+def test_write_pi_user_providers_replaces_the_placeholder_pi_leaves(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    for name in start._PI_USER_PROVIDER_FILES:
+        (agent_dir / name).write_text("{}")
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert json.loads((agent_dir / "auth.json").read_text())["anthropic"]["refresh"] == "rt-secret"
+    assert json.loads((agent_dir / "models-store.json").read_text())["openrouter"]
+
+
+def test_write_pi_user_providers_falls_back_to_a_hard_link(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+
+    def no_symlink(
+        self,
+        target,
+        target_is_directory = False,
+    ):
+        raise OSError("symlink privilege not held")
+
+    monkeypatch.setattr(Path, "symlink_to", no_symlink)
+    start.write_pi_user_providers(agent_dir, True)
+
+    manifest = json.loads((agent_dir / start._PI_USER_PROVIDERS_MANIFEST).read_text())
+    assert manifest["files"]["auth.json"] == {"mode": "hardlink"}
+    assert not (agent_dir / "auth.json").is_symlink()
+    assert os.path.samefile(agent_dir / "auth.json", user_agent_dir / "auth.json")
+    # Pi rewrites the file in place, so the refreshed login lands in the user's file too.
+    with open(agent_dir / "auth.json", "w") as handle:
+        handle.write('{"anthropic": {"type": "oauth", "refresh": "rt-rotated"}}')
+    assert "rt-rotated" in (user_agent_dir / "auth.json").read_text()
+
+    start.write_pi_user_providers(agent_dir, False)
+    assert not (agent_dir / "auth.json").exists()
+    assert "rt-rotated" in (user_agent_dir / "auth.json").read_text()
+
+
+def test_write_pi_user_providers_copies_only_keys_when_nothing_links(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    monkeypatch.setattr(start, "_link_pi_user_file", lambda source, target: None)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    warned = capsys.readouterr().err
+    assert "aren't shared: anthropic." in warned and "secret" not in warned
+    assert json.loads((agent_dir / "auth.json").read_text()) == {
+        "openrouter": {"type": "api_key", "key": "sk-or-secret"}
+    }
+    assert json.loads((agent_dir / "models-store.json").read_text())["openrouter"]
+    if os.name != "nt":
+        assert (agent_dir / "auth.json").stat().st_mode & 0o077 == 0
+
+    # A login made in the session survives the refresh and the undo; the copies do not.
+    auth = json.loads((agent_dir / "auth.json").read_text())
+    auth["google"] = {"type": "api_key", "key": "g"}
+    (agent_dir / "auth.json").write_text(json.dumps(auth))
+    (user_agent_dir / "auth.json").write_text(
+        json.dumps({"groq": {"type": "api_key", "key": "sk-groq"}})
+    )
+    start.write_pi_user_providers(agent_dir, True)
+    assert capsys.readouterr().err == ""
+    assert sorted(json.loads((agent_dir / "auth.json").read_text())) == ["google", "groq"]
+    start.write_pi_user_providers(agent_dir, False)
+    assert json.loads((agent_dir / "auth.json").read_text()) == {
+        "google": {"type": "api_key", "key": "g"}
+    }
+    assert json.loads((user_agent_dir / "auth.json").read_text()) == {
+        "groq": {"type": "api_key", "key": "sk-groq"}
+    }
+
+
+def test_write_pi_user_providers_keeps_entries_replaced_in_the_session(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    monkeypatch.setattr(start, "_link_pi_user_file", lambda source, target: None)
+    start.write_pi_user_providers(agent_dir, True)
+
+    auth = json.loads((agent_dir / "auth.json").read_text())
+    auth["openrouter"] = {"type": "api_key", "key": "sk-or-session"}
+    (agent_dir / "auth.json").write_text(json.dumps(auth))
+    config = json.loads((agent_dir / "models.json").read_text())
+    config["providers"]["summarizer"]["baseUrl"] = "http://session/v1"
+    (agent_dir / "models.json").write_text(json.dumps(config))
+
+    for share in (True, False):
+        start.write_pi_user_providers(agent_dir, share)
+        assert (
+            json.loads((agent_dir / "auth.json").read_text())["openrouter"]["key"]
+            == "sk-or-session"
+        )
+        assert _pi_providers(agent_dir)["summarizer"]["baseUrl"] == "http://session/v1"
+    assert "sk-or-secret" in (user_agent_dir / "auth.json").read_text()
+
+
+def test_write_pi_user_providers_never_shares_a_user_unsloth_login(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    auth = json.loads((user_agent_dir / "auth.json").read_text())
+    auth["unsloth"] = {"type": "api_key", "key": "sk-user-unsloth"}
+    (user_agent_dir / "auth.json").write_text(json.dumps(auth))
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert not (agent_dir / "auth.json").is_symlink()
+    session_auth = json.loads((agent_dir / "auth.json").read_text())
+    assert "unsloth" not in session_auth and session_auth["openrouter"]["key"] == "sk-or-secret"
+    assert _pi_providers(agent_dir)["unsloth"]["apiKey"] == "sk-unsloth-abc"
+    assert "sk-user-unsloth" in (user_agent_dir / "auth.json").read_text()
+
+
+def test_write_pi_user_providers_keeps_logins_made_in_the_session(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    (agent_dir / "auth.json").write_text('{"openrouter": {"type": "api_key", "key": "session"}}')
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert not (agent_dir / "auth.json").is_symlink()
+    assert json.loads((agent_dir / "auth.json").read_text()) == {
+        "openrouter": {"type": "api_key", "key": "session"}
+    }
+    assert "aren't shared: anthropic." in capsys.readouterr().err
+    assert "sk-or-secret" in (user_agent_dir / "auth.json").read_text()
+
+
+def test_write_pi_user_providers_never_leaves_a_dangling_link(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+    for name in (*start._PI_USER_PROVIDER_FILES, start._PI_USER_PROVIDERS_MANIFEST):
+        assert not os.path.lexists(agent_dir / name)
+    assert list(user_agent_dir.iterdir()) == []
+
+
+def test_write_pi_user_providers_reports_files_it_cannot_parse(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    (user_agent_dir / "models.json").write_text("{not json")
+    agent_dir = _pi_session(tmp_path)
+    (agent_dir / "auth.json").write_text("[broken")
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    warned = capsys.readouterr().err.replace("\n", "")
+    assert f"couldn't parse {agent_dir / 'auth.json'}" in warned
+    assert f"couldn't parse {user_agent_dir / 'models.json'}" in warned
+    assert (agent_dir / "auth.json").read_text() == "[broken"
+    assert (user_agent_dir / "models.json").read_text() == "{not json"
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+
+
+def test_write_pi_user_providers_uses_inherited_agent_dir(tmp_path, monkeypatch):
+    _pi_user_agent_dir(tmp_path, monkeypatch)
+    configured = tmp_path / "custom-pi"
+    configured.mkdir()
+    _pi_user_logins(configured)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(configured))
+    agent_dir = _pi_session(tmp_path)
+
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert "summarizer" in _pi_providers(agent_dir)
+    assert os.path.samefile(agent_dir / "auth.json", configured / "auth.json")
+
+
+def test_write_pi_user_providers_skips_a_windows_pi_under_wsl(tmp_path, monkeypatch, capsys):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    _pi_user_logins(user_agent_dir)
+    agent_dir = _pi_session(tmp_path)
+    start.write_pi_user_providers(agent_dir, True)
+    assert "summarizer" in _pi_providers(agent_dir)
+
+    monkeypatch.setattr(start, "_wsl_windows_executable", lambda _: "/mnt/c/npm/pi.cmd")
+    start.write_pi_user_providers(agent_dir, True)
+
+    assert "WSL" in capsys.readouterr().err
+    assert list(_pi_providers(agent_dir)) == ["unsloth"]
+    assert not os.path.lexists(agent_dir / "auth.json")
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason = "needs git")
@@ -8560,6 +9460,34 @@ def test_agent_config_declares_image_input_only_for_a_vision_model(
     assert _generated_image_input(tmp_path, agent, vibe_env) is vision
 
 
+def test_openclaw_keeps_reasoning_only_for_a_thinking_model(fake_studio, tmp_path, monkeypatch):
+    http_json = start._http_json
+    thinking = {"on": True}
+
+    def with_reasoning(method, url, *args, **kwargs):
+        answer = http_json(method, url, *args, **kwargs)
+        if url.split("?")[0].endswith("/api/inference/status"):
+            answer["supports_reasoning"] = thinking["on"]
+        return answer
+
+    monkeypatch.setattr(start, "_http_json", with_reasoning)
+    config = tmp_path / "agents" / "openclaw" / "openclaw.json"
+
+    def written_model():
+        result = CliRunner().invoke(start.start_app, ["openclaw", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        return json.loads(config.read_text())["models"]["providers"]["unsloth"]["models"][0]
+
+    model = written_model()
+    assert model["reasoning"] is True
+    assert model["compat"] == {"supportsReasoningEffort": False}
+
+    thinking["on"] = False
+    model = written_model()
+    assert "reasoning" not in model
+    assert "compat" not in model
+
+
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -8643,7 +9571,7 @@ def launched(monkeypatch):
     return calls
 
 
-_AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"]}
+_AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"], "vibe": ["-p", "hi"]}
 
 
 @pytest.mark.parametrize(
@@ -8658,6 +9586,13 @@ _AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"]}
         ("opencode", 8_192, "too few", 32768),
         ("opencode", 16_384, "tight", 32768),
         ("opencode", 32_768, "ok", None),
+        ("vibe", 8_192, "too few", 32768),
+        ("vibe", 13_333, "too few", 32768),
+        ("vibe", 14_336, "too few", 32768),
+        ("vibe", 16_384, "tight", 32768),
+        ("vibe", 24_576, "tight", 32768),
+        ("vibe", 32_768, "ok", None),
+        ("vibe", 131_072, "ok", None),
     ],
 )
 @pytest.mark.parametrize("mode", ["tui", "args", "no-launch"])
@@ -8676,6 +9611,69 @@ def test_agent_checks_the_context_fits_its_own_prompt(
     assert ("so it will compact often" in result.output) is (outcome == "tight")
     assert (f"--max-seq-length {suggested}" in result.output) is (suggested is not None)
     assert bool(launched) is (mode != "no-launch" and not refused)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--lean"], ["--tools=Bash,Read,Edit,Write"], ["--tools", "Bash,Read,Edit,Write"]],
+)
+def test_claude_basic_tools_use_small_context_without_reloading(fake_studio, launched, flags):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+    result = CliRunner().invoke(start.start_app, ["claude", *flags, "-p", "hi"])
+    assert result.exit_code == 0, result.output
+    assert "too few" not in result.output
+    assert "16,000" not in result.output
+    [command] = launched
+    assert any("Bash,Read,Edit,Write" in arg for arg in command)
+    assert "--bare" not in command
+    assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_claude_offers_basic_tools_in_terminal_and_remembers_choice(
+    fake_studio, launched, monkeypatch, accept
+):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+
+    def terminal(*args):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+
+    monkeypatch.setattr(start, "_require_gguf_for_agent", terminal)
+    runner = CliRunner()
+    result = runner.invoke(start.start_app, ["claude"], input = "y\n" if accept else "n\n")
+    assert result.exit_code == (0 if accept else 1), result.output
+    assert "Start with basic coding tools" in result.output
+    assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
+    if accept:
+        assert "--tools=Bash,Read,Edit,Write" in launched[0]
+        result = runner.invoke(start.start_app, ["--continue"])
+        assert result.exit_code == 0, result.output
+        assert "--tools=Bash,Read,Edit,Write" in launched[1]
+    else:
+        assert not launched
+        assert "Add --lean" in result.output
+
+
+def test_codex_lean_script_uses_native_profile(fake_studio, monkeypatch):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+    monkeypatch.setattr(start, "_codex_supports_model_catalog", lambda: True)
+    recorded = {}
+
+    def launch(command, env, **kwargs):
+        recorded["command"] = command
+        profile = Path(env["CODEX_HOME"]) / "unsloth_api_lean.config.toml"
+        recorded["profile"] = _parse_toml(profile.read_text())
+        return 0
+
+    monkeypatch.setattr(start, "_launch", launch)
+    args = ["exec", "--skip-git-repo-check", "hi"]
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean", *args])
+    assert result.exit_code == 0, result.output
+    assert recorded["command"][:4] == ["codex", "--oss", "--profile", "unsloth_api_lean"]
+    assert recorded["command"][-len(args) :] == args
+    assert recorded["profile"]["web_search"] == "disabled"
 
 
 def test_opencode_v2_prompt_fits_where_v1_does_not(fake_studio, launched, monkeypatch):
@@ -8734,7 +9732,7 @@ def test_claude_compaction_point_matches_claude_code(window, compacts_at):
 
 
 @pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize("agent", ["claude", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "opencode", "vibe"])
 def test_agent_context_check_refuses_before_installing_or_loading(
     fake_studio, launched, monkeypatch, agent, running
 ):
@@ -8749,7 +9747,8 @@ def test_agent_context_check_refuses_before_installing_or_loading(
     assert "unsloth/other-GGUF would load with 8,192 tokens of context, too few" in result.output
     assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
     assert not launched
-    assert bool(requirements) is running
+    assert bool(requirements) is (running and agent != "vibe")
+    assert ("for a Connection" in result.output) is (agent != "vibe")
 
 
 @pytest.mark.parametrize("agent", ["claude", "opencode"])
@@ -8768,7 +9767,9 @@ def test_agent_context_check_on_a_connection_never_suggests_a_resize(fake_studio
     assert not launched
 
 
-@pytest.mark.parametrize("agent, suggested", [("claude", 65536), ("opencode", 32768)])
+@pytest.mark.parametrize(
+    "agent, suggested", [("claude", 65536), ("opencode", 32768), ("vibe", 32768)]
+)
 @pytest.mark.parametrize("variant", [None, "Q8_0"])
 def test_agent_context_retry_keeps_the_requested_model(
     fake_studio, launched, agent, suggested, variant
@@ -8804,7 +9805,7 @@ def test_agent_context_check_does_not_resize_a_connection(fake_studio):
     assert "--max-seq-length 65536" not in result.output
 
 
-@pytest.mark.parametrize("agent", ["claude", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "opencode", "vibe"])
 def test_agent_context_retry_keeps_the_load_flags(fake_studio, launched, agent):
     flags = ["--no-load-in-4bit", "--tensor-parallel", "--gpu-memory-mode", "manual"]
     args = [
@@ -8867,6 +9868,10 @@ def test_agent_context_retry_names_a_typed_key_without_echoing_it(fake_studio, l
         ("claude", ["--resume"], 65536),
         ("opencode", ["-c"], 32768),
         ("opencode", ["--session", "ses_1", "--fork"], 32768),
+        ("vibe", ["--continue"], 32768),
+        ("vibe", ["--resume", "abc123"], 32768),
+        ("vibe", ["--session-id", "0b7c5f2e-1d3a-4b6c-9e8f-2a1b3c4d5e6f"], 32768),
+        ("vibe", ["--resume"], 32768),
     ],
 )
 def test_agent_context_check_refuses_a_resumed_session(
@@ -8880,7 +9885,12 @@ def test_agent_context_check_refuses_a_resumed_session(
 
 
 @pytest.mark.parametrize(
-    "agent, args", [("claude", ["-p", "SECRET_PROMPT"]), ("opencode", ["run", "SECRET_PROMPT"])]
+    "agent, args",
+    [
+        ("claude", ["-p", "SECRET_PROMPT"]),
+        ("opencode", ["run", "SECRET_PROMPT"]),
+        ("vibe", ["-p", "SECRET_PROMPT"]),
+    ],
 )
 def test_agent_context_warning_never_echoes_a_scripted_prompt(fake_studio, launched, agent, args):
     fake_studio.state["models"] = [{**MODEL, "context_length": 8_192}]
@@ -8914,7 +9924,9 @@ def test_opencode_context_retry_keeps_max_tokens(fake_studio, launched):
     assert launched
 
 
-@pytest.mark.parametrize("agent, suggested", [("claude", 65536), ("opencode", 32768)])
+@pytest.mark.parametrize(
+    "agent, suggested", [("claude", 65536), ("opencode", 32768), ("vibe", 32768)]
+)
 def test_agent_context_retry_restarts_the_model_after_fitting(
     fake_studio, launched, monkeypatch, agent, suggested
 ):
@@ -9040,6 +10052,93 @@ def test_vibe_env_compaction_threshold_fits_the_window(window):
     low = max(min(50_000, window // 2), 10_000)
     high = window - min(24_000, math.ceil(window / 4))
     assert low <= models[0]["auto_compact_threshold"] <= high
+
+
+def test_antigravity_launch_routes_selected_model_without_editing_user_settings(
+    fake_studio, monkeypatch
+):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/agy")
+    settings = {}
+    write = start._write_private_json
+
+    def record(path, data):
+        if path.name == "settings.json":
+            settings.update(data)
+        write(path, data)
+
+    monkeypatch.setattr(start, "_write_private_json", record)
+    captured = _capture_launch(
+        monkeypatch, ["antigravity", "--yolo", "--continue", "--", "-p", "hello"]
+    )
+    command, env = captured["command"], captured["env"]
+    assert command[0] == "/usr/local/bin/agy"
+    assert command[-6:] == [
+        "--model",
+        "unsloth",
+        "--dangerously-skip-permissions",
+        "--continue",
+        "-p",
+        "hello",
+    ]
+    assert not Path(command[command.index("--settings") + 1]).exists()
+    assert settings["modelProvider"] == "gemini"
+    custom = settings["customModelsConfig"]["customModels"]["unsloth"]
+    assert custom["label"] == MODEL["id"]
+    assert custom["maxTokens"] - 65536 == MODEL["context_length"] * 3 // 4
+    assert env["GOOGLE_GEMINI_BASE_URL"].startswith("http://127.0.0.1:")
+    assert env["GEMINI_API_KEY"] and env["GEMINI_API_KEY"] != "sk-unsloth-feedfacefeedface"
+    assert "UNSLOTH_API_KEY" not in env
+
+
+def test_antigravity_no_launch_prints_replayable_launcher_command(fake_studio):
+    result = CliRunner().invoke(
+        start.start_app, ["antigravity", "--no-launch", "--temperature", "0.2", "--", "-p", "hello"]
+    )
+    assert result.exit_code == 0, result.output
+    assert _launch_command(result.output) == [
+        "unsloth",
+        "start",
+        "antigravity",
+        "--model",
+        MODEL["id"],
+        "--temperature",
+        "0.2",
+        "--",
+        "-p",
+        "hello",
+    ]
+    assert "GOOGLE_GEMINI_BASE_URL" not in result.output
+
+
+def test_antigravity_no_launch_replays_the_inferred_local_checkpoint(fake_studio, monkeypatch):
+    local_path = "/srv/models/local-checkpoint"
+    public_id = "local-checkpoint"
+    fake_studio.state["models"] = [{"id": public_id, "loaded": True, "context_length": 32768}]
+    monkeypatch.setattr(
+        start,
+        "_inference_status",
+        lambda *args: {
+            "active_model": public_id,
+            "model_identifier": local_path,
+            "requested_context_length": 32768,
+        },
+    )
+    load_targets = []
+
+    def load(base, key, model, options, payload):
+        load_targets.append(payload["model_path"])
+        return {"status": "already_loaded", "model": public_id}
+
+    monkeypatch.setattr(start, "_load_model_with_progress", load)
+    runner = CliRunner()
+    preview = runner.invoke(
+        start.start_app, ["antigravity", "--no-launch", "--context-length", "32768"]
+    )
+    assert preview.exit_code == 0, preview.output
+    command = _launch_command(preview.output)
+    replay = runner.invoke(start.start_app, [*command[2:], "--no-launch"])
+    assert replay.exit_code == 0, replay.output
+    assert load_targets == [local_path, local_path]
 
 
 def test_connect_vibe_no_launch_uses_env_only(fake_studio, tmp_path):
@@ -10250,6 +11349,7 @@ def _capture_launch(monkeypatch, argv):
     ):
         captured["command"] = command
         captured["env"] = env
+        captured["cwd"] = os.getcwd()
         return SimpleNamespace(returncode = 0)
 
     monkeypatch.setattr(start.subprocess, "run", run)
@@ -10333,6 +11433,455 @@ def test_resume_persist_only_agents_have_no_resume_token(fake_studio, monkeypatc
         captured = _capture_launch(monkeypatch, [agent, "--persist"])
         assert "resume" not in captured["command"]
         assert "--continue" not in captured["command"]
+
+
+def test_bare_continue_reopens_the_last_agent_and_model(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    first = _capture_launch(monkeypatch, ["codex", "--persist"])
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert resumed["command"] == [*first["command"], "resume", "--last"]
+    assert resumed["env"]["CODEX_HOME"] == str(tmp_path / "agents" / "codex")
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_bare_continue_uses_the_original_workspace(agent, fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: f"/usr/local/bin/{agent}")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    original = tmp_path / "original"
+    caller = tmp_path / "caller"
+    original.mkdir()
+    caller.mkdir()
+    monkeypatch.chdir(original)
+    first = _capture_launch(monkeypatch, [agent, "--persist"])
+    monkeypatch.chdir(caller)
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+
+    assert Path(first["cwd"]).resolve() == original.resolve()
+    assert Path(resumed["cwd"]).resolve() == original.resolve()
+    assert Path.cwd() == caller.resolve()
+
+
+def test_bare_continue_keeps_the_caller_directory_for_legacy_records(
+    fake_studio, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    _capture_launch(monkeypatch, ["codex", "--persist"])
+    saved = start._last_start_path()
+    record = json.loads(saved.read_text())
+    record.pop("cwd", None)
+    start._write_private_json(saved, record)
+    monkeypatch.chdir(tmp_path)
+
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert Path(resumed["cwd"]).resolve() == tmp_path.resolve()
+
+
+def test_bare_continue_reports_a_removed_workspace(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    original = tmp_path / "original"
+    original.mkdir()
+    monkeypatch.chdir(original)
+    _capture_launch(monkeypatch, ["codex", "--persist"])
+    monkeypatch.chdir(tmp_path)
+    original.rmdir()
+
+    result = CliRunner().invoke(start.start_app, ["--continue"])
+    assert result.exit_code != 0
+    assert "Could not reopen the last agent workspace" in result.output
+
+
+def test_short_continue_reopens_claude_with_its_own_continue(fake_studio, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    _capture_launch(monkeypatch, ["claude"])
+    resumed = _capture_launch(monkeypatch, ["-c"])
+    assert resumed["command"][1:] == ["--model", MODEL["id"], "--continue"]
+
+
+def test_continue_replays_typed_options_but_not_yolo(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    _capture_launch(
+        monkeypatch, ["claude", "--temperature", "0.3", "--no-serve", "--yolo", "--print", "hi"]
+    )
+    last = json.loads((tmp_path / "last_start.json").read_text())
+    assert last["args"] == ["--temperature", "0.3", "--no-serve"]
+    replayed = []
+    monkeypatch.setattr(
+        start, "_typed_options", lambda ctx: replayed.append(dict(ctx.params)) or []
+    )
+    _capture_launch(monkeypatch, ["--continue"])
+    assert replayed[0]["temperature"] == 0.3
+    assert replayed[0]["serve"] is False
+    assert replayed[0]["yolo"] is False
+
+
+def _reload(
+    monkeypatch,
+    status,
+    load,
+    named = True,
+    model = "unsloth/Qwen3-0.6B",
+):
+    status = {"active_model": model, "model_identifier": model, **status}
+    payloads = []
+    monkeypatch.setattr(start, "_loaded_models", lambda *a: [{"id": model, "loaded": True}])
+    monkeypatch.setattr(start, "_inference_status", lambda *a, **k: status)
+    monkeypatch.setattr(start, "_model_status", lambda *a, **k: status)
+    monkeypatch.setattr(
+        start,
+        "_load_model_with_progress",
+        lambda base, key, model, load, payload: payloads.append(payload)
+        or {"status": "already_loaded", "model": model},
+    )
+    start._resolve_model(BASE, "key", model if named else None, load)
+    return payloads
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "status, load, forced",
+    [
+        ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [0]}, dict(gpus = "1"), True),
+        ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [1]}, dict(gpus = "1"), False),
+        ({"is_gguf": False, "requested_gpu_ids": None, "gpu_ids": [1]}, dict(gpus = "1"), False),
+        ({"is_gguf": False, **_VLLM_FP8}, dict(engine = "vllm", engine_precision = "fp8"), False),
+        (
+            {"is_gguf": True, "spec_drafter_kind": "mtp", "spec_fallback_reason": "no_sidecar"},
+            dict(spec_draft_n_max = 8),
+            False,
+        ),
+        (
+            {"is_gguf": False, "engine": "vllm", "requested_gpu_ids": [0]},
+            dict(supplied = frozenset({"gpus"})),
+            False,
+        ),
+        ({"is_gguf": True, "gguf_variant": "UD-IQ1_S"}, dict(engram = "IQ4_NL"), False),
+    ],
+)
+def test_reload_is_forced_only_where_the_server_dedupe_misses(
+    monkeypatch, status, load, forced, named
+):
+    payloads = _reload(monkeypatch, status, start.LoadOptions(**load), named)
+    assert len(payloads) == 1 and payloads[0].get("force_reload", False) is forced
+
+
+def test_named_vllm_resident_keeps_its_engine_when_only_the_gpus_are_named(monkeypatch, capsys):
+    status = {
+        "is_gguf": False,
+        **_VLLM_FP8,
+        "engine_kv_cache_dtype": "fp8",
+        "requested_gpu_ids": [1],
+    }
+    assert _reload(monkeypatch, status, start.LoadOptions(gpus = "1")) == [
+        {
+            "model_path": "unsloth/Qwen3-0.6B",
+            "gpu_ids": [1],
+            **_VLLM_FP8,
+            "engine_kv_cache_dtype": "fp8",
+        }
+    ]
+    assert "Applying new load settings" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "requested, default, kept",
+    [
+        (2, 4, True),
+        (4, 4, False),
+        (2, None, False),
+    ],
+)
+def test_reload_keeps_only_a_chosen_slot_count(monkeypatch, requested, default, kept, named):
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "gpu_memory_mode": "auto",
+        "requested_gpu_ids": [1],
+        "requested_parallel_slots": requested,
+        "tensor_split": [0.6, 0.4],
+    }
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    payload = _reload(monkeypatch, status, start.LoadOptions(gpus = "1"), named)[0]
+    assert payload.get("n_parallel") == (requested if kept else None)
+    assert "tensor_split" not in payload and "force_reload" not in payload
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("default, sent", [(4, None), (8, 4), (None, 4)])
+def test_typed_slot_count_equal_to_the_default_stays_defaulted(monkeypatch, default, sent, named):
+    status = {"is_gguf": True, "gguf_variant": "Q4_K_M", "requested_parallel_slots": 4}
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    load = start.LoadOptions(parallel = 4, supplied = frozenset({"parallel"}))
+    assert _reload(monkeypatch, status, load, named)[0].get("n_parallel") == sent
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "gpus, kept", [("0,1", True), ("1,0", False), ("0,1,2", False), ("", False)]
+)
+def test_manual_split_is_carried_only_to_the_same_gpu_order(monkeypatch, gpus, kept, named):
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "gpu_memory_mode": "manual",
+        "requested_gpu_ids": [0, 1],
+        "tensor_split": [0.8, 0.2],
+    }
+    load = start.LoadOptions(gpus = gpus, supplied = frozenset({"gpus"}))
+    payload = _reload(monkeypatch, status, load, named)[0]
+    assert payload.get("tensor_split") == ([0.8, 0.2] if kept else None)
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("default", [2, None])
+def test_mlx_resident_keeps_its_slot_count(monkeypatch, default, named):
+    status = {"is_gguf": False, "is_mlx": True, "requested_parallel_slots": 2}
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    load = start.LoadOptions(max_seq_length = 8192)
+    assert _reload(monkeypatch, status, load, named)[0]["n_parallel"] == 2
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_blank_engram_replaces_the_resident_table(monkeypatch, named):
+    status = {"is_gguf": True, "gguf_variant": "Q4_K_M", "engram_precision": "Q8_0"}
+    load = start.LoadOptions(gguf_variant = "Q4_K_M", engram = "")
+    assert _reload(monkeypatch, status, load, named)[0]["engram_precision"] == ""
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("engine, carried", [("auto", None), ("vllm", False)])
+def test_engine_switch_drops_the_engines_forced_load_in_4bit(monkeypatch, engine, carried, named):
+    status = {"is_gguf": False, "engine": "vllm", "engine_precision": "int4", "load_in_4bit": False}
+    load = start.LoadOptions(engine = engine)
+    assert _reload(monkeypatch, status, load, named)[0].get("load_in_4bit") == carried
+
+
+def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda method, url, key, *a, **k: seen.append((method, url))
+        or {"default_parallel_slots": 4},
+    )
+    assert start._server_default_slots(BASE, "key") == 4
+    assert seen == [("GET", f"{BASE}/api/inference/llama-flags?managed_only=true")]
+    monkeypatch.setattr(start, "_http_json", lambda *a, **k: {})
+    assert start._server_default_slots(BASE, "key") is None
+    clamped = {"default_parallel_slots": 1, "parallel_slots_clamped": True}
+    monkeypatch.setattr(start, "_http_json", lambda *a, **k: clamped)
+    assert start._server_default_slots(BASE, "key") is None
+
+
+def test_inferred_speculative_mode_beats_carried_spec_flags(monkeypatch):
+    extras = ["--spec-type", "ngram-simple", "-fa", "on"]
+    status = {"is_gguf": True, "speculative_type": "auto", "requested_llama_extra_args": extras}
+    payload = _reload(monkeypatch, status, start.LoadOptions(speculative_type = "off"), False)[0]
+    assert payload["speculative_type"] == "off" and payload["llama_extra_args"] == ["-fa", "on"]
+    payload = _reload(monkeypatch, status, start.LoadOptions(parallel = 2), False)[0]
+    assert payload["llama_extra_args"] == extras
+
+
+_VLLM_LAUNCH = {
+    "engine": "vllm",
+    "engine_precision": "fp8",
+    "engine_parallelism": "pipeline",
+    "engine_mtp": "auto",
+    "engine_seed": None,
+    "engram_precision": "Q8_0",
+}
+_VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
+
+
+@pytest.mark.parametrize(
+    "status, payload, carried",
+    [
+        (
+            _VLLM_LAUNCH,
+            {},
+            {k: v for k, v in _VLLM_LAUNCH.items() if v is not None},
+        ),
+        (
+            _VLLM_LAUNCH,
+            {**_VLLM_ON, "engine_parallelism": "tensor"},
+            {"engram_precision": "Q8_0", "engine_mtp": "auto"},
+        ),
+        (_VLLM_LAUNCH, {"engine": "auto"}, {"engram_precision": "Q8_0"}),
+        ({"engine": "auto", "engine_precision": "auto"}, {}, {}),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0]},
+            {**_VLLM_ON, "engine_parallelism": "pipeline"},
+            {},
+        ),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0]},
+            {**_VLLM_ON, "engine_parallelism": "data"},
+            {},
+        ),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0, 1]},
+            {**_VLLM_ON, "engine_parallelism": "pipeline"},
+            {"gpu_ids": [0, 1]},
+        ),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0]},
+            {**_VLLM_ON, "engine_parallelism": "tensor"},
+            {"gpu_ids": [0]},
+        ),
+        (
+            {"engine": "vllm", "engine_parallelism": "pipeline", "requested_gpu_ids": [1]},
+            {"max_seq_length": 8192},
+            {"gpu_ids": [1], "engine": "vllm", "engine_parallelism": "pipeline"},
+        ),
+        (
+            {"engine": "vllm", "engine_parallelism": "pipeline", "requested_gpu_ids": [1]},
+            {**_VLLM_ON, "engine_parallelism": "pipeline"},
+            {"gpu_ids": [1]},
+        ),
+    ],
+)
+def test_resident_runtime_payload_carries_engine_engram_and_gpus(status, payload, carried):
+    assert start._resident_runtime_payload(status, payload) == carried
+
+
+@pytest.mark.parametrize(
+    "options, replayed, gpu_ids",
+    [
+        ("--gpus 1 --parallel 2 --speculative-type ngram", None, [1]),
+        (["--gpus", ""], ["--gpus", ""], None),
+    ],
+)
+def test_run_load_options_stay_off_the_agent_and_replay(
+    fake_studio, tmp_path, monkeypatch, options, replayed, gpu_ids
+):
+    options = options.split() if isinstance(options, str) else options
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/opencode")
+    argv = ["opencode", "--model", MODEL["id"], *options, "--run", "hi", "--", "--gpus", "x"]
+    captured = _capture_launch(monkeypatch, argv)
+    assert captured["command"][-5:] == ["--run", "hi", "--", "--gpus", "x"]
+    assert captured["command"].count("--gpus") == 1
+    assert json.loads((tmp_path / "last_start.json").read_text())["args"] == (replayed or options)
+    assert _load_payloads(fake_studio)[-1]["gpu_ids"] == gpu_ids
+
+
+def test_continue_replays_the_codex_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text('sandbox_mode = "workspace-write"\n')
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    _capture_launch(monkeypatch, ["codex", "--persist", "-p", "work"])
+    profile = tmp_path / "agents" / "codex" / "unsloth_api.config.toml"
+    profile.unlink()
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert resumed["command"][-2:] == ["resume", "--last"]
+    assert resumed["command"].count("--profile") == 1
+    assert _parse_toml(profile.read_text())["sandbox_mode"] == "workspace-write"
+
+
+def test_continue_keeps_positional_variant_and_server(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    _capture_launch(monkeypatch, ["claude", f"{MODEL['id']}:Q8_0", "--print", "hi"])
+    last = json.loads((tmp_path / "last_start.json").read_text())
+    assert last["model"] == f"{MODEL['id']}:Q8_0"
+    assert last["server"] == BASE
+
+
+def test_continue_allows_pi_subagent_without_persist(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/pi")
+    _capture_launch(monkeypatch, ["pi", "--as-subagent"])
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert resumed["command"][-1] == "--continue"
+    assert "UNSLOTH_PI_SUBAGENT_CONFIG" in resumed["env"]
+
+
+def test_continue_does_not_pin_a_path_loaded_residents_bare_name(
+    fake_studio, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    fake_studio.state["models"] = [{**MODEL, "id": "foo"}]
+    _capture_launch(monkeypatch, ["claude"])
+    assert json.loads((tmp_path / "last_start.json").read_text())["model"] is None
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert resumed["command"][1:] == ["--model", "foo", "--continue"]
+
+
+def test_continue_refuses_a_path_loaded_resident_that_was_replaced(fake_studio, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    fake_studio.state["models"] = [{**MODEL, "id": "Qwen3-8B-Q4_K_M"}]
+    _capture_launch(monkeypatch, ["claude"])
+    fake_studio.state["models"] = [{**MODEL, "id": "Qwen3-4B-Q4_K_M"}]
+    launched = []
+    monkeypatch.setattr(start.subprocess, "run", lambda *a, **k: launched.append(a))
+    result = CliRunner().invoke(start.start_app, ["--continue"])
+
+    assert result.exit_code == 1
+    assert launched == []
+    assert "Load Qwen3-8B-Q4_K_M in Unsloth again" in result.output
+
+
+def test_continue_keeps_the_quant_a_subagent_resolved(fake_studio, tmp_path, monkeypatch):
+    start._agent_ctx = SimpleNamespace(
+        info_name = "codex",
+        params = {"model": MODEL["id"], "persist": True, "as_subagent": True},
+        meta = {"unsloth_raw_args": []},
+        command = SimpleNamespace(params = []),
+    )
+    try:
+        start._remember_start(BASE, {"id": f"{MODEL['id']}:Q8_0"})
+    finally:
+        start._agent_ctx = None
+    assert json.loads((tmp_path / "last_start.json").read_text())["model"] == (
+        f"{MODEL['id']}:Q8_0"
+    )
+
+
+@pytest.mark.parametrize("has_sessions", [True, False])
+def test_continue_codex_subagent_kept_only_with_shared_sessions(
+    fake_studio, tmp_path, monkeypatch, has_sessions
+):
+    source = tmp_path / "user_codex"
+    (source / "sessions" if has_sessions else source).mkdir(parents = True)
+    monkeypatch.setattr(start, "_codex_source_home", lambda **_: source)
+    start._agent_ctx = SimpleNamespace(
+        info_name = "codex",
+        params = {"model": MODEL["id"], "as_subagent": True},
+        meta = {"unsloth_raw_args": []},
+        command = SimpleNamespace(params = []),
+    )
+    try:
+        start._remember_start(BASE, {"id": MODEL["id"]})
+    finally:
+        start._agent_ctx = None
+    assert json.loads((tmp_path / "last_start.json").read_text())["kept"] is has_sessions
+
+
+def test_continue_pins_a_primary_residents_quant(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    fake_studio.state["models"] = [{**MODEL, "quant": "Q8_0"}]
+    _capture_launch(monkeypatch, ["claude"])
+    last = json.loads((tmp_path / "last_start.json").read_text())
+    assert last["model"] == f"{MODEL['id']}:Q8_0"
+
+
+def test_continue_refuses_a_session_that_was_not_kept(fake_studio, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/hermes")
+    _capture_launch(monkeypatch, ["hermes"])
+    result = CliRunner().invoke(start.start_app, ["--continue"])
+    assert result.exit_code == 1
+    assert "nothing to resume" in result.output
+    assert "unsloth start hermes --persist" in result.output
+
+
+def test_continue_with_nothing_started_says_so(fake_studio):
+    result = CliRunner().invoke(start.start_app, ["--continue"])
+    assert result.exit_code == 1
+    assert "Nothing to continue yet" in result.output
 
 
 @pytest.mark.parametrize(
@@ -11818,6 +13367,34 @@ def test_require_gguf_for_agent_accepts_an_mlx_model(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
+    ("status", "accepted"),
+    [
+        # #23603: Strata loads GGUF only, from a shard path with no quant recorded.
+        ({"engine": "strata", "gguf_variant": None}, True),
+        ({"engine": "strata", "gguf_variant": "IQ1_M"}, True),
+        ({"engine": "vllm", "gguf_variant": "Q4_K_M"}, True),
+        ({"engine": "vllm", "gguf_variant": None}, False),
+        ({"engine": "auto", "gguf_variant": None}, False),
+    ],
+)
+def test_require_gguf_for_agent_reads_a_managed_engines_gguf(monkeypatch, capsys, status, accepted):
+    model = "Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002"
+    monkeypatch.setattr(start, "_is_hub_model_id", lambda name: False)
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: {"is_gguf": False, "is_mlx": False, "active_model": model, **status},
+    )
+    for agent in (start._CLAUDE_GGUF_AGENT, start._CODEX_GGUF_AGENT):
+        if accepted:
+            start._require_gguf_for_agent(agent, BASE, "sk-test", model)
+        else:
+            with pytest.raises(typer.Exit):
+                start._require_gguf_for_agent(agent, BASE, "sk-test", model)
+    assert ("needs a GGUF model" in capsys.readouterr().err) is not accepted
+
+
+@pytest.mark.parametrize(
     ("health", "loads_mlx"),
     [
         ({"device_type": "mac", "apple_silicon": True, "chat_only_reason": None}, True),
@@ -11825,6 +13402,26 @@ def test_require_gguf_for_agent_accepts_an_mlx_model(monkeypatch, capsys):
             {"device_type": "mac", "apple_silicon": True, "chat_only_reason": "mlx_unavailable"},
             False,
         ),
+        (
+            {
+                "device_type": "mac",
+                "apple_silicon": True,
+                "chat_only_reason": "no_torch",
+                "mlx_inference": True,
+            },
+            True,
+        ),
+        (
+            {
+                "device_type": "mac",
+                "apple_silicon": True,
+                "chat_only_reason": "no_torch",
+                "mlx_inference": False,
+            },
+            False,
+        ),
+        # An older server sends no mlx_inference: no_torch never had MLX there.
+        ({"device_type": "mac", "apple_silicon": True, "chat_only_reason": "no_torch"}, False),
         ({"device_type": "mac", "apple_silicon": False}, False),
         ({"device_type": "linux", "apple_silicon": False}, False),
         ({"status": "healthy"}, False),
@@ -12449,8 +14046,11 @@ def test_openclaw_memory_search_clears_a_stale_external_fallback(
     assert config["memory"]["search"]["provider"] == "openai-compatible"
 
 
-def test_direct_gguf_labels_keep_packed_and_grouped_quants():
-    # Mirrors model_config._extract_quant_label: prism-ml/Ternary-Bonsai-*-gguf ships all three.
+def test_picked_gguf_accepts_packed_and_grouped_quants(tmp_path):
+    from unsloth_cli._model_catalog import ModelEntry
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
     for name, label in (
         ("Ternary-Bonsai-8B-PQ2_0.gguf", "PQ2_0"),
         ("Ternary-Bonsai-8B-Q2_0.gguf", "Q2_0"),
@@ -12458,7 +14058,13 @@ def test_direct_gguf_labels_keep_packed_and_grouped_quants():
         ("Ternary-Bonsai-27B-Q2_g64.gguf", "Q2_g64"),
         ("Ternary-Bonsai-2-27B-PTQ1_0.gguf", "PTQ1_0"),
     ):
-        assert start._direct_gguf_variant_labels(name)[1] == label
+        file = tmp_path / name
+        file.write_bytes(b"GGUF" + bytes(4092))
+        load = start.LoadOptions(gguf_variant = label)
+        assert (
+            start._picked_load_options(ModelEntry("Downloaded", name, "gguf", str(file)), load)
+            == load
+        )
 
 
 GiB = 1024**3

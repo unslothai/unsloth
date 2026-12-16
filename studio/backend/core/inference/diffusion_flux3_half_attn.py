@@ -15,6 +15,7 @@ import math
 import os
 import threading
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX3_FP16_ATTN_ENV = "UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN"
 _MODULE = "diffusers.models.transformers.transformer_flux3"
@@ -107,7 +108,7 @@ def _half_dispatch(query, key, value, *args, **kwargs):
     amax = value.abs().amax(dim = (1, 3), keepdim = True).clamp_min(2.0**-100)
     scale = torch.exp2(torch.ceil(torch.log2(amax / V_TARGET)))
     out = stock(query.half(), key.half(), (value / scale).half(), *args, **kwargs)
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         _CALLS[0] += 1
     return out.float() * scale
 
@@ -119,9 +120,8 @@ def install_for_pipe(
     logger: Any = None,
     explicit_off: Any = None,
 ) -> bool:
-    """Idempotent. Stock unless FLUX.3 on sm70 / sm75, no explicit speed ``off`` (``explicit_off``; None reads
-    ``speed_mode``; a dense load's unset request resolving to off still engages), expected diffusers symbol, and the
-    RMSNorm bound proves Q / K fit."""
+    """Idempotent; only FLUX.3 on sm70/sm75 with no explicit speed off (explicit_off; unset still
+    engages on dense loads), expected diffusers symbol, RMSNorm bound proves Q/K fit."""
     import sys
 
     transformer = getattr(pipe, "transformer", None)

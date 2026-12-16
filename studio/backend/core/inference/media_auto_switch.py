@@ -226,18 +226,17 @@ async def _start_load(
 
     # A seeded snapshot loads by its repo id (an API load is cache only), so the load plans the
     # cached seed the locality check approved instead of opening dense shards the snapshot never held.
-    model_path = pick.model_path
     seeded_repo = None if pick.gguf_filename else seeded_cache_repo(pick.model_path)
     # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
     if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
         seeded_repo = None
+    model_path = seeded_repo or pick.model_path
     if owner == DIFFUSION:
         from models.inference import DiffusionLoadRequest
         from routes.inference import load_diffusion_model_gated
 
         family_override = None
         if seeded_repo:
-            model_path = seeded_repo
             # The listing named the family from the snapshot's manifest; an opaquely named repo id
             # carries no such evidence, so the load is told the family the manifest declared.
             family_override = seeded_family_override(pick.model_path, seeded_repo)
@@ -258,7 +257,7 @@ async def _start_load(
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
-                model_path = seeded_repo or model_path,
+                model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,

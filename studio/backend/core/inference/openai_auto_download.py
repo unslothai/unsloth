@@ -7,7 +7,6 @@ one download at a time; auto_map refused, so trust_remote_code is never granted 
 from __future__ import annotations
 
 import asyncio
-import shutil
 import threading
 import time
 from dataclasses import dataclass
@@ -257,7 +256,7 @@ def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
         for sibling in drop_shadowed_appledouble_siblings(list(siblings or []))
         if _is_selectable_repo_gguf(repo_id, getattr(sibling, "rfilename", "") or "")
     ]
-    plans = build_gguf_variant_plans(siblings)
+    plans = build_gguf_variant_plans(siblings, repo_id or None)
     sizes: dict[str, int] = {}
     for sibling in siblings:
         name = getattr(sibling, "rfilename", "") or ""
@@ -304,11 +303,12 @@ def _enough_disk(need_bytes: int) -> tuple[bool, int]:
     """Fails open on an unreadable cache root; the download worker runs its own preflight."""
     try:
         from hub.utils.hf_cache_state import hf_cache_root
+        from utils.download_capacity import download_free_bytes
 
         root = hf_cache_root(create = True)
         if root is None:
             return True, 0
-        free = shutil.disk_usage(root).free
+        free = download_free_bytes(root)
     except Exception:
         return True, 0
     return free >= need_bytes + _DISK_RESERVE_BYTES, free
@@ -670,7 +670,7 @@ async def _admit_and_start(
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
 
     plan = plan_for_variant(
-        build_gguf_variant_plans(list(getattr(info, "siblings", None) or [])), variant
+        build_gguf_variant_plans(list(getattr(info, "siblings", None) or []), repo_id), variant
     )
     if require_vision and not (plan and plan.mmproj_filenames):
         _release(active)

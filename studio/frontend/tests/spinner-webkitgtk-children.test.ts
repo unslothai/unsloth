@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Linux desktop app turns the children of svg.animate-spin, not the svg (WebKitGTK's compositor
-// wobbles a rotating layer). Browsers keep rotating the svg: a non-compositor rotation stalls when
-// the main thread does.
+// WebKitGTK wobbles a rotating layer, so the Linux app animates the svg children, not the svg.
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -24,12 +22,12 @@ const rules = [...CSS.matchAll(/([^{}@;]+)\{([^{}]*)\}/g)].map((m) => ({
 const bodyOf = (selector: string) =>
   rules.find((r) => r.selector === selector)?.body ?? "";
 
+// Gate on webkit-no-compositing, not webkit-cpu-paint: Skia's CPU path sets that one while compositing.
+const DESKTOP = "html.tauri.render-linux:not(.webkit-no-compositing)";
+
 test("the desktop app rotates the children of a spinning svg, not the svg", () => {
-  assert.match(
-    bodyOf("html.tauri.render-linux svg.animate-spin"),
-    /animation:\s*none/,
-  );
-  const child = bodyOf("html.tauri.render-linux svg.animate-spin > *");
+  assert.match(bodyOf(`${DESKTOP} svg.animate-spin`), /animation:\s*none/);
+  const child = bodyOf(`${DESKTOP} svg.animate-spin > *`);
   assert.match(child, /animation:\s*spin 1s linear infinite/);
   assert.match(child, /transform-box:\s*view-box/);
   assert.match(child, /transform-origin:\s*center/);
@@ -39,11 +37,20 @@ test("the desktop app rotates the children of a spinning svg, not the svg", () =
       /animation:/.test(r.body)
     ) {
       assert.ok(
-        r.selector.startsWith("html.tauri.render-linux "),
-        `browser-wide spin override: ${r.selector}`,
+        r.selector.startsWith(`${DESKTOP} `),
+        `spin override outside composited desktop launches: ${r.selector}`,
       );
     }
   }
+  assert.doesNotMatch(CSS, /webkit-cpu-paint[^{]*svg\.animate-spin/);
+});
+
+test("the no-compositing class is set from the shell's compositingOff answer only", () => {
+  const main = readFileSync(path.join(ROOT, "src/main.tsx"), "utf8");
+  assert.match(
+    main,
+    /if \(status\.compositingOff\) \{\s*document\.documentElement\.classList\.add\("webkit-no-compositing"\);/,
+  );
 });
 
 test("every reduced-motion spinner exception also covers the rotated children", () => {

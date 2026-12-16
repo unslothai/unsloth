@@ -4,7 +4,7 @@
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
   isHfCacheSnapshotPath,
-  isOllamaLinkPath,
+  isMaterializedOllamaLink,
   isStandaloneGgufPath,
   normalizeGgufVariantIdentity,
   normalizeModelIdentity,
@@ -14,8 +14,10 @@ import { looksLikeLocalPath } from "@/lib/local-path";
 
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 export {
+  isMaterializedOllamaLink,
   isNativeFileLabel,
   isOllamaLinkPath,
+  isOllamaMlxModelId,
   isOllamaModelId,
   isStandaloneGgufPath,
   ggufVariantsMatch,
@@ -24,6 +26,7 @@ export {
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 
 const MODEL_STORAGE_KEY_PREFIX = "v2:";
@@ -60,11 +63,10 @@ export function apiAutoSwitchMayLoad(
   ids: readonly string[],
   isLora: boolean,
 ): boolean {
-  return !isLora && !ids.some(isOllamaLinkPath);
+  return !isLora && !ids.some(isMaterializedOllamaLink);
 }
 
-/** /status reports the snapshot path while the picker keys the repo id, and the backend folds the
- *  two only for a quant, so a bare snapshot-path row would survive Forget. */
+/** Backend folds path and repo id only for a quant; a bare snapshot row would survive Forget. */
 export function cachedRepoConfigId(
   modelId: string,
   ggufVariant: string | null | undefined,

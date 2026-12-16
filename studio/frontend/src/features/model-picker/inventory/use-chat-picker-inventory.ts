@@ -76,6 +76,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     library_name: row.libraryName,
     // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
     single_file: row.singleFile ?? false,
+    capabilities: { requires_variant: row.capabilities.requiresVariant },
   };
 }
 
@@ -169,6 +170,7 @@ export function useChatPickerInventory(
       inventory.localRows
         .filter(
           (row) =>
+            !(row.modelFormat === "gguf" && row.partial) &&
             (PICKER_LOCAL_SOURCES.has(row.source) || cacheSnapshots.has(row)) &&
             // Skip non-chat rows (a weightless path), except generation-task rows the diffusion pickers can load.
             // toLocalModelInfo drops capabilities, so this is the only place for the guard.

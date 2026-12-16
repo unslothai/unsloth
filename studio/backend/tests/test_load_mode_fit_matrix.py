@@ -182,7 +182,7 @@ def test_the_launch_charges_the_pipeline_overhead_per_extra_device():
 
 
 class _DraftStub:
-    """Only the two readers _cpu_resident_draft_bytes consults."""
+    """Only the readers _cpu_resident_draft_bytes consults."""
 
     def __init__(self, weights, kv):
         self._weights = weights
@@ -196,6 +196,13 @@ class _DraftStub:
     def _mtp_draft_kv_bytes(self, n_ctx, **kwargs):
         return self._kv
 
+    def _draft_backend_for(self, path):
+        return None
+
+    def _qsa_compute_bytes_per_cell(self, ub, **kwargs):
+        return 0
+
+    _DEFAULT_N_UBATCH = LlamaCppBackend._DEFAULT_N_UBATCH
     _cpu_resident_draft_bytes = LlamaCppBackend._cpu_resident_draft_bytes
     _MTP_DRAFT_COMPUTE_BYTES = LlamaCppBackend._MTP_DRAFT_COMPUTE_BYTES
 

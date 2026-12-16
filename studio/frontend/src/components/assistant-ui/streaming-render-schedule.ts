@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import remend from "remend";
+import { mathSafeRemendOptions } from "../../lib/math-safe-remend.ts";
 import { type BlockProps } from "streamdown";
 import {
   parseMarkdownBlockDetails,
@@ -79,6 +80,12 @@ function hasLinkDefinition(text: string): boolean {
 }
 // A list marker needs trailing whitespace: `-[label]:` is prose, not a bullet.
 const CONTAINER_PREFIX = "[ \t]*(?:(?:>[ \t]*)|(?:(?:[-*+]|\\d{1,9}[.)])[ \t]+))*";
+// Streamdown's early footnote check only covers ASCII word characters and hyphens.
+// GFM also hides unreferenced definitions with punctuation or non-Latin labels.
+const FOOTNOTE_DEFINITION_LINE_RE = new RegExp(
+  String.raw`^${CONTAINER_PREFIX}\[\^(?:\\[^ \t\r\n]|[^ \t\r\n[\]\\]){1,999}\]:`,
+  "mu",
+);
 const LINK_DEFINITION_LINE_RE = new RegExp(
   `^${CONTAINER_PREFIX}${LINK_DEFINITION_RE.source}`,
   `m${LINK_DEFINITION_RE.flags}`,
@@ -274,6 +281,7 @@ function documentProse(markdown: string): string | null {
       .filter((block) => !isCodeBlock(block))
       .join("\n"),
   );
+  if (FOOTNOTE_DEFINITION_LINE_RE.test(prose)) return prose;
   return LINK_DEFINITION_LINE_RE.test(prose) &&
     (hasLinkReference(prose) ||
       hasShortcutReference(
@@ -899,16 +907,24 @@ export function hasIncompleteLinkRepair(
   }
   return rememberLinkRepair(
     source,
-    addsIncompleteLinkPlaceholder(source, remend(source)),
+    addsIncompleteLinkPlaceholder(
+      source,
+      remend(source, mathSafeRemendOptions()),
+    ),
   );
 }
 
 // Skips only remend's link pass, whose placeholder renders as "[blocked]"; every other repair still runs.
 export const LITERAL_LINK_REMEND = { links: false, images: false } as const;
 
+export const SETTLED_FRAGMENT_REMEND = {
+  ...LITERAL_LINK_REMEND,
+  htmlTags: false,
+} as const;
+
 // A finished reply keeps remend's literal escapes (`- > 25`, `20~25`) but not its marker completions.
 export const FINISHED_TEXT_REMEND = {
-  ...LITERAL_LINK_REMEND,
+  ...SETTLED_FRAGMENT_REMEND,
   bold: false,
   boldItalic: false,
   inlineCode: false,
@@ -917,9 +933,9 @@ export const FINISHED_TEXT_REMEND = {
 } as const;
 
 export function repairStreamingMarkdown(source: string): string {
-  const repaired = remend(source);
+  const repaired = remend(source, mathSafeRemendOptions());
   return hasIncompleteLinkRepair(source, repaired)
-    ? remend(source, LITERAL_LINK_REMEND)
+    ? remend(source, mathSafeRemendOptions(LITERAL_LINK_REMEND))
     : repaired;
 }
 
@@ -991,9 +1007,11 @@ function repairTail(
 ): string {
   const prefix = repairContextPrefix(context);
   if (!prefix) {
-    return remend(tail, options);
+    return remend(tail, mathSafeRemendOptions(options));
   }
-  return remend(prefix + tail, options).slice(prefix.length);
+  return remend(prefix + tail, mathSafeRemendOptions(options)).slice(
+    prefix.length,
+  );
 }
 
 function repairTailKeepingLinks(
@@ -1109,7 +1127,10 @@ function repairOpenFenceTail(
   ) {
     return null;
   }
-  const repaired = remend(OPEN_FENCE_SYNTHETIC_HEAD + tail.slice(cut + 1));
+  const repaired = remend(
+    OPEN_FENCE_SYNTHETIC_HEAD + tail.slice(cut + 1),
+    mathSafeRemendOptions(),
+  );
   if (!hasPrefix(repaired, OPEN_FENCE_SYNTHETIC_HEAD)) {
     return null;
   }
@@ -1290,7 +1311,8 @@ export class IncrementalMarkdownCache {
     if (head !== this.openFenceHead) {
       this.openFenceHead = head;
       const probed = head + OPEN_FENCE_PROBE;
-      this.openFenceHeadInert = remend(probed) === probed;
+      this.openFenceHeadInert =
+        remend(probed, mathSafeRemendOptions()) === probed;
     }
     return this.openFenceHeadInert
       ? repairOpenFenceTail(this.tail, bounds.bodyStart, bounds.firstBodyMarker)

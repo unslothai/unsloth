@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from __future__ import annotations
+
+import json
+import time
+
 from .factory_base import Factory, seeder
 
 PROVIDER_ID = "prov-openai-config"
@@ -9,7 +14,10 @@ WINDOW_PROVIDER_ID = "prov-openai-window"
 WINDOW_MODEL = "prov-window-model"
 CODEX_PROVIDER_ID = "prov-codex-config"
 CODEX_FLOW_ID = "prov-codex-flow"
+COPILOT_PROVIDER_ID = "prov-copilot-config"
+COPILOT_FLOW_ID = "prov-copilot-flow"
 MCP_SERVER_ID = "prov-mcp-server"
+MCP_PROBE_ID = "prov-mcp-probe"
 PROMPT_ENTRY_ID = "prov-prompt-entry"
 PROMPT_LIST_ID = "prov-prompt-list"
 RETIRABLE_USERNAME = "prov-retirable"
@@ -180,6 +188,68 @@ def seed_codex_flow(account) -> dict[str, str]:
     return {"provider_id": CODEX_PROVIDER_ID, "flow_id": CODEX_FLOW_ID}
 
 
+def _seed_copilot(
+    account,
+    *,
+    flow: dict | None = None,
+    bundle: dict | None = None,
+) -> None:
+    from routes import github_copilot_auth as copilot_auth
+    from storage import credential_secrets
+    from utils.account_context import run_as
+
+    run_as(account, _create_provider, COPILOT_PROVIDER_ID, "github_copilot", SENTINEL)
+    for kind, value in ((copilot_auth.FLOW_KIND, flow), (copilot_auth.OAUTH_KIND, bundle)):
+        if value is not None:
+            run_as(
+                account,
+                credential_secrets.upsert_secret,
+                kind,
+                COPILOT_PROVIDER_ID,
+                json.dumps(value),
+            )
+
+
+def _copilot_flow(next_poll_in: float) -> dict:
+    now = time.time()
+    return {
+        "id": COPILOT_FLOW_ID,
+        "device_code": "prov-device-code",
+        "client_id": "prov-client-id",
+        "expires_at": now + 900,
+        "interval": 5,
+        "next_poll": now + next_poll_in,
+    }
+
+
+@seeder("prov-copilot-provider")
+def seed_copilot_provider(account) -> dict[str, str]:
+    _seed_copilot(account)
+    return {"provider_id": COPILOT_PROVIDER_ID}
+
+
+@seeder("prov-copilot-connected")
+def seed_copilot_connected(account) -> dict[str, str]:
+    _seed_copilot(
+        account,
+        bundle = {
+            "client_id": "prov-client-id",
+            "access_token": "prov-access-token",
+            "expires_at": None,
+            "refresh_token": None,
+            "refresh_expires_at": None,
+        },
+    )
+    return {"provider_id": COPILOT_PROVIDER_ID}
+
+
+@seeder("prov-copilot-flow")
+def seed_copilot_flow(account) -> dict[str, str]:
+    # The next poll is due later, so the route answers from the stored flow without calling GitHub.
+    _seed_copilot(account, flow = _copilot_flow(next_poll_in = 900))
+    return {"provider_id": COPILOT_PROVIDER_ID, "flow_id": COPILOT_FLOW_ID}
+
+
 @seeder("prov-mcp-refresh")
 def seed_mcp_refresh(account) -> dict[str, str]:
     from storage import mcp_servers_db
@@ -196,6 +266,19 @@ def seed_mcp_refresh(account) -> dict[str, str]:
         use_oauth = False,
     )
     return {"server_id": MCP_SERVER_ID}
+
+
+@seeder("prov-mcp-probe")
+def seed_mcp_probe(account) -> dict[str, str]:
+    from concurrent.futures import Future
+
+    from models.mcp_servers import McpServerProbeResult
+    from routes import mcp_servers as routes_mcp
+
+    probe = Future()
+    probe.set_result(McpServerProbeResult(ok = True, tool_count = 1))
+    routes_mcp._signin_probes[MCP_PROBE_ID] = (account.account_id, probe)
+    return {"probe_id": MCP_PROBE_ID}
 
 
 @seeder("prov-prompt-entry")
@@ -287,6 +370,11 @@ _PROMPT_UPSERT_REASON = (
     "PUT is an upsert keyed only by id inside the caller's own database, so a foreign caller "
     "writes its own row and never sees alice's; the snapshot proves hers is untouched"
 )
+_COPILOT_START_REASON = (
+    "the test build configures no GitHub OAuth client id, so the owning account gets the 503 "
+    "that precedes any device-code request to GitHub; every other caller is refused by "
+    "_require_provider before that"
+)
 _PROMPT_DELETE_REASON = (
     "DELETE is an idempotent no-op scoped to the caller's own database, so a foreign caller "
     "gets 204 after deleting nothing; the snapshot proves alice's row survived"
@@ -306,6 +394,10 @@ _ACCOUNTS_RENAME_REASON = (
 _ACCOUNTS_SELF_REASON = (
     "owner administration route behind require_owner, so the contract inverts: the owner "
     "succeeds against alice, both managed accounts are refused, and it cannot administer itself"
+)
+_SPEECH_MODELS_REASON = (
+    "a saved key would send the lookup to api.openai.com, so the keyless connection's 400 "
+    "shows the caller reached alice's row; every other caller is refused before that"
 )
 
 FACTORIES = {
@@ -328,6 +420,12 @@ FACTORIES = {
         query = {"model": WINDOW_MODEL},
         fragment = '"context_length":null',
     ),
+    "routes.providers:GET:/{provider_id}/speech-models": Factory(
+        "prov-provider-without-key",
+        success = 400,
+        fragment = "Save an OpenAI API key",
+        reason = _SPEECH_MODELS_REASON,
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),
@@ -345,9 +443,24 @@ FACTORIES = {
     "routes.openai_codex_auth:DELETE:/{provider_id}/oauth/flows/{flow_id}": Factory(
         "prov-codex-flow", success = 204
     ),
+    "routes.github_copilot_auth:POST:/{provider_id}/github/start": Factory(
+        "prov-copilot-provider",
+        success = 503,
+        reason = _COPILOT_START_REASON,
+    ),
+    "routes.github_copilot_auth:POST:/{provider_id}/github/flows/{flow_id}/poll": Factory(
+        "prov-copilot-flow", fragment = '"status":"pending"'
+    ),
+    "routes.github_copilot_auth:DELETE:/{provider_id}/github/flows/{flow_id}": Factory(
+        "prov-copilot-flow", success = 204
+    ),
+    "routes.github_copilot_auth:DELETE:/{provider_id}/github": Factory(
+        "prov-copilot-connected", success = 204
+    ),
     "routes.mcp_servers:POST:/{server_id}/refresh": Factory(
         "prov-mcp-refresh", fragment = '"ok":false'
     ),
+    "routes.mcp_servers:GET:/probes/{probe_id}": Factory("prov-mcp-probe", fragment = '"ok":true'),
     "routes.prompts:PUT:/entries/{entry_id}": Factory(
         "prov-prompt-entry",
         PROMPT_ENTRY_BODY,

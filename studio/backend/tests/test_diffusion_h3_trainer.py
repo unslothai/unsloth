@@ -796,28 +796,27 @@ def test_int8_training_applies_h3s_small_m_guards():
     body = dit_src.split("def _int8_quantize_base", 1)[1].split("\ndef ", 1)[0]
     # training keeps the baked list: the streamed-inference text-stream scope never reaches it
     assert 'exclude_tokens_for_scheme("int8", family, baked = True)' in body
-    assert 'apply_small_m_padding(transformer, "int8", family)' in body
 
 
-def test_int8_quantize_base_pads_the_families_small_m_linears(monkeypatch):
-    # Padding pass with the family must run AFTER quantize_, which reparents the Linears.
-    import torch.nn as nn
+def test_int8_quantize_base_runs_a_weight_only_h3_base_at_one_row():
+    """Weight-only int8 must not get small-M padding, which refuses weight-only Linears."""
+    import torch
 
+    pytest.importorskip("torchao")
     from core.training import diffusion_dit_trainer as dit
 
-    order: list = []
-    fake_ao = types.ModuleType("torchao.quantization")
-    fake_ao.Int8WeightOnlyConfig = lambda: "int8cfg"
-    fake_ao.quantize_ = lambda model, cfg, filter_fn = None: order.append("quantize")
-    monkeypatch.setitem(sys.modules, "torchao", types.ModuleType("torchao"))
-    monkeypatch.setitem(sys.modules, "torchao.quantization", fake_ao)
-    monkeypatch.setattr(
-        "core.inference.diffusion_transformer_quant.apply_small_m_padding",
-        lambda transformer, scheme, family, **kw: order.append(("pad", scheme, family)),
-    )
+    class _Base(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.context_embedder = torch.nn.Linear(512, 512, dtype = torch.bfloat16)
+            self.proj = torch.nn.Linear(512, 512, dtype = torch.bfloat16)
 
-    dit._int8_quantize_base(nn.Linear(4, 4), "minimax-h3")
-    assert order == ["quantize", ("pad", "int8", "minimax-h3")]
+    base = _Base()
+    dit._int8_quantize_base(base, "minimax-h3")
+    assert type(base.context_embedder) is torch.nn.Linear
+    assert hasattr(base.context_embedder.weight, "__tensor_flatten__"), "quantized"
+    out = base.context_embedder(torch.randn(1, 512, dtype = torch.bfloat16))
+    assert out.shape == (1, 512)
 
 
 def test_a_non_default_lora_alpha_survives_the_export(tmp_path):
@@ -865,6 +864,8 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
+        streams = types.SimpleNamespace(audio = [0])
+
         def __init__(self, n):
             self._n = n
 
@@ -914,6 +915,8 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
 
     def container_of(fill):
         class _Container:
+            streams = types.SimpleNamespace(audio = [0])
+
             def __enter__(self):
                 return self
 
@@ -968,7 +971,6 @@ def test_the_knobs_h3_cannot_honour_are_refused_or_normalised():
     refused = {
         "mixed_precision": ("no", "requires bf16"),
         "train_batch_size": (2, "batch size 1"),
-        "cond_cache_dir": ("/tmp/cond", "conditioning cache"),
         "cfg_dropout": (0.1, "guidance-distilled"),
         "weighting_scheme": ("bell", "timestep-weighted"),
         "resolution": (700, "multiples of"),
@@ -976,6 +978,8 @@ def test_the_knobs_h3_cannot_honour_are_refused_or_normalised():
     for field, (value, fragment) in refused.items():
         reason = h3_train_unsupported_reason(_replace(base, **{field: value}))
         assert reason and fragment in reason, f"{field} was accepted: {reason!r}"
+    # The persistent conditioning cache now exists on this path, so a directory is accepted.
+    assert h3_train_unsupported_reason(_replace(base, cond_cache_dir = "/tmp/cond")) is None
 
     from core.training.diffusion_train_common import DiffusionLoraConfig
 
@@ -1336,7 +1340,8 @@ def test_the_h3_conditioner_load_carries_the_hub_token(monkeypatch):
 
     assert seen[0] == {"index_token": "hf_secret", "cache_dir": "/live/hub"}
     component_loads = seen[1:]
-    assert len(component_loads) == 2
+    # Tokenizer + processor, then the conditioner alone, then the VAEs.
+    assert len(component_loads) == 3
     assert all(call.get("token") == "hf_secret" for call in component_loads), component_loads
     # Pin cache_dir to the LIVE root: the import-time constant ignores a mid-session folder change.
     assert all(call.get("cache_dir") == "/live/hub" for call in component_loads), component_loads
@@ -1397,6 +1402,8 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
+        streams = types.SimpleNamespace(audio = [0])
+
         def __enter__(self):
             return self
 
@@ -1468,7 +1475,7 @@ def _h3_cache_run(
     pipe = types.SimpleNamespace(
         text_encoder = _Placed(), processor = None, vae = _Placed(), audio_vae = _Placed()
     )
-    monkeypatch.setattr(h3, "_load_conditioners", lambda cfg, device: pipe)
+    monkeypatch.setattr(h3, "_load_conditioners", lambda cfg, device, **_k: pipe)
     monkeypatch.setattr(h3, "_encode_prompt", lambda *_a, **_k: torch.zeros(1, 8, 16))
     monkeypatch.setattr(h3, "_dataset_canvas", lambda _path, _short_edge: (64, 64))
     monkeypatch.setattr(h3, "decode_clip", lambda *_a, **_k: (None, None))
@@ -1631,6 +1638,51 @@ def test_the_canvas_follows_the_displayed_orientation_not_the_coded_one(tmp_path
     assert (tall_w, tall_h) == (wide_h, wide_w)
 
 
+def _two_track_video(
+    path,
+    default: int,
+    seconds: int = 3,
+) -> None:
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+
+    with av.open(str(path), "w", format = "mp4") as out:
+        video = out.add_stream("libx264", rate = 24)
+        video.width, video.height = 160, 96
+        video.pix_fmt = "yuv420p"
+        tracks = [out.add_stream("aac", rate = 44_100) for _ in range(2)]
+        for index, track in enumerate(tracks):
+            track.disposition = av.stream.Disposition.default.value if index == default else 0
+        for index in range(24 * seconds):
+            plane = np.full((96, 160, 3), index % 255, dtype = np.uint8)
+            for packet in video.encode(av.VideoFrame.from_ndarray(plane, format = "rgb24")):
+                out.mux(packet)
+        t = np.arange(44_100 * seconds, dtype = np.float32) / 44_100
+        for track, freq in zip(tracks, (440.0, 880.0)):
+            tone = (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(tone, format = "fltp", layout = "mono")
+            frame.sample_rate = 44_100
+            for packet in [*track.encode(frame), *track.encode()]:
+                out.mux(packet)
+        for packet in video.encode():
+            out.mux(packet)
+
+
+def _pitch(samples, rate) -> float:
+    import numpy as np
+    return float(np.fft.rfftfreq(len(samples), 1 / rate)[np.abs(np.fft.rfft(samples)).argmax()])
+
+
+@pytest.mark.parametrize("default, freq", [(0, 440), (1, 880)])
+def test_decode_clip_trains_on_the_default_audio_track(tmp_path, default, freq):
+    from core.training.diffusion_h3_clips import decode_clip
+
+    _two_track_video(tmp_path / "dubbed.mp4", default)
+    _, waveform = decode_clip(tmp_path / "dubbed.mp4", num_frames = 48, width = 64, height = 64)
+    rate = H3_AUDIO_SAMPLING_RATE
+    assert abs(_pitch(waveform[0, rate // 4 : rate], rate) - freq) < 5
+
+
 def test_decode_clip_returns_the_rotated_picture(tmp_path):
     """End to end: the cached frames are the picture a player shows, not the coded one."""
     np = pytest.importorskip("numpy")
@@ -1694,7 +1746,8 @@ def test_h3_accepts_every_compile_mode():
 def test_h3_routes_its_transformer_through_the_shared_regional_compile(
     precision, expect_bnb, monkeypatch, tmp_path
 ):
-    """H3 hands its transformer to the DiT compile wrapper after int8 conversion, before the optimizer."""
+    """H3 hands its transformer to the DiT compile wrapper before the optimizer; int8 (torchao weight-only, which
+    cannot trace in training) skips it and stays eager."""
     import torch
 
     import core.training.diffusion_dit_trainer as dit
@@ -1728,7 +1781,9 @@ def test_h3_routes_its_transformer_through_the_shared_regional_compile(
         order.append("optimizer")
         raise _Stop
 
-    monkeypatch.setattr(diffusion_h3_trainer, "_load_conditioners", lambda cfg, device: _Pipe())
+    monkeypatch.setattr(
+        diffusion_h3_trainer, "_load_conditioners", lambda cfg, device, **_k: _Pipe()
+    )
     monkeypatch.setattr(
         diffusion_h3_trainer, "_encode_prompt", lambda pipe, cap, device: torch.zeros(1, 3, 8)
     )
@@ -1792,8 +1847,12 @@ def test_h3_routes_its_transformer_through_the_shared_regional_compile(
             lambda: False,
             lambda: True,
         )
-    assert seen == {"base_is_bnb": expect_bnb, "base_precision": precision}
-    assert order == (["int8"] if precision == "int8" else []) + ["compile", "optimizer"]
+    if precision == "int8":
+        assert seen == {}
+        assert order == ["int8", "optimizer"]
+    else:
+        assert seen == {"base_is_bnb": expect_bnb, "base_precision": precision}
+        assert order == ["compile", "optimizer"]
 
 
 def _replace_cfg(cfg):

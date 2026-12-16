@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux on X11 through XTEST and Pillow's screen grab; Wayland sessions are reported unsupported."""
+"""Linux on X11 through XTEST and Pillow's screen grab; Wayland sessions use wayland.py."""
 
 from __future__ import annotations
 
@@ -43,11 +43,14 @@ _APP_DIRS = (
 )
 
 
-def _session_problem() -> Optional[str]:
-    wayland = os.environ.get("WAYLAND_DISPLAY") or (
+def wayland_session() -> bool:
+    return bool(os.environ.get("WAYLAND_DISPLAY")) or (
         os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
     )
-    if wayland:
+
+
+def _session_problem() -> Optional[str]:
+    if wayland_session():
         return (
             "This is a Wayland session, where an application can't see or control other windows. "
             "Sign in with an X11 (Xorg) session to use computer use."
@@ -62,6 +65,17 @@ _POINTER_ROOT = 1
 _LOCK_MASK = 1 << 1
 _USE_CORE_KBD = 0x0100
 _INPUT_OUTPUT = 1
+
+
+class _ScreenSaverInfo(ctypes.Structure):
+    _fields_ = [
+        ("window", ctypes.c_ulong),
+        ("state", ctypes.c_int),
+        ("kind", ctypes.c_int),
+        ("til_or_since", ctypes.c_ulong),
+        ("idle", ctypes.c_ulong),
+        ("event_mask", ctypes.c_ulong),
+    ]
 
 
 class _WindowAttributes(ctypes.Structure):
@@ -215,6 +229,37 @@ class LinuxBackend(Backend):
 
     def _lost(self, _display: Any, _data: Any) -> None:
         self._problem = "The X display went away. Restart Unsloth to use computer use again."
+
+    def _seconds_since_any_input(self) -> Optional[float]:
+        if self._display is None or self._problem:
+            return None
+        xss = getattr(self, "_xss", None)
+        if xss is False:
+            return None
+        if xss is None:
+            name = ctypes.util.find_library("Xss")
+            if not name:
+                # Remembered: find_library runs ldconfig, and the list route asks on every load.
+                self._xss = False
+                return None
+            try:
+                xss = ctypes.CDLL(name)
+            except OSError:
+                self._xss = False
+                return None
+            xss.XScreenSaverQueryInfo.restype = ctypes.c_int
+            xss.XScreenSaverQueryInfo.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(_ScreenSaverInfo),
+            ]
+            self._xss = xss
+        info = _ScreenSaverInfo()
+        with self._lock:
+            root = self._x11.XDefaultRootWindow(self._display)
+            if not xss.XScreenSaverQueryInfo(self._display, root, ctypes.byref(info)):
+                return None
+        return info.idle / 1000.0
 
     def unavailable_reason(self) -> Optional[str]:
         return self._problem

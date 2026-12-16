@@ -342,6 +342,8 @@ def test_wsl_launch_command(wsl, monkeypatch):
     assert "CUDA_VISIBLE_DEVICES=0,2" in command and "CUDA_DEVICE_ORDER=PCI_BUS_ID" in command
     assert "LIBRARY_PATH=/usr/lib/wsl/lib" in command
     assert "VLLM_USE_DEEP_GEMM=0" in command and "CUDA_HOME=/env/cuda" in command
+    path = next(arg for arg in command if arg.startswith("PATH="))
+    assert path.startswith(f"PATH=/env/cuda/bin:{guest.parent}/bin:")
     assert f"HF_HOME={wsl_host.GUEST_ROOT}/hf" in command
     assert "hf_secret" not in joined and "C:\\" not in joined
     assert env["HF_TOKEN"] == "hf_secret" and "HF_TOKEN/u" in env["WSLENV"]
@@ -350,6 +352,11 @@ def test_wsl_launch_command(wsl, monkeypatch):
     assert engine.key not in joined
     assert env["VLLM_API_KEY"] == engine.key and "VLLM_API_KEY/u" in env["WSLENV"]
     assert "/mnt/c/vllm_server.py" in command
+    command, _ = engine._wsl_command(
+        {**info, "cuda_environment": {}}, {}, [1], None, False, "m", None, 8123
+    )
+    path = next(arg for arg in command if arg.startswith("PATH="))
+    assert path.startswith(f"PATH={guest.parent}/bin:")
 
 
 def test_a_logged_in_token_file_reaches_the_guest(wsl, monkeypatch, tmp_path):
@@ -505,9 +512,10 @@ def test_sglang_launcher_is_read_through_mnt(wsl, monkeypatch):
 def test_linux_launch_is_unchanged_without_wsl(monkeypatch):
     assert wsl_host.active() is (sys.platform == "win32")
     if sys.platform == "win32":
-        assert install._host_status()["host"] == "wsl"
+        assert install._host_status("vllm")["host"] == "wsl"
+        assert install._host_status("tabbyapi") == {"host": "local"}
     else:
-        assert install._host_status() == {"host": "local"}
+        assert install._host_status("vllm") == {"host": "local"}
 
 
 def test_a_failed_reset_never_deletes_the_disk_of_a_registered_distro(wsl, monkeypatch, tmp_path):

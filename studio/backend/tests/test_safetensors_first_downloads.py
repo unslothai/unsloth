@@ -402,3 +402,80 @@ def test_an_orphan_shard_without_its_index_is_not_safetensors_weights(tmp_path):
     assert ds.component_weight_state(folder) is False
     (folder / "diffusion_pytorch_model.safetensors.index.json").write_text("{}")
     assert ds.component_weight_state(folder) is True
+
+
+def _turbo_like_pipeline(tmp_path: Path) -> Path:
+    root = _pipeline(
+        tmp_path,
+        {
+            "transformer": ["diffusion_pytorch_model.safetensors"],
+            "text_encoder": ["model.safetensors"],
+            "vae": ["diffusion_pytorch_model.safetensors"],
+        },
+    )
+    index = json.loads((root / "model_index.json").read_text())
+    index["processor"] = ["transformers", "Qwen3VLProcessor"]
+    index["sample_sigmas"] = [
+        1.0,
+        0.978453,
+        0.95418,
+        0.926626,
+        0.89508,
+        0.845148,
+        0.704534,
+        0.414568,
+    ]
+    (root / "model_index.json").write_text(json.dumps(index))
+    return root
+
+
+def test_a_numeric_list_key_is_not_a_component(tmp_path):
+    root = _turbo_like_pipeline(tmp_path)
+    names = [name for name, _ in ds._manifest_components(root)]
+    assert "sample_sigmas" not in names
+    assert {"transformer", "text_encoder", "vae", "scheduler", "processor"} <= set(names)
+
+
+def test_a_turbo_like_snapshot_still_loads_with_use_safetensors(tmp_path):
+    root = _turbo_like_pipeline(tmp_path)
+    assert ds.local_pipeline_safetensors_complete(root) is True
+    assert ds.pipeline_safetensors_kwargs(str(root)) == {"use_safetensors": True}
+
+
+def test_non_string_first_items_are_ignored_but_classic_and_modular_entries_stay(tmp_path):
+    root = tmp_path / "pipe"
+    root.mkdir()
+    spec = {
+        "pretrained_model_name_or_path": "o/r",
+        "subfolder": "unet",
+        "type_hint": ["diffusers", "U"],
+    }
+    (root / "model_index.json").write_text(
+        json.dumps(
+            {
+                "_class_name": "X",
+                "unet": ["diffusers", "UNet2DConditionModel"],
+                "modular_unet": ["diffusers", "UNet2DConditionModel", spec],
+                "absent": [None, None],
+                "sigmas": [0.5, 0.25],
+                "ints": [1, 2, 3],
+                "flags": [True, False],
+                "nested_numbers": [[1.0, 2.0]],
+                "empty": [],
+                "scalar": 3.0,
+            }
+        )
+    )
+    assert ds._manifest_components(root) == [
+        ("unet", "UNet2DConditionModel"),
+        ("modular_unet", "UNet2DConditionModel"),
+    ]
+
+
+def test_the_safetensors_check_shares_the_sizing_manifest_predicate():
+    import inspect
+
+    from core.inference import diffusion_component_sizes as dcs
+
+    assert ds.manifest_entry_loaded is dcs.manifest_entry_loaded
+    assert "manifest_entry_loaded(key, value)" in inspect.getsource(ds._manifest_components)
