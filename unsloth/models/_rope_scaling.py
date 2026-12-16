@@ -58,17 +58,25 @@ def _user_rope_scaling(config, rope_scaling):
     return scaling
 
 
-def _extended_rope_scaling(config, factor):
+def _extended_rope_scaling(
+    config,
+    factor,
+    native_type = None,
+):
     """RoPE scaling to extend a model past its native window. Keeps native llama3 as-is
     (linear extension is far worse for long context); everything else gets linear. Returns
     (scaling_or_None, type): None keeps llama3. The linear dict carries rope_theta so
     transformers v5 (which stores it under rope_parameters) keeps the real base, not 10000.
     Only llama3 is preserved because patch_llama_rope_scaling can only rebuild linear/llama3/
-    longrope and its longrope branch needs a top-level original_max_position_embeddings."""
+    longrope and its longrope branch needs a top-level original_max_position_embeddings.
+    `native_type`: the scaling the checkpoint keeps outside its config (a Llama 3 GGUF's rope_freqs.weight, which
+    transformers drops, so its config says default); it stands in for an unscaled config's type."""
     existing = _rope_scaling_as_dict(
         getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
     )
     existing_type = existing.get("rope_type") or existing.get("type")
+    if native_type is not None and existing_type in (None, "default"):
+        existing_type = native_type
     if existing_type == "llama3":
         return None, existing_type
     if existing_type == "linear":
@@ -171,7 +179,12 @@ def _caller_rope_parameters(target, rope_scaling):
     return {**layout, **_user_rope_scaling(target, scaling)}, False
 
 
-def load_rope_overrides(config, rope_scaling, max_seq_length):
+def load_rope_overrides(
+    config,
+    rope_scaling,
+    max_seq_length,
+    native_type = None,
+):
     """from_pretrained overrides the GPU loader gives a RoPE model for (rope_scaling, max_seq_length).
 
     A caller's rope_scaling goes through _user_rope_scaling (rope_type from a legacy "type", the config's
@@ -180,7 +193,8 @@ def load_rope_overrides(config, rope_scaling, max_seq_length):
     max_position_embeddings widens to max_seq_length, for the FastLlamaModel family only. The caller's dict
     keeps the checkpoint's rotary layout and per-layer-type keying (_caller_rope_parameters, as FastModel
     does). The automatic dict is normalized too: transformers'
-    own rotary classes read rope_parameters["rope_type"], which a bare "type" does not set on v5."""
+    own rotary classes read rope_parameters["rope_type"], which a bare "type" does not set on v5.
+    `native_type`: as in _extended_rope_scaling (a Llama 3 GGUF's scaling, kept and only widened)."""
     overrides = {}
     if rope_scaling is not None:
         overrides["rope_scaling"] = _caller_rope_parameters(config, rope_scaling)[0]
@@ -196,7 +210,7 @@ def load_rope_overrides(config, rope_scaling, max_seq_length):
     ):
         return overrides
     if rope_scaling is None:
-        scaling, _ = _extended_rope_scaling(config, max_seq_length / native)
+        scaling, _ = _extended_rope_scaling(config, max_seq_length / native, native_type)
         if scaling is not None:
             overrides["rope_scaling"] = _user_rope_scaling(config, scaling)
     overrides["max_position_embeddings"] = max_seq_length
