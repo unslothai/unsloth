@@ -205,7 +205,6 @@ _QWEN35_397B_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.5[-_:/]397b(?:[-_]a17b)?(?:
 def _qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
     if model_id.startswith("ollama-manifest:"):
         from urllib.parse import unquote
-
         model_id = unquote(model_id.split(":", 1)[1])
     name = model_id.lower().replace("\\", "/")
     if not thinking or not _QWEN_PRESENCE_BUMP_RE.search(name):
