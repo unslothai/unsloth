@@ -4848,7 +4848,9 @@ export function ChatPage({
       );
       // The level in force may be gone after a load (indexOf -1); the first press picks the lowest.
       if (current === -1) {
-        state.setReasoningEffort(levels[0]);
+        guardReasoningChange({ effort: levels[0] }, () =>
+          useChatRuntimeStore.getState().setReasoningEffort(levels[0]),
+        );
         return;
       }
       const from = current;

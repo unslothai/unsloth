@@ -87,3 +87,10 @@ test("a pending change is dropped once the chat it came from is gone", async () 
   assert.equal(applied, 0);
   useReasoningPrefixGuardStore.setState({ pending: null });
 });
+
+test("every effort-shortcut path goes through the guard", () => {
+  const src = readFileSync(new URL("../src/features/chat/chat-page.tsx", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("const current = levels.indexOf("), src.indexOf('useShortcut("cycleReasoningEffort"'));
+  assert.doesNotMatch(body, /state\.setReasoningEffort\(/);
+  assert.equal(body.match(/guardReasoningChange\(/g)?.length, 2);
+});
