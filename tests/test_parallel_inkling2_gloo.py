@@ -284,6 +284,7 @@ def _worker(rank, world, port, tmp, kwargs):
         route = {k: os.environ.get(k) for k in _DEVICE_ROUTE_ENV}
         frames = "".join(traceback.format_exc().splitlines(keepends = True)[-12:])
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + f"\n{route}\n{frames}"}
+        print(f"rank {rank} failed:\n{res['error']}", file = sys.stderr, flush = True)
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
     dist.destroy_process_group()
 
