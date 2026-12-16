@@ -47,6 +47,24 @@ def test_compiled_backward_through_an_inference_mode_base():
     _check(model, torch.randn(3, 16))
 
 
+def test_inference_mode_base_with_a_weight_property_wraps():
+    class Packed(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight_packed = torch.nn.Parameter(torch.randn(8, 8), requires_grad = False)
+            self.in_features = self.out_features = 8
+
+        @property
+        def weight(self):
+            return self.weight_packed
+
+    with torch.inference_mode():
+        base = Packed()
+    packed = base.weight_packed
+    ml.MultiLoraLinear(base, 2, r = 2)
+    assert base.weight_packed is packed and "weight" not in base._parameters
+
+
 def test_compiled_backward_through_an_fp8_base(monkeypatch):
     fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
     # The CPU / XPU builds of fast_dequantize run under inference_mode (the CUDA spoof here picks the CUDA one).

@@ -679,7 +679,8 @@ class MultiLoraLinear(nn.Module):
         self.base_layer = base
         for p in base.parameters():
             p.requires_grad_(False)
-        W = getattr(base, "weight", None)
+        # Only a registered weight: packed bases expose `weight` as a read-only property.
+        W = base._parameters.get("weight")
         if type(W) is nn.Parameter and W.is_inference():
             # Built under inference_mode: an ordinary copy, so compiled training can save it for dX.
             with torch.inference_mode(False):
