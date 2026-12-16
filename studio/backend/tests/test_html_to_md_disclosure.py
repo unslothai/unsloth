@@ -152,3 +152,17 @@ def test_heading_question_in_a_disclosed_panel_survives_an_article_pass():
     )
     h2m._TITLE_BUTTON_CACHE.clear()
     assert "### Inner question\n\nInner answer." in html_to_markdown(html, main_content = True)
+
+
+@pytest.mark.parametrize("main_content", [True, False])
+def test_many_menu_toggles_do_not_block_the_noscript_fallback(main_content):
+    toggles = "".join(
+        f'<button aria-expanded="false" aria-controls="n{i}">Menu section number {i}</button>'
+        f'<nav id="n{i}" hidden><a href="/{i}">Link</a></nav>'
+        for i in range(15)
+    )
+    html = (
+        f'<html><body>{toggles}<div id="root"></div>'
+        f"<noscript><article><p>{_INTRO}</p></article></noscript></body></html>"
+    )
+    assert "Pricing sentence 7" in html_to_markdown(html, main_content = main_content)

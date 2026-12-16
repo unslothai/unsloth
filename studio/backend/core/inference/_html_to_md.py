@@ -2871,6 +2871,8 @@ _SPAN_ATTR = re.compile(r"(?:col|row)span", re.IGNORECASE)
 _NOSCRIPT_TAG = re.compile(r"<(/?)noscript\b", re.IGNORECASE)
 # a page whose only text is disclosure labels still falls back to its noscript copy
 _ARIA_EXPANDED = re.compile(r"\baria-expanded\b", re.IGNORECASE)
+_NOSCRIPT_BLOCK = re.compile(r"<noscript\b[^>]*>(.*?)</noscript\s*>", re.IGNORECASE | re.DOTALL)
+_ANY_TAG = re.compile(r"<[^>]*>")
 # html.unescape raises past int()'s digit limit (never below 640), leading zeros included.
 _LONG_DECIMAL_REF = re.compile(r"&#([0-9]{641,})")
 
@@ -2879,6 +2881,13 @@ def _short_decimal_ref(match: re.Match[str]) -> str:
     """Leading zeros dropped; 8+ digits give U+FFFD, as html.unescape does past U+10FFFF."""
     digits = match.group(1).lstrip("0") or "0"
     return "&#" + (digits if len(digits) < 8 else "65533")
+
+
+def _noscript_text_chars(source_html: str) -> int:
+    return sum(
+        len("".join(_ANY_TAG.sub(" ", body).split()))
+        for body in _NOSCRIPT_BLOCK.findall(source_html)
+    )
 
 
 def _render_body(
@@ -2943,8 +2952,11 @@ def html_to_markdown(
     if _NOSCRIPT_TAG.search(source_html) and (
         not rendered.strip()
         or (
-            _visible_chars(rendered) < _MIN_MAIN_CONTENT_CHARS
-            and _ARIA_EXPANDED.search(source_html) is not None
+            _ARIA_EXPANDED.search(source_html) is not None
+            and (
+                _visible_chars(rendered) < _MIN_MAIN_CONTENT_CHARS
+                or _noscript_text_chars(source_html) >= _MIN_MAIN_CONTENT_CHARS
+            )
             and not _render_body(
                 _ARIA_EXPANDED.sub("data-expanded", source_html), main_content, None, span_limit
             ).strip()
