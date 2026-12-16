@@ -959,6 +959,25 @@ def _ep_params(model):
     return [(n, p) for n, p in model.named_parameters() if getattr(p, _EP, None) is not None]
 
 
+def _sync_replica_adapters(model, rep_mesh):
+    """ep < world: every replica of an expert starts from the first replica's adapter. DDP skips the expert
+    parameters (they are rank-local) and ep_sync_expert_grads only sums their gradients, so replicas that drew
+    different LoRA inits (get_peft_model seeds only when random_state is given) would never meet. Frozen base
+    expert weights come from the same checkpoint and are not sent; frozen LoRA of other adapters is."""
+    import torch.distributed as dist
+
+    group = rep_mesh.get_group()
+    src = dist.get_global_rank(group, 0)
+    with torch.no_grad():
+        for name, p in _ep_params(model):
+            if not p.is_floating_point() or not (p.requires_grad or "lora_" in name):
+                continue
+            work = p.data if p.data.is_contiguous() else p.data.contiguous()
+            dist.broadcast(work, src = src, group = group)
+            if work is not p.data:
+                p.data.copy_(work)
+
+
 def _split_mesh(mesh):
     """(ep mesh, replica mesh or None) of a 1-D ep mesh or a 2-D (ep_rep, ep) mesh."""
     if mesh.ndim == 1:
@@ -1226,6 +1245,8 @@ def _apply_expert_parallel(model, mesh, preflight):
         if plain is not None:
             block.forward = plain(block)
         _guard_bypass(block, shard)
+    if rep_mesh is not None:
+        _sync_replica_adapters(model, rep_mesh)
     for _, p in _ep_params(model):
         if p.is_floating_point():
             # / world = DDP's average. Frozen too (register_hook needs requires_grad), for a later set_adapter.
