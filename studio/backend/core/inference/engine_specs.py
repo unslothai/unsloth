@@ -55,7 +55,6 @@ class ServerEngine:
     fingerprint: tuple = ()
     # Request fields a strict server rejects.
     body_omit: tuple = ()
-    # Streams llama.cpp's prompt_progress when a request sets return_progress.
     prompt_progress = False
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False

@@ -119,7 +119,6 @@ _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 # Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
-# Servers whose /v1/models owner streams llama.cpp's prompt_progress on request.
 _progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
@@ -1917,9 +1916,7 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
-        read_timeout widens the read timeout for a server that is silent while it reads a long prompt.
-        prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
+        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
@@ -8025,7 +8022,6 @@ class ExternalProviderClient:
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _progress_servers.get(key)
         if cached is None or cached[0] <= time.monotonic():
-            # Reads the model listing at most once a minute, misses included.
             await self.served_context_window(model)
             cached = _progress_servers.get(key)
         return cached is not None and cached[0] > time.monotonic() and cached[1]

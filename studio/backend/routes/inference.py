@@ -996,15 +996,12 @@ class _ProgressKeepalive:
 
 
 class _ExternalPrefillRelay:
-    """A provider's progress-only chunks: a UI frame, the raw chunk for a caller that asked, else a paced keepalive."""
-
     def __init__(self, ui_events: bool, client_wants_progress: bool):
         self._signal = _PrefillProgressSignal(None, live = True) if ui_events else None
         self._raw = client_wants_progress and not ui_events
         self._keepalive = _ProgressKeepalive(_openai_passthrough_stream_keepalive_interval())
 
     def replace(self, line: str) -> Optional[list[str]]:
-        """None leaves the line as is; else the SSE events sent in its place."""
         if '"prompt_progress"' not in line or not line.startswith("data:"):
             return None
         try:

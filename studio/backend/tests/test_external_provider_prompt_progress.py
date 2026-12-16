@@ -141,7 +141,6 @@ def _text(events):
 @pytest.mark.parametrize("handler", [_LlamaHandler, _StrataHandler])
 @pytest.mark.parametrize("fields", [{}, {"context_window": 8192, "max_tokens": 16}])
 def test_a_llama_compatible_custom_server_shows_prefill_progress_in_the_ui(handler, fields):
-    # A known window and reply cap skip the route's own listing read.
     events, body = _proxy(handler = handler, ui = True, **fields)
     assert body["return_progress"] is True
     frames = _frames(events)
@@ -224,7 +223,6 @@ def test_progress_frames_pass_through_the_studio_tool_loop(monkeypatch):
 
 
 def test_an_expired_capability_entry_is_read_again():
-    # A request with a known window and reply cap skips the route's own listing read.
     result = []
     ep_mod._served_windows.clear()
     with _Server(handler = _LlamaHandler) as server:
