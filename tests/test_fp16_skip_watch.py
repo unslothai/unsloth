@@ -48,7 +48,9 @@ def _load():
             isinstance(t, ast.Name) and t.id == "_FP16_SKIP_WARN_AFTER" for t in node.targets
         ):
             keep.append(node)
-    assert _NAME in {n.name for n in keep if isinstance(n, ast.FunctionDef)}, f"{_NAME} missing from _utils.py"
+    assert _NAME in {
+        n.name for n in keep if isinstance(n, ast.FunctionDef)
+    }, f"{_NAME} missing from _utils.py"
     log = _Log()
     ns = {"torch": torch, "logger": log, "__name__": "unsloth.models._utils"}
     exec(compile(ast.Module(body = keep, type_ignores = []), str(_UTILS), "exec"), ns)
@@ -133,7 +135,13 @@ def test_wraps_once_and_skips_disabled_or_missing():
 
 def test_wired_into_compute_loss_and_rl_trainers():
     tree = ast.parse(_UTILS.read_text(encoding = "utf-8"))
-    pre = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_unsloth_pre_compute_loss")
-    calls = {n.func.id for n in ast.walk(pre) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    pre = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_unsloth_pre_compute_loss"
+    )
+    calls = {
+        n.func.id for n in ast.walk(pre) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
     assert _NAME in calls
     assert f"    {_NAME}(self)\\n" in _RL.read_text(encoding = "utf-8")

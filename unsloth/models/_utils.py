@@ -6976,7 +6976,9 @@ def _unsloth_fp16_skip_watch(trainer):
     scaler = getattr(accelerator, "scaler", None)
     if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
         return None
-    if not callable(getattr(scaler, "update", None)) or not callable(getattr(scaler, "get_scale", None)):
+    if not callable(getattr(scaler, "update", None)) or not callable(
+        getattr(scaler, "get_scale", None)
+    ):
         return None
     try:
         scaler._unsloth_fp16_skip_watch = True
