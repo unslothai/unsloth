@@ -326,6 +326,35 @@ def _drop_cpu_offload_kwargs(kwargs, where):
     )
 
 
+def _cpu_skip_checkpointing(model, layers):
+    """K evenly spaced layers ("max" = all) skip checkpointing as on GPU; 0 / "auto" keep the CPU trainer's RAM choice."""
+    if not layers or layers == "auto":
+        return []
+    from transformers.modeling_layers import GradientCheckpointingLayer
+    from ._gc_kwargs import _skip_aware_flag
+
+    eligible = [
+        m
+        for m in model.modules()
+        if isinstance(m, GradientCheckpointingLayer) and hasattr(m, "gradient_checkpointing")
+    ]
+    if layers == "max":
+        chosen = eligible
+    else:
+        count = max(0, min(int(layers), len(eligible)))
+        chosen = (
+            [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)] if count else []
+        )
+    for layer in chosen:
+        # The flag reads False while marked, so Trainer / for_training re-enabling checkpointing keeps it.
+        current = layer.__dict__.pop("gradient_checkpointing", None)
+        _skip_aware_flag(type(layer))
+        if current is not None:
+            layer.__dict__["_unsloth_gc_flag"] = current
+        layer.__dict__["_unsloth_skip_checkpoint"] = True
+    return chosen
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -345,11 +374,14 @@ class FastLanguageModel(FastCPUModel):
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
         _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
+        # A GPU get_peft_model option, not a LoraConfig field: LoraConfig would refuse it.
+        checkpoint_skip_layers = kwargs.pop("checkpoint_skip_layers", 0)
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
+        _cpu_skip_checkpointing(model, checkpoint_skip_layers)
         return _attach_cpu_lora_gguf(model)
 
 
