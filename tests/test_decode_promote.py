@@ -358,3 +358,25 @@ def test_promotion_budget_stays_under_the_loads_max_memory(monkeypatch):
     model._unsloth_offload_max_memory = {0: 4 * GIB}
     m._promote(model, sw, 0, need = GIB)
     assert sw.budgets == [4 * GIB - 2 * GIB - GIB]
+
+
+def test_kv_bytes_reads_per_layer_configs_on_any_transformers(mod):
+    class Heterogeneous:
+        num_hidden_layers = 3
+        num_attention_heads = 8
+        hidden_size = 2048
+        layer_types = ["sliding_attention", "linear_attention", "full_attention"]
+        per_layer_config = [
+            types.SimpleNamespace(num_key_value_heads = 4, head_dim = 256),
+            types.SimpleNamespace(num_key_value_heads = 4, head_dim = 256),
+            types.SimpleNamespace(num_key_value_heads = 1, head_dim = 512),
+        ]
+
+        def __getattr__(self, name):
+            if name in ("head_dim", "num_key_value_heads"):
+                raise ValueError(f"{name} is per layer")
+            raise AttributeError(name)
+
+    model = types.SimpleNamespace(config = Heterogeneous())
+    per_token = 2 * 4 * 256 * 2 + 2 * 1 * 512 * 2
+    assert mod._kv_bytes(model, rows = 3, tokens = 10) == 3 * 10 * per_token
