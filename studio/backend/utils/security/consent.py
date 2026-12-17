@@ -3,10 +3,8 @@
 
 """Remote-code consent: CRITICAL always blocks; HIGH/MEDIUM need approval; unscannable fails closed."""
 
-import json
 import os
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from loggers import get_logger
@@ -181,35 +179,6 @@ def _load_remote_code_configs(
     except Exception as exc:
         logger.debug("auto_map check could not read config for %s: %s", model_name, exc)
         return None
-
-
-def _snapshot_auto_map_complete(
-    snapshot: Path,
-    files: dict[str, str],
-    load_subdirs = (),
-) -> bool:
-    """Return True iff every config in ``snapshot`` is readable and all own-repo ``auto_map`` targets exist in ``files``."""
-    from utils.security.remote_code_scan import (
-        _auto_map_refs,
-        remote_code_config_paths,
-        versioned_config_paths,
-    )
-
-    normalized_files = {k.replace("\\", "/") for k in files}
-    names = list(remote_code_config_paths(load_subdirs))
-    for name in names:
-        cfg_path = snapshot.joinpath(*PurePosixPath(name).parts)
-        if not cfg_path.is_file():
-            continue
-        try:
-            cfg = json.loads(cfg_path.read_text(encoding = "utf-8-sig"))
-        except Exception:
-            return False
-        for repo, filename in _auto_map_refs(cfg):
-            if repo is None and filename.replace("\\", "/") not in normalized_files:
-                return False
-        names.extend([n for n in versioned_config_paths(name, cfg) if n not in names])
-    return True
 
 
 def _unscannable_decision(target: str, *, declared: bool, missing: bool) -> RemoteCodeDecision:
@@ -439,29 +408,25 @@ def evaluate_remote_code_consent_for_targets(
             from utils.hf_probe import hub_repo_not_found
             from utils.hub_settings import MODELSCOPE, active_source
             from utils.paths import is_local_path
-            from utils.utils import (
-                checkpoint_directory_is_complete,
-                hf_cache_snapshot_dir_for_repo,
-                hf_env_offline,
-            )
+            from utils.utils import hf_cache_snapshot_dir_for_repo, hf_env_offline
 
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
+            remote = not is_local_path(target)
+            offline = remote and hf_env_offline()
             missing = (
-                (on_modelscope or not declared)
-                and not is_local_path(target)
+                not offline
+                and (on_modelscope or not declared)
+                and remote
                 and hub_repo_not_found(target, hf_token)
             )
             # Hugging Face's 404 may only mean private to this caller, so only ModelScope's counts.
-            offline_fallback = False
-            snapshot = None
-            if missing and on_modelscope:
-                snapshot = hf_cache_snapshot_dir_for_repo(target)
-            elif hf_env_offline() and not is_local_path(target):
-                candidate = hf_cache_snapshot_dir_for_repo(target)
-                if candidate is not None and checkpoint_directory_is_complete(candidate):
-                    snapshot = candidate
-                    offline_fallback = True
+            # Offline, the load can only run the cached snapshot's code, so that is what to judge.
+            snapshot = (
+                hf_cache_snapshot_dir_for_repo(target)
+                if offline or (missing and on_modelscope)
+                else None
+            )
             if snapshot is None:
                 return _unscannable_decision(target, declared = declared, missing = missing)
             # The hub falls back to this snapshot on a 404, so judge what it holds.
@@ -470,10 +435,6 @@ def evaluate_remote_code_consent_for_targets(
             try:
                 files = repo_remote_code_files(str(snapshot), hf_token = hf_token, **scan_kwargs)
             except RemoteCodeUnscannable:
-                return _unscannable_decision(target, declared = True, missing = False)
-            if offline_fallback and not _snapshot_auto_map_complete(
-                snapshot, files, scan_kwargs.get("load_subdirs") or ()
-            ):
                 return _unscannable_decision(target, declared = True, missing = False)
         has_remote_code = True
         # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.

@@ -543,58 +543,39 @@ class TestConsentGate:
         d = self._gate_with_unreachable_repo(probe_error = self._repo_not_found(), snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked, d.block_cause) == expected
 
-    def test_offline_mode_scans_complete_cached_hf_snapshot(self, monkeypatch, tmp_path):
-        (tmp_path / "config.json").write_text(
-            json.dumps({"auto_map": {"AutoModel": "modeling_safe.M"}}),
-            encoding = "utf-8",
-        )
-        (tmp_path / "modeling_safe.py").write_text("class M:\n    pass\n", encoding = "utf-8")
-        (tmp_path / "model.safetensors").write_bytes(b"weights")
-        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-        with patch("utils.utils.checkpoint_directory_is_complete", return_value = True):
-            d = self._gate_with_unreachable_repo(config_state = True, snapshot = tmp_path)
-        assert d.has_remote_code is True
-        assert d.blocked is False
-        assert d.block_cause is None
-        assert d.fingerprint
-
-    def test_offline_mode_fails_closed_when_cached_hf_snapshot_is_incomplete(
-        self, monkeypatch, tmp_path
+    @pytest.mark.parametrize(
+        ("offline", "code", "expected"),
+        [
+            ("1", "x = 1\n", (True, False, None)),
+            ("1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
+            (None, "x = 1\n", (True, True, "unscannable")),
+        ],
+    )
+    def test_offline_load_judges_the_cached_snapshot(
+        self, monkeypatch, tmp_path, offline, code, expected
     ):
-        (tmp_path / "config.json").write_text(
-            json.dumps({"auto_map": {"AutoModel": "modeling_safe.M"}}),
-            encoding = "utf-8",
-        )
-        (tmp_path / "modeling_safe.py").write_text("class M:\n    pass\n", encoding = "utf-8")
-        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-        with patch("utils.utils.checkpoint_directory_is_complete", return_value = False):
-            d = self._gate_with_unreachable_repo(config_state = True, snapshot = tmp_path)
-        assert d.has_remote_code is True
-        assert d.blocked is True
-        assert d.block_cause == "unscannable"
+        config = {"auto_map": {"AutoProcessor": "processing_x.P"}}
+        (tmp_path / "processor_config.json").write_text(json.dumps(config), encoding = "utf-8")
+        (tmp_path / "processing_x.py").write_text(code, encoding = "utf-8")
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+        if offline:
+            monkeypatch.setenv("HF_HUB_OFFLINE", offline)
+        else:
+            monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+        d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
+        assert (d.has_remote_code, d.blocked, d.block_cause) == expected
 
-    def test_offline_mode_fails_closed_when_auto_map_python_file_is_missing(
-        self, monkeypatch, tmp_path
-    ):
-        (tmp_path / "config.json").write_text(
-            json.dumps(
-                {
-                    "auto_map": {
-                        "AutoConfig": "configuration_safe.C",
-                        "AutoModel": "modeling_missing.M",
-                    }
-                }
-            ),
-            encoding = "utf-8",
+    def test_offline_snapshot_ignores_a_stale_auto_map_target(self, monkeypatch, tmp_path):
+        # unsloth/PaddleOCR-VL's tokenizer_config.json names a module the repo does not ship.
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"auto_map": {"AutoProcessor": "processing_ppocrvl.P"}}), encoding = "utf-8"
         )
-        (tmp_path / "configuration_safe.py").write_text("class C:\n    pass\n", encoding = "utf-8")
-        (tmp_path / "model.safetensors").write_bytes(b"weights")
+        (tmp_path / "processing_paddleocr_vl.py").write_text("x = 1\n", encoding = "utf-8")
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
         monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-        with patch("utils.utils.checkpoint_directory_is_complete", return_value = True):
-            d = self._gate_with_unreachable_repo(config_state = True, snapshot = tmp_path)
-        assert d.has_remote_code is True
-        assert d.blocked is True
-        assert d.block_cause == "unscannable"
+        d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
+        assert (d.has_remote_code, d.blocked) == (True, False)
 
     def test_declared_code_stays_code_even_when_the_repo_answers_404(self):
         d = self._gate_with_unreachable_repo(True, self._repo_not_found())
