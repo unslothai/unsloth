@@ -24,6 +24,7 @@ const ENLARGED = new Set([TREE]);
 type Line = [TranslationKey, TranslationKey | null, string[]];
 
 const LINES: Record<HolidayPhase, Line[]> = {
+  // The first Christmas line is the one 24-26 December always use.
   christmas: [
     ["holiday.greeting.merry", "holiday.greeting.merryName", [SANTA, TREE]],
     ["holiday.greeting.hoHoHo", null, [SANTA]],
@@ -49,11 +50,42 @@ export function pickHolidaySloth(phase: HolidayPhase): {
   return { sloth, enlarge: ENLARGED.has(sloth) };
 }
 
+// New Year's Eve and New Year's Day always use this line.
+const NEW_YEAR: Line = [
+  "holiday.greeting.newYear",
+  "holiday.greeting.newYearName",
+  [GIFT, SANTA],
+];
+
+/** Christmas Eve, Christmas Day and Boxing Day: the greeting is always "Merry Christmas". */
+export function isChristmasDay(now: Date): boolean {
+  return now.getMonth() === 11 && now.getDate() >= 24 && now.getDate() <= 26;
+}
+
+/** 31 December and 1 January: the greeting is always "Happy New Year". */
+export function isNewYearDay(now: Date): boolean {
+  const m = now.getMonth();
+  const d = now.getDate();
+  return (m === 11 && d === 31) || (m === 0 && d === 1);
+}
+
+/** The line a holiday day always uses, or null on the other days of the season. */
+function fixedLine(phase: HolidayPhase, now: Date): Line | null {
+  if (phase !== "christmas") {
+    return null;
+  }
+  if (isChristmasDay(now)) {
+    return LINES.christmas[0];
+  }
+  return isNewYearDay(now) ? NEW_YEAR : null;
+}
+
 export function buildHolidayWelcome(
   phase: HolidayPhase,
   name: string,
+  now: Date = new Date(),
 ): HolidayWelcome {
-  const [key, namedKey, sloths] = pick(LINES[phase]);
+  const [key, namedKey, sloths] = fixedLine(phase, now) ?? pick(LINES[phase]);
   const sloth = pick(sloths);
   const enlarge = ENLARGED.has(sloth);
   return name && namedKey

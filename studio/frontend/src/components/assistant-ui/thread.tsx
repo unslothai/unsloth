@@ -466,7 +466,7 @@ import { useRagAvailabilityStore } from "@/features/rag/api/rag-availability";
 import { ThreadDocumentsBar } from "@/features/rag/components/thread-documents-bar";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { useUserProfileStore } from "@/features/profile/stores/user-profile-store";
-import { buildHolidayWelcome, useHolidayGreetings } from "@/features/holiday";
+import { buildHolidayWelcome, HolidayComposerFrost, HolidayHolly, useHolidayGreetings } from "@/features/holiday";
 import { resolveGreeting } from "@/features/profile/greeting";
 import { usePublishedFrame } from "@/features/settings/hooks/use-published-frame";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
@@ -3160,6 +3160,9 @@ const ThreadWelcome: FC<{
                 ? customText
                 : t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}
           </h1>
+          {holiday === "christmas" && !incognito && !customText && (
+            <HolidayHolly className="holiday-greeting-holly" />
+          )}
         </div>
       )}
       {incognito && (
@@ -6700,6 +6703,7 @@ const Composer: FC<{
       ) : null}
       {isTauri ? (
         <div className="aui-composer-attachment-dropzone unsloth-composer-surface relative z-10">
+          <HolidayComposerFrost snowBand />
           {composerContent}
           {dropOverlay}
         </div>
@@ -6710,6 +6714,7 @@ const Composer: FC<{
           onDragOverCapture={claimPortaledDrop}
           onDropCapture={claimPortaledDrop}
         >
+          <HolidayComposerFrost snowBand />
           {composerContent}
           {dropOverlay}
         </ComposerPrimitive.AttachmentDropzone>

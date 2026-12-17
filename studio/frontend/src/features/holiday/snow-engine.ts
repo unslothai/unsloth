@@ -10,6 +10,11 @@ export type SnowOptions = {
   /** Draw one still frame and stop (reduced motion). */
   still: boolean;
   software: boolean;
+  /**
+   * A band above the composer instead of the whole window: denser, slower flakes that fade out
+   * over the last few px, as if settling on the composer's snowcap.
+   */
+  band?: boolean;
 };
 
 export type Snow = {
@@ -20,26 +25,47 @@ export type Snow = {
 
 const FPS = 30;
 const MAX_DPR = 1.5;
-// Flakes per CSS pixel of area, capped so a 4K window costs the same as a laptop.
-const DENSITY = 1 / 11000;
-const MAX_FLAKES = 150;
+// Flakes per CSS pixel of area, capped so a 4K window costs the same as a laptop. The band is a
+// small strip, so it can afford a denser fall.
+const DENSITY = 1 / 10000;
+const BAND_DENSITY = 1 / 3600;
+// A band flake fades out over this many px above the band's bottom edge (the snowcap).
+const LAND = 10;
+const MAX_FLAKES = 180;
+// Shared by both renderers: the window is padded so a flake leaves fully before it wraps.
+const PAD = 30;
 const SPRITE = 64;
 
-type Flake = { x: number; seed: number; depth: number; speed: number };
+/** speed is in CSS px per second, so a flake crosses any window height at the same pace. */
+export type Flake = { x: number; seed: number; depth: number; speed: number };
 
-function makeFlakes(n: number): Flake[] {
+export function makeFlakes(n: number, band = false): Flake[] {
   return Array.from({ length: n }, () => {
-    const depth = Math.random() ** 1.7;
+    const depth = Math.random() ** 1.6;
     return {
       x: Math.random(),
       seed: Math.random(),
       depth,
-      speed: 0.035 + depth * 0.05 + Math.random() * 0.015,
+      // Window: far flakes 22-40 px/s, near ones 70-125, so parallax reads as depth. The band
+      // is a few hundred px tall, so it falls gently: 14-52 px/s.
+      speed: band
+        ? 14 + depth * 30 + Math.random() * 8
+        : 22 + depth * 85 + Math.random() * 18,
     };
   });
 }
 
-/** Six spokes with a V on each, in the Drive art's style. */
+/** Point size in CSS px for a flake at this depth: small crystals, near ones a little bigger. */
+export function flakeSize(depth: number): number {
+  return 5 + depth * 6;
+}
+
+/** A band flake's opacity factor at height y: 1 above the snowcap, fading to 0 on it. */
+export function landing(y: number, h: number): number {
+  return Math.min(1, Math.max(0, (h - y) / LAND));
+}
+
+/** Six spokes with a V on each, in the Drive art's style; one V reads cleanly at 5-11px. */
 function drawFlake(ctx: CanvasRenderingContext2D, size: number, color: string) {
   const c = size / 2;
   const r = size * 0.42;
@@ -47,7 +73,7 @@ function drawFlake(ctx: CanvasRenderingContext2D, size: number, color: string) {
   ctx.translate(c, c);
   ctx.strokeStyle = color;
   ctx.lineCap = "round";
-  ctx.lineWidth = size * 0.08;
+  ctx.lineWidth = size * 0.09;
   ctx.beginPath();
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI) / 3;
@@ -59,10 +85,7 @@ function drawFlake(ctx: CanvasRenderingContext2D, size: number, color: string) {
     ];
     ctx.moveTo(0, 0);
     ctx.lineTo(...pt(0, -r));
-    for (const [at, len] of [
-      [0.48, 0.2],
-      [0.74, 0.14],
-    ] as const) {
+    for (const [at, len] of [[0.55, 0.26]] as const) {
       ctx.moveTo(...pt(0, -r * at));
       ctx.lineTo(...pt(-r * len, -r * (at + len)));
       ctx.moveTo(...pt(0, -r * at));
@@ -83,6 +106,11 @@ function sprite(color: string): HTMLCanvasElement {
   return c;
 }
 
+/** GLSL mod(): always non-negative, unlike %. */
+function mod(a: number, n: number): number {
+  return a - n * Math.floor(a / n);
+}
+
 const HEX = /^#?([0-9a-f]{6})$/i;
 
 function rgb(color: string): [number, number, number] {
@@ -91,39 +119,62 @@ function rgb(color: string): [number, number, number] {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
-// Shared by both renderers so a flake falls the same way in each.
-// y wraps through the window plus a margin; x sways with depth.
+/** A slow shared gust (px) that drifts the whole field together; mirrored in the shader. */
+function gust(t: number): number {
+  return Math.sin(t * 0.11 + 1.3) * 70 + Math.sin(t * 0.27) * 22;
+}
+
+/**
+ * Where a flake is at `t` seconds in a `w` x `h` window: the 2D renderer's path, and the same
+ * maths the vertex shader runs. Both axes wrap through the window plus PAD.
+ */
+export function flakeAt(
+  f: Flake,
+  t: number,
+  w: number,
+  h: number,
+  g: number = gust(t),
+): [number, number] {
+  const sw = w + 2 * PAD;
+  const sh = h + 2 * PAD;
+  const y = mod(f.seed * sh + t * f.speed, sh) - PAD;
+  const sway =
+    Math.sin(t * (0.6 + f.depth * 0.7) + f.seed * 40) * (5 + f.depth * 16);
+  const x = mod(f.x * sw + g * (0.35 + f.depth) + sway, sw) - PAD;
+  return [x, y];
+}
+
+// Shared by both renderers so a flake falls the same way in each. y and x both wrap through
+// the window plus PAD, so a gust never empties one side; near flakes drift and sway more.
 const VERT = `
-attribute vec4 aFlake; // x (0..1), seed, depth (0 far..1 near), speed
-uniform float uTime, uPx;
+attribute vec4 aFlake; // x (0..1), seed, depth (0 far..1 near), speed (px/s)
+uniform float uTime, uPx, uPad, uLand;
 uniform vec2 uSize;
-varying float vDepth, vSpin, vKind;
+varying float vDepth, vSpin, vLand;
 void main() {
   float depth = aFlake.z, seed = aFlake.y;
-  float y = fract(seed + uTime * aFlake.w) * (uSize.y + 40.0) - 20.0;
-  float x = aFlake.x * uSize.x + sin(uTime * (0.4 + depth * 0.5) + seed * 40.0) * (6.0 + depth * 18.0);
+  vec2 span = uSize + 2.0 * uPad;
+  float y = mod(seed * span.y + uTime * aFlake.w, span.y) - uPad;
+  float gust = sin(uTime * 0.11 + 1.3) * 70.0 + sin(uTime * 0.27) * 22.0;
+  float sway = sin(uTime * (0.6 + depth * 0.7) + seed * 40.0) * (5.0 + depth * 16.0);
+  float x = mod(aFlake.x * span.x + gust * (0.35 + depth) + sway, span.x) - uPad;
   gl_Position = vec4(x / uSize.x * 2.0 - 1.0, 1.0 - y / uSize.y * 2.0, 0.0, 1.0);
-  vKind = step(0.72, depth);
-  gl_PointSize = (mix(2.0, 5.0, depth) + vKind * (6.0 + depth * 8.0)) * uPx;
+  gl_PointSize = (5.0 + depth * 6.0) * uPx;
+  vLand = uLand > 0.5 ? clamp((uSize.y - y) / ${LAND.toFixed(1)}, 0.0, 1.0) : 1.0;
   vDepth = depth;
-  vSpin = uTime * (0.3 + seed) + seed * 6.28;
+  vSpin = uTime * (0.25 + seed * 0.8) + seed * 6.28;
 }`;
 
 const FRAG = `
 precision mediump float;
 uniform sampler2D uSprite;
 uniform vec3 uColor;
-varying float vDepth, vSpin, vKind;
+varying float vDepth, vSpin, vLand;
 void main() {
   vec2 p = gl_PointCoord - 0.5;
-  float a;
-  if (vKind > 0.5) {
-    float s = sin(vSpin), c = cos(vSpin);
-    a = texture2D(uSprite, vec2(c * p.x - s * p.y, s * p.x + c * p.y) + 0.5).a;
-  } else {
-    a = smoothstep(0.5, 0.15, length(p));
-  }
-  float alpha = a * mix(0.35, 0.9, vDepth);
+  float s = sin(vSpin), c = cos(vSpin);
+  float a = texture2D(uSprite, vec2(c * p.x - s * p.y, s * p.x + c * p.y) + 0.5).a;
+  float alpha = a * mix(0.4, 0.95, vDepth) * vLand;
   gl_FragColor = vec4(uColor * alpha, alpha);
 }`;
 
@@ -200,6 +251,8 @@ function createWebGL(
   const uPx = u("uPx");
   const uColor = u("uColor");
   gl.uniform1i(u("uSprite"), 0);
+  gl.uniform1f(u("uPad"), PAD);
+  gl.uniform1f(u("uLand"), opts.band ? 1 : 0);
 
   return loop(
     canvas,
@@ -250,23 +303,17 @@ function create2D(
       }
       ctx.setTransform(px, 0, 0, px, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = `rgb(${color.map((c) => Math.round(c * 255)).join(" ")})`;
+      const g = gust(t);
       for (const f of flakes) {
-        const y = ((f.seed + t * f.speed) % 1) * (h + 40) - 20;
-        const x =
-          f.x * w +
-          Math.sin(t * (0.4 + f.depth * 0.5) + f.seed * 40) *
-            (6 + f.depth * 18);
-        ctx.globalAlpha = 0.35 + f.depth * 0.55;
-        if (f.depth >= 0.72) {
-          const s = 6 + f.depth * 8 + 5;
-          ctx.drawImage(img, x - s / 2, y - s / 2, s, s);
-        } else {
-          const r = (2 + f.depth * 3) / 2;
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fill();
+        const [x, y] = flakeAt(f, t, w, h, g);
+        const fade = opts.band ? landing(y, h) : 1;
+        if (fade <= 0) {
+          continue;
         }
+        // Unrotated here: the software path keeps to plain image draws.
+        const s = flakeSize(f.depth);
+        ctx.globalAlpha = (0.4 + f.depth * 0.55) * fade;
+        ctx.drawImage(img, x - s / 2, y - s / 2, s, s);
       }
       ctx.globalAlpha = 1;
     },
@@ -357,8 +404,14 @@ function loop(
 
 /** Mounts a canvas in `host` and starts the snow; destroy() removes it again. */
 export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
-  const area = window.innerWidth * window.innerHeight;
-  const n = Math.min(MAX_FLAKES, Math.max(24, Math.round(area * DENSITY)));
+  const area =
+    (host.clientWidth || window.innerWidth) *
+    (host.clientHeight || window.innerHeight);
+  const n = Math.min(
+    MAX_FLAKES,
+    Math.max(24, Math.round(area * (opts.band ? BAND_DENSITY : DENSITY))),
+  );
+  const band = opts.band === true;
   const mount = () => {
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-hidden", "true");
@@ -381,12 +434,15 @@ export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
   };
   if (!opts.software) {
     const canvas = mount();
-    const gl = wrap(createWebGL(canvas, opts, makeFlakes(n)), canvas);
+    const gl = wrap(createWebGL(canvas, opts, makeFlakes(n, band)), canvas);
     if (gl) {
       return gl;
     }
   }
   // A canvas keeps the first context type it is asked for, so 2D gets a fresh one.
   const canvas = mount();
-  return wrap(create2D(canvas, opts, makeFlakes(Math.round(n * 0.6))), canvas);
+  return wrap(
+    create2D(canvas, opts, makeFlakes(Math.round(n * 0.6), band)),
+    canvas,
+  );
 }

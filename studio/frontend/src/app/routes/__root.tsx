@@ -749,8 +749,7 @@ function RootLayout() {
       {imageViewer}
       {!hideNavbar && commandPalette}
       <HolidaySnow
-        showFlakes={isChatRoute || pathname === "/login"}
-        anyPalette={pathname === "/login"}
+        page={pathname === "/login" ? "login" : isChatRoute ? "chat" : null}
       />
       {hideNavbar ? (
         <main className="h-dvh flex-1 overflow-y-auto pt-[var(--studio-hidden-route-top-inset,0px)] [--studio-titlebar-height:var(--studio-hidden-route-top-inset,0px)]">

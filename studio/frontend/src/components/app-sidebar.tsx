@@ -6402,8 +6402,8 @@ export function AppSidebar() {
       <SidebarHeader
         className={cn(
           "relative",
-          // Room for the string of lights hanging under the header.
-          holidayLights && "mb-[38px] group-data-[collapsible=icon]:mb-0",
+          // Room for the mini string of lights hanging under the logo lockup.
+          holidayLights && "mb-[calc(6px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:mb-0",
           usesCustomTitlebar
             ? "shrink-0 p-0 pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-padding-top,11px))]"
             : usesNativeMacTitlebar
@@ -6445,7 +6445,7 @@ export function AppSidebar() {
                   onPointerEnter={prefetchChatPage}
                   onFocus={prefetchChatPage}
                   className={cn(
-                    "flex min-w-0 items-center gap-[calc(6px*var(--ui-space-scale,1))] select-none transition-opacity",
+                    "relative flex min-w-0 items-center gap-[calc(6px*var(--ui-space-scale,1))] select-none transition-opacity",
                     chatDisabled && "pointer-events-none",
                   )}
                   aria-label={t("shell.aria.home")}
@@ -6471,6 +6471,7 @@ export function AppSidebar() {
                   <span className="nav-badge ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full border border-nav-beta-border px-[calc(5px*var(--ui-space-scale,1))] pt-[calc(3px*var(--ui-space-scale,1))] pb-[calc(2px*var(--ui-space-scale,1))] text-[calc(0.5rem*var(--ui-font-scale,1))] font-medium leading-none tracking-[0.04em] text-nav-fg-muted antialiased subpixel-antialiased shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_var(--background)]">
                     {t("shell.beta")}
                   </span>
+                  {holidayLights && <HolidayLights />}
                 </Link>
               <div className="flex shrink-0 items-center gap-0.25">
                 <Tooltip>
@@ -6556,11 +6557,6 @@ export function AppSidebar() {
               </div>
             )}
           </>
-        )}
-        {holidayLights && (
-          <div className="contents group-data-[collapsible=icon]:hidden">
-            <HolidayLights />
-          </div>
         )}
       </SidebarHeader>
 
@@ -6768,7 +6764,10 @@ export function AppSidebar() {
                   )}
                   active={holidayOpen === true}
                   testId="nav-row-holiday"
-                  className="group/holiday-item relative"
+                  className={cn(
+                    "group/holiday-item relative",
+                    holidayPhase === "christmas" && "holiday-nav-christmas",
+                  )}
                   onClick={() => setHolidayOpen(true)}
                 >
                   <button

@@ -20,6 +20,7 @@ import {
   MessageCircleHeartIcon,
   MountainSnowIcon,
   PineTreeIcon,
+  SnowIcon,
   SnowflakeIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -253,7 +254,11 @@ function Globe({
 function applyColors(globe: SnowGlobe) {
   const css = getComputedStyle(document.documentElement);
   const accent = css.getPropertyValue("--th-accent").trim() || "#1f7a2c";
-  const second = css.getPropertyValue("--th-chart-2").trim() || "#ffcc00";
+  // At Christmas the ring takes the palette's opposite colour (index.css), so the globe is red and green.
+  const second =
+    css.getPropertyValue("--holiday-counter").trim() ||
+    css.getPropertyValue("--th-chart-2").trim() ||
+    "#ffcc00";
   globe.setColors(accent, second);
 }
 
@@ -270,6 +275,7 @@ export function HolidayDialog({
   const [view, setView] = useState<"home" | "themes">("home");
   const greetings = useHolidayStore((s) => s.greetings);
   const snow = useHolidayStore((s) => s.snow);
+  const frost = useHolidayStore((s) => s.frost);
   const lights = useHolidayStore((s) => s.lights);
   const shakeRef = useRef<(() => void) | null>(null);
   const christmas = phase === "christmas";
@@ -313,7 +319,7 @@ export function HolidayDialog({
           <div className="relative flex flex-col">
             <div className="flex flex-col items-center gap-2 px-12 pt-4 pb-6 text-center">
               <div
-                className="h-[calc(200px*var(--ui-space-scale,1))] w-full"
+                className="h-[min(calc(200px*var(--ui-space-scale,1)),22dvh)] w-full"
                 title={t("holiday.globeHint")}
               >
                 <Globe
@@ -361,6 +367,14 @@ export function HolidayDialog({
                 checked={snow}
                 trailing={<Toggle checked={snow} />}
               />
+              <Row
+                icon={SnowIcon}
+                label={t("holiday.frost")}
+                description={t("holiday.frostDescription")}
+                onClick={() => useHolidayStore.getState().setFrost(!frost)}
+                checked={frost}
+                trailing={<Toggle checked={frost} />}
+              />
               {christmas && (
                 <Row
                   icon={LightbulbIcon}
@@ -379,7 +393,7 @@ export function HolidayDialog({
                 trailing={<ArrowBadge />}
               />
             </div>
-            <p className="px-12 pt-6 pb-8 text-center text-muted-foreground text-xs italic">
+            <p className="px-12 pt-5 pb-7 text-center text-muted-foreground text-xs italic">
               {t(
                 christmas ? "holiday.christmasFooter" : "holiday.winterFooter",
               )}{" "}

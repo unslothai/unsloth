@@ -36,7 +36,10 @@ export const DEFAULT_HOLIDAY_THEME: Record<HolidayPhase, HolidayThemeId> = {
 
 type HolidayState = {
   greetings: boolean;
+  /** Falling snow only (the chat page's Hide snow pill and the dialog's switch). */
   snow: boolean;
+  /** The composer's frost, snowcap and holly. */
+  frost: boolean;
   lights: boolean;
   // Season the theme was removed for; it stays off until next December.
   removedSeason: string | null;
@@ -47,6 +50,7 @@ type HolidayState = {
   restorePalette: ColorThemeId | null;
   setGreetings: (on: boolean) => void;
   setSnow: (on: boolean) => void;
+  setFrost: (on: boolean) => void;
   setLights: (on: boolean) => void;
 };
 
@@ -55,13 +59,15 @@ export const useHolidayStore = create<HolidayState>()(
     (set) => ({
       greetings: true,
       snow: true,
-      lights: false,
+      frost: true,
+      lights: true,
       removedSeason: null,
       rowHiddenSeason: null,
       autoPickedSeason: null,
       restorePalette: null,
       setGreetings: (greetings) => set({ greetings }),
       setSnow: (snow) => set({ snow }),
+      setFrost: (frost) => set({ frost }),
       setLights: (lights) => set({ lights }),
     }),
     {
@@ -69,6 +75,7 @@ export const useHolidayStore = create<HolidayState>()(
       partialize: ({
         greetings,
         snow,
+        frost,
         lights,
         removedSeason,
         rowHiddenSeason,
@@ -77,6 +84,7 @@ export const useHolidayStore = create<HolidayState>()(
       }) => ({
         greetings,
         snow,
+        frost,
         lights,
         removedSeason,
         rowHiddenSeason,
@@ -90,7 +98,8 @@ export const useHolidayStore = create<HolidayState>()(
           ...current,
           greetings: p.greetings !== false,
           snow: p.snow !== false,
-          lights: p.lights === true,
+          frost: p.frost !== false,
+          lights: p.lights !== false,
           removedSeason: str(p.removedSeason),
           rowHiddenSeason: str(p.rowHiddenSeason),
           autoPickedSeason: str(p.autoPickedSeason),
@@ -246,17 +255,23 @@ export function useHolidayGreetings(): HolidayPhase | null {
  */
 export function useHolidayDecor(anyPalette = false): {
   phase: HolidayPhase | null;
+  /** In season, not removed, and on a holiday palette (or `anyPalette`). */
+  dressed: boolean;
   snow: boolean;
+  frost: boolean;
   lights: boolean;
 } {
   const phase = useHolidayPhase();
   const { palette } = usePalette();
   const snow = useHolidayStore((s) => s.snow);
+  const frost = useHolidayStore((s) => s.frost);
   const lights = useHolidayStore((s) => s.lights);
   const dressed = phase !== null && (anyPalette || isHolidayThemeId(palette));
   return {
     phase,
+    dressed,
     snow: dressed && snow,
+    frost: dressed && frost,
     lights: dressed && lights && phase === "christmas",
   };
 }
