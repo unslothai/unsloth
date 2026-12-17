@@ -17,16 +17,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui } from "@assistant-ui/react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -60,7 +50,7 @@ import {
 } from "../api";
 import { elapsedLabel } from "../chat/claw-state";
 import { useClawView } from "../chat/use-claw-view";
-import { NumberInput } from "../settings/fields";
+import { Confirm, NumberInput } from "../settings/fields";
 import { onClawEffect, useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
@@ -481,22 +471,14 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
           )}
         </div>
       ) : null}
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <AlertDialogContent className="gap-5 p-7 ring-0">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("claw.jobs.deleteConfirm", { name: job.slug })}</AlertDialogTitle>
-            <AlertDialogDescription className="text-pretty leading-relaxed">
-              {t("claw.jobs.deleteBody")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => act(() => deleteClawJob(job.slug))}>
-              {t("claw.jobs.delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Confirm
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title={t("claw.jobs.deleteConfirm", { name: job.slug })}
+        body={t("claw.jobs.deleteBody")}
+        confirmLabel={t("claw.jobs.delete")}
+        onConfirm={() => act(() => deleteClawJob(job.slug))}
+      />
     </div>
   );
 }

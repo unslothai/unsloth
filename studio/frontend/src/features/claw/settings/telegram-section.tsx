@@ -7,16 +7,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import QRCode from "react-qr-code";
 import { toast } from "sonner";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -33,41 +23,8 @@ import {
 import { refreshClawStatus, useClawStore } from "../store";
 import type { ClawPairing, ClawSettings, DeepPartial } from "../types";
 import { useNow } from "../use-now";
+import { Confirm } from "./fields";
 import { SettingsRow, SettingsSection } from "./settings-ui";
-
-function Confirm({
-  open,
-  onOpenChange,
-  title,
-  body,
-  confirmLabel,
-  onConfirm,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  title: string;
-  body: string;
-  confirmLabel: string;
-  onConfirm: () => void;
-}): ReactElement {
-  const t = useT();
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-5 p-7 ring-0">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription className="text-pretty leading-relaxed">{body}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={onConfirm}>
-            {confirmLabel}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
 
 function countdown(expiresAt: number | null, now: number): string {
   if (!expiresAt) return "";
