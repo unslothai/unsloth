@@ -411,3 +411,55 @@ def test_the_first_run_card_stays_until_the_claw_has_started(client):
     client.post("/api/claw/start", json = {})
     client.post("/api/claw/stop", json = {})
     assert client.get("/api/claw/status").json()["configured"] is True
+
+
+def test_the_window_gets_long_tool_results_as_a_preview_and_each_in_full_on_request(app, client):
+    from core import chat_display
+    from storage import studio_db
+
+    thread_id = client.post("/api/claw/start", json = {}).json()["thread_id"]
+    output = "\n".join(f"{n:06d} output line" for n in range(200_000))
+    studio_db.sync_chat_messages(
+        thread_id,
+        [
+            {
+                "id": "reply-1",
+                "threadId": thread_id,
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool-call",
+                        "toolCallId": "call_1:abc",
+                        "toolName": "terminal",
+                        "args": {"command": "cat big.log"},
+                        "result": output,
+                    },
+                    {"type": "text", "text": "Read it."},
+                ],
+                "createdAt": store.now_ms(),
+            }
+        ],
+        return_rows = False,
+    )
+    url = f"/api/chat/threads/{thread_id}/messages:delta"
+    first = client.post(url, json = {"view": "display", "known": {}})
+    assert first.status_code == 200
+    # The window's read stays small whatever the claw's tools printed.
+    assert len(first.content) < 20_000 < len(output)
+    reply = next(m for m in first.json()["messages"] if m["id"] == "reply-1")
+    tool = reply["content"][0]
+    assert tool["result"] == output[: chat_display.PREVIEW_CHARS]
+    assert tool["resultTrimmed"] == {"size": len(output)}
+    assert reply["content"][1] == {"type": "text", "text": "Read it."}
+    # The stored reply is whole; opening the card fetches that one result whole.
+    full = client.get(f"/api/chat/threads/{thread_id}/messages").json()["messages"]
+    assert next(m for m in full if m["id"] == "reply-1")["content"][0]["result"] == output
+    one = client.get(f"/api/chat/threads/{thread_id}/messages/reply-1/tool-results/call_1%3Aabc")
+    assert one.json() == {"result": output}
+    # A later read with the digests it holds downloads nothing that did not change.
+    again = client.post(url, json = {"view": "display", "known": first.json()["digests"]})
+    assert again.json()["messages"] == []
+    assert again.json()["ids"] == first.json()["ids"]
+    # The plain view's digests are not the display view's: no reader mixes the two.
+    plain = client.post(url, json = {"known": first.json()["digests"]}).json()
+    assert any(m["id"] == "reply-1" for m in plain["messages"])

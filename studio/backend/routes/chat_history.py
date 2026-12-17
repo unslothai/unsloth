@@ -26,7 +26,7 @@ from pydantic import (
 )
 
 from auth.authentication import get_current_subject
-from core import chat_originals
+from core import chat_display, chat_originals
 from auth import policy
 from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
@@ -89,6 +89,7 @@ from storage.studio_db import (
     list_chat_legacy_imports,
     list_chat_settings,
     list_chat_messages,
+    list_chat_message_changes,
     list_chat_messages_for_threads,
     count_chat_messages_for_threads,
     list_chat_threads,
@@ -2049,6 +2050,42 @@ def get_thread_messages(thread_id: str, current_subject: str = Depends(get_curre
     return _json_response(parts)
 
 
+class ChatMessageDeltaRequest(BaseModel):
+    # "display": a view that only shows the thread (core/chat_display.py).
+    view: Optional[Literal["display"]] = None
+    # {message id: digest} from an earlier answer; those messages come back only if they changed.
+    known: dict[str, str] = Field(default_factory = dict, max_length = 200_000)
+
+
+class ChatMessageDeltaResponse(BaseModel):
+    ids: list[str]
+    messages: list[ChatMessage]
+    digests: dict[str, str]
+
+
+@router.post("/threads/{thread_id}/messages:delta", response_model = ChatMessageDeltaResponse)
+def delta_thread_messages(
+    thread_id: str,
+    payload: ChatMessageDeltaRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """The thread's message ids in list order, plus only the messages that are not in `known` as
+    they are now, with their digests: the reader keeps the rest from its earlier answer. With
+    view=display, a thread the server writes has long tool results cut to a preview."""
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    display = payload.view == "display" and bool(thread_system_project(thread_id))
+    ids, changed, digests = list_chat_message_changes(
+        thread_id, payload.known, tag = chat_display.DIGEST_TAG if display else ""
+    )
+    if display:
+        changed = [chat_display.trimmed_message(row) for row in changed]
+    parts = [b'{"ids":', json.dumps(ids).encode(), b',"messages":']
+    _append_messages_json(parts, [ChatMessage(**m) for m in changed])
+    parts.extend([b',"digests":', json.dumps(digests).encode(), b"}"])
+    return _json_response(parts)
+
+
 # Part types extractText (frontend use-chat-search-index.ts) reads; a frontend test guards drift.
 _SEARCH_PART_TYPES = frozenset(("text", "reasoning", "thinking", "tool-call", "source"))
 _PASTED_TEXT_PREFIX = "<pasted_text name="
@@ -2247,6 +2284,21 @@ def get_thread_message(
     if message is None:
         raise HTTPException(status_code = 404, detail = f"Message {message_id} not found")
     return ChatMessage(**message)
+
+
+@router.get("/threads/{thread_id}/messages/{message_id}/tool-results/{tool_call_id}")
+def get_thread_tool_result(
+    thread_id: str,
+    message_id: str,
+    tool_call_id: str,
+    current_subject: str = Depends(get_current_subject),
+):
+    """One tool call's whole stored result, for a card the display view sent as a preview."""
+    message = get_chat_message(thread_id, message_id)
+    found = chat_display.tool_result(message, tool_call_id) if message is not None else None
+    if found is None:
+        raise HTTPException(status_code = 404, detail = "Tool result not found")
+    return _json_response([b'{"result":', json.dumps(found[0], ensure_ascii = False).encode(), b"}"])
 
 
 @router.put("/threads/{thread_id}/messages/{message_id}", response_model = ChatMessage)

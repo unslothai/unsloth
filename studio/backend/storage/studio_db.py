@@ -6105,6 +6105,54 @@ def list_chat_messages(thread_id: str) -> list[dict]:
         conn.close()
 
 
+def _chat_message_digest(row: sqlite3.Row, tag: str) -> str:
+    """Changes whenever anything a read returns for the row changes (or the tag does)."""
+    digest = hashlib.blake2b(digest_size = 12)
+    for value in (
+        tag,
+        row["parent_id"],
+        row["role"],
+        row["content_json"],
+        row["attachments_json"],
+        row["metadata_json"],
+        row["created_at"],
+    ):
+        text = "" if value is None else str(value)
+        digest.update(b"\0" if value is None else b"\1")
+        digest.update(len(text).to_bytes(8, "little"))
+        digest.update(text.encode("utf-8", "surrogatepass"))
+    return base64.urlsafe_b64encode(digest.digest()).decode("ascii")
+
+
+def list_chat_message_changes(
+    thread_id: str, known: Mapping[str, str], tag: str = ""
+) -> tuple[list[str], list[dict], dict[str, str]]:
+    """A thread's message ids in list_chat_messages order, the messages whose digest is not the
+    one in `known`, and those messages' digests. Unchanged rows are hashed, never parsed."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM chat_messages
+            WHERE thread_id = ?
+            ORDER BY created_at ASC, id ASC
+            """,
+            (thread_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    ids: list[str] = []
+    changed: list[dict] = []
+    digests: dict[str, str] = {}
+    for row in rows:
+        digest = _chat_message_digest(row, tag)
+        ids.append(row["id"])
+        if known.get(row["id"]) != digest:
+            changed.append(_chat_message_from_row(row))
+            digests[row["id"]] = digest
+    return ids, changed, digests
+
+
 def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
     conn = get_connection()
     try:
