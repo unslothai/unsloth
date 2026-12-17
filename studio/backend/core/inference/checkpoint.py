@@ -261,12 +261,6 @@ def _pick(
     if reserve_leading:
         # The newest fresh request can complete a series in the prior block.
         spend = _recent_first(spend[:-1], recent[:1]) + spend[-1:]
-    # If the two highest-priority requests fit individually but not together,
-    # avoid spending the remaining budget on a potentially stale opening.
-    if len(unit) > 1 and len(recent) > 1:
-        newest, previous = (entries[i] for i in recent[:2])
-        if newest and previous and newest[1] + previous[1] > max_tokens:
-            return _walk(_after(unit[0]))
     chosen = _walk(recent[:1] + spend + recent[1:])
     if len(unit) < 2:
         return chosen

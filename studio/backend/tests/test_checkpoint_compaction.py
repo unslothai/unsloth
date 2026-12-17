@@ -3441,17 +3441,15 @@ def test_refitting_a_checkpoint_without_fresh_requests_keeps_its_newest_request(
     ) == [prior[-1]]
 
 
-def test_opening_does_not_outlive_a_later_revision_that_cannot_fit_beside_the_newest():
-    old = "Use French."
-    change = "Actually use German for the entire report."
-    newest = "Include an appendix."
+def test_the_opening_task_survives_two_long_pastes_that_cannot_fit_together():
+    task, detail = "Build a CLI that syncs invoices to S3.", "Use click."
+    first, second = ("Traceback A. " * 40).strip(), ("Traceback B. " * 40).strip()
     items = carried_forward_items(
-        _user_turns(old, "Add tables.", change, newest),
-        max_tokens = 3,
-        estimate_message = lambda message: 3 if message["content"] == change else 1,
+        _user_turns(task, detail, first, second),
+        max_tokens = 5,
+        estimate_message = lambda message: 3 if message["content"] in (first, second) else 1,
     )
-    assert newest in items
-    assert old not in items
+    assert items == [task, detail, second]
 
 
 def test_a_late_correction_survives_merging_a_full_checkpoint():
