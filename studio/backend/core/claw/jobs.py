@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 
 from core.claw import store, workspace
 
-DELIVER_VALUES = ("on_finding", "always", "never")
 HEARTBEAT_SLUG = "heartbeat"
 MAX_JOBS = 50
 MIN_TIMEOUT_S = 60

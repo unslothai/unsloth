@@ -45,9 +45,6 @@ class JobRunner:
     def reset(self) -> None:
         self.wake = asyncio.Event()
 
-    def running_slugs(self) -> list[str]:
-        return sorted(self.slugs.values())
-
     async def loop(self) -> None:
         claw = self.claw
         limit = max(1, int((claw.config.get("jobs") or {}).get("max_parallel") or 2))

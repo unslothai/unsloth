@@ -180,23 +180,6 @@ class FakeTelegram:
         with self._lock:
             return [m for m in self.sent if m["seq"] > seq]
 
-    def wait_sent(
-        self,
-        seq: int,
-        timeout: float,
-        predicate = None,
-    ) -> list[dict]:
-        deadline = time.time() + timeout
-        with self._lock:
-            while True:
-                out = [m for m in self.sent if m["seq"] > seq]
-                if out and (predicate is None or predicate(out)):
-                    return out
-                left = deadline - time.time()
-                if left <= 0:
-                    return out
-                self._lock.wait(min(left, 1.0))
-
     def _record(self, method: str, params: dict, files: dict) -> dict:
         with self._lock:
             mid = next(self._message_id)
