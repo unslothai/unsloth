@@ -2552,7 +2552,6 @@ def _rollout_room_for_codes(bases, master_bytes) -> bool:
             fraction = _memory_fraction(device)
             if 0.0 < fraction < 1.0:
                 total = int(total * fraction)
-            # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
             free = _cuda_free_bytes(device)
         except Exception:
             return False
