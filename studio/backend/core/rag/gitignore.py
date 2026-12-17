@@ -27,6 +27,17 @@ _POSIX_CLASSES = {
 }
 
 
+def _byte_view(text: str) -> str:
+    """One str character per UTF-8 byte: wildmatch's "?" and classes consume bytes, not code points."""
+    if text.isascii():
+        return text
+    try:
+        data = text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        data = text.encode("utf-8", "surrogatepass")
+    return data.decode("latin-1")
+
+
 @dataclass(frozen = True)
 class Rule:
     base: str  # posix directory of the .gitignore, relative to the scan root; "" for the root
@@ -152,7 +163,8 @@ def _translate(pattern: str) -> str | None:
 
 def parse(text: str, base: str) -> list[Rule]:
     rules: list[Rule] = []
-    for raw in text.splitlines():
+    base = _byte_view(base)
+    for raw in _byte_view(text).splitlines():
         line = raw.rstrip("\r")
         stripped = line.rstrip(" ")
         if stripped.endswith("\\") and len(stripped) < len(line):
@@ -198,6 +210,7 @@ class Matcher:
         self._file_plan = _plan([rule for rule in rules if not rule.dir_only])
 
     def is_ignored(self, rel: str, is_dir: bool) -> bool:
+        rel = _byte_view(rel)
         for negate, matcher in self._dir_plan if is_dir else self._file_plan:
             if isinstance(matcher, Rule):
                 if matcher.base:
@@ -238,6 +251,7 @@ def _plan(rules) -> "tuple[tuple[bool, re.Pattern[str] | Rule], ...]":
 def is_ignored(rel: str, is_dir: bool, rules: tuple[Rule, ...]) -> bool:
     """Whether `rel` (posix, relative to the scan root) is ignored; the last matching rule wins."""
     ignored = False
+    rel = _byte_view(rel)
     for rule in rules:
         if rule.dir_only and not is_dir:
             continue

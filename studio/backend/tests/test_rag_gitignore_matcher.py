@@ -148,6 +148,23 @@ def test_posix_character_classes(pattern, ignored, kept):
     assert not gitignore.is_ignored(kept, False, rules)
 
 
+@pytest.mark.parametrize(
+    "pattern, ignored",
+    [
+        ("run-[![:digit:]].md", False),
+        ("run-?.md", False),
+        ("run-[é].md", False),
+        ("run-??.md", True),
+        ("r*-é.md", True),
+        ("run-[!a][!a].md", True),
+    ],
+)
+def test_classes_consume_utf8_bytes_like_git(pattern, ignored):
+    rules = tuple(gitignore.parse(pattern, "dé"))
+    assert gitignore.Matcher(rules).is_ignored("dé/run-é.md", False) is ignored
+    assert gitignore.is_ignored("dé/run-é.md", False, rules) is ignored
+
+
 def test_unknown_posix_class_matches_nothing():
     rules = gitignore.parse("[!a[:unknown:]].md", "")
     assert not gitignore.Matcher(rules).is_ignored("b.md", False)
