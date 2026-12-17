@@ -5910,6 +5910,7 @@ def _mtp_slot_pick(
     goal: int,
     share: float = 0.0,
 ) -> int:
+    """``cands`` are (slots, ctx) pairs, most slots first."""
     if not cands:
         return 0
     best = max(c for _s, c in cands)
