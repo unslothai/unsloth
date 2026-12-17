@@ -1273,6 +1273,46 @@ def _ltx23_prequant_scheme_supported(fam: Any, target: Any, pinned: Optional[str
         return False
 
 
+# "0": a load downloads its hosted encoder file(s), then its hosted denoiser file, one after the other.
+HOSTED_FETCH_OVERLAP_ENV = "UNSLOTH_VIDEO_HOSTED_FETCH_OVERLAP"
+
+
+def _hosted_fetch_overlap_workers(
+    kind: str,
+    *,
+    skip_transformer_weights: bool,
+    denoiser_sources: Sequence[Any],
+    te_sources: Any,
+    h3_te_scheme: Optional[str],
+    local_files_only: bool,
+) -> int:
+    """2 when a pipeline load's hosted encoder and hosted denoiser downloads may run side by side, else 1 (serial).
+    Both must be Hub files; the pool's RAM gate (``download_workers``) and its worker env apply. Never raises."""
+    try:
+        if (os.environ.get(HOSTED_FETCH_OVERLAP_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return 1
+        if local_files_only or kind != "pipeline" or not skip_transformer_weights:
+            return 1
+        if not any(getattr(src, "kind", None) == "repo" for src in denoiser_sources or ()):
+            return 1
+        encoders = h3_te_scheme is not None or any(
+            getattr(src, "kind", None) == "repo" and getattr(src, "filename", None)
+            for src in (te_sources or {}).values()
+        )
+        if not encoders:
+            return 1
+        from .diffusion_download_pool import download_workers
+
+        return max(1, min(2, int(download_workers(2))))
+    except Exception:  # noqa: BLE001 - one after the other, as before
+        return 1
+
+
 def _ltx23_prequant_serves_on_card(
     fam: Any,
     model_kind: str,
@@ -8821,22 +8861,23 @@ class VideoBackend:
                                 self._loading.fetch_plan = planned_files
             # Only a pre-cast checkpoint actually on disk earns the dense skip below.
             te_failed: dict = {}
-            te_skipped = self._fetch_te_prequant(
-                te_sources,
-                kwargs.get("hf_token"),
-                cancel_event = cancel_event,
-                local_files_only = local_files_only,
-                failures = te_failed,
-            )
-            kwargs["_te_prequant_skipped"] = te_skipped
-            kwargs["_te_prequant_failed"] = te_failed
-            # H3 conditioner: its artifact must be on disk before the base pull may skip the dense encoder.
-            h3_te_skipped = self._fetch_h3_te_quant(
-                h3_te_scheme,
-                kwargs.get("hf_token"),
-                cancel_event = cancel_event,
-                local_files_only = local_files_only,
-            )
+
+            def _fetch_encoders(event: threading.Event) -> tuple:
+                te = self._fetch_te_prequant(
+                    te_sources,
+                    kwargs.get("hf_token"),
+                    cancel_event = event,
+                    local_files_only = local_files_only,
+                    failures = te_failed,
+                )
+                # H3 conditioner: its artifact must be on disk before the base pull may skip the dense encoder.
+                h3 = self._fetch_h3_te_quant(
+                    h3_te_scheme,
+                    kwargs.get("hf_token"),
+                    cancel_event = event,
+                    local_files_only = local_files_only,
+                )
+                return te, h3
 
             def _follow_denoiser_fallback(source: Any, name: str) -> None:
                 # The fetch moved past a failed candidate: count the file it now pulls, and so does any re-plan.
@@ -8854,6 +8895,44 @@ class VideoBackend:
                 if moved is not None:
                     planned_files = moved
                     expected = _plan_total(planned_files) if expected else expected
+
+            # The denoiser artifact too: the injection that would fetch it has no cancel event.
+            def _fetch_hosted_denoiser(event: threading.Event) -> None:
+                self._fetch_denoiser_prequant(
+                    denoiser_sources,
+                    kwargs.get("hf_token"),
+                    cancel_event = event,
+                    local_files_only = local_files_only,
+                    scheme = planned_denoiser,
+                    on_fallback = _follow_denoiser_fallback,
+                )
+
+            # The hosted encoder and denoiser files are independent: download them side by side (each one Xet
+            # transfer that does not fill the link alone); only the encoder result decides the base list below.
+            overlap = _hosted_fetch_overlap_workers(
+                kind,
+                skip_transformer_weights = skip_transformer_weights,
+                denoiser_sources = denoiser_sources,
+                te_sources = te_sources,
+                h3_te_scheme = h3_te_scheme,
+                local_files_only = local_files_only,
+            )
+            if overlap > 1:
+                from .diffusion_download_pool import run_downloads
+                (te_skipped, h3_te_skipped), _ = run_downloads(
+                    [_fetch_encoders, _fetch_hosted_denoiser],
+                    cancel = cancel_event,
+                    cancelled = lambda: RuntimeError(VIDEO_CANCELLED_MSG),
+                    workers = overlap,
+                )
+                logger.info(
+                    "video.hosted_fetch: encoder and denoiser files downloaded side by side (%s=0 serializes)",
+                    HOSTED_FETCH_OVERLAP_ENV,
+                )
+            else:
+                te_skipped, h3_te_skipped = _fetch_encoders(cancel_event)
+            kwargs["_te_prequant_skipped"] = te_skipped
+            kwargs["_te_prequant_failed"] = te_failed
 
             # Fetch the hosted DiT here, under this load's cancel event, and claim it against a mid-load delete.
             if _ltx23_prequant_serves_on_card(
@@ -8907,16 +8986,8 @@ class VideoBackend:
                     scheme = TQ_FP8,
                     on_fallback = _follow_denoiser_fallback,
                 )
-            # The denoiser artifact too: the injection that would fetch it has no cancel event.
-            if skip_transformer_weights:
-                self._fetch_denoiser_prequant(
-                    denoiser_sources,
-                    kwargs.get("hf_token"),
-                    cancel_event = cancel_event,
-                    local_files_only = local_files_only,
-                    scheme = planned_denoiser,
-                    on_fallback = _follow_denoiser_fallback,
-                )
+            if skip_transformer_weights and overlap <= 1:
+                _fetch_hosted_denoiser(cancel_event)
             base_plan = planned_files.get(_FETCH_BASE)
             actual_te_skip = tuple(te_skipped) + tuple(h3_te_skipped)
             if base_plan is not None and set(base_plan.skip_te) != set(actual_te_skip):
