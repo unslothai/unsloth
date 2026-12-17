@@ -24,6 +24,13 @@ UNSLOTH_INKLING2_FLEX: ``0`` keeps transformers' eager attention, ``1`` uses fle
 training forwards, ``auto`` (default) uses flex on Ampere and newer and keeps eager on Turing (T4), where flex was
 measured 1.7x slower (see ``_auto_min_length``). Decode steps (one query against a cache) and every other call keep the
 eager path.
+
+The backward is split in two. Flex computes the query / key / value gradients with ``rel_logits`` as a constant, and
+``unsloth/kernels/inkling2_rel_bias_grad.py`` computes ``d rel_logits`` in a banded pass over the ``rel_extent`` keys
+behind each query. With ``rel_logits`` as a captured buffer that needs a gradient, flex's backward scatters into it with
+atomics from every tile, also the tiles beyond the band (see ``_split_backward_wanted``). UNSLOTH_INKLING2_FLEX_SPLIT_BWD:
+``auto`` (default) splits full-attention layers from 4096 tokens, ``1`` every layer (also less memory on sliding layers,
+slightly slower there), ``0`` keeps flex's own buffer gradient.
 """
 
 import contextvars
@@ -50,6 +57,7 @@ __all__ = [
 ATTN_KEY = "unsloth_inkling2_flex"
 ENV = "UNSLOTH_INKLING2_FLEX"
 MIN_LEN_ENV = "UNSLOTH_INKLING2_FLEX_MIN_LENGTH"
+SPLIT_ENV = "UNSLOTH_INKLING2_FLEX_SPLIT_BWD"
 _ATTENTION_CLASS_SUFFIXES = ("SlidingAttention", "FullAttention")
 
 # Lines of the transformers 5.24 code this module re-implements; a different modeling file keeps eager.
@@ -83,12 +91,14 @@ _STATS = {
     "block_masks": 0,
     "dense_masks": 0,
     "recomputed": 0,
+    "split_backward": 0,
     "distance_skipped": 0,
 }
 # Per text-model forward: which mask types were built as BlockMasks (so their L x L relative distances are not needed).
 _FORWARD_STATE = contextvars.ContextVar("unsloth_inkling2_flex_forward", default = None)
 _PATCHED = {}
 _FAILED = {}
+_KERNELS = {}
 _COMPILED_FLEX = None
 
 
@@ -287,14 +297,261 @@ def _saved_tensor_hooks_active():
         return True
 
 
-def inkling2_flex_attention(query, key, value, block_mask, rel_logits, sinks, scaling, rel_extent):
+# ---------------------------------------------------------------------------------------------------------------------
+# Split backward: flex for q / k / v, a banded kernel for the relative bias
+
+
+# Tests flip this to run the split backward on CPU, through the plain PyTorch band.
+_SPLIT_ON_CPU = False
+
+
+def _rel_bias_grad_module():
+    if "rel_bias_grad" not in _KERNELS:
+        module = None
+        try:
+            if __package__:
+                from ..kernels import inkling2_rel_bias_grad as module
+        except Exception:
+            module = None
+        if module is None:
+            # Loaded standalone (tests): the kernel file sits next to this package.
+            import importlib.util
+            import pathlib
+
+            path = (
+                pathlib.Path(__file__).resolve().parent.parent
+                / "kernels"
+                / "inkling2_rel_bias_grad.py"
+            )
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "_unsloth_inkling2_rel_bias_grad", path
+                )
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            except Exception as error:
+                _FAILED.setdefault("split_backward", repr(error))
+                module = None
+        _KERNELS["rel_bias_grad"] = module
+    return _KERNELS["rel_bias_grad"]
+
+
+_SPLIT_MIN_LENGTH = 4096
+
+
+def _split_mode():
+    value = os.environ.get(SPLIT_ENV, "auto").strip().lower()
+    if value in ("0", "false", "off", "no"):
+        return "0"
+    if value in ("1", "true", "on", "yes", "force"):
+        return "1"
+    return "auto"
+
+
+def _split_backward_wanted(
+    query,
+    rel_logits,
+    full_attention = False,
+):
+    """Split the backward when the relative bias needs a gradient (it does whenever anything below it trains).
+
+    L4, bf16, Inkling 2 Small attention (48 heads, 8 KV heads, head_dim 128, rel_extent 1024), forward + backward of
+    the attention, split / flex's own gradient (checkpointed: the backward recomputes flex either way):
+    - full-attention layers: 2K 1.06 / 1.00, 4K 0.99 / 0.95, 8K 0.90 / 0.91, 16K 0.83 / 0.87, 32K 0.78 / 0.85;
+    - sliding layers (window = rel_extent, every key is in the band): 1.01-1.09 slower at 2K-32K.
+    The backward's peak memory is lower on both (32K: 4.9 GiB less). So ``auto`` splits full-attention layers from
+    4096 tokens. Not under a dynamo trace (that trace keeps flex's own gradient)."""
+    mode = _split_mode()
+    if mode == "0" or not rel_logits.requires_grad:
+        return False
+    if torch.compiler.is_compiling():
+        return False
+    module = _rel_bias_grad_module()
+    if module is None:
+        return False
+    if query.device.type != "cuda":
+        return _SPLIT_ON_CPU
+    if _is_rocm_torch():
+        return False  # measured on NVIDIA only
+    head_dim = query.shape[-1]
+    if head_dim < 16 or head_dim > 256 or head_dim & (head_dim - 1):
+        return False  # the Triton tiles take a power-of-two head_dim
+    if not module.triton_available():
+        return False
+    return mode == "1" or (full_attention and query.shape[2] >= _SPLIT_MIN_LENGTH)
+
+
+def _band_visibility(block_mask, batch_size, length, extent, device):
+    """Which banded pairs the BlockMask lets through, [B, L, R] bool. Cached on the mask_mod (one per mask kind and
+    forward, shared by that kind's layers). None when the mask_mod does not evaluate on broadcast indices."""
+    mask_mod = block_mask.mask_mod
+    key = (batch_size, length, extent, str(device))
+    cache = getattr(mask_mod, "__dict__", {}).get("_unsloth_band")
+    if cache is not None and cache[0] == key:
+        return cache[1]
+    try:
+        visible = _rel_bias_grad_module().band_visibility(
+            mask_mod, batch_size, length, extent, device
+        )
+    except Exception as error:
+        _FAILED.setdefault("band_visibility", repr(error))
+        return None
+    try:
+        mask_mod._unsloth_band = (key, visible)
+    except Exception:
+        pass
+    return visible
+
+
+def _flex_raw(query, key, value, block_mask, rel_logits, scaling, rel_extent):
+    """Flex output and log-sum-exp before the sink merge."""
+    lse_kwargs = _lse_kwargs()
+    flex = _flex_function(query.device)
+    output = flex(
+        query,
+        key,
+        value,
+        score_mod = _relative_bias_score_mod(rel_logits, rel_extent),
+        block_mask = block_mask,
+        scale = scaling,
+        enable_gqa = query.shape[1] != key.shape[1],
+        kernel_options = _kernel_options(query.device, query.dtype, query.shape[-1]),
+        **lse_kwargs,
+    )
+    return _split_lse(output, lse_kwargs)
+
+
+def _merge_sink(out, lse, sinks, dtype):
+    acc = torch.promote_types(dtype, torch.float32)
+    weight = torch.sigmoid(lse.to(acc) - sinks.transpose(1, 2).to(acc))
+    return (out.to(acc) * weight.unsqueeze(-1)).to(dtype).transpose(1, 2)
+
+
+class _SplitBackwardFlex(torch.autograd.Function):
+    """``_flex_core`` whose backward runs flex with ``rel_logits`` constant (q / k / v gradients) and the banded kernel
+    for ``d rel_logits``. ``keep_graph``: the forward keeps flex's graph for the backward (no saved-tensor hooks).
+    Otherwise (non-reentrant checkpointing) it keeps only the inputs and recomputes flex in the backward, as
+    ``_RecomputedFlex`` does."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        query,
+        key,
+        value,
+        rel_logits,
+        sinks,
+        block_mask,
+        scaling,
+        rel_extent,
+        keep_graph,
+        visible,
+    ):
+        ctx.save_for_backward(query, key, value, rel_logits, sinks)
+        ctx.block_mask, ctx.scaling, ctx.rel_extent, ctx.visible = (
+            block_mask,
+            scaling,
+            rel_extent,
+            visible,
+        )
+        ctx.graph = None
+        if keep_graph:
+            leaves = [t.detach().requires_grad_(t.requires_grad) for t in (query, key, value)]
+            with torch.enable_grad():
+                out, lse = _flex_raw(*leaves, block_mask, rel_logits.detach(), scaling, rel_extent)
+            ctx.graph = (leaves, out, lse)
+            return _merge_sink(out.detach(), lse.detach(), sinks, query.dtype)
+        with torch.no_grad():
+            out, lse = _flex_raw(
+                query, key, value, block_mask, rel_logits.detach(), scaling, rel_extent
+            )
+            return _merge_sink(out, lse, sinks, query.dtype)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        query, key, value, rel_logits, sinks = ctx.saved_tensors
+        if ctx.graph is not None:
+            leaves, out, lse = ctx.graph
+            ctx.graph = None
+        else:
+            leaves = [t.detach().requires_grad_(t.requires_grad) for t in (query, key, value)]
+            with torch.enable_grad():
+                out, lse = _flex_raw(
+                    *leaves, ctx.block_mask, rel_logits.detach(), ctx.scaling, ctx.rel_extent
+                )
+        out_leaf = out.detach().requires_grad_(True)
+        lse_leaf = lse.detach().requires_grad_(True)
+        sink_leaf = sinks.detach().requires_grad_(sinks.requires_grad)
+        with torch.enable_grad():
+            merged = _merge_sink(out_leaf, lse_leaf, sink_leaf, query.dtype)
+        wanted = [out_leaf, lse_leaf] + ([sink_leaf] if sinks.requires_grad else [])
+        grads = torch.autograd.grad(merged, wanted, grad_output)
+        d_out, d_lse = grads[0], grads[1]
+        d_sinks = grads[2] if sinks.requires_grad else None
+        need = [t for t in leaves if t.requires_grad]
+        flex_grads = iter(
+            torch.autograd.grad((out, lse), need, (d_out, d_lse), allow_unused = True) if need else ()
+        )
+        d_query, d_key, d_value = [next(flex_grads) if t.requires_grad else None for t in leaves]
+        d_rel = None
+        if rel_logits.requires_grad:
+            module = _rel_bias_grad_module()
+            args = (
+                query,
+                key,
+                value,
+                rel_logits,
+                lse.detach(),
+                out.detach(),
+                d_out,
+                d_lse,
+                ctx.visible,
+                ctx.scaling,
+            )
+            if query.device.type == "cuda":
+                d_rel = module.rel_bias_grad(*args)
+            else:
+                d_rel = module.rel_bias_grad_reference(*args)
+        return d_query, d_key, d_value, d_rel, d_sinks, None, None, None, None, None
+
+
+def inkling2_flex_attention(
+    query,
+    key,
+    value,
+    block_mask,
+    rel_logits,
+    sinks,
+    scaling,
+    rel_extent,
+    full_attention = False,
+):
     """Eager Inkling 2 attention (relative bias, per-token sink) through flex_attention.
 
     query [B, H, L, D], key / value [B, H_kv, L, D], rel_logits [B, L, H, rel_extent] (``rel_states @ proj``),
-    sinks [B, L, H] (``sink_proj(hidden_states)``). Returns [B, L, H, D] like eager_attention_forward."""
+    sinks [B, L, H] (``sink_proj(hidden_states)``). ``full_attention``: the layer has no sliding window (keys reach
+    beyond the bias band). Returns [B, L, H, D] like eager_attention_forward."""
     needs_grad = torch.is_grad_enabled() and any(
         t.requires_grad for t in (query, key, value, rel_logits, sinks)
     )
+    if needs_grad and _split_backward_wanted(query, rel_logits, full_attention):
+        visible = _band_visibility(
+            block_mask, query.shape[0], query.shape[2], rel_extent, query.device
+        )
+        if visible is not None:
+            _count("split_backward")
+            return _SplitBackwardFlex.apply(
+                query,
+                key,
+                value,
+                rel_logits,
+                sinks,
+                block_mask,
+                scaling,
+                rel_extent,
+                not _saved_tensor_hooks_active(),
+                visible,
+            )
     if needs_grad and _saved_tensor_hooks_active():
         _count("recomputed")
         return _RecomputedFlex.apply(
@@ -609,6 +866,7 @@ def _flex_forward(
         sinks,
         self.scaling,
         bias.rel_extent,
+        full_attention = getattr(self, "sliding_window", 0) is None,
     )
     attn_output = attn_output.reshape(*input_shape, -1).contiguous()
     attn_output = self.o_proj(attn_output, hidden_states)
