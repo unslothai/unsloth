@@ -91,11 +91,19 @@ test("the panel's Prompt and generation section writes Chat's own per-model memo
 
   assert.match(
     panel,
-    /<ModelGenerationDefaults modelId=\{target\.configId \?\? target\.id\} \/>/,
+    /modelId=\{target\.configId \?\? target\.id\}\s*checkpointIds=\{checkpointIds\}/,
   );
   assert.match(generation, /await writeSavedSampling\(modelId, nextSampling\)/);
   assert.match(footer, /from "\.\.\/api\/model-sampling-defaults-api"/);
-  assert.match(generation, /setRememberedParamsForModel\(modelId, patch\)/);
+  // Chat keys its memory by the exact checkpoint: the repo id, or the snapshot path it loaded.
+  assert.match(
+    panel,
+    /\[\.\.\.new Set\(\[target\.configId \?\? target\.id, target\.id\]\)\]/,
+  );
+  assert.match(
+    generation,
+    /for \(const id of checkpointIds\) \{\s*setRememberedParamsForModel\(id, patch\);/,
+  );
   assert.match(
     generation,
     /if \(prompt !== null\) \{?\s*patch\.systemPrompt = prompt;/,
@@ -153,9 +161,12 @@ test("resetting Hub sampling hands a model loaded in Chat its recommendation bac
   const generation = read(
     "features/model-picker/components/model-generation-defaults.tsx",
   );
-  assert.match(generation, /statusServesModel\(read\.status, modelId\)/);
   assert.match(
     generation,
-    /\.returnForgottenSamplingToModel\(\s*modelId,\s*forgotten,\s*read\.recommendFor,?\s*\)/,
+    /checkpointIds\.find\(\(id\) => statusServesModel\(read\.status, id\)\)/,
+  );
+  assert.match(
+    generation,
+    /\.returnForgottenSamplingToModel\(\s*live,\s*forgotten,\s*read\.recommendFor,?\s*\)/,
   );
 });

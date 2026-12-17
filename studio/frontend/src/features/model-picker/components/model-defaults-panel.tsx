@@ -27,6 +27,10 @@ export function ModelDefaultsPanel({
     () => modelConfigTarget(request.id, request.meta, request.displayName),
     [request],
   );
+  const checkpointIds = useMemo(
+    () => [...new Set([target.configId ?? target.id, target.id])],
+    [target],
+  );
   const quant = target.ggufVariant;
   const name = request.displayName?.trim() || target.displayName;
 
@@ -57,7 +61,10 @@ export function ModelDefaultsPanel({
         </Button>
       </div>
       <div className="border-b border-border/60 py-5">
-        <ModelGenerationDefaults modelId={target.configId ?? target.id} />
+        <ModelGenerationDefaults
+          modelId={target.configId ?? target.id}
+          checkpointIds={checkpointIds}
+        />
       </div>
       <div className="pt-5">
         <h3 className="text-ui-14 font-semibold text-foreground">

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,12 +57,22 @@ const RECOMMENDED: Sampling = {
   presencePenalty: DEFAULT_INFERENCE_PARAMS.presencePenalty,
 };
 
-export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
+export function ModelGenerationDefaults({
+  modelId,
+  checkpointIds,
+}: {
+  /** The server's sampling key, which resolves its own aliases. */
+  modelId: string;
+  /** Chat's memory is keyed by the exact checkpoint, the repo id or the snapshot path it loaded. */
+  checkpointIds: readonly string[];
+}) {
   const t = useT();
   const promptId = useId();
   const seedId = useId();
-  const remembered = useChatRuntimeStore(
-    (state) => state.paramsByModel[modelId],
+  const remembered = useChatRuntimeStore((state) =>
+    checkpointIds
+      .map((id) => state.paramsByModel[id])
+      .find((entry) => entry !== undefined),
   );
   const rememberParamsPerModel = useChatRuntimeStore(
     (state) => state.rememberParamsPerModel,
@@ -167,7 +176,9 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       if (seed !== null) {
         patch.seed = typedSeed;
       }
-      setRememberedParamsForModel(modelId, patch);
+      for (const id of checkpointIds) {
+        setRememberedParamsForModel(id, patch);
+      }
       setSampling({});
       setPrompt(null);
       setVariables(null);
@@ -187,12 +198,16 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     try {
       const forgotten = saved ?? null;
       const store = useChatRuntimeStore.getState();
-      store.beginForgetRememberedSampling(modelId);
+      for (const id of checkpointIds) {
+        store.beginForgetRememberedSampling(id);
+      }
       await writeSavedSampling(modelId, null);
       await store.hydratePersistedSettings().catch(() => undefined);
-      useChatRuntimeStore
-        .getState()
-        .forgetRememberedSamplingForModel(modelId, forgotten);
+      for (const id of checkpointIds) {
+        useChatRuntimeStore
+          .getState()
+          .forgetRememberedSamplingForModel(id, forgotten);
+      }
       // A model loaded in Chat keeps its live sampling until handed this.
       if (forgotten) {
         const read = await readRecommendedSampling(
@@ -200,14 +215,13 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           DEFAULT_INFERENCE_PARAMS,
           resolveQwenThinkingParams,
         ).catch(() => null);
-        if (read && statusServesModel(read.status, modelId)) {
+        const live = read
+          ? checkpointIds.find((id) => statusServesModel(read.status, id))
+          : undefined;
+        if (read && live) {
           await useChatRuntimeStore
             .getState()
-            .returnForgottenSamplingToModel(
-              modelId,
-              forgotten,
-              read.recommendFor,
-            );
+            .returnForgottenSamplingToModel(live, forgotten, read.recommendFor);
         }
       }
       setSaved(null);
