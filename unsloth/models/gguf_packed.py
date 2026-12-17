@@ -5839,9 +5839,31 @@ def convert_gguf_packed_model(model, dtype = None):
 _FLOAT32_EXPERTS_WARNED = [False]
 
 
+def _cpu_experts_compute_float32():
+    """Whether zoo's `moe_compute_dtype` keeps float32 for quantized experts here: on the CPU route, a CPU without
+    native bfloat16 (unsloth-zoo with `_cpu_float32_experts`); older zoo computes them in bfloat16 everywhere."""
+    try:
+        from ..device_type import DEVICE_TYPE
+
+        if DEVICE_TYPE != "cpu":
+            return False
+        # The CPU route already imported the runtime; zoo's helper reads it only once it is loaded.
+        import unsloth_zoo.cpu.runtime  # noqa: F401
+        from unsloth_zoo.temporary_patches.moe_utils import _cpu_float32_experts
+    except Exception:
+        return False
+    try:
+        return bool(_cpu_float32_experts())
+    except Exception:
+        return False
+
+
 def _warn_float32_packed_experts(dtype, packed_experts):
-    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32."""
+    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32, except on
+    a CPU without native bfloat16, where they compute in float32 and there is nothing to warn about."""
     if dtype != torch.float32 or not packed_experts or _FLOAT32_EXPERTS_WARNED[0]:
+        return
+    if _cpu_experts_compute_float32():
         return
     _FLOAT32_EXPERTS_WARNED[0] = True
     warnings.warn(
