@@ -1520,6 +1520,143 @@ def test_auto_drops_a_sidecar_on_a_shallow_spill_too(tmp_path):
     assert backend.spec_fallback_reason == "drafter_moe_spill"
 
 
+def _dsv41_spilled_backend(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    available_gib: int = 236,
+):
+    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S with 120 GB of routed experts and its DSpark on one RTX 5090, 241 GiB host."""
+    gb = 1024**3
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    for key in list(os.environ):
+        if key.startswith(("LLAMA_MOE_CACHE", "UNSLOTH_MOE", "UNSLOTH_DSV41")):
+            monkeypatch.delenv(key)
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 32607, architecture = "deepseek41", loop_count = None
+    )
+    target = gguf.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_MODEL)
+    sidecar = sidecar.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_DRAFT)
+    backend._get_gguf_size_bytes = lambda path: (1 * gb if str(path) == str(sidecar) else 125 * gb)
+    backend._gguf_tensor_scan = lambda _path: (None, {}, 120 * gb)
+    backend._estimate_mtp_overhead_bytes = lambda *args, **kwargs: 9 * gb
+
+    def read_metadata(_path):
+        backend._n_layers = 40
+        backend._n_experts = 384
+        backend._expert_used_count = 6
+        backend._architecture = "deepseek41"
+        backend._loop_count = None
+        backend._context_length = 1048576
+
+    backend._read_gguf_metadata = read_metadata
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "fit_measures_borrowed_drafts": True,
+        "supports_moe_cache_auto": True,
+    }
+    backend._mtp_draft_gpu_backend = lambda *args, **kwargs: "cuda"
+    # A desktop session holds some VRAM: free sits under the 31 GiB floor, the card's total does not.
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, 30_000, 32607)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, 30_000)]
+    # MemTotal 241 GiB; MemAvailable at plan time sits under the 240 GiB floor.
+    backend._host_memory_capacity_mib = lambda: 241 * 1024
+    backend._available_system_memory_mib = lambda: available_gib * 1024
+    return backend, target, sidecar
+
+
+def _launch_dsv41(backend, gguf, sidecar, **kwargs):
+    kwargs.setdefault("speculative_type", "auto")
+    return _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        **kwargs,
+    )["cmd"]
+
+
+def test_auto_drops_dspark_for_dsv41_experts_on_a_32gb_card(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+@pytest.mark.parametrize("case", ["kill_switch", "explicit_dspark"])
+def test_dsv41_expert_first_leaves_dspark_otherwise(tmp_path, monkeypatch, case):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+    if case == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST", "0")
+    spec = "dspark" if case == "explicit_dspark" else "auto"
+
+    cmd = _launch_dsv41(backend, gguf, sidecar, speculative_type = spec)
+
+    assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
+    "ctx, switch, spec, free, available, veto, drop",
+    [
+        (131072, "1", "auto", 32111, 241, False, True),
+        (160000, "1", "auto", 32111, 241, False, True),
+        (160768, "1", "auto", 32202, 500, False, True),
+        (131072, None, "auto", 32111, 241, False, True),
+        (160000, None, "auto", 32111, 241, False, True),
+        (131072, "0", "auto", 32111, 241, False, False),
+        (131072, "off", "auto", 32111, 241, False, False),
+        (131072, "junk", "auto", 32111, 241, False, True),
+        (131072, "1", "dspark", 32111, 241, False, False),
+        (131072, "1", "auto", 32111, 241, True, False),
+        (131072, "1", "auto", 30000, 241, False, False),
+        (131072, "1", "auto", 32111, 229, False, False),
+        (130816, "1", "auto", 32111, 241, False, False),
+        (161024, "1", "auto", 32111, 241, False, False),
+    ],
+)
+def test_dsv41_fixed_context_auto_spec(
+    tmp_path, monkeypatch, ctx, switch, spec, free, available, veto, drop
+):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch, available_gib = available)
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {**caps, "supports_fit_ctx": True}
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free, 32607)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, free)]
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_DSV41_FIXED_EXPERT_FIRST", switch)
+    if veto:
+        monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST", "0")
+
+    cmd = _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        speculative_type = spec,
+        n_ctx = ctx,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )["cmd"]
+
+    assert cmd[cmd.index("-c") + 1] == str(ctx)
+    assert cmd[cmd.index("--fit-ctx") + 1] == str(ctx)
+    if drop:
+        assert "--model-draft" not in cmd
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+        assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+        assert backend.spec_fallback_reason == "drafter_moe_spill"
+    else:
+        assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
 def test_a_target_that_fits_keeps_its_sidecar(tmp_path):
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
 

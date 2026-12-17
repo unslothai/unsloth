@@ -22,10 +22,12 @@ import {
   useSettingsDialogStore,
 } from "@/features/settings";
 import { TrainModelSelector } from "@/features/train-model-picker";
+import { usePlatformStore } from "@/config/env";
 import {
   type DecisionCheckpoint,
   TRAINING_METHOD_META,
   TRAINING_METHOD_ORDER,
+  isGrpoSupported,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
@@ -105,6 +107,18 @@ function TrainingMethodSelect() {
       s.modelType === "decision" &&
       (s.decisionLayout === "clef" || s.decisionLayout === "llm"),
   );
+  const deviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) =>
+    state.isCpuTrainingHost(),
+  );
+  // GRPO trains text models on a GPU; the card stays listed while it is the selection.
+  const grpoAvailable = useTrainingConfigStore(
+    (s) =>
+      s.trainingMethod === "grpo" ||
+      (!cpuTrainingHost &&
+        s.modelFormat !== "gguf" &&
+        isGrpoSupported(s.modelType, deviceType, s)),
+  );
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -142,10 +156,11 @@ function TrainingMethodSelect() {
       >
         {TRAINING_METHOD_ORDER.filter(
           (method) =>
-            !isDecision ||
-            method === "lora" ||
-            method === "full" ||
-            (decisionTakesQlora && method === "qlora"),
+            (method !== "grpo" || (grpoAvailable && !isDecision)) &&
+            (!isDecision ||
+              method === "lora" ||
+              method === "full" ||
+              (decisionTakesQlora && method === "qlora")),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
           return (

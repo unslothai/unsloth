@@ -137,7 +137,12 @@ from .diffusion_device import (
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
 )
-from .diffusion_cfg_batch import cfg_batch_status, end_cfg_batch_render, install_cfg_batch
+from .diffusion_cfg_batch import (
+    cfg_batch_status,
+    end_cfg_batch_render,
+    install_cfg_batch,
+    uninstall_cfg_batch,
+)
 from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
     end_cfg_render,
@@ -167,6 +172,7 @@ from .diffusion_memory import (
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
+    OFFLOAD_SEQUENTIAL,
     OFFLOAD_STREAMING,
     apply_memory_plan,
     estimate_gguf_resident_mib,
@@ -3817,17 +3823,15 @@ def _h3_native_reference_prefix_enabled() -> bool:
     )
 
 
-def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
-    """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
-    clip queues and renders. sd.cpp reads only the first ``count`` frames of each 24 fps reference."""
-    if state.family.name != "minimax-h3" or not references.videos:
-        return references
+def _h3_reference_frame_limit(state: Any, requested: Optional[int]) -> Optional[int]:
+    if state.family.name != "minimax-h3":
+        return None
     count = snap_num_frames(state.family, requested or state.family.default_num_frames)
     if count % 17 != 5:
-        return references
+        return None
     if state.engine == "sd_cpp":
         if not _h3_native_reference_prefix_enabled():
-            return references
+            return None
     elif state.engine == "diffusers":
         from .video_minimax_h3 import H3_FPS
         pipe = state.pipe
@@ -3837,8 +3841,18 @@ def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) 
             or getattr(pipe, "vae_frames_per_chunk", None) != 17
             or getattr(pipe, "vae_latents_per_chunk", None) != 5
         ):
-            return references
+            return None
     else:
+        return None
+    return count
+
+
+def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
+    """sd.cpp reads only the first ``count`` frames of each 24 fps reference; the rest are dropped."""
+    if state.family.name != "minimax-h3" or not references.videos:
+        return references
+    count = _h3_reference_frame_limit(state, requested)
+    if count is None:
         return references
     return dataclasses.replace(
         references,
@@ -8034,8 +8048,16 @@ class VideoBackend:
 
             root = Path(repo_id).expanduser()
             index = "modular_model_index.json" if fam.modular_workflow else "model_index.json"
+            folders = None
+            if fam.name == "ltx-2.5" and root.is_dir():
+                from .video_ltx25 import ltx25_local_pipeline_folders
+                dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+                folders = ltx25_local_pipeline_folders(root, dev = dev)
             if root.exists() and not (
-                root.is_dir() and local_pipeline_components_are_complete(root, index)
+                root.is_dir()
+                and local_pipeline_components_are_complete(
+                    root, index, fixed_component_folders = folders
+                )
             ):
                 raise ValueError(
                     f"Local pipeline path is not a diffusers directory (no valid {index}): {repo_id}"
@@ -8103,7 +8125,18 @@ class VideoBackend:
             from .video_ltx25 import is_ltx25_single_file_base
             split_ltx25_base = is_ltx25_single_file_base(base_repo)
         if not split_ltx25_base:
-            _assert_local_base_is_pipeline(base_repo, excluded_components = excluded)
+            if fam.name == "ltx-2.5" and base_repo and Path(base_repo).expanduser().is_dir():
+                from .video_ltx25 import ltx25_local_pipeline_folders
+                dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+                _assert_local_base_is_pipeline(
+                    base_repo,
+                    excluded_components = excluded,
+                    fixed_component_folders = ltx25_local_pipeline_folders(
+                        Path(base_repo).expanduser(), dev = dev
+                    ),
+                )
+            else:
+                _assert_local_base_is_pipeline(base_repo, excluded_components = excluded)
         if kind in ("gguf", "single_file") and not gguf_filename:
             raise ValueError("A gguf/single_file load needs the checkpoint filename.")
         local_file = Path(repo_id).expanduser().is_file()
@@ -11826,20 +11859,27 @@ class VideoBackend:
                 fetch_choice["repo"] = base
                 if revision:
                     fetch_choice["revision"] = revision
-            for name, _ in files:
-                # A cached file returns without consulting the event.
-                if cancel.is_set():
-                    raise RuntimeError(VIDEO_CANCELLED_MSG)
-                local = Path(
-                    hf_hub_download_with_xet_fallback(
-                        base,
-                        name,
-                        hf_token,
-                        revision = revision,
-                        cancel_event = cancel,
-                        reuse_other_cache_root = True,
-                    )
+            from .diffusion_download_pool import download_workers, run_downloads
+
+            def _fetch(name: str, event: threading.Event) -> str:
+                return hf_hub_download_with_xet_fallback(
+                    base,
+                    name,
+                    hf_token,
+                    revision = revision,
+                    cancel_event = event,
+                    reuse_other_cache_root = True,
                 )
+
+            # A cached file returns without consulting the event: run_downloads checks the cancel before each file.
+            fetched = run_downloads(
+                [functools.partial(_fetch, name) for name, _ in files],
+                cancel = cancel,
+                cancelled = lambda: RuntimeError(VIDEO_CANCELLED_MSG),
+                workers = download_workers(len(files)),
+            )
+            for (name, _), path in zip(files, fetched):
+                local = Path(path)
                 # Root = resolved path minus relative parts; not resolve(), which follows the link into blobs/.
                 try:
                     root = str(local.parents[len(Path(name).parts) - 1])
@@ -14445,6 +14485,15 @@ class VideoBackend:
                         speed_optims += ("vae_wide_tiles",)
                 except Exception as exc:  # noqa: BLE001 - keep the stock tiled decode
                     logger.warning("video.vae_wide_tiles: not installed: %s", exc)
+                try:
+                    from .video_vae_seamfree_tiles import install as install_video_seamfree_tiles
+                    install_video_seamfree_tiles(
+                        getattr(pipe, "vae", None),
+                        logger,
+                        low_memory = offload_policy == OFFLOAD_SEQUENTIAL,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("video.vae_seamfree_tiles: not installed: %s", exc)
             if vae_tiling and fam.name in COSMOS3_FAMILIES:
                 from .video_cosmos3 import install_untiled_encode
                 install_untiled_encode(pipe, logger = logger)
@@ -16779,6 +16828,14 @@ class VideoBackend:
                 height,
                 **image_kwargs,
             )
+            run_num_frames = num_frames
+            if duration_s is not None:
+                run_fps = int(fps or state.family.default_fps or 24)
+                step = max(1, int(state.family.frame_step))
+                offset = max(1, int(state.family.frame_offset))
+                wanted = max(offset, int(round(float(duration_s) * run_fps)))
+                k = max(1, int(round((wanted - offset) / step)))
+                run_num_frames = k * step + offset
             references = self._resolve_references(
                 state.family,
                 state.h3_task,
@@ -16791,19 +16848,14 @@ class VideoBackend:
                 canvas_h,
                 native_runtime = state.pipe if state.engine == "sd_cpp" else None,
                 decoded_audios = decoded_reference_audios,
+                video_frame_limit = _h3_reference_frame_limit(state, run_num_frames)
+                if reference_videos
+                else None,
                 **image_kwargs,
             )
             shift, audio_shift = self._resolve_flow_shifts(
                 state.family, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
             )
-            run_num_frames = num_frames
-            if duration_s is not None:
-                run_fps = int(fps or state.family.default_fps or 24)
-                step = max(1, int(state.family.frame_step))
-                offset = max(1, int(state.family.frame_offset))
-                wanted = max(offset, int(round(float(duration_s) * run_fps)))
-                k = max(1, int(round((wanted - offset) / step)))
-                run_num_frames = k * step + offset
             if references:
                 references = _h3_reference_prefix(state, references, run_num_frames)
                 conditioning = h3_conditioning_mode(has_references = True)
@@ -18038,6 +18090,9 @@ class VideoBackend:
                         width,
                         height,
                         native_runtime = state.pipe if state.engine == "sd_cpp" else None,
+                        video_frame_limit = _h3_reference_frame_limit(state, num_frames)
+                        if reference_videos
+                        else None,
                     )
                     if references:
                         references = _h3_reference_prefix(state, references, num_frames)
@@ -18689,6 +18744,9 @@ class VideoBackend:
                 # LTX-2 takes frame_rate (shapes audio length); others fix their rate, fps only at export
                 if "frame_rate" in call_params:
                     kwargs["frame_rate"] = float(out_fps)
+                    if fam.name == "ltx-2" and frames == 1:
+                        from .video_ltx2 import ltx2_audio_timing
+                        i2v_swap.enter_context(ltx2_audio_timing(pipe, kwargs, call_params))
                 if fam.name in COSMOS3_FAMILIES and "fps" in call_params:
                     kwargs["fps"] = float(out_fps)
                 for key, value in getattr(fam, "call_kwargs", ()) or ():
@@ -18842,9 +18900,21 @@ class VideoBackend:
                     if self._gen.get("phase") == "encode":
                         self._gen.update(phase = "denoise")
 
+                def _gfx1151_video_probe() -> None:
+                    if fam.name != "minimax-h3":
+                        return
+                    try:
+                        from .video_minimax_h3_attn import run_gfx1151_video_probe
+                        for owner in (pipe, state.pipe):
+                            run_gfx1151_video_probe(getattr(owner, "transformer", None), logger)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("video.h3_attn: gfx1151 video INT8 probe skipped: %s", exc)
+
                 def _on_denoise_entry() -> None:
+                    _gfx1151_video_probe()
                     _enter_denoise()
                     from .video_stream_residency import begin_denoise
+
                     begin_denoise(state.pipe, logger = logger)
 
                 ticker = _CompletedStepTicker(steps)
@@ -18867,6 +18937,7 @@ class VideoBackend:
 
                 def _tick(enqueued: int) -> None:
                     """Mark submitted steps with a CUDA/MPS event; skip while another thread captures (events unsafe then)."""
+                    _gfx1151_video_probe()
                     _enter_denoise()
                     with _hold_off_cuda_graph_capture() as clear:
                         if not clear:
@@ -18987,6 +19058,7 @@ class VideoBackend:
                         stack.enter_context(_decode_phase(pipe, _on_decode))
                         # NaN / inf pixels are refused at the decode, before a clamp or PIL / uint8 cast hides them.
                         stack.enter_context(finite_video_decode(pipe))
+                        row_cancelled = None
                         if riders:
                             from .video_batch import (
                                 eager_render,
@@ -18995,8 +19067,19 @@ class VideoBackend:
                                 per_row_first_frame,
                             )
 
+                            # A clip stopped mid-denoise is discarded at its save: its row skips the decode.
+                            def _batch_row_cancelled(i: int) -> bool:
+                                if i == 0:
+                                    return getattr(cancel, "leader", cancel).is_set()
+                                return i <= len(riders) and riders[i - 1].cancel.is_set()
+
+                            row_cancelled = _batch_row_cancelled
                             # Outermost: each clip decodes alone, through every layer above.
-                            stack.enter_context(per_row_decode(pipe, lambda: batch_rows))
+                            stack.enter_context(
+                                per_row_decode(
+                                    pipe, lambda: batch_rows, row_cancelled = row_cancelled
+                                )
+                            )
                             stack.enter_context(
                                 eager_render(
                                     pipe,
@@ -19021,7 +19104,11 @@ class VideoBackend:
                                 )
                             )
                         # The decoded clip becomes uint8 on the GPU, bit-identical to the np / pil export (video_frames).
-                        stack.enter_context(uint8_video_frames(pipe))
+                        stack.enter_context(
+                            uint8_video_frames(pipe)
+                            if row_cancelled is None
+                            else uint8_video_frames(pipe, row_cancelled = row_cancelled)
+                        )
                         if stream_session is not None:
                             stack.enter_context(stream_session.hooks())
                         stack.enter_context(_completed_step_poller(_pump))
@@ -19585,7 +19672,7 @@ class VideoBackend:
             width, height = snap_video_size(fam, width or default_w, height or default_h)
         if first is not None:
             # Fitted to the canvas later, by LTX2ConditionPipeline after its CRF round trip, as the reference does.
-            first = prepare_ltx25_first_frame(first)
+            first = prepare_ltx25_first_frame(first, width, height)
         return first, None, width, height, h3_conditioning_mode(has_first = first is not None)
 
     @staticmethod
@@ -19618,6 +19705,7 @@ class VideoBackend:
         native_runtime: Optional[Any] = None,
         decoded_audios: Optional[Any] = None,
         decoded_images: Optional[list] = None,
+        video_frame_limit: Optional[int] = None,
     ) -> Any:
         """Image sizing is settled here: Diffusers' rescale is skipped, sd.cpp gets "max" (#2177); native refuses "max"."""
         from .video_minimax_h3 import (
@@ -19655,6 +19743,7 @@ class VideoBackend:
                 width = width,
                 height = height,
                 policy = policy,
+                guard_aspect = engine == "diffusers",
             )
             for item in images
         )
@@ -19669,6 +19758,7 @@ class VideoBackend:
                 trim_start_seconds = trim_start,
                 trim_end_seconds = trim_end,
                 decode_audio = not bool(override),
+                frame_limit = video_frame_limit,
             )
             if override:
                 # A replacement soundtrack has its own timeline; only the embedded track shares the video's.
@@ -20167,7 +20257,7 @@ class VideoBackend:
                 self._gen.update(phase = "export", eta_seconds = None)
                 _refuse_h3_native_nan_render(generated)
                 actual_width, actual_height, actual_frames, has_audio = inspect_video(generated)
-                mp4_bytes = transcode_video_to_mp4(generated, fps = fps)
+                mp4_bytes = transcode_video_to_mp4(generated, fps = fps, h3 = True)
                 if cancel.is_set():
                     raise RuntimeError(VIDEO_CANCELLED_MSG)
                 self._gen = {"active": False}
@@ -20452,6 +20542,8 @@ class VideoBackend:
             _finish_native_writes(getattr(state, "pipe", None))
             _finish_resident_quant_write(getattr(state, "pipe", None))
             uninstall_cfg_parallel(getattr(state, "pipe", None))
+            # The weak-key registry holds the denoiser through the router until GC collects the pipe.
+            uninstall_cfg_batch(getattr(state, "pipe", None))
             # Before clear_gpu_cache(), or the graph pool stays reserved.
             diffusion_cuda_graph.uninstall_all(
                 getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or ()

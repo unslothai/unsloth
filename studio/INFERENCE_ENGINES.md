@@ -121,16 +121,32 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 
 | Engine | Release | PyTorch | Lock |
 |---|---|---|---|
-| vLLM | 0.30.0 | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
+| vLLM | 0.35.0 | 2.14.1 (CUDA 13.0) | `vllm-linux-cu130-torch214.txt` |
+| vLLM | 0.30.0 (fallback) | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
 | vLLM | 0.26.0 | 2.11.0 (CUDA 13.0) | `vllm-linux-cu130.txt` |
-| SGLang | 0.5.20 | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
+| SGLang | 1.0.0 | 2.14.1 (CUDA 13.0) | `sglang-linux-cu130-torch214.txt` |
+| SGLang | 0.5.20 (fallback) | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
 | SGLang | 0.5.17 | 2.11.0 (CUDA 13.0) | `sglang-linux-cu130.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so a new install (torch 2.13) and an
-existing default install (torch 2.11) both share. Any other PyTorch (2.10, 2.12, a CUDA 12 build)
-gets the newest release in a complete isolated environment, since no vLLM or SGLang release is
-built on it. Windows hosts install the newest release inside WSL.
+Unsloth installs the release built on its own PyTorch, so an install on torch 2.14.1, a new
+install (torch 2.13) and an existing default install (torch 2.11) all share. Any other PyTorch
+(2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
+environment, since no locked release is built on it. Windows hosts install the fallback release
+inside WSL.
+
+vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch release with the
+same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
+so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
+install check accepts the overridden pin only for that package.
+vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
+Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
+driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
+isolated) instead; Ampere and Ada GPUs share vLLM 0.35.0 from driver 580.
+
+FlashInfer 0.7 publishes its prebuilt kernels as one wheel per GPU architecture, which
+`flashinfer-kernels.json` does not describe yet, so the vLLM 0.35.0 environment compiles
+FlashInfer's kernels on its first launch, as before prebuilt kernels were installed.
 
 The engines cannot share Unsloth's site-packages: they pin Transformers and other
 packages at versions Unsloth does not use, and they conflict with each other. They
@@ -281,8 +297,10 @@ which keeps each engine's own layer small.
 
 ```sh
 cd studio/backend/requirements/engines
-for lock in vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch213 sglang-linux-cu130; do
-  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes -o $lock.txt
+for lock in vllm-linux-cu130-torch214 vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch214 sglang-linux-cu130-torch213 sglang-linux-cu130; do
+  overrides=""
+  [ -f $lock.overrides ] && overrides="--overrides $lock.overrides"
+  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes $overrides -o $lock.txt
   python engine_compat.py $lock
 done
 ```
@@ -302,8 +320,18 @@ whose `outlines-core` pin has no Python 3.13 wheel; SGLang only imports it for
 `--grammar-backend outlines`. Every lock drops `nvidia-cutlass-dsl-libs-cu12`: CUTLASS DSL loads the newest
 CUDA flavour the driver runs, and the engines require driver 580 (CUDA 13).
 
+`engine_releases.py status` lists the newest stable vLLM and SGLang release built on each PyTorch
+minor and which of them are locked. When the first release built on a new PyTorch appears (torch
+2.15: SGLang's next release pins 2.15.0; vLLM has none yet), `engine_releases.py lock <engine>
+<torch> --cuda <flavour>` drafts and compiles its lock from the engine's newest one, with an
+`.overrides` file when the release pins another patch of that torch than Unsloth installs, and
+prints the `PROFILES` row. PyTorch 2.15 ships CUDA 13.2 builds only, so its rows carry
+`"cuda": "cu132"` and the nvcc, nvvm, cccl and crt pins move to CUDA 13.2. Until such a row
+exists, a torch 2.15 install gets the fallback release in an isolated environment.
+
 Add a release to `PROFILES` (newest first) and `PYTHON` in `engine_install.py` when
-changing the runtime baseline. SGLang's requirements explicitly pin its required Flash
+changing the runtime baseline. Move `"fallback": True` to a newer release only when Unsloth's
+default install moves to its PyTorch: it is what WSL and every unmatched PyTorch install. SGLang's requirements explicitly pin its required Flash
 Attention beta and a Transformers-compatible `kernels` release. Do not enable
 prereleases globally. Regeneration must refresh hashes when changing indexes.
 

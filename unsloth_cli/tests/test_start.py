@@ -4169,6 +4169,92 @@ def test_connect_model_flag_forwards_load_options(fake_studio):
     ]
 
 
+def _load_payloads(calls):
+    return [c[2] for c in calls if c[1].endswith("/api/inference/load")]
+
+
+@pytest.mark.parametrize(
+    "agent, options, sent",
+    [
+        (
+            "claude",
+            "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S --gpus 1,0 --parallel 2 "
+            "--speculative-type ngram --spec-draft-n-max 8 --engram Q8_0",
+            {
+                "model_path": "unsloth/Qwen3.8-Flash-Next-GGUF",
+                "gguf_variant": "UD-IQ1_S",
+                "gpu_ids": [1, 0],
+                "n_parallel": 2,
+                "speculative_type": "ngram",
+                "spec_draft_n_max": 8,
+                "engram_precision": "Q8_0",
+            },
+        ),
+        (
+            "opencode",
+            "unsloth/Qwen3-0.6B --engine vllm --engine-parallelism pipeline",
+            {
+                "model_path": "unsloth/Qwen3-0.6B",
+                "engine": "vllm",
+                "engine_precision": "auto",
+                "engine_parallelism": "pipeline",
+            },
+        ),
+        (
+            "opencode",
+            "unsloth/Qwen3-0.6B --engine auto",
+            {"model_path": "unsloth/Qwen3-0.6B", "engine": "auto", "load_in_4bit": True},
+        ),
+    ],
+)
+def test_connect_model_flag_forwards_run_load_options(fake_studio, agent, options, sent):
+    result = CliRunner().invoke(
+        start.start_app, [agent, "--no-launch", "--model", *options.split()]
+    )
+    assert result.exit_code == 0, result.output
+    assert _load_payloads(fake_studio) == [{**sent, "use_saved_settings": True}]
+
+
+def test_engine_options_are_not_claude_or_codex_options():
+    from typer.main import get_command
+    commands = get_command(start.start_app).commands
+    for agent, has_engine in (("claude", False), ("codex", False), ("opencode", True)):
+        names = {param.name for param in commands[agent].params}
+        assert {"gpus", "parallel", "speculative_type", "spec_draft_n_max", "engram"} <= names
+        assert ("engine" in names) is has_engine and ("engine_precision" in names) is has_engine
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        (
+            "unsloth/Qwen3-4B-GGUF:Q4_K_M --engine vllm",
+            "--engine vllm serves safetensors checkpoints",
+        ),
+        ("unsloth/Qwen3.8-Flash-Next-GGUF --engram Q8_0", "--engram applies to a GGUF quant"),
+        (
+            "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S --engram Q8_0 --engine sglang",
+            "--engine sglang serves safetensors checkpoints",
+        ),
+        (
+            "unsloth/Qwen3-0.6B --engine-parallelism data",
+            "--engine-parallelism applies only to --engine",
+        ),
+        ("unsloth/Qwen3-0.6B --gpus 0,x", "--gpus takes comma-separated"),
+    ],
+)
+def test_start_refuses_what_unsloth_run_refuses(fake_studio, monkeypatch, options, message):
+    monkeypatch.setattr(
+        start, "_start_studio_server", lambda *a, **k: pytest.fail("must refuse before a launch")
+    )
+    result = CliRunner().invoke(
+        start.start_app, ["opencode", "--no-launch", "--model", *options.split()]
+    )
+    assert result.exit_code != 0
+    assert message in " ".join(result.output.replace("│", " ").split())
+    assert _load_payloads(fake_studio) == []
+
+
 def test_connect_model_flag_matches_canonical_id(fake_studio, monkeypatch):
     requested = "Unsloth/Qwen3.5-35B-A3B"
     canonical = "unsloth/Qwen3.5-35B-A3B"
@@ -4378,6 +4464,43 @@ def test_start_studio_server_forwards_tool_flags_via_command_and_env(monkeypatch
     assert env["LLAMA_ARG_REASONING_EFFORT"] == "default"
     assert env["UNSLOTH_DISABLE_TOOL_CALL_HEALING"] == "1"
     assert env["UNSLOTH_TOOL_CALL_NUDGE"] == "0"
+
+
+@pytest.mark.parametrize(
+    "enable_tools,flag,default_only",
+    [
+        (None, "--disable-tools", True),
+        (False, "--disable-tools", False),
+        (True, "--enable-tools", False),
+    ],
+)
+def test_auto_served_tools_are_off_only_by_default_unless_the_flag_is_given(
+    monkeypatch, enable_tools, flag, default_only
+):
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            captured["command"] = command
+            captured["env"] = kwargs["env"]
+            self.pid = 1
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(start.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(start, "_studio_healthy", lambda base, timeout = 3.0: True)
+    monkeypatch.setattr(start, "_log_tail", lambda path, lines = 20: "API Key: sk-unsloth-x")
+    monkeypatch.setattr(start.time, "sleep", lambda _s: None)
+
+    start._start_studio_server(
+        "http://127.0.0.1:8888",
+        "unsloth/M-GGUF",
+        start.LoadOptions(),
+        start.ServerOptions(enable_tools = enable_tools),
+    )
+    assert flag in captured["command"]
+    assert (captured["env"].get("_UNSLOTH_START_TOOLS_DEFAULT") == "1") is default_only
 
 
 def test_start_studio_server_respects_inherited_tool_call_env(monkeypatch):
@@ -5651,6 +5774,36 @@ def test_start_studio_server_builds_command_and_waits(monkeypatch, capsys):
     assert "server ready" not in output
 
 
+def test_start_studio_server_passes_run_load_options(monkeypatch):
+    commands = []
+    fake = SimpleNamespace(pid = 1, poll = lambda: None)
+    monkeypatch.setattr(
+        start.subprocess, "Popen", lambda command, **k: commands.append(command) or fake
+    )
+    monkeypatch.setattr(start, "_studio_healthy", lambda base, timeout = 3.0: True)
+    monkeypatch.setattr(start, "_log_tail", lambda path, lines = 20: "API Key: sk-unsloth-x")
+    monkeypatch.setattr(start.time, "sleep", lambda _s: None)
+    load = start.LoadOptions(
+        gpus = "0,1",
+        parallel = 2,
+        speculative_type = "ngram",
+        spec_draft_n_max = 8,
+        engine = "vllm",
+        engine_precision = "fp8",
+        engine_parallelism = "data",
+    )
+    start._start_studio_server("http://127.0.0.1:8888", "unsloth/Qwen3-0.6B", load)
+    start._start_studio_server("http://127.0.0.1:8888", "unsloth/M-GGUF", start.LoadOptions())
+    assert (
+        commands[0][commands[0].index("unsloth/Qwen3-0.6B") + 1 :]
+        == (
+            "--gpus 0,1 --parallel 2 --speculative-type ngram --spec-draft-n-max 8 "
+            "--engine vllm --engine-precision fp8 --engine-parallelism data"
+        ).split()
+    )
+    assert commands[1][-1] == "unsloth/M-GGUF"
+
+
 def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     class FakePopen:
         pid = 4321
@@ -5669,8 +5822,8 @@ def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     class FakeProgress:
         downloaded_bytes = 0
 
-        def __init__(self, base, key, model, variant):
-            created.append((base, key, model, variant, "created"))
+        def __init__(self, base, key, model, variant, engram):
+            created.append((base, key, model, variant, engram, "created"))
 
         def poll(self):
             created.append("poll")
@@ -5695,11 +5848,11 @@ def test_start_studio_server_polls_progress_from_early_key(monkeypatch):
     returned_base, server = start._start_studio_server(
         BASE,
         "owner/model-GGUF",
-        start.LoadOptions(gguf_variant = "Q4_K_M"),
+        start.LoadOptions(gguf_variant = "Q4_K_M", engram = "Q8_0"),
     )
 
     assert (returned_base, server.pid) == (BASE, 4321)
-    assert (BASE, "sk-unsloth-early", "owner/model-GGUF", "Q4_K_M", "created") in created
+    assert (BASE, "sk-unsloth-early", "owner/model-GGUF", "Q4_K_M", "Q8_0", "created") in created
     assert created.count("poll") == 2
     assert created[-2:] == ["complete", "close"]
     assert not any(isinstance(event, tuple) and "server ready" in event[-1] for event in created)
@@ -5868,7 +6021,7 @@ def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
         BASE,
         "sk-test",
         "owner/model-GGUF",
-        start.LoadOptions(gguf_variant = "UD-Q4_K_XL"),
+        start.LoadOptions(gguf_variant = "UD-Q4_K_XL", engram = "Q8_0"),
         {"model_path": "owner/model-GGUF", "gguf_variant": "UD-Q4_K_XL"},
     )
 
@@ -5879,6 +6032,7 @@ def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
     progress_url = next(url for method, url, _ in calls if "gguf-download-progress" in url)
     assert "variant=UD-Q4_K_XL" in progress_url
     assert f"expected_bytes={4 * 1024**3}" in progress_url
+    assert "engram_precision=Q8_0" in progress_url
 
 
 # /api/inference/load commits its 200 early and pads; a late failure travels as `_deferred_error`.
@@ -6283,6 +6437,39 @@ def test_resolve_model_reload_option_keeps_the_resident_mlx_folder(monkeypatch, 
     start._resolve_model(BASE, "key", requested, start.LoadOptions(max_seq_length = 8192))
 
     assert [p.get("gguf_variant") for p in payloads] == ["6-bit"]
+
+
+_VLLM_FP8 = {"engine": "vllm", "engine_precision": "fp8", "engine_parallelism": "tensor"}
+
+
+@pytest.mark.parametrize(
+    "status, load, differs",
+    [
+        ({"requested_gpu_ids": [1]}, dict(gpus = "1"), False),
+        ({"requested_gpu_ids": [0, 1]}, dict(gpus = "1"), True),
+        ({"requested_gpu_ids": [1]}, dict(supplied = frozenset({"gpus"})), True),
+        ({"requested_parallel_slots": 2}, dict(parallel = 2), False),
+        ({"requested_parallel_slots": 4}, dict(parallel = 2), True),
+        ({"speculative_type": "ngram"}, dict(speculative_type = "ngram"), False),
+        ({"speculative_type": "auto"}, dict(speculative_type = "ngram"), True),
+        ({"spec_draft_n_max": 8}, dict(spec_draft_n_max = 8), False),
+        ({"spec_draft_n_max": 2}, dict(spec_draft_n_max = 8), True),
+        ({"speculative_type": "ngram"}, dict(spec_draft_n_max = 8), True),
+        ({"is_mlx": True, "speculative_type": "mtp"}, dict(speculative_type = "mtp+ngram"), True),
+        ({"engram_precision": "Q8_0"}, dict(engram = "q8_0"), False),
+        ({"engram_precision": None}, dict(engram = "Q8_0"), True),
+        (_VLLM_FP8, dict(engine = "vllm", engine_precision = "fp8"), False),
+        (_VLLM_FP8, dict(engine = "vllm"), True),
+        ({"engine": "auto", "is_gguf": True}, dict(engine = "auto"), False),
+        ({"engine": "vllm"}, dict(engine = "auto"), True),
+        ({"engine": "auto"}, dict(engine = "sglang"), True),
+        ({"engine": "vllm", "engine_precision": "auto"}, dict(engine_precision = "fp8"), False),
+    ],
+)
+def test_load_settings_differ_compares_run_load_options(status, load, differs):
+    status = {"is_gguf": False, "active_model": "m", **status}
+    load = start.LoadOptions(**load)
+    assert start._load_settings_differ(status, load, load.overrides()) is differs
 
 
 def test_an_unchanged_mlx_folder_is_not_a_settings_change():
@@ -11328,6 +11515,256 @@ def test_continue_replays_typed_options_but_not_yolo(fake_studio, tmp_path, monk
     assert replayed[0]["yolo"] is False
 
 
+def _reload(
+    monkeypatch,
+    status,
+    load,
+    named = True,
+    model = "unsloth/Qwen3-0.6B",
+):
+    status = {"active_model": model, "model_identifier": model, **status}
+    payloads = []
+    monkeypatch.setattr(start, "_loaded_models", lambda *a: [{"id": model, "loaded": True}])
+    monkeypatch.setattr(start, "_inference_status", lambda *a, **k: status)
+    monkeypatch.setattr(start, "_model_status", lambda *a, **k: status)
+    monkeypatch.setattr(
+        start,
+        "_load_model_with_progress",
+        lambda base, key, model, load, payload: payloads.append(payload)
+        or {"status": "already_loaded", "model": model},
+    )
+    start._resolve_model(BASE, "key", model if named else None, load)
+    return payloads
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "status, load, forced",
+    [
+        ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [0]}, dict(gpus = "1"), True),
+        ({"is_gguf": False, "engine": "auto", "requested_gpu_ids": [1]}, dict(gpus = "1"), False),
+        ({"is_gguf": False, "requested_gpu_ids": None, "gpu_ids": [1]}, dict(gpus = "1"), False),
+        ({"is_gguf": False, **_VLLM_FP8}, dict(engine = "vllm", engine_precision = "fp8"), False),
+        (
+            {"is_gguf": True, "spec_drafter_kind": "mtp", "spec_fallback_reason": "no_sidecar"},
+            dict(spec_draft_n_max = 8),
+            False,
+        ),
+        (
+            {"is_gguf": False, "engine": "vllm", "requested_gpu_ids": [0]},
+            dict(supplied = frozenset({"gpus"})),
+            False,
+        ),
+        ({"is_gguf": True, "gguf_variant": "UD-IQ1_S"}, dict(engram = "IQ4_NL"), False),
+    ],
+)
+def test_reload_is_forced_only_where_the_server_dedupe_misses(
+    monkeypatch, status, load, forced, named
+):
+    payloads = _reload(monkeypatch, status, start.LoadOptions(**load), named)
+    assert len(payloads) == 1 and payloads[0].get("force_reload", False) is forced
+
+
+def test_named_vllm_resident_keeps_its_engine_when_only_the_gpus_are_named(monkeypatch, capsys):
+    status = {
+        "is_gguf": False,
+        **_VLLM_FP8,
+        "engine_kv_cache_dtype": "fp8",
+        "requested_gpu_ids": [1],
+    }
+    assert _reload(monkeypatch, status, start.LoadOptions(gpus = "1")) == [
+        {
+            "model_path": "unsloth/Qwen3-0.6B",
+            "gpu_ids": [1],
+            **_VLLM_FP8,
+            "engine_kv_cache_dtype": "fp8",
+        }
+    ]
+    assert "Applying new load settings" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "requested, default, kept",
+    [
+        (2, 4, True),
+        (4, 4, False),
+        (2, None, False),
+    ],
+)
+def test_reload_keeps_only_a_chosen_slot_count(monkeypatch, requested, default, kept, named):
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "gpu_memory_mode": "auto",
+        "requested_gpu_ids": [1],
+        "requested_parallel_slots": requested,
+        "tensor_split": [0.6, 0.4],
+    }
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    payload = _reload(monkeypatch, status, start.LoadOptions(gpus = "1"), named)[0]
+    assert payload.get("n_parallel") == (requested if kept else None)
+    assert "tensor_split" not in payload and "force_reload" not in payload
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("default, sent", [(4, None), (8, 4), (None, 4)])
+def test_typed_slot_count_equal_to_the_default_stays_defaulted(monkeypatch, default, sent, named):
+    status = {"is_gguf": True, "gguf_variant": "Q4_K_M", "requested_parallel_slots": 4}
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    load = start.LoadOptions(parallel = 4, supplied = frozenset({"parallel"}))
+    assert _reload(monkeypatch, status, load, named)[0].get("n_parallel") == sent
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "gpus, kept", [("0,1", True), ("1,0", False), ("0,1,2", False), ("", False)]
+)
+def test_manual_split_is_carried_only_to_the_same_gpu_order(monkeypatch, gpus, kept, named):
+    status = {
+        "is_gguf": True,
+        "gguf_variant": "Q4_K_M",
+        "gpu_memory_mode": "manual",
+        "requested_gpu_ids": [0, 1],
+        "tensor_split": [0.8, 0.2],
+    }
+    load = start.LoadOptions(gpus = gpus, supplied = frozenset({"gpus"}))
+    payload = _reload(monkeypatch, status, load, named)[0]
+    assert payload.get("tensor_split") == ([0.8, 0.2] if kept else None)
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("default", [2, None])
+def test_mlx_resident_keeps_its_slot_count(monkeypatch, default, named):
+    status = {"is_gguf": False, "is_mlx": True, "requested_parallel_slots": 2}
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: default)
+    load = start.LoadOptions(max_seq_length = 8192)
+    assert _reload(monkeypatch, status, load, named)[0]["n_parallel"] == 2
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_blank_engram_replaces_the_resident_table(monkeypatch, named):
+    status = {"is_gguf": True, "gguf_variant": "Q4_K_M", "engram_precision": "Q8_0"}
+    load = start.LoadOptions(gguf_variant = "Q4_K_M", engram = "")
+    assert _reload(monkeypatch, status, load, named)[0]["engram_precision"] == ""
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("engine, carried", [("auto", None), ("vllm", False)])
+def test_engine_switch_drops_the_engines_forced_load_in_4bit(monkeypatch, engine, carried, named):
+    status = {"is_gguf": False, "engine": "vllm", "engine_precision": "int4", "load_in_4bit": False}
+    load = start.LoadOptions(engine = engine)
+    assert _reload(monkeypatch, status, load, named)[0].get("load_in_4bit") == carried
+
+
+def test_server_default_slots_reads_the_flag_catalog(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda method, url, key, *a, **k: seen.append((method, url))
+        or {"default_parallel_slots": 4},
+    )
+    assert start._server_default_slots(BASE, "key") == 4
+    assert seen == [("GET", f"{BASE}/api/inference/llama-flags?managed_only=true")]
+    monkeypatch.setattr(start, "_http_json", lambda *a, **k: {})
+    assert start._server_default_slots(BASE, "key") is None
+    clamped = {"default_parallel_slots": 1, "parallel_slots_clamped": True}
+    monkeypatch.setattr(start, "_http_json", lambda *a, **k: clamped)
+    assert start._server_default_slots(BASE, "key") is None
+
+
+def test_inferred_speculative_mode_beats_carried_spec_flags(monkeypatch):
+    extras = ["--spec-type", "ngram-simple", "-fa", "on"]
+    status = {"is_gguf": True, "speculative_type": "auto", "requested_llama_extra_args": extras}
+    payload = _reload(monkeypatch, status, start.LoadOptions(speculative_type = "off"), False)[0]
+    assert payload["speculative_type"] == "off" and payload["llama_extra_args"] == ["-fa", "on"]
+    payload = _reload(monkeypatch, status, start.LoadOptions(parallel = 2), False)[0]
+    assert payload["llama_extra_args"] == extras
+
+
+_VLLM_LAUNCH = {
+    "engine": "vllm",
+    "engine_precision": "fp8",
+    "engine_parallelism": "pipeline",
+    "engine_mtp": "auto",
+    "engine_seed": None,
+    "engram_precision": "Q8_0",
+}
+_VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
+
+
+@pytest.mark.parametrize(
+    "status, payload, carried",
+    [
+        (
+            _VLLM_LAUNCH,
+            {},
+            {k: v for k, v in _VLLM_LAUNCH.items() if v is not None},
+        ),
+        (
+            _VLLM_LAUNCH,
+            {**_VLLM_ON, "engine_parallelism": "tensor"},
+            {"engram_precision": "Q8_0", "engine_mtp": "auto"},
+        ),
+        (_VLLM_LAUNCH, {"engine": "auto"}, {"engram_precision": "Q8_0"}),
+        ({"engine": "auto", "engine_precision": "auto"}, {}, {}),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0]},
+            {**_VLLM_ON, "engine_parallelism": "pipeline"},
+            {},
+        ),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0]},
+            {**_VLLM_ON, "engine_parallelism": "data"},
+            {},
+        ),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0, 1]},
+            {**_VLLM_ON, "engine_parallelism": "pipeline"},
+            {"gpu_ids": [0, 1]},
+        ),
+        (
+            {"engine": "vllm", "requested_gpu_ids": [0]},
+            {**_VLLM_ON, "engine_parallelism": "tensor"},
+            {"gpu_ids": [0]},
+        ),
+        (
+            {"engine": "vllm", "engine_parallelism": "pipeline", "requested_gpu_ids": [1]},
+            {"max_seq_length": 8192},
+            {"gpu_ids": [1], "engine": "vllm", "engine_parallelism": "pipeline"},
+        ),
+        (
+            {"engine": "vllm", "engine_parallelism": "pipeline", "requested_gpu_ids": [1]},
+            {**_VLLM_ON, "engine_parallelism": "pipeline"},
+            {"gpu_ids": [1]},
+        ),
+    ],
+)
+def test_resident_runtime_payload_carries_engine_engram_and_gpus(status, payload, carried):
+    assert start._resident_runtime_payload(status, payload) == carried
+
+
+@pytest.mark.parametrize(
+    "options, replayed, gpu_ids",
+    [
+        ("--gpus 1 --parallel 2 --speculative-type ngram", None, [1]),
+        (["--gpus", ""], ["--gpus", ""], None),
+    ],
+)
+def test_run_load_options_stay_off_the_agent_and_replay(
+    fake_studio, tmp_path, monkeypatch, options, replayed, gpu_ids
+):
+    options = options.split() if isinstance(options, str) else options
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/opencode")
+    argv = ["opencode", "--model", MODEL["id"], *options, "--run", "hi", "--", "--gpus", "x"]
+    captured = _capture_launch(monkeypatch, argv)
+    assert captured["command"][-5:] == ["--run", "hi", "--", "--gpus", "x"]
+    assert captured["command"].count("--gpus") == 1
+    assert json.loads((tmp_path / "last_start.json").read_text())["args"] == (replayed or options)
+    assert _load_payloads(fake_studio)[-1]["gpu_ids"] == gpu_ids
+
+
 def test_continue_replays_the_codex_profile(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("tomllib")
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
@@ -12927,6 +13364,34 @@ def test_require_gguf_for_agent_accepts_an_mlx_model(monkeypatch, capsys):
     for agent in (start._CLAUDE_GGUF_AGENT, start._CODEX_GGUF_AGENT):
         start._require_gguf_for_agent(agent, BASE, "sk-test", "mlx-community/Qwen3-4B-4bit")
     assert "needs a GGUF model" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("status", "accepted"),
+    [
+        # #23603: Strata loads GGUF only, from a shard path with no quant recorded.
+        ({"engine": "strata", "gguf_variant": None}, True),
+        ({"engine": "strata", "gguf_variant": "IQ1_M"}, True),
+        ({"engine": "vllm", "gguf_variant": "Q4_K_M"}, True),
+        ({"engine": "vllm", "gguf_variant": None}, False),
+        ({"engine": "auto", "gguf_variant": None}, False),
+    ],
+)
+def test_require_gguf_for_agent_reads_a_managed_engines_gguf(monkeypatch, capsys, status, accepted):
+    model = "Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002"
+    monkeypatch.setattr(start, "_is_hub_model_id", lambda name: False)
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: {"is_gguf": False, "is_mlx": False, "active_model": model, **status},
+    )
+    for agent in (start._CLAUDE_GGUF_AGENT, start._CODEX_GGUF_AGENT):
+        if accepted:
+            start._require_gguf_for_agent(agent, BASE, "sk-test", model)
+        else:
+            with pytest.raises(typer.Exit):
+                start._require_gguf_for_agent(agent, BASE, "sk-test", model)
+    assert ("needs a GGUF model" in capsys.readouterr().err) is not accepted
 
 
 @pytest.mark.parametrize(

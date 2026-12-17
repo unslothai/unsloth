@@ -20,6 +20,7 @@ import uuid
 import weakref
 import wave
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -118,6 +119,8 @@ _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 # Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
+_progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
+_PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -255,6 +258,32 @@ def _append_provider_path(base_url: str, endpoint: str) -> str:
     path = f"{parts.path.rstrip('/')}/{endpoint_path.lstrip('/')}"
     query = "&".join(q for q in (parts.query, endpoint_query) if q)
     return urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
+
+
+_MAX_LISTED_VOICES = 500
+
+
+def parse_voice_listing(data: Any) -> list[dict[str, str]]:
+    entries = data.get("voices") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return []
+    voices: dict[str, dict[str, str]] = {}
+    for entry in entries:
+        if isinstance(entry, str):
+            voice_id, name = entry, entry
+        elif isinstance(entry, dict):
+            voice_id = entry.get("id") or entry.get("voice_id") or entry.get("name")
+            name = entry.get("name") or voice_id
+        else:
+            continue
+        if not isinstance(voice_id, str) or not voice_id.strip():
+            continue
+        voice_id = voice_id.strip()[:200]
+        name = name.strip()[:200] if isinstance(name, str) and name.strip() else voice_id
+        voices.setdefault(voice_id, {"id": voice_id, "name": name})
+        if len(voices) >= _MAX_LISTED_VOICES:
+            break
+    return list(voices.values())
 
 
 def _native_server_path(base_url: str, endpoint: str) -> str:
@@ -1223,8 +1252,58 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
+# 504 is left out: it arrives after a full server-side deadline, so resending multiplies the wait.
+_GEMINI_RETRY_STATUSES = frozenset({408, 500, 502, 503})
+_GEMINI_RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+_GEMINI_RETRY_AFTER_MAX_S = 10.0
+
+
+def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[float]:
+    """Seconds before resending, or None to surface the error (a longer Retry-After included)."""
+    if response.status_code not in _GEMINI_RETRY_STATUSES or attempt >= len(_GEMINI_RETRY_DELAYS_S):
+        return None
+    raw = response.headers.get("Retry-After", "").strip()
+    try:
+        requested = float(raw)
+    except ValueError:
+        try:
+            requested = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError, IndexError):
+            requested = math.nan  # Absent or malformed.
+    if math.isfinite(requested):
+        return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
+    return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
+
+
 @contextlib.asynccontextmanager
 async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend transient failures (503 "high demand") on the status alone, before any reply byte is read."""
+    attempt = 0
+    while True:
+        gen_config = body.get("generationConfig") or {}
+        if model_lc in _gemini_penalty_refused and "presencePenalty" in gen_config:
+            retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+            body = {**body, "generationConfig": retry_config}
+        async with _gemini_stream_post_once(http, url, body, model_lc, **kwargs) as response:
+            delay = _gemini_retry_delay(response, attempt)
+            if delay is None:
+                yield response
+                return
+        attempt += 1
+        logger.warning(
+            "Gemini returned %d for %s; retry %d in %.1fs",
+            response.status_code,
+            model_lc,
+            attempt,
+            delay,
+        )
+        await asyncio.sleep(delay)
+
+
+@contextlib.asynccontextmanager
+async def _gemini_stream_post_once(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
 ):
     """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
@@ -1297,13 +1376,31 @@ def _slim_openrouter_models(payload: Any) -> list[dict[str, Any]]:
     return models
 
 
+# Per loop: a pool's connections are bound to the loop that opened them.
+_owner_public_clients: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _owner_public_client() -> httpx.AsyncClient:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+    with _managed_clients_lock:
+        client = _owner_public_clients.get(loop)
+        if client is None:
+            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            _owner_public_clients[loop] = client
+        return client
+
+
 def _client() -> httpx.AsyncClient:
     """The shared client for the owner; a screening client of its own for each managed account."""
     from utils.account_context import current_account_id, is_owner_context
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
 
     if is_owner_context():
-        return _http_client
+        from core.inference.providers import public_only_egress
+        return _owner_public_client() if public_only_egress() else _http_client
     # Read per call, so a flip takes effect without a restart.
     allowed = get_managed_private_provider_urls_allowed()
     account_id = current_account_id()
@@ -1843,9 +1940,11 @@ class ExternalProviderClient:
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
+        prompt_progress: bool = False,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
-        read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
+        read_timeout widens the read timeout for a server that is silent while it reads a long prompt.
+        prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
@@ -2027,6 +2126,8 @@ class ExternalProviderClient:
             )
         ):
             body["stream_options"] = {"include_usage": True}
+        if stream and prompt_progress and await self._streams_prompt_progress(model):
+            body["return_progress"] = True
         if max_tokens is not None:
             # Newer OpenAI models reject max_tokens; MiniMax counts thinking against it.
             if (
@@ -7508,6 +7609,40 @@ class ExternalProviderClient:
                 raise asyncio.CancelledError
         return audio, media_type or f"audio/{response_format}"
 
+    async def list_voices(
+        self,
+        model: Optional[str] = None,
+        require_clone: bool = False,
+    ) -> list[dict[str, str]]:
+        voices: list[dict[str, str]] = []
+        saved_voices = not require_clone
+        if model:
+            try:
+                _, models = await self._models_payload(self._timeout)
+            except (httpx.HTTPError, ValueError):
+                models = []
+            for entry in models:
+                if entry.get("id") == model:
+                    voices += parse_voice_listing(entry.get("audio_voices"))
+                    # Studio's saved voices are clone references; a model without clone rejects them.
+                    workflows = entry.get("audio_workflows")
+                    if isinstance(workflows, list):
+                        saved_voices = "clone" in workflows
+                    break
+        if not saved_voices:
+            return parse_voice_listing(voices)
+        try:
+            response = await _client().get(
+                _append_provider_path(self.base_url, "/audio/voices"),
+                headers = self._auth_headers(),
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            voices += parse_voice_listing(response.json())
+        except (httpx.HTTPError, ValueError):
+            pass
+        return parse_voice_listing(voices)
+
     async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
         response = await _client().post(
             _append_provider_path(self.base_url, "/images/generations"),
@@ -7871,6 +8006,11 @@ class ExternalProviderClient:
         entry = matched or (entries[0] if len(entries) == 1 else None)
         if entry is None:
             return None
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        _progress_servers[key] = (
+            time.monotonic() + _SERVED_WINDOW_TTL_S,
+            entry.get("owned_by") in _PROMPT_PROGRESS_OWNERS,
+        )
         window = _reported_window(entry)
         parent = entry.get("parent")
         if window is None and isinstance(parent, str) and parent in by_id:
@@ -7933,6 +8073,21 @@ class ExternalProviderClient:
         cached = _served_windows.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
+    async def _streams_prompt_progress(self, model: str) -> bool:
+        """Only servers known to read return_progress: strict endpoints 400 on unknown fields."""
+        if self.provider_type == "llama_cpp":
+            return True
+        if self.provider_type != "custom" or self.api_type != "chat_completions":
+            return False
+        if self._engine is not None:
+            return self._engine.prompt_progress
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _progress_servers.get(key)
+        if cached is None or cached[0] <= time.monotonic():
+            await self.served_context_window(model)
+            cached = _progress_servers.get(key)
+        return cached is not None and cached[0] > time.monotonic() and cached[1]
+
     async def served_context_window(self, model: str) -> Optional[int]:
         """cache served windows and missing results for one minute to limit silent-server reads."""
         if self.provider_type not in _SERVED_WINDOW_PROVIDERS:
@@ -7961,7 +8116,7 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for cache in (_served_windows, _listed_windows):
+        for cache in (_served_windows, _listed_windows, _progress_servers):
             for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
                 del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)

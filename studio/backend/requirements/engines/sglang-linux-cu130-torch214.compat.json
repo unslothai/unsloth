@@ -1,0 +1,774 @@
+{
+ "lock_sha256": "8adf9b7bf2e927ae863cd9122c79e6e685941075ad816ef00b47c6df6b1d7af4",
+ "requires": {
+  "aiohappyeyeballs": [
+   ">=2.5.0"
+  ],
+  "aiosignal": [
+   ">=1.4.0"
+  ],
+  "annotated-doc": [
+   ">=0.0.2"
+  ],
+  "annotated-types": [
+   ">=0.6.0"
+  ],
+  "anthropic": [
+   ">=0.20.0"
+  ],
+  "anyio": [
+   "<5,>=3.5.0",
+   "<5,>=4.0.0",
+   "<5,>=4.1.0",
+   ">=3.0.0",
+   ">=4.1.0",
+   ">=4.10"
+  ],
+  "apache-tvm-ffi": [
+   "<0.2,>=0.1.11",
+   "<0.2,>=0.1.6",
+   "<=0.1.11,>=0.1.10",
+   "==0.1.11",
+   ">=0.1.10",
+   ">=0.1.11"
+  ],
+  "asttokens": [
+   ">=2.1.0"
+  ],
+  "attrs": [
+   ">=17.3.0",
+   ">=22.2.0"
+  ],
+  "blake3": [
+   ">=1.0.0"
+  ],
+  "blobfile": [
+   "==3.0.0"
+  ],
+  "certifi": [
+   ">=2023.5.7"
+  ],
+  "cffi": [
+   ">=1.0",
+   ">=2.0.0"
+  ],
+  "charset-normalizer": [
+   "<4,>=2"
+  ],
+  "click": [
+   "<9.0.0,>=8.4.2",
+   ">=7.0"
+  ],
+  "compressed-tensors": [
+   "==0.18.0"
+  ],
+  "cryptography": [
+   ">=41"
+  ],
+  "cuda-bindings": [
+   "<14,>=13.0.3",
+   ">=12.8",
+   "~=13.5.1"
+  ],
+  "cuda-core": [
+   ">=0.5.0",
+   "~=1.0",
+   "~=1.3.0"
+  ],
+  "cuda-pathfinder": [
+   "<2.0.0,>=1.5.4",
+   ">=1.2.3",
+   ">=1.4.2",
+   "~=1.1"
+  ],
+  "cuda-python": [
+   "<14.0,>=13.0",
+   ">=12.0",
+   ">=13.0"
+  ],
+  "cuda-toolkit": [
+   "==13.0.3"
+  ],
+  "cython": [
+   ">=0.29.24"
+  ],
+  "deepseek-recipe": [
+   "==0.2.0"
+  ],
+  "dill": [
+   "<0.4.2,>=0.3.0",
+   ">=0.4.1"
+  ],
+  "distro": [
+   "<2,>=1.7.0"
+  ],
+  "docstring-parser": [
+   "<1,>=0.15"
+  ],
+  "executing": [
+   ">=1.2.0"
+  ],
+  "filelock": [
+   ">=3.0",
+   ">=3.10.0",
+   ">=3.9"
+  ],
+  "flashinfer-python": [
+   "==0.7.4"
+  ],
+  "frozenlist": [
+   ">=1.1.0",
+   ">=1.1.1"
+  ],
+  "fsspec": [
+   "<=2026.9.0,>=2023.1.0",
+   ">=0.8.5",
+   ">=2023.5.0"
+  ],
+  "grpcio": [
+   ">=1.81.1",
+   ">=1.86.1"
+  ],
+  "grpcio-health-checking": [
+   ">=1.81.1"
+  ],
+  "grpcio-reflection": [
+   ">=1.81.1"
+  ],
+  "h11": [
+   ">=0.16",
+   ">=0.8"
+  ],
+  "hf-xet": [
+   "<2.0.0,>=1.6.0"
+  ],
+  "httpcore": [
+   "==1.*"
+  ],
+  "httpcore2": [
+   "==2.18.1"
+  ],
+  "httpx": [
+   "<1,>=0.23.0"
+  ],
+  "httpx2": [
+   "<3,>=2.0.0"
+  ],
+  "huggingface-hub": [
+   "<2.0,>=0.16.4",
+   "<3.0,>=1.31.0",
+   ">=1.10.0"
+  ],
+  "humming-kernels": [
+   "==0.1.18"
+  ],
+  "idna": [
+   "<4,>=2.5",
+   ">=2.0",
+   ">=2.8",
+   ">=3.18"
+  ],
+  "ipython-pygments-lexers": [
+   ">=1.0.0"
+  ],
+  "jedi": [
+   ">=0.18.2"
+  ],
+  "jiter": [
+   "<1,>=0.10.0",
+   "<1,>=0.4.0"
+  ],
+  "jsonschema": [
+   ">=4.21.1"
+  ],
+  "jsonschema-specifications": [
+   ">=2023.03.6"
+  ],
+  "kernels": [
+   "<0.15,>=0.14.1"
+  ],
+  "kernels-data": [
+   ">=0.14.0.dev1"
+  ],
+  "llguidance": [
+   "<2.0.0,>=1.7.6"
+  ],
+  "llvmlite": [
+   "<0.48,>=0.47.0dev0"
+  ],
+  "lxml": [
+   ">=4.9"
+  ],
+  "markdown-it-py": [
+   ">=2.2.0"
+  ],
+  "markupsafe": [
+   ">=2.0"
+  ],
+  "matplotlib-inline": [
+   ">=0.1.6"
+  ],
+  "mdurl": [
+   "~=0.1"
+  ],
+  "mistral-common": [
+   ">=1.11.5"
+  ],
+  "modelscope-hub": [
+   ">=0.7.0"
+  ],
+  "mpmath": [
+   "<1.4,>=1.1.0"
+  ],
+  "multidict": [
+   "<8.0,>=4.5",
+   ">=4.0"
+  ],
+  "multiprocess": [
+   "<0.70.20"
+  ],
+  "nccl-extensions": [
+   ">=0.1.0"
+  ],
+  "nccl4py": [
+   ">=0.4.1"
+  ],
+  "networkx": [
+   ">=2.5.1"
+  ],
+  "numba": [
+   "==0.65.1"
+  ],
+  "numpy": [
+   "<2.5,>=1.22",
+   "<2.8,>=2.0.0",
+   ">=1.17",
+   ">=1.22",
+   ">=1.23.5",
+   ">=1.25",
+   ">=2.0.0",
+   ">=2.0.2",
+   ">=2.1.0"
+  ],
+  "nvidia-cublas": [
+   "==13.1.1.3.*"
+  ],
+  "nvidia-cuda-cupti": [
+   "==13.0.85.*"
+  ],
+  "nvidia-cuda-nvrtc": [
+   "==13.0.88.*"
+  ],
+  "nvidia-cuda-runtime": [
+   "==13.0.96.*"
+  ],
+  "nvidia-cudnn-cu13": [
+   "==9.24.0.43"
+  ],
+  "nvidia-cudnn-frontend": [
+   ">=1.32.0"
+  ],
+  "nvidia-cufft": [
+   "==12.0.0.61.*"
+  ],
+  "nvidia-cufile": [
+   "==1.15.1.6.*"
+  ],
+  "nvidia-curand": [
+   "==10.4.0.35.*"
+  ],
+  "nvidia-cusolver": [
+   "==12.0.4.66.*"
+  ],
+  "nvidia-cusparse": [
+   "==12.6.3.3.*"
+  ],
+  "nvidia-cusparselt-cu13": [
+   "==0.8.1"
+  ],
+  "nvidia-cutlass-dsl": [
+   "==4.8.0",
+   ">=4.7",
+   ">=4.8.0"
+  ],
+  "nvidia-cutlass-dsl-libs-base": [
+   "==4.8.0"
+  ],
+  "nvidia-cutlass-dsl-libs-core": [
+   "==4.8.0"
+  ],
+  "nvidia-cutlass-dsl-libs-cu13": [
+   "==4.8.0"
+  ],
+  "nvidia-mathdx": [
+   "==25.6.0"
+  ],
+  "nvidia-nccl-cu13": [
+   "==2.30.7"
+  ],
+  "nvidia-nvjitlink": [
+   "<14,>=13.0.88"
+  ],
+  "nvidia-nvshmem-cu13": [
+   "==3.4.5"
+  ],
+  "nvidia-nvtx": [
+   "==13.0.85.*"
+  ],
+  "openai": [
+   "==2.8.0"
+  ],
+  "openai-harmony": [
+   "==0.0.4"
+  ],
+  "opentelemetry-api": [
+   "<2,>=1.1.0",
+   ">=1.44.0"
+  ],
+  "packaging": [
+   ">=20.0",
+   ">=20.9",
+   ">=24.0",
+   ">=24.2"
+  ],
+  "parso": [
+   "<0.9.0,>=0.8.7"
+  ],
+  "pexpect": [
+   ">4.6"
+  ],
+  "pillow": [
+   "!=8.3.*,>=5.3.0",
+   "<13",
+   ">=10.3.0"
+  ],
+  "prometheus-client": [
+   ">=0.20.0"
+  ],
+  "prompt-toolkit": [
+   "<3.1.0,>=3.0.41"
+  ],
+  "propcache": [
+   ">=0.2.0",
+   ">=0.2.1"
+  ],
+  "protobuf": [
+   "<8.0.0,>=7.35.1",
+   ">=4.21.12",
+   ">=6.33.5"
+  ],
+  "psutil": [
+   ">=7"
+  ],
+  "ptyprocess": [
+   ">=0.5"
+  ],
+  "pyarrow": [
+   ">=24.0.0"
+  ],
+  "pycountry": [
+   ">=23"
+  ],
+  "pycryptodomex": [
+   ">=3.8"
+  ],
+  "pydantic": [
+   "<3,>=1.10.0",
+   "<3,>=1.9.0",
+   "<3.0,>=2.12",
+   ">=2.0",
+   ">=2.11.7",
+   ">=2.5.2",
+   ">=2.5.3",
+   ">=2.9.0"
+  ],
+  "pydantic-core": [
+   "==2.50.5"
+  ],
+  "pydantic-extra-types": [
+   ">=2.10.5"
+  ],
+  "pygments": [
+   "<3.0.0,>=2.13.0",
+   ">=2.14",
+   ">=2.14.0"
+  ],
+  "python-dateutil": [
+   "<3",
+   ">=2.9.0"
+  ],
+  "pyyaml": [
+   ">=5.1",
+   ">=6"
+  ],
+  "pyzmq": [
+   ">=25.1.2"
+  ],
+  "quack-kernels": [
+   "==0.6.5"
+  ],
+  "referencing": [
+   ">=0.28.4",
+   ">=0.31.0"
+  ],
+  "regex": [
+   ">=2025.10.22"
+  ],
+  "requests": [
+   ">=2.0.0",
+   ">=2.25",
+   ">=2.28"
+  ],
+  "rich": [
+   ">=13.8.0"
+  ],
+  "rpds-py": [
+   ">=0.25.0",
+   ">=0.7.0"
+  ],
+  "safetensors": [
+   ">=0.8.0"
+  ],
+  "sentencepiece": [
+   "==0.2.1"
+  ],
+  "setuptools": [
+   ">=77.0.3"
+  ],
+  "sgl-deep-ep": [
+   "==0.1.2.post1"
+  ],
+  "sgl-deep-gemm": [
+   "==0.2.9"
+  ],
+  "sgl-fa3": [
+   "==0.1.0"
+  ],
+  "sgl-flash-mla": [
+   "==1.0.5"
+  ],
+  "sglang-kernel": [
+   "==0.4.11"
+  ],
+  "shellingham": [
+   ">=1.3.0"
+  ],
+  "six": [
+   ">=1.5"
+  ],
+  "sniffio": [
+   "<2,>=1"
+  ],
+  "soundfile": [
+   "==0.13.1"
+  ],
+  "stack-data": [
+   ">=0.6.0"
+  ],
+  "starlette": [
+   ">=1.6.0"
+  ],
+  "sympy": [
+   ">=1.13.3"
+  ],
+  "tiktoken": [
+   ">=0.7.0"
+  ],
+  "tilelang": [
+   "==0.1.12"
+  ],
+  "timm": [
+   "==1.0.25"
+  ],
+  "tml-renderers": [
+   "==0.4.1"
+  ],
+  "tokenizers": [
+   "<0.24.0,>=0.23.1",
+   "==0.23.2"
+  ],
+  "tomlkit": [
+   ">=0.13.3"
+  ],
+  "torch": [
+   "<3,>=2.3",
+   "==2.14.1",
+   ">=1.10.0",
+   ">=2.10.0",
+   ">=2.14.0",
+   ">=2.14.1",
+   ">=2.7"
+  ],
+  "torch-memory-saver": [
+   ">=0.0.9.post1"
+  ],
+  "torchaudio": [
+   "==2.11.0"
+  ],
+  "torchcodec": [
+   "==0.17.0"
+  ],
+  "tqdm": [
+   ">4",
+   ">=4.27",
+   ">=4.42.1",
+   ">=4.60",
+   ">=4.62.3",
+   ">=4.64.0",
+   ">=4.66.3"
+  ],
+  "traitlets": [
+   ">=5.13.0"
+  ],
+  "transformers": [
+   "==5.19.0",
+   ">=4.38.0",
+   ">=4.45.0"
+  ],
+  "triton": [
+   "~=3.8.0"
+  ],
+  "truststore": [
+   ">=0.10"
+  ],
+  "typing-extensions": [
+   "<5,>=4.11",
+   "<5,>=4.14",
+   ">=4.1.0",
+   ">=4.10.0",
+   ">=4.13.0",
+   ">=4.15.0",
+   ">=4.16.0",
+   ">=4.5",
+   ">=4.5.0",
+   ">=4.9.0",
+   "~=4.12"
+  ],
+  "typing-inspection": [
+   ">=0.4.2",
+   ">=0.4.4"
+  ],
+  "urllib3": [
+   "<3,>=1.25.3",
+   "<3,>=1.26",
+   ">=1.26"
+  ],
+  "uvicorn": [
+   ">=0.51"
+  ],
+  "wcwidth": [
+   ">=0.1.4"
+  ],
+  "xgrammar": [
+   "==0.2.7"
+  ],
+  "yarl": [
+   "<2.0,>=1.25.1"
+  ],
+  "z3-solver": [
+   "<4.15.5,>=4.13.0"
+  ]
+ },
+ "sizes": {
+  "aiohappyeyeballs": 15038,
+  "aiohttp": 1911038,
+  "aiosignal": 7490,
+  "annotated-doc": 5286,
+  "annotated-types": 13427,
+  "anthropic": 3148563,
+  "anyio": 134521,
+  "apache-tvm-ffi": 2697683,
+  "asttokens": 28702,
+  "attrs": 67548,
+  "bitsandbytes": 60651714,
+  "blake3": 380359,
+  "blobfile": 75413,
+  "build": 31179,
+  "certifi": 127913,
+  "cffi": 221824,
+  "charset-normalizer": 256179,
+  "click": 126163,
+  "cloudpickle": 22399,
+  "compressed-tensors": 224997,
+  "cryptography": 4922676,
+  "cuda-bindings": 8369949,
+  "cuda-core": 7177632,
+  "cuda-pathfinder": 64423,
+  "cuda-python": 7595,
+  "cuda-toolkit": 2512,
+  "cython": 3413413,
+  "datasets": 608276,
+  "deepseek-recipe": 12846711,
+  "dill": 120019,
+  "distro": 20277,
+  "docstring-parser": 22484,
+  "easydict": 7040,
+  "einops": 65638,
+  "executing": 29393,
+  "fastapi": 164335,
+  "filelock": 250431,
+  "flashinfer-python": 101294319,
+  "frozenlist": 234391,
+  "fsspec": 221738,
+  "gguf": 118475,
+  "grpcio": 7390313,
+  "grpcio-health-checking": 20014,
+  "grpcio-reflection": 22989,
+  "h11": 37515,
+  "hf-xet": 4416444,
+  "httpcore": 78784,
+  "httpcore2": 87299,
+  "httpx": 73532,
+  "httpx2": 99428,
+  "huggingface-hub": 846435,
+  "humming-kernels": 517199,
+  "idna": 70668,
+  "interegular": 23635,
+  "ipython": 649865,
+  "ipython-pygments-lexers": 8746,
+  "jedi": 4886924,
+  "jinja2": 134899,
+  "jiter": 335970,
+  "jsonschema": 90630,
+  "jsonschema-specifications": 18437,
+  "kernels": 57977,
+  "kernels-data": 1284019,
+  "llguidance": 3153233,
+  "llvmlite": 56275178,
+  "loguru": 69409,
+  "lxml": 5261248,
+  "markdown-it-py": 96951,
+  "markupsafe": 23017,
+  "matplotlib-inline": 9534,
+  "mdurl": 9979,
+  "mistral-common": 6589302,
+  "ml-dtypes": 463634,
+  "modelscope": 6062711,
+  "modelscope-hub": 315366,
+  "mpmath": 536198,
+  "msgspec": 236671,
+  "multidict": 542012,
+  "multiprocess": 156414,
+  "nccl-extensions": 26946551,
+  "nccl4py": 3688561,
+  "networkx": 2142205,
+  "ninja": 183365,
+  "numba": 3810619,
+  "numpy": 16633220,
+  "nvidia-cublas": 423138758,
+  "nvidia-cuda-cccl": 3120526,
+  "nvidia-cuda-crt": 134086,
+  "nvidia-cuda-cupti": 10715597,
+  "nvidia-cuda-nvcc": 37384532,
+  "nvidia-cuda-nvrtc": 90215200,
+  "nvidia-cuda-runtime": 2243632,
+  "nvidia-cudnn-cu13": 553099438,
+  "nvidia-cudnn-frontend": 30218681,
+  "nvidia-cufft": 214085489,
+  "nvidia-cufile": 1223672,
+  "nvidia-curand": 59544258,
+  "nvidia-cusolver": 200941980,
+  "nvidia-cusparse": 145942937,
+  "nvidia-cusparselt-cu13": 170148586,
+  "nvidia-cutlass-dsl": 10493,
+  "nvidia-cutlass-dsl-libs-base": 3050412,
+  "nvidia-cutlass-dsl-libs-core": 1634056,
+  "nvidia-cutlass-dsl-libs-cu13": 91952018,
+  "nvidia-mathdx": 23013087,
+  "nvidia-ml-py": 58480,
+  "nvidia-nccl-cu13": 215965170,
+  "nvidia-nvjitlink": 47296552,
+  "nvidia-nvshmem-cu13": 60412546,
+  "nvidia-nvtx": 148047,
+  "nvidia-nvvm": 61601415,
+  "nvshmem4py-cu13": 5040553,
+  "openai": 1022692,
+  "openai-harmony": 3049306,
+  "opentelemetry-api": 65371,
+  "orjson": 130370,
+  "packaging": 140049,
+  "pandas": 11989029,
+  "parso": 107240,
+  "partial-json-parser": 10877,
+  "pexpect": 63772,
+  "pillow": 6937129,
+  "prometheus-client": 68529,
+  "prompt-toolkit": 392288,
+  "propcache": 234316,
+  "protobuf": 360692,
+  "psutil": 155560,
+  "ptyprocess": 13993,
+  "pure-eval": 11893,
+  "py-spy": 2985738,
+  "pyarrow": 55038406,
+  "pybase64": 55408,
+  "pycountry": 8044600,
+  "pycparser": 62600,
+  "pycryptodomex": 2280278,
+  "pydantic": 494865,
+  "pydantic-core": 2264332,
+  "pydantic-extra-types": 79526,
+  "pygments": 1250147,
+  "pyproject-hooks": 10724,
+  "python-dateutil": 229892,
+  "python-multipart": 32585,
+  "pyyaml": 839453,
+  "pyzmq": 855178,
+  "quack-kernels": 729615,
+  "referencing": 26766,
+  "regex": 824555,
+  "requests": 73075,
+  "rich": 310654,
+  "rpds-py": 370794,
+  "safetensors": 516040,
+  "scipy": 35312578,
+  "sentencepiece": 1387882,
+  "setproctitle": 33275,
+  "setuptools": 876263,
+  "sgl-deep-ep": 15424335,
+  "sgl-deep-gemm": 5188465,
+  "sgl-fa3": 57401800,
+  "sgl-flash-mla": 10120700,
+  "sglang": 44664448,
+  "sglang-kernel": 25369986,
+  "shellingham": 9755,
+  "six": 11050,
+  "sniffio": 10235,
+  "soundfile": 1313646,
+  "stack-data": 24521,
+  "starlette": 80571,
+  "sympy": 6299353,
+  "tabulate": 39814,
+  "tiktoken": 1203884,
+  "tilelang": 50501074,
+  "timm": 2565837,
+  "tml-renderers": 17254830,
+  "tokenizers": 3386843,
+  "tomlkit": 55467,
+  "torch": 554618164,
+  "torch-c-dlpack-ext": 755004,
+  "torch-memory-saver": 2600103,
+  "torchao": 3206172,
+  "torchaudio": 1771992,
+  "torchcodec": 9973287,
+  "torchvision": 7430677,
+  "tqdm": 80326,
+  "traitlets": 86211,
+  "transformers": 12599123,
+  "triton": 247975122,
+  "truststore": 19017,
+  "typer": 121082,
+  "typing-extensions": 45571,
+  "typing-inspection": 14874,
+  "urllib3": 137362,
+  "uvicorn": 89545,
+  "uvloop": 4494669,
+  "watchfiles": 458353,
+  "wcwidth": 827267,
+  "xgrammar": 1265121,
+  "xxhash": 478360,
+  "yarl": 117012,
+  "z3-solver": 29268352,
+  "zstandard": 5567661
+ }
+}
