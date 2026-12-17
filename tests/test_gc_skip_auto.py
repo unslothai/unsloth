@@ -571,7 +571,10 @@ def _plan_with_inputs(
         [(2, 0, 0, 7 * gib, None, None)],
     )
     if where == "unrecorded":
-        monkeypatch.delitem(sys.modules, "unsloth_zoo.gradient_checkpointing", raising = False)
+        # None, not a deleted entry: the planner's `import unsloth_zoo.gradient_checkpointing` would otherwise run
+        # the real zoo module a second time and rebind the `unsloth_zoo.gradient_checkpointing` package attribute,
+        # which undo() does not restore (later tests on this worker then see two different zoo modules).
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", None)
     else:
         monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
     model = _FakeModel([gib] * layers, memory)
@@ -594,7 +597,17 @@ def _plan_with_inputs(
     return planner
 
 
+def _zoo_gc_modules():
+    import sys
+    package = sys.modules.get("unsloth_zoo")
+    return (
+        sys.modules.get("unsloth_zoo.gradient_checkpointing"),
+        getattr(package, "gradient_checkpointing", None),
+    )
+
+
 def test_auto_budgets_offloaded_checkpoint_inputs_as_resident(monkeypatch):
+    zoo_gc_before = _zoo_gc_modules()
     half = 1 << 29
     resident = len(_plan_with_inputs(monkeypatch, "resident", half).kept)
     monkeypatch.undo()
@@ -602,6 +615,8 @@ def test_auto_budgets_offloaded_checkpoint_inputs_as_resident(monkeypatch):
     monkeypatch.undo()
     unrecorded = len(_plan_with_inputs(monkeypatch, "unrecorded", half).kept)
     monkeypatch.undo()
+    # No second copy of the zoo module left behind (a gguf_packed test then mirrored one and ran the other).
+    assert all(a is b for a, b in zip(_zoo_gc_modules(), zoo_gc_before))
     # 20 GB usable, 8 GB recomputed layers, 4 GB inputs: (20 - 12) * 0.75 - 1 = 5 layers of 1 GB.
     assert resident == offloaded == 5
     assert unrecorded == 8
