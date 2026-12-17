@@ -611,6 +611,10 @@ def test_streaming_hold_lasts_only_while_an_inline_run_is_open_on_the_last_line(
             '<|tool_call>call:weather{city:New York, NY, "unit":"celsius"}<tool_call|>',
             {"city": "New York, NY", "unit": "celsius"},
         ),
+        (
+            '<|tool_call>call:f{outer:{n:1, <|"|>inner<|"|>:<|"|>v<|"|>}, tail:x}<tool_call|>',
+            {"outer": {"n": 1, "inner": "v"}, "tail": "x"},
+        ),
     ],
 )
 def test_gemma_bare_value_followed_by_quoted_key_preserves_all_arguments(raw, expected):
