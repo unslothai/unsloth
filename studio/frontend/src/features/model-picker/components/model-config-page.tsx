@@ -2854,7 +2854,7 @@ function LoraAdapterRow({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+                className="panel-field h-8 w-[calc(180px*var(--ui-space-scale,1))] min-w-0 shrink truncate"
               />
               {pathDraft.trim() ? (
                 <Button

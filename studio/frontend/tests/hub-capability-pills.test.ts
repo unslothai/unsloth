@@ -45,7 +45,7 @@ test("the inspector reads reasoning from the chat template, falling back to the 
 
 test("task pills carry a task icon and sizes a hard drive", () => {
   const inspector = read("catalog/model-inspector.tsx");
-  assert.match(inspector, /"image-text-to-text": Image01Icon/);
+  assert.match(inspector, /"image-text-to-text": ScanTextIcon/);
   assert.match(
     inspector,
     /icon=\{TASK_ICONS\[model\.pipelineTag \?\? ""\] \?\? CubeIcon\}/,
