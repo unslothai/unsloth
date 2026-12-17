@@ -161,11 +161,16 @@ def _env(pp):
     return env
 
 
-def _run(tmp_path, case, pp):
+def _run(
+    tmp_path,
+    case,
+    pp,
+    probe_text = _PROBE,
+):
     from tests._rendezvous_port import free_port
 
     probe = tmp_path / "probe.py"
-    probe.write_text(_PROBE)
+    probe.write_text(probe_text)
     arm = "pp" if pp else "ref"
     cmd = [sys.executable, str(probe), str(tmp_path), str(_ROOT), case, arm]
     if pp:
@@ -316,3 +321,60 @@ def test_lr_group_presence_whole_model():
     assert _lr_group_presence(m) == (True, False)
     m.lm_head.weight.requires_grad_(True)
     assert _lr_group_presence(m) == (True, True)
+
+
+_SAVE_PROBE = (
+    _PROBE.replace('save_strategy = "no"', 'save_strategy = "steps", save_steps = 2')
+    .replace('lr_scheduler_type = "constant"', 'lr_scheduler_type = "linear"')
+    .replace("max_steps = 3,", "max_steps = 4,")
+)
+
+
+def test_pp_checkpoint_scheduler_covers_every_stage(tmp_path):
+    # Regression: scheduler.pt was stage 0's (frozen, base-rate groups), so a 1-GPU resume ran LoRA B at 1x.
+    import torch
+
+    if not _pp_ok():
+        pytest.skip(reason = "pipeline parallelism needs torch >= 2.10")
+    assert _SAVE_PROBE.count("save_steps = 2") == 1 and "max_steps = 4" in _SAVE_PROBE
+    case = "sft_plus_last"
+    ref = _run(tmp_path, case, pp = False, probe_text = _SAVE_PROBE)[0]
+    assert "error" not in ref, ref.get("error")
+    got = _run(tmp_path, case, pp = True, probe_text = _SAVE_PROBE)
+    assert all("error" not in r for r in got.values()), {k: r.get("error") for k, r in got.items()}
+    want = torch.load(
+        tmp_path / f"ref_{case}" / "checkpoint-2" / "scheduler.pt", weights_only = False
+    )
+    saved = torch.load(
+        tmp_path / f"pp_{case}" / "checkpoint-2" / "scheduler.pt", weights_only = False
+    )
+    assert [round(x, 9) for x in want["base_lrs"]] == [5e-4, 4e-3]
+    for key in ("base_lrs", "_last_lr", "last_epoch"):
+        assert saved[key] == want[key], (key, saved[key], want[key])
+
+
+def test_pp_scheduler_merge_takes_each_group_from_a_training_stage():
+    from unsloth.models.tp_native import _pp_merge_group_lists
+
+    frozen = {
+        "base_lrs": [1.0, 1.0],
+        "_last_lr": [0.5, 0.5],
+        "last_epoch": 2,
+        "_schedulers": [{"base_lrs": [1.0, 1.0]}, {"base_lrs": [1.0, 1.0]}],
+    }
+    trained = {
+        "base_lrs": [1.0, 8.0],
+        "_last_lr": [0.5, 4.0],
+        "last_epoch": 2,
+        "_schedulers": [{"base_lrs": [1.0, 8.0]}, {"base_lrs": [1.0, 8.0]}],
+    }
+    merged = _pp_merge_group_lists([frozen, trained], [[False, False], [True, True]], 2)
+    assert (
+        merged["base_lrs"] == [1.0, 8.0]
+        and merged["_last_lr"] == [0.5, 4.0]
+        and merged["last_epoch"] == 2
+    )
+    assert [x["base_lrs"] for x in merged["_schedulers"]] == [[1.0, 8.0], [1.0, 8.0]]
+    mixed = _pp_merge_group_lists([trained, frozen], [[True, False], [False, False]], 2)
+    assert mixed["base_lrs"] == [1.0, 8.0]
+    assert frozen["base_lrs"] == [1.0, 1.0]
