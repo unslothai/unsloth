@@ -578,7 +578,7 @@ class TestConsentGate:
         d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked) == (True, False)
 
-    @pytest.mark.parametrize("copies_dir", ["x/y/{commit}", "_{commit}"])
+    @pytest.mark.parametrize("copies_dir", ["x/y/{commit}", "{commit}", "_{commit}"])
     def test_offline_snapshot_scans_module_cache_copies(self, monkeypatch, tmp_path, copies_dir):
         commit = "0123456789abcdef0123456789abcdef01234567"
         snapshot = tmp_path / "snapshots" / commit

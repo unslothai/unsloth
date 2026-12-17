@@ -509,9 +509,10 @@ def dynamic_module_copies(commit_hash: str) -> dict[str, str]:
     root = pathlib.Path(modules, "transformers_modules")
     files: dict[str, str] = {}
     # A Hub-id load copies into <org>/<name>/<commit>; a snapshot-path load into its sanitized basename.
+    # Fixed depths, not "**": a recursive glob walks every cached module of every repo.
     try:
         for commit_dir in itertools.chain(
-            root.glob(f"**/{commit_hash}"), root.glob(f"_{commit_hash}")
+            root.glob(f"*/*/{commit_hash}"), root.glob(commit_hash), root.glob(f"_{commit_hash}")
         ):
             for p in commit_dir.rglob("*.py") if commit_dir.is_dir() else ():
                 if is_appledouble_metadata(p):
