@@ -198,6 +198,7 @@ import {
   markServerActiveGenerationRunsUnknown,
   forgetServerActiveGenerationRun,
   syncServerActiveGenerationRuns,
+  confirmLiveRuns,
   recoveredContentToImport,
   recoveredReasoningSummaryMetadata,
   recoveredGenerationFinalMetadata,
@@ -2729,6 +2730,16 @@ function useStudioRuntimeAdapters(
       // After the append barrier, so a skipped recovery cannot supersede an in-flight read.
       const generation = beginSavedHistoryReconciliation(remoteId);
       return readStoredChatMessages(remoteId)
+        .then(async (read) => {
+          // Before the import: a reply whose run began after this tab's last active-runs read
+          // would otherwise import as interrupted, an error until the next read.
+          await confirmLiveRuns(remoteId, read.messages, async (id) =>
+            (await getActiveChatGenerationRuns(id))
+              .filter((run) => !isTerminalChatGenerationRun(run))
+              .map((run) => run.id),
+          );
+          return read;
+        })
         .then(({ messages, fromBackend, backendMessages }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;

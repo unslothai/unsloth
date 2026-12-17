@@ -961,6 +961,44 @@ export function isServerActiveGenerationRun(runId: string): boolean {
   return serverActiveGenerationRuns.has(runId);
 }
 
+/** A stored reply whose run this tab cannot yet vouch for: unfinished in storage, but neither
+ *  streamed here nor named by this tab's last /chat-runs/active read for its thread. */
+export function hasUnconfirmedLiveRun(
+  threadId: string,
+  messages: readonly { role: string; metadata?: unknown }[],
+): boolean {
+  if (!serverHasAnsweredActiveRuns(threadId)) return false;
+  return messages.some((message) => {
+    if (message.role !== "assistant") return false;
+    const metadata = (message.metadata ?? {}) as Record<string, unknown>;
+    const runId = metadata.generationRunId;
+    const status = String(metadata.generationStatus);
+    return (
+      typeof runId === "string" &&
+      (status === "queued" || status === "running" || status === "cancelling") &&
+      metadata.generationLocallyInterrupted !== true &&
+      !isLiveGenerationRun(runId) &&
+      !isServerActiveGenerationRun(runId)
+    );
+  });
+}
+
+/** Re-reads the thread's active runs when a stored reply names a run started after this tab's
+ *  last read (a run another tab or a server producer began since): without it the reply reads as
+ *  interrupted ("An error occurred") until the next read. A failed read is "unknown", not "none". */
+export async function confirmLiveRuns(
+  threadId: string,
+  messages: readonly { role: string; metadata?: unknown }[],
+  readActiveRunIds: (threadId: string) => Promise<string[]>,
+): Promise<void> {
+  if (!hasUnconfirmedLiveRun(threadId, messages)) return;
+  try {
+    syncServerActiveGenerationRuns(threadId, await readActiveRunIds(threadId));
+  } catch {
+    markServerActiveGenerationRunsUnknown(threadId);
+  }
+}
+
 export function generationIsCorroboratedLive(
   metadata: Record<string, unknown>,
   threadId?: string,
