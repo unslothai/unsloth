@@ -151,7 +151,6 @@ import {
   isThreadOwnedSettingKey,
   isThreadSamplingEditMarker,
   isThreadScopedParamKey,
-  isThreadScopedSettingKey,
   normalizeSavedThreadScopedSettings,
   sanitizeThreadScopedSettings,
 } from "../utils/thread-scoped-settings";
