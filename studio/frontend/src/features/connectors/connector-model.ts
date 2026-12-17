@@ -139,6 +139,40 @@ export function menuConnectors(
   });
 }
 
+const MENU_SUGGEST_UNTIL = 2;
+export const MENU_CONNECTOR_ROWS = 5;
+
+export function rankMenuConnectors<T extends { server: McpServerConfig }>(
+  rows: readonly T[],
+  recent: readonly string[],
+  query = "",
+): T[] {
+  if (query) return [...rows];
+  const rank = (row: T) => {
+    const at = recent.indexOf(row.server.id);
+    return at >= 0 ? at : recent.length;
+  };
+  return rows
+    .map((row, index) => ({ row, index, rank: rank(row) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .slice(0, MENU_CONNECTOR_ROWS)
+    .map(({ row }) => row);
+}
+
+const MENU_DEFAULT_IDS = ["gmail", "google-drive", "telegram", "google-calendar", "google-docs", "slack", "discord"];
+
+export function menuSuggestedConnectors(
+  servers: readonly McpServerConfig[],
+  catalog: readonly ConnectorEntry[],
+  query = "",
+): ConnectorEntry[] {
+  if (!query && servers.filter(isRemoteServer).length >= MENU_SUGGEST_UNTIL) return [];
+  const added = new Set(servers.flatMap((server) => connectorForServer(server, catalog)?.id ?? []));
+  return MENU_DEFAULT_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter(
+    (entry) => !added.has(entry.id) && hasTerms(`${entry.name} ${entry.description}`.toLowerCase(), query),
+  );
+}
+
 export function googleWorkspaceMatches(
   catalog: readonly ConnectorEntry[],
   query = "",

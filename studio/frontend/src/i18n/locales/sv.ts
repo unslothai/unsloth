@@ -7645,6 +7645,7 @@ export const sv = {
     removeAudio: "Ta bort ljud",
     toolsAndAttachments: "Verktyg och bilagor",
     addConnectors: "Anslut appar",
+    addSkill: "Ny färdighet",
     addFilesAndMore: "Lägg till filer med mera",
     uploadAudio: "Ladda upp ljud",
     chatWithFiles: "Chatta med filer",

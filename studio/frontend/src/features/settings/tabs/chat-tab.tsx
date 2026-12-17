@@ -33,16 +33,16 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   Brain03Icon,
-  ImageIcon,
   Cursor02Icon,
   Download01Icon,
+  ImageIcon,
   LayoutTwoColumnIcon,
   LibrariesIcon,
   MagicWand01Icon,
+  MaskTheater02Icon,
   McpServerIcon,
   Scroll01Icon,
   Telescope02Icon,
-  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -215,6 +215,16 @@ const PLUS_MENU_SETTINGS: {
         className={PLUS_MENU_ICON_CLASS}
       />
     ),
+  },
+  {
+    id: "connectedApps",
+    labelKey: "settings.chat.menu.connectedApps",
+    icon: null,
+  },
+  {
+    id: "skillList",
+    labelKey: "settings.chat.menu.skillList",
+    icon: null,
   },
   {
     id: "projects",

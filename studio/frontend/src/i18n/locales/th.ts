@@ -7523,6 +7523,7 @@ export const th = {
     removeAudio: "นำเสียงออก",
     toolsAndAttachments: "เครื่องมือและไฟล์แนบ",
     addConnectors: "เชื่อมต่อแอป",
+    addSkill: "สกิลใหม่",
     addFilesAndMore: "เพิ่มไฟล์และอื่นๆ",
     uploadAudio: "อัปโหลดเสียง",
     chatWithFiles: "แชทกับไฟล์",

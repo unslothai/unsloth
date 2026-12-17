@@ -78,7 +78,7 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 
 export function ConnectorDetail({
   server, entry, discordApp, status, authState, account, tools, toolsLoading, busy, checking, signIn,
-  signInPrompted, onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
+  onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
@@ -92,7 +92,6 @@ export function ConnectorDetail({
   busy: boolean;
   checking: boolean;
   signIn: SignInState | undefined;
-  signInPrompted: boolean;
   onBack: () => void;
   fromGoogle?: boolean;
   onEnabledChange: (enabled: boolean) => void;
@@ -227,7 +226,6 @@ export function ConnectorDetail({
                       variant="primary"
                       disabled={accountBusy}
                       onClick={() => onSignIn(authState === "expired")}
-                      className={signInPrompted ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : undefined}
                       data-connector-sign-in-button=""
                     >
                       {authState === "expired" ? t("settings.connectors.expired") : t("settings.connectors.signIn")}

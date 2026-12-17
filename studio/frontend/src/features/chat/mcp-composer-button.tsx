@@ -15,6 +15,7 @@ import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { Cancel01Icon, McpServerIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactNode,
@@ -58,10 +59,12 @@ import {
   type ConnectorAuthState,
   type ConnectorEntry,
   ConnectorLogo,
-  isRemoteServer,
   listConnectorAuthState,
   listConnectorCatalog,
+  isRemoteServer,
   menuConnectors,
+  menuSuggestedConnectors,
+  rankMenuConnectors,
   useConnectorsDeepLink,
 } from "@/features/connectors";
 
@@ -84,6 +87,7 @@ import {
 } from "./mcp-server-url";
 import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { noteConnectorUse, newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
 import {
   useEnabledMcpServersStore,
   useMcpServersDialogStore,
@@ -99,6 +103,12 @@ type McpPreset = {
 };
 
 // Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
+const MCP_PINNED_PRESET = "unsloth-studio";
+const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "context7", "huggingface", "blender", "unreal"];
+const MCP_RECENT_EXAMPLES = 3;
+const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId[] = ["godot", "unity", "figma", "roblox", "unreal"];
+const MCP_SUGGEST_UNTIL = 1;
+
 const MCP_PRESETS: readonly McpPreset[] = [
   {
     id: "unsloth-studio",
@@ -176,6 +186,8 @@ export function useMcpMenu({
   const [decisionsUrl, setDecisionsUrl] = useState<string | null>(null);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
+  const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
+  const usedMcpExamples = usePlusMenuPrefsStore((s) => s.usedMcpExamples);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
   const hasLoadedServerSnapshotRef = useRef(false);
@@ -210,13 +222,12 @@ export function useMcpMenu({
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
-        if (rows.some(isRemoteServer)) {
-          connectorCatalog ??= listConnectorCatalog().catch(() => {
-            connectorCatalog = null;
-            return [];
-          });
-          void connectorCatalog.then(setCatalog);
-        }
+        // Loaded even with no apps added: the menu suggests a few to start with.
+        connectorCatalog ??= listConnectorCatalog().catch(() => {
+          connectorCatalog = null;
+          return [];
+        });
+        void connectorCatalog.then(setCatalog);
         if (rows.some((row) => row.use_oauth)) {
           void listConnectorAuthState().then((states) => {
             if (listRefreshGenerationRef.current === generation) setAuthState(states);
@@ -377,9 +388,7 @@ export function useMcpMenu({
   }, [serversLoaded, enabledCount]);
 
   function renderEditorRow(id: EditorMcpId) {
-    const enabled = servers.some(
-      (server) => server.builtin_id === id && server.is_enabled,
-    );
+    const enabled = editorEnabled(id);
     return (
       <DropdownMenuItem
         key={id}
@@ -455,6 +464,12 @@ export function useMcpMenu({
     useSettingsDialogStore.getState().openDialog("connectors");
   }
 
+  function openConnectorEntry(entryId: string) {
+    closeRef.current();
+    useConnectorsDeepLink.setState({ entryId });
+    useSettingsDialogStore.getState().openDialog("connectors");
+  }
+
   const renderRow = (opts: {
     key: string;
     label: string;
@@ -477,6 +492,7 @@ export function useMcpMenu({
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
+        if (opts.existing) noteConnectorUse(opts.existing.id);
         if (signIn && opts.existing) {
           openConnectors(opts.existing.id, true);
           return;
@@ -534,8 +550,83 @@ export function useMcpMenu({
     );
   };
 
+  const editorIds = Object.keys(EDITOR_MCP) as EditorMcpId[];
+  const editorEnabled = (id: EditorMcpId) =>
+    servers.some((server) => server.builtin_id === id && server.is_enabled);
+  const localServers = customServers.filter((server) => !isRemoteServer(server));
+  const presetOn = (preset: McpPreset) => enabledUrls.has(normalizeMcpUrl(preset.url));
+  // Unsloth always stays; the suggestions give way to More once another server is on.
+  const otherServersOn =
+    presets.filter((preset) => preset.id !== MCP_PINNED_PRESET && presetOn(preset)).length +
+    (blenderEnabled ? 1 : 0) +
+    editorIds.filter(editorEnabled).length +
+    localServers.filter((server) => server.is_enabled).length;
+  const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;
+  const exampleIds = [...presets.map((preset) => preset.id), "blender", ...editorIds];
+  const exampleOn = (id: string) => {
+    const preset = presets.find((entry) => entry.id === id);
+    if (preset) return presetOn(preset);
+    return id === "blender" ? blenderEnabled : editorEnabled(id as EditorMcpId);
+  };
+  // Most recently used first; older ones drop back into More as newer ones are used.
+  const recentExamples = usedMcpExamples
+    .filter((id) => exampleIds.includes(id) && id !== MCP_PINNED_PRESET && !exampleOn(id))
+    .slice(0, MCP_RECENT_EXAMPLES);
+  const suggestedExamples = suggesting
+    ? MCP_SUGGESTED_EXAMPLES.filter((id) => exampleIds.includes(id) && !exampleOn(id) && !recentExamples.includes(id))
+    : [];
+  const examplesOn = exampleIds.filter((id) => id !== MCP_PINNED_PRESET && exampleOn(id));
+  const mainExamples = [MCP_PINNED_PRESET, ...examplesOn, ...recentExamples, ...suggestedExamples].filter((id) =>
+    exampleIds.includes(id),
+  );
+  const moreExamples = [...presets.map((preset) => preset.id), "blender", ...MCP_MORE_EDITOR_ORDER].filter(
+    (id) => exampleIds.includes(id) && !mainExamples.includes(id),
+  );
+  const examplesOnKey = examplesOn.join(",");
+  const examplesOnSeen = useRef<string[] | null>(null);
+  useEffect(() => {
+    if (!serversLoaded) return;
+    const now = examplesOnKey ? examplesOnKey.split(",") : [];
+    const before = examplesOnSeen.current;
+    examplesOnSeen.current = now;
+    const added = newlyEnabledExamples(before, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
+    if (added.length > 0) noteMcpExamples(added);
+  }, [examplesOnKey, serversLoaded]);
+  const renderPresetRow = (preset: McpPreset) => {
+    const norm = normalizeMcpUrl(preset.url);
+    return renderRow({
+      key: preset.id,
+      label: preset.label ?? preset.displayName,
+      url: preset.url,
+      displayName: preset.displayName,
+      enabled: enabledUrls.has(norm),
+      existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
+      hint: preset.hint,
+      disablesWebSearch: preset.disablesWebSearch,
+    });
+  };
+  const renderBlenderRow = () => (
+    <DropdownMenuItem
+      key="blender"
+      onSelect={() => {
+        closeRef.current();
+        openDialog(() => setBlenderOpen(true));
+      }}
+      className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
+    >
+      <span className="truncate">Blender</span>
+      {blenderEnabled ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
+    </DropdownMenuItem>
+  );
+  const renderExample = (id: string) => {
+    const preset = presets.find((entry) => entry.id === id);
+    if (preset) return renderPresetRow(preset);
+    return id === "blender" ? renderBlenderRow() : renderEditorRow(id as EditorMcpId);
+  };
+
   const renderBody = (onClose: () => void) => {
     closeRef.current = onClose;
+    const appRows = renderAppRows("", true);
     return (
       <>
         <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
@@ -549,50 +640,8 @@ export function useMcpMenu({
             The loaded model cannot use MCP tools
           </DropdownMenuLabel>
         )}
-        {presets.map((preset) => {
-          const norm = normalizeMcpUrl(preset.url);
-          return renderRow({
-            key: preset.id,
-            label: preset.label ?? preset.displayName,
-            url: preset.url,
-            displayName: preset.displayName,
-            enabled: enabledUrls.has(norm),
-            existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
-            hint: preset.hint,
-            disablesWebSearch: preset.disablesWebSearch,
-          });
-        })}
-        <DropdownMenuItem
-          onSelect={() => {
-            closeRef.current();
-            openDialog(() => setBlenderOpen(true));
-          }}
-          className={
-            blenderEnabled ? "relative text-primary font-medium" : "relative"
-          }
-        >
-          <span className="truncate">Blender</span>
-          {blenderEnabled ? (
-            <HugeiconsIcon
-              icon={MenuTickIcon}
-              strokeWidth={2}
-              className="ml-auto"
-            />
-          ) : null}
-        </DropdownMenuItem>
-        {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-          .filter((id) => !EDITOR_MCP[id].more)
-          .map(renderEditorRow)}
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
-          <McpMoreSubContent>
-            {(Object.keys(EDITOR_MCP) as EditorMcpId[])
-              .filter((id) => EDITOR_MCP[id].more)
-              .map(renderEditorRow)}
-          </McpMoreSubContent>
-        </DropdownMenuSub>
-        {customServers.length > 0 ? <DropdownMenuSeparator /> : null}
-        {customServers.map((server) =>
+        {mainExamples.map(renderExample)}
+        {localServers.map((server) =>
           renderRow({
             key: server.id,
             label: server.display_name,
@@ -603,9 +652,23 @@ export function useMcpMenu({
             hint: server.probe_error ?? undefined,
           }),
         )}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
+          <McpMoreSubContent>
+            {moreExamples.map(renderExample)}
+          </McpMoreSubContent>
+        </DropdownMenuSub>
+        {appRows.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{t("settings.tabs.connectors")}</DropdownMenuLabel>
+            {appRows}
+          </>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => openConnectors()} data-mcp-connectors="">
-          {t("settings.tabs.connectors")}
+          <HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={2} />
+          {t("settings.connectors.manageApps")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
@@ -613,16 +676,15 @@ export function useMcpMenu({
             openDialog(() => setDialogOpen(true));
           }}
         >
+          <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
           {t("shell.commandPalette.manageMcpServers")}
         </DropdownMenuItem>
       </>
     );
   };
-  const renderConnectors = (query: string, onClose: () => void) => {
-    closeRef.current = onClose;
-    const addLabel = t("chatComposer.addConnectors");
-    const add = matchesPlusQuery("addConnectors", query, addLabel);
-    const rows = menuConnectors(servers, catalog, query).map(({ server, entry, description }) =>
+  /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
+  function renderAppRows(query: string, compact = false) {
+    return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
       renderRow({
         key: server.id,
         label: server.display_name,
@@ -638,14 +700,31 @@ export function useMcpMenu({
             className="size-[calc(16px*var(--ui-space-scale,1))]"
           />
         ),
-        description,
+        description: compact ? undefined : description,
       }),
     );
-    if (rows.length === 0 && !add) return null;
+  }
+
+  const renderConnectors = (query: string, onClose: () => void) => {
+    closeRef.current = onClose;
+    const addLabel = t("chatComposer.addConnectors");
+    const add = matchesPlusQuery("addConnectors", query, addLabel);
+    const rows = renderAppRows(query);
+    const suggested = menuSuggestedConnectors(servers, catalog, query).map((entry) => (
+      <DropdownMenuItem key={`suggested-${entry.id}`} data-mcp-suggested={entry.id} onSelect={() => openConnectorEntry(entry.id)}>
+        <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-[calc(16px*var(--ui-space-scale,1))]" />
+        <PlusItemText label={entry.name} description={entry.description.split(". ")[0].replace(/\.$/, "")} />
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+          {t("settings.connectors.add")}
+        </span>
+      </DropdownMenuItem>
+    ));
+    if (rows.length === 0 && suggested.length === 0 && !add) return null;
     return (
       <>
         {query ? null : <PlusMenuSection>{t("settings.tabs.connectors")}</PlusMenuSection>}
         {rows}
+        {suggested}
         {add ? (
           <DropdownMenuItem onSelect={() => openConnectors()}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />

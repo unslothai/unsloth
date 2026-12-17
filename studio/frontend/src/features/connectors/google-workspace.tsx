@@ -397,7 +397,7 @@ export function GoogleWorkspace({
                       }
                       data-google-connect={entry.id}
                     >
-                      {t("settings.connectors.connect")}
+                      {t("settings.connectors.add")}
                     </Button>
                   )}
                 </div>

@@ -7491,6 +7491,7 @@ export const he = {
     removeAudio: "הסר אודיו",
     toolsAndAttachments: "כלים וקבצים מצורפים",
     addConnectors: "חיבור אפליקציות",
+    addSkill: "מיומנות חדשה",
     addFilesAndMore: "הוספת קבצים ועוד",
     uploadAudio: "העלאת אודיו",
     chatWithFiles: "צ'אט עם קבצים",

@@ -10,11 +10,12 @@ export {
   listConnectorCatalog,
 } from "./api";
 export { ConnectorLogo } from "./connector-layout";
-export { isRemoteServer, menuConnectors } from "./connector-model";
+export { isRemoteServer, menuConnectors, menuSuggestedConnectors, rankMenuConnectors } from "./connector-model";
 
-export const useConnectorsDeepLink = create<{ serverId: string | null; signIn: boolean }>(() => ({
+export const useConnectorsDeepLink = create<{ serverId: string | null; signIn: boolean; entryId: string | null }>(() => ({
   serverId: null,
   signIn: false,
+  entryId: null,
 }));
 
 export async function loadConnectorsPage() {

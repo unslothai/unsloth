@@ -7372,6 +7372,7 @@ export const ko = {
     removeAudio: "오디오 제거",
     toolsAndAttachments: "도구 및 첨부 파일",
     addConnectors: "앱 연결",
+    addSkill: "새 스킬",
     addFilesAndMore: "파일 등 추가",
     uploadAudio: "오디오 업로드",
     chatWithFiles: "파일과 채팅",

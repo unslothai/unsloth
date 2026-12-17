@@ -7803,6 +7803,7 @@ export const tr = {
     removeAudio: "Sesi kaldır",
     toolsAndAttachments: "Araçlar ve ekler",
     addConnectors: "Uygulama bağla",
+    addSkill: "Yeni beceri",
     addFilesAndMore: "Dosya ve daha fazlasını ekle",
     uploadAudio: "Ses yükle",
     chatWithFiles: "Dosyalarla sohbet",

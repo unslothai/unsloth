@@ -322,6 +322,7 @@ import {
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
+import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
 import { useCreateImageStore } from "../stores/create-image-store";
 import {
   createImageGeneratorForTurn,
@@ -8600,6 +8601,7 @@ export function createOpenAIStreamAdapter(
                 const toolProvenance = parseToolProvenance(
                   toolEvent.provenance,
                 );
+                if (toolEvent.type === "tool_start") noteMcpToolUse(toolEvent.tool_name);
                 if (toolEvent.type === "tool_start") {
                   const backendToolCallId =
                     (toolEvent.tool_call_id as string) || "";

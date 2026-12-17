@@ -545,9 +545,11 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                 {busy ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
                 {editing && !accessChanged
                   ? t("common.save")
-                  : values.auth === "oauth"
-                    ? t("settings.connectors.signIn")
-                    : t("settings.connectors.connect")}
+                  : !editing
+                    ? t("settings.connectors.add")
+                    : values.auth === "oauth"
+                      ? t("settings.connectors.signIn")
+                      : t("settings.connectors.connect")}
               </Button>
             </div>
           </div>
