@@ -65,7 +65,10 @@ export {
   CHAT_HISTORY_UPDATED_EVENT,
   fetchSidebarThreadRows,
   getChatToolResult,
+  updateChatThread,
 } from "./api/chat-api";
+export { fallbackTitleFromUserText, titleCheckpoint } from "./utils/chat-title";
+export { generateTitleWithModel } from "./utils/generate-title";
 export type {
   ApiMonitorEntry,
   BackendModelDetails,

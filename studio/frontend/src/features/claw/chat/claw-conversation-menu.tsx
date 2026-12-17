@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { fallbackTitleFromUserText } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { deleteClawConversation, listClawConversations } from "../api";
@@ -67,6 +68,26 @@ function conversationLabel(createdAt: number, t: ReturnType<typeof useT>): strin
   return t("claw.conversations.started", { when: conversationWhen(createdAt, t) });
 }
 
+/** Its title, or until it has one its first message as Chat's fallback title; null before any. */
+function conversationTitle(item: ClawConversation): string | null {
+  if (item.titled) return item.title;
+  return item.opening ? fallbackTitleFromUserText(item.opening) : null;
+}
+
+/** The title over when it started, as Chat's chat rows; the start alone before any message. */
+function ConversationLines({ item }: { item: ClawConversation }): ReactElement {
+  const t = useT();
+  const title = conversationTitle(item);
+  const started = conversationLabel(item.created_at, t);
+  if (!title) return <span className="min-w-0 flex-1 truncate">{started}</span>;
+  return (
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="truncate">{title}</span>
+      <span className="truncate text-ui-12 leading-snug text-muted-foreground">{started}</span>
+    </span>
+  );
+}
+
 /** One earlier conversation, with its delete button. Memoized so a page added to a long list
  * draws only its own rows; the tick comes from the radio group. */
 const PastConversation = memo(function PastConversation({
@@ -83,9 +104,12 @@ const PastConversation = memo(function PastConversation({
           while the button is, so it reads as part of the row. */}
       <DropdownMenuRadioItem
         value={item.thread_id}
-        className="pr-[calc(4.25rem*var(--ui-space-scale,1))] group-has-[[data-row-action][data-highlighted]]/row:bg-accent"
+        className={cn(
+          "pr-[calc(4.25rem*var(--ui-space-scale,1))] group-has-[[data-row-action][data-highlighted]]/row:bg-accent",
+          conversationTitle(item) ? TWO_LINE_ROW : undefined,
+        )}
       >
-        <span className="min-w-0 flex-1 truncate">{conversationLabel(item.created_at, t)}</span>
+        <ConversationLines item={item} />
       </DropdownMenuRadioItem>
       <span className="pointer-events-none absolute inset-y-0 right-9 flex items-center">
         <Tooltip>
@@ -240,16 +264,21 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
               value={shown ?? ""}
               onValueChange={(threadId) => openConversation(threadId === current ? null : threadId)}
             >
-              <DropdownMenuRadioItem value={current ?? ""} className={currentItem ? TWO_LINE_ROW : undefined}>
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate">{t("claw.conversations.current")}</span>
-                  {currentItem ? (
-                    <span className="truncate text-ui-12 leading-snug text-muted-foreground">
-                      {conversationLabel(currentItem.created_at, t)}
-                    </span>
-                  ) : null}
-                </span>
-              </DropdownMenuRadioItem>
+              {currentItem ? (
+                <>
+                  <DropdownMenuLabel className={LABEL}>{t("claw.conversations.current")}</DropdownMenuLabel>
+                  <DropdownMenuRadioItem
+                    value={currentItem.thread_id}
+                    className={conversationTitle(currentItem) ? TWO_LINE_ROW : undefined}
+                  >
+                    <ConversationLines item={currentItem} />
+                  </DropdownMenuRadioItem>
+                </>
+              ) : (
+                <DropdownMenuRadioItem value={current ?? ""}>
+                  <span className="min-w-0 flex-1 truncate">{t("claw.conversations.current")}</span>
+                </DropdownMenuRadioItem>
+              )}
               <DropdownMenuSeparator className={SEPARATOR} />
               <DropdownMenuLabel className={LABEL}>{t("claw.conversations.pastHeading")}</DropdownMenuLabel>
               {past.length === 0 ? (

@@ -397,6 +397,68 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
     assert _wait(lambda: not claw_service._service.lane.turn_active)
 
 
+def test_a_conversation_is_titled_from_its_first_exchange(app, client):
+    """The window titles a conversation with Chat's title code: from the first message and its
+    reply, written through Chat's own rename guarded by the title it read. Until then the menu
+    gets the first message, which Chat cuts into its fallback title."""
+    from core.claw import workspace
+    from storage import studio_db
+
+    script = app.state.script
+    script.reply = lambda messages, context, thread: "Paris is the capital of France."
+    thread_id = client.post("/api/claw/start", json = {}).json()["thread_id"]
+    opening = f"/api/claw/conversations/{thread_id}/opening"
+    empty = client.get(opening).json()
+    assert empty["titled"] is False and empty["user"] is None and empty["model"] is None
+
+    text = "What is the capital of France?\nAnd how many people live there?"
+    sent = client.post("/api/claw/messages", data = {"client_id": str(uuid.uuid4()), "text": text})
+    assert sent.status_code == 202
+    assert _wait(lambda: len(script.calls) == 1)
+    assert _wait(lambda: not claw_service._service.lane.turn_active)
+    [item] = client.get("/api/claw/conversations").json()["items"]
+    assert item["titled"] is False and item["opening"] == text
+    read = client.get(opening).json()
+    assert read == {
+        "title": item["title"],
+        "titled": False,
+        "user": text,
+        "assistant": "Paris is the capital of France.",
+        "model": "m",
+    }
+
+    named = client.patch(
+        f"/api/chat/threads/{thread_id}",
+        json = {"title": "Capital of France", "expectedTitle": read["title"]},
+    )
+    assert named.status_code == 200
+    # A second tab's title, read before the first was written, does not replace it.
+    late = client.patch(
+        f"/api/chat/threads/{thread_id}",
+        json = {"title": "Paris", "expectedTitle": read["title"]},
+    )
+    assert late.status_code == 409
+    [item] = client.get("/api/claw/conversations").json()["items"]
+    assert (item["title"], item["titled"], item["opening"]) == ("Capital of France", True, None)
+    assert client.get(opening).json()["titled"] is True
+
+    # A job's run is not one of the menu's conversations.
+    run_thread = str(uuid.uuid4())
+    studio_db.upsert_chat_thread(
+        {
+            "id": run_thread,
+            "title": "Run",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": store.now_ms(),
+            "updatedAt": store.now_ms(),
+            "projectId": store.get_state(workspace.PROJECT_STATE_KEY),
+            "archived": True,
+        }
+    )
+    assert client.get(f"/api/claw/conversations/{run_thread}/opening").status_code == 404
+
+
 def test_job_routes_manage_the_claws_jobs(client):
     from core.claw import jobs
 

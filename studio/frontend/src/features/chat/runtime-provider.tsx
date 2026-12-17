@@ -64,7 +64,6 @@ import {
   confirmedChatMessageIds,
   getChatMessage,
   getChatProject,
-  streamChatCompletions,
   uploadChatAttachmentOriginal,
 } from "./api/chat-api";
 import { forgetThreadReads } from "./api/thread-read-cache";
@@ -281,11 +280,10 @@ import {
 } from "./utils/chat-thread-tombstones";
 import {
   answeringCheckpoint,
-  buildTitleRequest,
   fallbackTitleFromUserText,
-  requestTitle,
   titleCheckpoint,
 } from "./utils/chat-title";
+import { generateTitleWithModel } from "./utils/generate-title";
 import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
 import {
@@ -1416,12 +1414,6 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }
 }
 
-function clip(input: string, maxLen: number): string {
-  const text = input.replace(/\s+/g, " ").trim();
-  if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen).trimEnd();
-}
-
 function extractTextParts(m: ThreadMessage | undefined): string {
   if (!m) return "";
   const content = Array.isArray(m.content) ? m.content : [];
@@ -1439,35 +1431,6 @@ function titleTextOf(m: ThreadMessage | undefined): string {
   const sample = attachmentsSample(m.attachments);
   if (sample.length === 0) return text;
   return text.length > 0 ? `${text}\n\n${sample}` : sample;
-}
-
-async function generateTitleWithModel(payload: {
-  checkpoint: string;
-  userText: string;
-  assistantText?: string;
-}): Promise<string | null> {
-  if (!payload.checkpoint) return null;
-
-  const user = clip(payload.userText, 256);
-  const assistant = clip(payload.assistantText ?? "", 384);
-  const parts: string[] = [`User: ${user}`];
-  if (assistant) {
-    parts.push(`Assistant: ${assistant}`);
-  }
-
-  try {
-    // Inside the try: building this encrypts a browser key over the network.
-    const request = await buildTitleRequest(
-      payload.checkpoint,
-      parts.join("\n"),
-    );
-    if (!request) return null;
-    return await requestTitle(request, (attempt) =>
-      streamChatCompletions(attempt, new AbortController().signal),
-    );
-  } catch {
-    return null;
-  }
 }
 
 const inflightTitleByKey = new Set<string>();

@@ -7,6 +7,7 @@ import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
   ClawConversation,
+  ClawConversationOpening,
   ClawJob,
   ClawJobs,
   ClawMemoryFile,
@@ -55,6 +56,9 @@ export const listClawConversations = (cursor?: string | null) =>
   call<{ current: string | null; items: ClawConversation[]; next_cursor: string | null }>(
     cursor ? `/conversations?cursor=${encodeURIComponent(cursor)}` : "/conversations",
   );
+/** What a conversation is titled from: its first message, the reply, and the claw's model. */
+export const getClawConversationOpening = (threadId: string) =>
+  call<ClawConversationOpening>(`/conversations/${encodeURIComponent(threadId)}/opening`);
 /** Deletes an earlier conversation; the current one is refused (409). */
 export const deleteClawConversation = (threadId: string) =>
   call<{ deleted: true }>(`/conversations/${encodeURIComponent(threadId)}`, json("DELETE"));

@@ -350,7 +350,7 @@ async def claw_conversations(
         before = (int(created), thread_id)
 
     def listing() -> dict:
-        from core.claw import store, workspace
+        from core.claw import store, titles, workspace
         from storage import studio_db
 
         current = store.get_state("thread_id")
@@ -360,15 +360,20 @@ async def claw_conversations(
             if project_id
             else []
         )
-        items = [
-            {
-                "thread_id": thread["id"],
-                "title": thread.get("title"),
-                "created_at": thread.get("createdAt"),
-                "updated_at": thread.get("updatedAt"),
-            }
-            for thread in threads[:limit]
-        ]
+        items = []
+        for thread in threads[:limit]:
+            titled = titles.titled(thread.get("title"))
+            items.append(
+                {
+                    "thread_id": thread["id"],
+                    "title": thread.get("title"),
+                    # False until the window titles it; the menu shows its first message meanwhile.
+                    "titled": titled,
+                    "opening": None if titled else titles.opening(thread["id"])["user"],
+                    "created_at": thread.get("createdAt"),
+                    "updated_at": thread.get("updatedAt"),
+                }
+            )
         next_cursor = None
         if len(threads) > limit:
             last = items[-1]
@@ -376,6 +381,47 @@ async def claw_conversations(
         return {"current": current, "items": items, "next_cursor": next_cursor}
 
     return await asyncio.to_thread(listing)
+
+
+def _listed_thread(thread_id: str) -> dict:
+    """A conversation the menu lists; a job's run (archived) or a user's chat is not one."""
+    from core.claw import store, workspace
+    from storage import studio_db
+
+    thread = studio_db.get_chat_thread(thread_id)
+    project_id = store.get_state(workspace.PROJECT_STATE_KEY)
+    if (
+        thread is None
+        or not project_id
+        or thread.get("projectId") != project_id
+        or thread.get("archived")
+    ):
+        raise HTTPException(status_code = 404, detail = "No such conversation.")
+    return thread
+
+
+@router.get("/conversations/{thread_id}/opening")
+async def claw_conversation_opening(
+    thread_id: str,
+    request: Request,
+    subject: str = Depends(owner),
+):
+    """What the window titles a conversation from, as Chat titles a chat: its stored title, whether
+    that is a real title yet, its first message and the reply to it, and the model the claw answers
+    with (null when none is ready)."""
+    from core.claw import titles
+
+    def read() -> dict:
+        title = _listed_thread(thread_id).get("title")
+        return {"title": title, "titled": titles.titled(title), **titles.opening(thread_id)}
+
+    view = await asyncio.to_thread(read)
+    model = None
+    service = _service(request)
+    if not view["titled"] and view["user"] and service.running:
+        state = await service.models.model_state()
+        model = state.get("model") if state.get("ready") else None
+    return {**view, "model": model}
 
 
 @router.delete("/conversations/{thread_id}")
@@ -386,23 +432,13 @@ async def claw_delete_conversation(
 ):
     """Delete an earlier conversation as Chat deletes a chat. The current one is refused (every
     channel writes into it), as is one with a message still waiting or being answered."""
-    from core.claw import conversation, store, workspace
+    from core.claw import conversation, store
     from routes.chat_history import ChatDeleteRequest, delete_threads
-    from storage import studio_db
 
     binding = _service(request).telegram_binding()
 
     def check() -> None:
-        thread = studio_db.get_chat_thread(thread_id)
-        project_id = store.get_state(workspace.PROJECT_STATE_KEY)
-        # Only what the menu lists: a job's run (archived) or a user's chat is not one of these.
-        if (
-            thread is None
-            or not project_id
-            or thread.get("projectId") != project_id
-            or thread.get("archived")
-        ):
-            raise HTTPException(status_code = 404, detail = "No such conversation.")
+        _listed_thread(thread_id)
         if thread_id == store.get_state(conversation.THREAD_STATE_KEY):
             raise HTTPException(
                 status_code = 409,

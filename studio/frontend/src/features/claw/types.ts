@@ -175,8 +175,20 @@ export interface ClawJobs {
 export interface ClawConversation {
   thread_id: string;
   title: string | null;
+  /** False until the conversation is titled; `opening` (its first message) stands in meanwhile. */
+  titled: boolean;
+  opening: string | null;
   created_at: number;
   updated_at: number | null;
+}
+
+export interface ClawConversationOpening {
+  title: string;
+  titled: boolean;
+  user: string | null;
+  assistant: string | null;
+  /** The model the claw answers with, null when none is ready. */
+  model: string | null;
 }
 
 export interface ClawMemoryFile {
