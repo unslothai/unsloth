@@ -161,6 +161,19 @@ def test_refuses_while_a_load_of_this_repo_resolves_the_table(tmp_path, monkeypa
     assert (snap / Q8).exists()
 
 
+def test_refuses_while_a_primary_load_of_this_repo_is_in_flight(tmp_path, monkeypatch):
+    from core.inference.llama_cpp import gguf_load_in_flight
+
+    repo, (snap,), _ = _cache(tmp_path, {Q8: b"q"})
+    _use(monkeypatch, repo)
+    with gguf_load_in_flight(REPO.lower()):
+        with pytest.raises(HTTPException) as err:
+            _delete("Q8_0")
+    assert err.value.status_code == 409
+    assert (snap / Q8).exists()
+    assert _delete("Q8_0")["status"] == "deleted"
+
+
 def test_a_server_on_another_table_does_not_block(tmp_path, monkeypatch):
     repo, (snap,), _ = _cache(tmp_path, {Q8: b"q", BF16: b"b"})
     _use(monkeypatch, repo)
