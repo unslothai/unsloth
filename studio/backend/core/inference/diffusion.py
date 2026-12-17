@@ -8067,7 +8067,7 @@ class DiffusionBackend:
             from dataclasses import asdict
             from utils.account_context import current_account
             load_account = asdict(current_account())
-        except Exception:  # noqa: BLE001 -- default owner context in the child
+        except Exception:  # noqa: BLE001
             load_account = None
         record = card_replicas.LoadReplicas(
             token = -1,

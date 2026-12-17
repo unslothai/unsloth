@@ -1361,7 +1361,6 @@ def test_a_lora_load_pool_starts_a_replica_for_default_lora_requests(monkeypatch
         assert _until(lambda: ("replica", "b") in rig.entered, timeout = 0.4)
         rig.gates["replica"].release()
         b.join(5)
-        # An explicit adapter-free override (loras=[] -> None) must stay on the primary rather than zeroing the replica.
         base_only = _submit(pool, out, prompt = "base", loras = None)
         time.sleep(0.15)
         assert ("replica", "base") not in rig.entered
@@ -1402,7 +1401,6 @@ def test_replica_serves_matches_the_loads_active_adapters(monkeypatch):
 
     rig = _Rig(cr, monkeypatch)
     plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
-    # A dense load that Speed=Auto compiled adapter-free drops its named adapters on omitted requests.
     compiled_dense = types.SimpleNamespace(
         pipe = types.SimpleNamespace(_unsloth_load_lora_specs = (("tarot-lora", 1.0),)),
         speed_optims = ("compiled",),

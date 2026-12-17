@@ -338,7 +338,6 @@ def reset_card_peaks() -> None:
 
 
 def _active_lora_signature(loras: Any) -> Optional[tuple[tuple[str, float], ...]]:
-    """``((id, weight), ...)`` of unique non-zero adapters; ``None`` when malformed."""
     out: list[tuple[str, float]] = []
     seen: set[str] = set()
     for entry in loras or ():
@@ -981,7 +980,6 @@ class ImageReplicaPool(ReplicaPool):
         self.collapsed: dict[int, list[str]] = {}
 
     def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
-        # The same signature DiffusionBackend.generate pins expected_load_loras against.
         from core.inference.diffusion import _load_lora_specs
         from core.inference.diffusion_families import load_lora_signature
         return load_lora_signature(
@@ -989,7 +987,7 @@ class ImageReplicaPool(ReplicaPool):
         )
 
     def _served_lora_signature(self) -> tuple[tuple[str, float], ...]:
-        # Speed=Auto compiles a dense load adapter-free and drops its adapters: only adapter-free requests go to a replica.
+        # Speed=Auto compiles a dense load adapter-free, so only adapter-free requests may use a replica.
         state = getattr(self, "state", None)
         pipe = getattr(state, "pipe", None)
         if (
