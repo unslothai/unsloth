@@ -729,7 +729,6 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
-    # A platform auto mode never graphs on (ROCm, older torch) gets no padding while it probes either.
     return (
         _CUDAGRAPH_MODE == "auto"
         and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
