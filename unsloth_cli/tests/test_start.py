@@ -8589,6 +8589,19 @@ def test_hermes_user_files_without_symlink_rights(fake_studio, tmp_path, monkeyp
     saved = tmp_path / "agents" / "hermes"
     assert (saved / "SOUL.md").samefile(user / "SOUL.md")
 
+    # Switching to a profile without SOUL.md drops the old links instead of adopting them.
+    work = user / "profiles" / "work"
+    (work / "memories").mkdir(parents = True)
+    (user / "active_profile").write_text("work\n")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--persist"])
+    assert result.exit_code == 0, result.output
+    assert "Warning" not in result.output
+    assert seen[2]["soul"] is None
+    assert seen[2]["memory"] == []
+    assert (work / "memories" / "USER.md").read_text() == "fact 3\n"
+    assert not (work / "SOUL.md").exists()
+    assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
+
 
 @pytest.mark.parametrize(("found", "warned"), [("v20.19.5", True), ("v22.19.0", False)])
 def test_pi_warns_when_node_is_older_than_it_needs(monkeypatch, capsys, found, warned):

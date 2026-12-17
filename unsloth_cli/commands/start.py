@@ -7277,24 +7277,22 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
                 entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
             if _is_hermes_link(target, entry):
                 continue
-            if target.is_symlink() or _is_junction(target):
-                # A link left by an earlier launch, e.g. for another profile.
-                target.unlink()
+            # Links (and SOUL.md hard links) left by an earlier launch, e.g. for another profile.
+            ours = target.is_symlink() or _is_junction(target)
+            if not ours and name == "SOUL.md" and target.is_file():
+                ours = target.stat().st_nlink > 1 or (
+                    entry.is_file() and target.read_bytes() == entry.read_bytes()
+                )
+            if ours:
+                _remove_overlay_entry(target)
             elif os.path.lexists(target):
                 # A saved home from before this change keeps what Hermes learned there.
-                if not (
-                    name == "SOUL.md"
-                    and entry.is_file()
-                    and target.read_bytes() == entry.read_bytes()
-                ):
-                    _adopt_hermes_entries(target, entry)
-                    backup, n = target.with_name(f"{name}.unsloth-old"), 1
-                    while os.path.lexists(backup):
-                        backup, n = target.with_name(f"{name}.unsloth-old{n}"), n + 1
-                    target.rename(backup)
-                    typer.echo(f"Warning: moved {target} to {backup}.", err = True)
-                else:
-                    target.unlink()
+                _adopt_hermes_entries(target, entry)
+                backup, n = target.with_name(f"{name}.unsloth-old"), 1
+                while os.path.lexists(backup):
+                    backup, n = target.with_name(f"{name}.unsloth-old{n}"), n + 1
+                target.rename(backup)
+                typer.echo(f"Warning: moved {target} to {backup}.", err = True)
             if not entry.exists():
                 continue
             try:
