@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deleting one downloaded standalone Engram table: never a quant, its shard, or a table in use."""
-
 from __future__ import annotations
 
 import asyncio
@@ -42,7 +40,6 @@ def _cache(
     files: dict[str, bytes],
     revisions: int = 1,
 ):
-    """An HF cache repo whose snapshot symlinks match the deletion scan's input."""
     repo_dir = tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF"
     blobs = repo_dir / "blobs"
     blobs.mkdir(parents = True)

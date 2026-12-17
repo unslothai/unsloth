@@ -1585,9 +1585,7 @@ def _delete_cached_model_blocking(
 
 
 def _engram_table_matches(target_repo, precision: str) -> list[tuple[Path, Optional[Path], str]]:
-    """Standalone ``engram/*-engram-<precision>`` files only; the pattern cannot match a split shard or a quant."""
     from core.inference.engram_tables import engram_table_precision
-
     wanted = precision.upper()
     return _repo_file_matches(
         target_repo, lambda name: (engram_table_precision(name) or "").upper() == wanted
@@ -1608,8 +1606,7 @@ def _ple_paths(argv) -> list[str]:
 
 
 def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool:
-    """Whether a llama-server reads one of ``files`` through --ple, or a load of this repo with this
-    table may be about to. Same fail-open-on-acquire contract as :func:`_llama_cpp_blocks_delete`."""
+    """Whether a llama-server reads one of ``files`` via --ple, or a load of this repo may be about to. Fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
     try:
         from core.inference import model_slots
         from routes.inference import get_llama_cpp_backend
@@ -1665,7 +1662,6 @@ def _delete_engram_table_blocking(repo_id: str, precision: str, targets) -> int:
         repo_dir = Path(repo_info.repo_path) if getattr(repo_info, "repo_path", None) else None
         for snap, blob, name in matches:
             try:
-                # A copy with no blob behind it (a plain file) frees its own bytes.
                 plain = blob is None and not snap.is_symlink() and snap.is_file()
                 size = snap.stat().st_size if plain else 0
                 if _unlink_snapshot_entry(snap, repo_dir):
@@ -1698,8 +1694,6 @@ def _delete_engram_table_blocking(repo_id: str, precision: str, targets) -> int:
 
 
 async def delete_engram_table_response(repo_id: str, precision: str) -> dict:
-    """Delete one standalone Engram table of a cached repo. A quant's built-in table (a split shard,
-    or inside a single-file GGUF) is part of that quant and is never touched here."""
     account_access.require_installation_owner()
     if not _is_valid_repo_id(repo_id):
         raise HTTPException(status_code = 400, detail = "Invalid repo_id format")

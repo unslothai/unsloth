@@ -2096,7 +2096,6 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
   const repoId = source?.repoId ?? null;
   const ggufVariant = source?.ggufVariant ?? null;
   const hfToken = source?.hfToken ?? null;
-  // A delete invalidates the repo's listing, which bumps this and refetches in place.
   const variantsVersion = useGgufVariantsCacheVersion(repoId);
   useEffect(() => {
     setListing(null);

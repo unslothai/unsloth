@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A downloaded standalone Engram table can be deleted from the Engram Table dropdown.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -77,7 +75,6 @@ test("only a deletable row that is not the selected table gets the trash button"
   );
   assert.match(page, /\{deletable && \(/);
   assert.match(page, /deleteEngramTable\(source\.repoId, pendingDelete\.precision\)/);
-  // The listing refetches when a delete invalidates the repo's variants, without hiding the row.
   assert.match(page, /\}, \[repoId, ggufVariant, hfToken, variantsVersion\]\);/);
   assert.match(
     page,
