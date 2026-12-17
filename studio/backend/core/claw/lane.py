@@ -117,6 +117,15 @@ class ChatLane:
             for item in batch:
                 await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id)
             claw.emit("inbound_saved", thread_id = thread_id, inbound_ids = ids)
+            # The window shows the turn as under way now; its run (run_id) may start only after
+            # the model is ready, which can take a while.
+            claw.emit(
+                "turn_started",
+                run_id = None,
+                thread_id = thread_id,
+                origins = origins,
+                kind = "chat",
+            )
             result = await self.answer(thread_id, context, batch)
             if self.live_queue is not None:
                 await self.live_queue  # what went out mid-turn is queued ahead of the rest

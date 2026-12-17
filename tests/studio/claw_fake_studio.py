@@ -10,7 +10,8 @@ real approval gate and the real browser action slot. Test-only routes under /__t
 - POST /__test__/claw/script     {"steps": [...]}   queue the next turn's script (FIFO)
 - POST /__test__/claw/telegram   {"text"} | {"photo": path} | {"press": {"message_id", "data"}}
 - GET  /__test__/claw/telegram/sent?after=N         what the bot sent
-- POST /__test__/claw/model      {"state": "ready" | "loading" | "none"}  the scripted model
+- POST /__test__/claw/model      {"state": "ready" | "loading" | "none", "turn_delay": s}
+  the scripted model, and how long each turn waits before its run starts
 
 Script steps: {"reasoning": str}, {"text": str}, {"sleep": s},
 {"tool": name, "args": {...}, "result": str, "seconds": s}, {"browser": name, "args": {...}},
@@ -369,7 +370,9 @@ def _test_router(fake):
 
     @router.post("/__test__/claw/model")
     async def model_state(request: Request):
-        MODEL["state"] = (await request.json()).get("state", "ready")
+        body = await request.json()
+        MODEL["state"] = body.get("state", "ready")
+        MODEL["turn_delay"] = float(body.get("turn_delay", 0))
         return MODEL
 
     @router.get("/__test__/claw/telegram/sent")
@@ -437,6 +440,14 @@ def main() -> None:
             }
 
         ModelKeeper.model_state = scripted_model
+        ensure_model = ModelKeeper.ensure_model
+
+        async def slow_ensure_model(self, *args, **kwargs):
+            # A turn that waits before its run starts, as a real model's checks can.
+            await asyncio.sleep(MODEL.get("turn_delay", 0))
+            return await ensure_model(self, *args, **kwargs)
+
+        ModelKeeper.ensure_model = slow_ensure_model
     studio_main.app.include_router(_test_router(fake))
 
     import run
