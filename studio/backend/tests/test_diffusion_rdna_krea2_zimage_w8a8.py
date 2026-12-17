@@ -179,9 +179,19 @@ def test_image_load_quantises_inside_the_card_scope():
     assert len(picks) == 1, [p.lineno for p in picks]
     (rdna,) = calls(picks[0].value, "rdna_w8a8_host_quant_device")
     assert "native_kwargs.get('act_int8')" in [ast.unparse(a) for a in rdna.args], ast.unparse(rdna)
+    # Only the function that picks the device: other loaders in the module use the same scope.
+    owner = min(
+        (
+            f
+            for f in ast.walk(tree)
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and f.lineno <= picks[0].lineno <= f.end_lineno
+        ),
+        key = lambda f: f.end_lineno - f.lineno,
+    )
     scopes = [
         w
-        for w in ast.walk(tree)
+        for w in ast.walk(owner)
         if isinstance(w, ast.With)
         and w.lineno > picks[0].lineno
         and any(
