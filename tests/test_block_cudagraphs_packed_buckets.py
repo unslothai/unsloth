@@ -315,7 +315,7 @@ def _padded(lengths = (100, 60), L = 100):
 def test_padded_rows_become_one_packed_row(monkeypatch):
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     batch = _padded()
-    out = bc.bucket_training_inputs(_Model().train(), batch)
+    out = bc.bucket_training_inputs(_Model().train(), batch, pack_padded = True)
     assert out["input_ids"].shape == (1, 160)
     assert "attention_mask" not in out
     assert out["packed_seq_lengths"].tolist() == [100, 60]
@@ -328,9 +328,36 @@ def test_padded_rows_become_one_packed_row(monkeypatch):
     assert bc.BUCKET_STATS["converted"] == 1
 
 
+@pytest.mark.parametrize("verdict", [True, False, None])
+def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkeypatch, verdict):
+    """The SFT trainer's packing verdict (hybrid models without their varlen shim, rows that mix
+    documents, other trainers: no verdict) decides whether padded rows may become one packed row."""
+    monkeypatch.setattr(bc, "_PACK_PADDED", True)
+
+    class Args:
+        dataloader_num_workers = 0
+
+    class Trainer:
+        pass
+
+    trainer = Trainer()
+    trainer.args = Args()
+    if verdict is not None:
+        trainer.args._unsloth_pack_padded_ok = verdict
+    trainer.model = _Model().train()
+    trainer.data_collator = lambda features: _padded((100, 50))
+    assert bc.install_bucket_collator(trainer)
+    out = trainer.data_collator([{}])
+    if verdict:
+        assert out["packed_seq_lengths"].tolist() == [100, 50, 10]
+    else:
+        assert "packed_seq_lengths" not in out and out["input_ids"].shape[0] == 2
+        assert bc.BUCKET_STATS["converted"] == 0
+
+
 def test_packed_padded_rows_pad_only_the_total(monkeypatch):
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
-    out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)))
+    out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)), pack_padded = True)
     assert out["input_ids"].shape == (1, 160)
     assert out["packed_seq_lengths"].tolist() == [100, 50, 10]
     assert (out["labels"][0, 150:] == -100).all()
@@ -356,7 +383,7 @@ def test_padded_rows_not_packed(monkeypatch, case):
         batch["labels"] = torch.tensor([1, 0])
     elif case == "pixel_values":
         batch["pixel_values"] = torch.zeros(2, 3, 8, 8)
-    out = bc.bucket_training_inputs(_Model().train(), batch)
+    out = bc.bucket_training_inputs(_Model().train(), batch, pack_padded = True)
     assert "packed_seq_lengths" not in out
     assert bc.BUCKET_STATS["converted"] == 0
 
@@ -375,7 +402,7 @@ def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
     monkeypatch.setitem(
         sys.modules, bc._DISPATCH_MODULE, types.SimpleNamespace(PACKED_BLOCK_STATS = stats)
     )
-    out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)))
+    out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)), pack_padded = True)
     if varlen == "compiled":
         assert out["input_ids"].shape == (1, 150)
         assert out["packed_seq_lengths"].tolist() == [100, 50]
@@ -393,7 +420,7 @@ def test_packed_row_buckets_past_max_seq_length(monkeypatch):
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     model = _Model().train()
     model.max_seq_length = 100
-    out = bc.bucket_training_inputs(model, _padded((100, 50)))
+    out = bc.bucket_training_inputs(model, _padded((100, 50)), pack_padded = True)
     assert out["input_ids"].shape == (1, 160)
-    padded = bc.bucket_training_inputs(model, _padded((90, 60), L = 90))
+    padded = bc.bucket_training_inputs(model, _padded((90, 60), L = 90), pack_padded = True)
     assert padded["input_ids"].shape == (1, 160)

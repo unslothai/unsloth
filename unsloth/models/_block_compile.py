@@ -795,10 +795,13 @@ def bucket_training_inputs(
     model,
     inputs,
     training = None,
+    pack_padded = False,
 ):
     """Right-pads a training micro batch (padded rows or a packed row) to a bucket length; anything else comes back unchanged.
     `training=None` reads `model.training`; the train dataloader's collator passes True, since the
-    Trainer fetches the batches after an evaluation before switching the model back to train mode."""
+    Trainer fetches the batches after an evaluation before switching the model back to train mode.
+    `pack_padded`: padded rows may become one packed row (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED), only
+    where the trainer found packing allowed for this model."""
     try:
         if not isinstance(inputs, Mapping):
             return inputs
@@ -812,7 +815,8 @@ def bucket_training_inputs(
         ids = inputs.get("input_ids")
         mask = inputs.get("attention_mask")
         if (
-            _PACK_PADDED
+            pack_padded
+            and _PACK_PADDED
             and _PACKED_GRAPHS
             and isinstance(ids, torch.Tensor)
             and ids.dim() == 2
@@ -946,7 +950,14 @@ class _BucketCollator:
         trainer = self._trainer()
         if trainer is None or torch.utils.data.get_worker_info() is not None:
             return batch
-        return bucket_training_inputs(getattr(trainer, "model", None), batch, training = True)
+        return bucket_training_inputs(
+            getattr(trainer, "model", None),
+            batch,
+            training = True,
+            # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
+            pack_padded = getattr(getattr(trainer, "args", None), "_unsloth_pack_padded_ok", False)
+            is True,
+        )
 
     def __getattr__(self, name):
         if name in ("inner", "_trainer"):
