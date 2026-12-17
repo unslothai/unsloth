@@ -151,7 +151,9 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         if snapshot is None:
             snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
             vec_rowids[doc["scope"]] = snapshot
-        refresh = snapshot.refresh_epoch(conn, doc["id"])
+        # A width change already proves absence. The swap rechecks this stamp under lock.
+        dropped = (doc["embedding_model"] or "").startswith(rag_db.VECTORS_DROPPED)
+        refresh = None if dropped else snapshot.refresh_epoch(conn, doc["id"])
     finally:
         conn.close()
     # Per document: an ST failure can hand the model to llama-server, whose tokenizer and limit differ.
@@ -177,6 +179,8 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         if refresh is not None and refresh == snapshot.refresh_epoch(conn, doc["id"]):
             snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
             vec_rowids[doc["scope"]] = snapshot
+        if job.stop.is_set() or account_is_retired():
+            raise _Stopped
         swapped = store.replace_document_vectors(
             conn,
             doc["id"],
