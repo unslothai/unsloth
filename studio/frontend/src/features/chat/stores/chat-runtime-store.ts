@@ -2441,6 +2441,7 @@ export function resolveToolsEnabledOnLoad(
     deepResearchEnabled:
       !live.incognito &&
       live.permissionMode !== "full" &&
+      !hasPinnedResearchConflict() &&
       (pillOverride("deepResearchEnabled") ??
         remembered?.deepResearchEnabled ??
         pillPreference("deepResearchEnabled")),
@@ -4021,6 +4022,8 @@ function persistParamEdit(
     JSON.stringify({
       key: CROSS_WINDOW_PARAMS_EDIT,
       raw: JSON.stringify(changedParams),
+      // A receiver may have a different context window, or no load at all.
+      rememberedMaxTokens: rememberedChanges.maxTokens,
       checkpoint: modelId,
       nonce: Math.random(),
     }),
@@ -5887,6 +5890,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const nextDeepResearchEnabled = isExternalModelId(modelId)
         ? !clampsDeepResearch &&
           state.permissionMode !== "full" &&
+          !hasPinnedResearchConflict() &&
           !state.incognito &&
           pillPreference("deepResearchEnabled")
         : state.deepResearchEnabled;
@@ -6254,7 +6258,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       codeToolsEnabled: pillPreference("codeToolsEnabled"),
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
-        state.permissionMode !== "full" && !state.incognito && pillPreference("deepResearchEnabled"),
+        state.permissionMode !== "full" && !state.incognito &&
+        !hasPinnedResearchConflict() && pillPreference("deepResearchEnabled"),
       kvCacheDtype: null,
       mlxKvQuant: null,
       loadedMlxKvQuantRequested: null,
@@ -7424,7 +7429,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
-    let edit: { key?: unknown; raw?: unknown; checkpoint?: unknown };
+    let edit: { key?: unknown; raw?: unknown; checkpoint?: unknown; rememberedMaxTokens?: unknown };
     try {
       edit = JSON.parse(event.newValue);
     } catch {
@@ -7432,7 +7437,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     if (!edit || typeof edit !== "object") return;
     if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
-      adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint);
+      adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint, edit.rememberedMaxTokens);
       return;
     }
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
@@ -7458,9 +7463,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     if (value === true) {
       // A side effect of the incoming edit must not erase a pinned chat choice.
       if (field === "deepResearchEnabled") {
-        if (MODEL_PILL_KEYS.some((key) =>
-          key !== field && state[key] && isThreadScopedSettingKey(key) && openChatHolds(key)
-        )) return;
+        if (hasPinnedResearchConflict()) return;
       } else if (field !== "webFetchToolsEnabled" && state.deepResearchEnabled &&
                  openChatHolds("deepResearchEnabled")) return;
     }
@@ -7480,7 +7483,19 @@ function openChatHolds(key: ThreadScopedSettingKey): boolean {
   return firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) !== undefined;
 }
 
-function adoptParamsFromAnotherWindow(raw: string, checkpoint: unknown): void {
+function hasPinnedResearchConflict(): boolean {
+  return MODEL_PILL_KEYS.some(
+    (key) =>
+      key !== "deepResearchEnabled" &&
+      firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === true,
+  );
+}
+
+function adoptParamsFromAnotherWindow(
+  raw: string,
+  checkpoint: unknown,
+  rememberedMaxTokens: unknown,
+): void {
   let changed: Record<string, unknown>;
   try {
     changed = JSON.parse(raw);
@@ -7502,12 +7517,24 @@ function adoptParamsFromAnotherWindow(raw: string, checkpoint: unknown): void {
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
   if (live) noteThreadScopedDefaults(received);
+  const windowSize = rememberedWindow(checkpoint);
+  const maxIntent = rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
+  if (windowSize !== null && typeof adopted.maxTokens === "number") {
+    adopted.maxTokens = maxIntent ? windowSize : Math.min(adopted.maxTokens, windowSize);
+  }
   // A later defaults replay reads per-model memory before the live sliders.
   // Merge only the received keys, without going through a persisting setter.
   const modelId = checkpoint;
-  const remembered = modelId && state.rememberParamsPerModel
-    ? recordMaxTokensAsMax(pickRememberedChanges(received), rememberedWindow(modelId))
+  const remembered: PersistedInferenceParams = modelId && state.rememberParamsPerModel
+    ? pickRememberedChanges(received)
     : {};
+  if (typeof remembered.maxTokens === "number") {
+    if (maxIntent) remembered.maxTokens = REMEMBERED_MAX_TOKENS_MAX;
+    else if (rememberedMaxTokens === undefined) {
+      // Older senders only broadcast the slider value.
+      remembered.maxTokens = recordMaxTokensAsMax(remembered, windowSize).maxTokens;
+    }
+  }
   const patch: Partial<ChatRuntimeStore> = {};
   if (modelId && hasKeys(remembered)) {
     keepEditedSamplingFromForget(state, modelId, remembered);

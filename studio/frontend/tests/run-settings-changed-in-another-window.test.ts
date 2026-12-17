@@ -131,6 +131,9 @@ test("received Search and Research defaults survive navigation without changing 
   deliver(JSON.stringify({ key: CHAT_DEEP_RESEARCH_ENABLED_KEY, raw: "true" }));
   assert.equal(useChatRuntimeStore.getState().toolsEnabled, true);
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+  const replay = resolveToolsEnabledOnLoad(true);
+  assert.equal(replay.toolsEnabled, true);
+  assert.equal(replay.deepResearchEnabled, false);
   open("third", {});
   assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, true);
@@ -178,4 +181,37 @@ test("inactive edits leave memory alone when per-model remembering is disabled",
   const before = useChatRuntimeStore.getState();
   deliver(JSON.stringify({ key: "inferenceParams", checkpoint: "inactive", raw: '{"temperature":0.2}' }));
   assert.equal(useChatRuntimeStore.getState(), before);
+});
+
+test("the sender's Max intent follows the receiving model's window across a switch", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true,
+    paramsByModel: {},
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, maxTokens: 1024 },
+  });
+  const load = (checkpoint: string, cap: number) => {
+    const store = useChatRuntimeStore.getState();
+    store.setParams(
+      { ...store.params, checkpoint, maxTokens: cap },
+      { fromModelDefaults: true, maxTokensCap: cap },
+    );
+  };
+  load(MODEL, 8192);
+  const setTokens = (maxTokens: number) => {
+    const store = useChatRuntimeStore.getState();
+    store.setParams({ ...store.params, maxTokens });
+    return localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? null;
+  };
+  const fixed = setTokens(4096);
+  const max = setTokens(8192);
+  assert.equal(JSON.parse(JSON.parse(max!).raw).maxTokens, 8192);
+  load("other", 2048);
+  useChatRuntimeStore.setState({ paramsByModel: {} });
+  deliver(max);
+  load(MODEL, 32768);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 32768);
+  deliver(fixed);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 4096);
+  deliver(max);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 32768);
 });
