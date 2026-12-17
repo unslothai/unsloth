@@ -154,6 +154,36 @@ def test_omitted_audio_model_routes_to_the_kept_one(backends, monkeypatch, workf
     assert asyncio.run(run()) is want
 
 
+@pytest.mark.parametrize(
+    "workflow, info",
+    [
+        (None, _SPEECH),
+        ("music", _MUSIC),
+        ("separate", {"is_audio": True, "audio_workflows": ["separate"]}),
+    ],
+)
+def test_kept_audio_does_not_wait_for_a_crashed_chat_primary(backends, monkeypatch, workflow, info):
+    primary, _ = backends
+    primary.is_loaded = False
+    primary.crash_reload_model = primary.model_identifier
+    kept = model_slots.ExtraSlot(FakeLlama(), _serving(info), "owner")
+    model_slots.slots[:] = [kept]
+    monkeypatch.setattr(inf, "_CRASH_RELOAD_WAIT_S", 0)
+
+    async def run():
+        await inf._maybe_auto_switch_model(
+            inf._RELOAD_ONLY_MODEL,
+            object(),
+            "owner",
+            claim_resident = False,
+            require_speech = workflow != "separate",
+            require_audio_workflow = workflow,
+        )
+        return inf.get_inference_backend()
+
+    assert asyncio.run(run()) is kept.orchestrator
+
+
 def test_loaded_models_lists_every_backend(backends):
     app = FastAPI()
     app.include_router(inf.studio_router, prefix = "/api/inference")
