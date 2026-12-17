@@ -62,8 +62,8 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
-# vLLM >= 0.12 renamed GuidedDecodingParams -> StructuredOutputsParams (vllm#22772), and TRL's availability checks
-# are always-truthy tuples on transformers >= 5.3; both must run before install_cpu_training_defaults() imports TRL.
+# vLLM >= 0.12 renamed GuidedDecodingParams -> StructuredOutputsParams, and TRL's availability checks are
+# always-truthy tuples on transformers >= 5.3; both must run before install_cpu_training_defaults() imports TRL.
 from .import_fixes import (
     fix_trl_vllm_ascend,
     fix_vllm_guided_decoding_params,

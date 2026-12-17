@@ -5,11 +5,44 @@
 install_cpu_training_defaults() so TRL <= 0.28 GRPOTrainer / RLOOTrainer / OnlineDPOTrainer
 import cleanly and receive _unsloth_cpu_reference when vLLM >= 0.12 is installed."""
 
+import importlib.util
 import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 import pytest
+
+
+# A vLLM >= 0.12 shaped package: StructuredOutputsParams only, plus dist-info so TRL's
+# metadata based availability check sees vLLM as installed and takes its vLLM import branch.
+_FAKE_VLLM_FILES = {
+    "vllm/__init__.py": """
+        from . import sampling_params
+        from .sampling_params import SamplingParams
+        class LLM:
+            pass
+    """,
+    "vllm/sampling_params.py": """
+        class SamplingParams:
+            pass
+        class StructuredOutputsParams:
+            pass
+    """,
+    "vllm/distributed/__init__.py": "",
+    "vllm/distributed/utils.py": "class StatelessProcessGroup:\n    pass\n",
+    "vllm/distributed/device_communicators/__init__.py": "",
+    "vllm/distributed/device_communicators/pynccl.py": "class PyNcclCommunicator:\n    pass\n",
+    "vllm-0.12.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: vllm\nVersion: 0.12.0\n",
+    "vllm-0.12.0.dist-info/RECORD": "",
+}
+
+
+def _write_fake_vllm(root):
+    for rel, body in _FAKE_VLLM_FILES.items():
+        path = root / rel
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(textwrap.dedent(body).lstrip())
 
 
 def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
@@ -28,6 +61,10 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
     env["MKL_NUM_THREADS"] = "1"
     env["TMPDIR"] = str(tmp_path)
     pypath = [str(repo_root)]
+    if importlib.util.find_spec("vllm") is None:
+        fake_root = tmp_path / "fake_vllm"
+        _write_fake_vllm(fake_root)
+        pypath.insert(0, str(fake_root))
     if zoo_root.is_dir():
         pypath.append(str(zoo_root))
     if env.get("PYTHONPATH"):
@@ -35,18 +72,8 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join(pypath)
 
     code = (
-        "import types, sys\n"
-        "import importlib.machinery, importlib.util\n"
-        "if importlib.util.find_spec('vllm') is None:\n"
-        "    vllm_mod = types.ModuleType('vllm')\n"
-        "    sp_mod = types.ModuleType('vllm.sampling_params')\n"
-        "    class StructuredOutputsParams: pass\n"
-        "    sp_mod.StructuredOutputsParams = StructuredOutputsParams\n"
-        "    vllm_mod.sampling_params = sp_mod\n"
-        "    vllm_mod.__spec__ = importlib.machinery.ModuleSpec('vllm', loader=None)\n"
-        "    sp_mod.__spec__ = importlib.machinery.ModuleSpec('vllm.sampling_params', loader=None)\n"
-        "    sys.modules['vllm'] = vllm_mod\n"
-        "    sys.modules['vllm.sampling_params'] = sp_mod\n"
+        "import trl.import_utils as tiu\n"
+        "assert tiu.is_vllm_available(), 'vLLM not visible to TRL'\n"
         "import unsloth\n"
         "from trl import GRPOTrainer, RLOOTrainer\n"
         "try:\n"
@@ -62,7 +89,7 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
         env = env,
         capture_output = True,
         text = True,
-        timeout = 60,
+        timeout = 120,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
     assert "CPU_TRL_RL_IMPORT_OK" in proc.stdout
