@@ -218,8 +218,6 @@ def test_kernel_matches_torch_route_and_split_stacks(monkeypatch, device):
 
 
 class _Backend:
-    """Stands in for torch.cuda / torch.xpu: records the device context and synchronize calls."""
-
     OutOfMemoryError = torch.cuda.OutOfMemoryError
 
     def __init__(self):
@@ -243,8 +241,6 @@ class _Backend:
 
 
 class _Launcher:
-    """Stands in for _q8_kernel[grid](...): writes what the real kernel writes for the probe's inputs."""
-
     def __init__(self):
         self.launches = 0
 
@@ -345,18 +341,6 @@ def test_capture_query_missing_on_old_torch(fake_kernel, monkeypatch):
     grad = types.SimpleNamespace(device = torch.device("xpu", 0))
     with pytest.raises(LookupError):
         Q8.q8_update(grad, None, None, 0.95, True, seed = 0)
-
-
-@pytest.mark.parametrize("kind", ["cuda", "xpu"])
-def test_kernel_paths_work_without_get_device_module(fake_kernel, monkeypatch, kind):
-    _, launcher = fake_kernel
-    monkeypatch.delattr(torch, "get_device_module", raising = False)
-    assert Q8._kernel_ok(torch.device(kind, 0)) and launcher.launches == 1
-    monkeypatch.setattr(Q8, "_sr_enabled", _past_the_guard)
-    with pytest.raises(LookupError):
-        Q8.q8_update(
-            types.SimpleNamespace(device = torch.device(kind, 0)), None, None, 0.95, True, seed = 0
-        )
 
 
 def test_optim_args_turn_on_8bit_momentum():

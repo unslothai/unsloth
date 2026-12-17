@@ -340,13 +340,14 @@ def q8_update(
     out = None,
     block_offset = 0,
 ):
-    if grad.device.type in _KERNEL_DEVICES:
-        backend = getattr(torch, grad.device.type)
+    kind = grad.device.type
+    if kind in _KERNEL_DEVICES:
+        backend = getattr(torch, kind)
         with backend.device(grad.device):
             if getattr(backend, "is_current_stream_capturing", lambda: False)():
                 # The seed is a launch argument: a replayed graph would draw the same rounding every step.
                 raise RuntimeError(
-                    f"Unsloth: Muon 8-bit momentum cannot run inside {grad.device.type.upper()} graph capture."
+                    f"Unsloth: Muon 8-bit momentum cannot run inside {kind.upper()} graph capture."
                 )
     sr = _sr_enabled()
     k = absmax.shape[0]
@@ -361,7 +362,7 @@ def q8_update(
         and absmax.is_contiguous()
         and target.is_contiguous()
     ):
-        with getattr(torch, grad.device.type).device(grad.device):
+        with backend.device(grad.device):
             _q8_kernel[(k * absmax.shape[1],)](
                 grad, codes, absmax, target, n, absmax.shape[1], seed & 0x7FFFFFFF, block_offset,
                 float(beta), float(1 - beta),
