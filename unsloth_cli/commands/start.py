@@ -808,18 +808,23 @@ def _npm_install_hint(
     return shlex.join(parts)
 
 
-def _hermes_has_resume(args: list[str]) -> bool:
-    return any(
-        arg in ("--resume", "-r", "--continue", "-c")
-        or arg.startswith(("--resume=", "--continue="))
-        or (len(arg) > 2 and arg.startswith(("-r", "-c")))
-        for arg in args
-    )
+def _hermes_resume_target(args: list[str]) -> Optional[str]:
+    """Return the requested ID or title, an empty string for latest, or None for a new session."""
+    for long, short in (("--resume", "-r"), ("--continue", "-c")):
+        for index, arg in enumerate(args):
+            if arg in (long, short):
+                value = args[index + 1] if index + 1 < len(args) else ""
+                return "" if value.startswith("-") else value
+            if arg.startswith(long + "="):
+                return arg.partition("=")[2]
+            if arg.startswith(short) and len(arg) > 2:
+                return arg[2:].removeprefix("=")
+    return None
 
 
 def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
     """Route resumed one-shot prompts through Hermes' session-aware chat command."""
-    if not _hermes_has_resume(args):
+    if _hermes_resume_target(args) is None:
         return args
 
     rewritten = list(args)
@@ -7200,7 +7205,7 @@ def _hermes_mcp_servers(home: Path) -> Optional[dict]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _hermes_source_home(home: Path) -> Optional[tuple]:
+def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
     if resumed and os.path.isabs(resumed):
         recipe = _agent_ctx.meta.get("hermes_recipe")
@@ -7211,7 +7216,12 @@ def _hermes_source_home(home: Path) -> Optional[tuple]:
     built = None
     if configured:
         configured = str(Path(configured).expanduser().resolve(strict = False))
-        origin = _hermes_mcp_manifest(Path(configured))[0]
+        recipe = Path(configured)
+        origin = _hermes_mcp_manifest(recipe)[0]
+        if resume:
+            pinned = (_read_json_object(recipe / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
+            if isinstance(pinned, str) and os.path.isabs(pinned):
+                return Path(pinned), origin if origin is not None else pinned, recipe
         if origin is not None:
             # A home Unsloth built (the recipe exports HERMES_HOME=home) points back at its origin.
             built, configured = Path(configured), origin
@@ -7348,6 +7358,41 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
         if os.path.lexists(target):
             _backup_hermes_entry(target, entry, adopt = True)
         link.rename(target)
+
+
+def _hermes_has_session(home: Path, target: str) -> bool:
+    # Only needed when both the legacy and profile databases exist. Let Hermes
+    # handle the actual resume, including following session continuations.
+    import sqlite3
+    uri = (home / "state.db").absolute().as_uri() + "?mode=ro"
+    try:
+        with contextlib.closing(sqlite3.connect(uri, uri = True, timeout = 1)) as db:
+            if db.execute("SELECT 1 FROM sessions WHERE id = ?", (target,)).fetchone():
+                return True
+            return (
+                db.execute(
+                    "SELECT 1 FROM sessions WHERE title = ? OR instr(title, ?) = 1 LIMIT 1",
+                    (target, target + " #"),
+                ).fetchone()
+                is not None
+            )
+    except sqlite3.Error:
+        return False
+
+
+def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: str) -> bool:
+    # Pre-profile sessions have an origin but no record of the active profile.
+    if selected == home or (home / _HERMES_USER_FILES_MANIFEST).exists():
+        return False
+    if not (home / "state.db").is_file() or _hermes_mcp_manifest(home)[0] != configured:
+        return False
+    if not (selected / "state.db").is_file():
+        return True
+    return (
+        bool(target)
+        and not _hermes_has_session(selected, target)
+        and _hermes_has_session(home, target)
+    )
 
 
 def _hermes_session_home(home: Path, source: Path) -> Path:
@@ -10014,19 +10059,20 @@ def hermes(
     with _session_config("hermes", launch, persist = persist) as home:
         # Serialize first use of the shared saved home until its source has been recorded.
         with _locked_file(home / ".setup.lock"):
-            found = None if ctx.meta.get("unsloth_legacy_hermes") else _hermes_source_home(home)
+            resume = _hermes_resume_target(native_args)
+            found = (
+                None
+                if ctx.meta.get("unsloth_legacy_hermes")
+                else _hermes_source_home(home, resume = resume is not None)
+            )
             if found is not None:
                 source, configured, built = found
                 source = source.resolve(strict = False)
                 selected = _hermes_session_home(home, source)
                 if (
-                    selected != home
-                    and _hermes_has_resume(native_args)
+                    resume is not None
                     and not ctx.meta.get("unsloth_resume_hermes")
-                    and not (selected / "state.db").is_file()
-                    and (home / "state.db").is_file()
-                    and not (home / _HERMES_USER_FILES_MANIFEST).exists()
-                    and _hermes_mcp_manifest(home)[0] == configured
+                    and _hermes_resume_legacy(home, selected, configured, resume)
                 ):
                     # Direct resume of a pre-profile session. Leave its files in place.
                     found = None

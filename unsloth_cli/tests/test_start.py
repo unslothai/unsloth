@@ -16,6 +16,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -8834,6 +8835,17 @@ def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monke
     assert (store / "USER.md").read_text() == "saved memory"
 
 
+def _record_hermes_homes(monkeypatch):
+    homes = []
+
+    def record_home(command, env, **kwargs):
+        homes.append(Path(env["HERMES_HOME"]))
+        return 0
+
+    monkeypatch.setattr(start, "_launch", record_home)
+    return homes
+
+
 @pytest.mark.parametrize(
     "first_args",
     [
@@ -8860,13 +8872,7 @@ def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
         start._last_start_path(),
         {"agent": "hermes", "model": MODEL["id"], "args": ["--persist"], "kept": True},
     )
-    homes = []
-
-    def record_home(command, env, **kwargs):
-        homes.append(Path(env["HERMES_HOME"]))
-        return 0
-
-    monkeypatch.setattr(start, "_launch", record_home)
+    homes = _record_hermes_homes(monkeypatch)
     for args in (first_args, ["--continue"]):
         result = CliRunner().invoke(start.start_app, args)
         assert result.exit_code == 0, result.output
@@ -8876,16 +8882,70 @@ def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
     assert not (root / "profiles" / "work" / "memories" / "USER.md").exists()
 
 
+def test_hermes_direct_resume_uses_recipe_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (root / "active_profile").write_text("first")
+    runner = CliRunner()
+    assert runner.invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    recipe = tmp_path / "agents" / "hermes"
+    (recipe / "state.db").write_bytes(b"first")
+    (root / "active_profile").write_text("other")
+    monkeypatch.setenv("HERMES_HOME", str(recipe))
+    homes = _record_hermes_homes(monkeypatch)
+    for args in (["hermes", "--persist", "--resume", "first-id"], ["--continue"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert homes[-1] == recipe
+        assert (homes[-1] / "memories").resolve() == (
+            root / "profiles" / "first" / "memories"
+        ).resolve()
+
+
+def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (root / "active_profile").write_text("work")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    saved = tmp_path / "agents" / "hermes"
+    saved.mkdir(parents = True)
+    start._write_private_json(
+        saved / start._HERMES_MCP_MANIFEST, {"origin": str(root), "servers": []}
+    )
+
+    def seed(home, name):
+        db = sqlite3.connect(home / "state.db")
+        try:
+            db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT)")
+            db.execute("INSERT INTO sessions VALUES (?, ?)", (name, name + " session"))
+            db.commit()
+        finally:
+            db.close()
+
+    homes = _record_hermes_homes(monkeypatch)
+    seed(saved, "legacy")
+    runner = CliRunner()
+    argv = ["hermes", "--persist"]
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    current = homes[-1]
+    assert current != saved
+    seed(current, "new")
+    for args, expected in (
+        (["--resume", "legacy"], saved),
+        (["--continue"], current),
+        (["--resume=new"], current),
+        (["-rlegacy"], saved),
+        (["-c", "legacy session"], saved),
+    ):
+        result = runner.invoke(start.start_app, argv + args)
+        assert result.exit_code == 0, result.output
+        assert homes[-1] == expected
+
+
 def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
-    homes = []
-
-    def launch(command, env, **kwargs):
-        homes.append(Path(env["HERMES_HOME"]))
-        return 0
-
-    monkeypatch.setattr(start, "_launch", launch)
+    homes = _record_hermes_homes(monkeypatch)
     for profile, argv in (
         ("default", ["hermes", "--persist"]),
         ("work", ["hermes", "--persist"]),
