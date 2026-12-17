@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama.cpp whose fit ladder prices the drafter itself ("fit ladder v1" builds) got
-Studio's flat DSpark reserve on top ("--fit-target 10729" at 1M). That fit then refused to load
-("not loading the model: ... short of its free memory target"), and Studio's retry dropped
-speculative decoding, so DSpark was silently lost while the release build kept it.
-
-Now: such a build gets no sidecar reserve, and a fit refusal with Studio's reserve in place retries
-once without the reserve, keeping the drafter, before speculative decoding is given up."""
+"""Fit-ladder builds skip the sidecar reserve; a fit refusal retries without it before dropping DSpark."""
 
 from __future__ import annotations
 
@@ -133,7 +127,6 @@ def test_other_start_failures_still_drop_speculative_decoding(tmp_path, monkeypa
 
 
 def _vision_213_first_spawn(tmp_path):
-    """First argv of the discussion-213 manual --fit load: 217 GB, mmproj-F16, DSpark, 1M, RTX 3090."""
     backend, gguf = h.cuda_backend(tmp_path, memory = ((0, 24_142, 24_576),))
     mmproj = tmp_path / "mmproj-F16.gguf"
     mmproj.write_bytes(b"clip")
@@ -160,8 +153,7 @@ def _vision_213_first_spawn(tmp_path):
 
 @pytest.mark.parametrize("ladder", [False, True])
 def test_fit_ladder_build_leaves_the_projector_to_llama_cpp(tmp_path, monkeypatch, ladder):
-    """The ladder prices the projector and the drafter: the discussion-213 manual --fit load keeps
-    only the plain margin on a ladder build, and the CPU pin plus reserve on a release build."""
+    """Release builds instead get --no-mmproj-offload and the sidecar reserve."""
     _ladder_build(monkeypatch, present = ladder)
     cmd = _vision_213_first_spawn(tmp_path)
     assert ("--no-mmproj-offload" in cmd) is not ladder, cmd[-8:]

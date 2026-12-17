@@ -8847,25 +8847,20 @@ def _fit_margins_by_device(
 _MMPROJ_FIT_COMPUTE_MIB = 256
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
 _FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
-# The fit ladder (unslothai/llama.cpp, logged and compiled in as "fit ladder v1") prices the drafter
-# and the projector itself, on the drafter's own target context; Studio passes only its plain margin.
 _FIT_LADDER_MARKERS = (b"fit ladder v1",)
-# A fit that refuses to load short of its free-memory target (common/fit.cpp "not loading the model:").
+# Refusal log line from llama.cpp's fit (common/fit.cpp).
 _FIT_REFUSED_LOAD_MARKER = "not loading the model:"
 
 
 def _fitter_spills_sidecars(binary: Optional[str]) -> bool:
-    """Whether the server's fit ladder prices the DSpark/DFlash drafter itself, so Studio's flat
-    sidecar --fit-target reserve would only double-count it (and at a long context make the fit
-    refuse to load). UNSLOTH_FIT_LADDER_SKIPS_SIDECAR_RESERVE=0 or LLAMA_FIT_SIDECAR_SPILL=0 keeps
-    the reserve."""
+    """Whether the server's fit ladder prices the drafter, so the sidecar reserve would double-count."""
     if str(os.environ.get("UNSLOTH_FIT_LADDER_SKIPS_SIDECAR_RESERVE", "1")).strip() == "0":
         return False
     if str(os.environ.get("LLAMA_FIT_SIDECAR_SPILL", "1")).strip() == "0":
         return False
     try:
         return _fitter_has_marker(binary, _FIT_LADDER_MARKERS)
-    except Exception:  # noqa: BLE001 -- an unreadable binary keeps the reserve
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -41357,8 +41352,6 @@ class LlamaCppBackend:
                         if use_fit and (_apple_budget_mib > 0 or _fit_device_count == 1):
                             _sidecar_fit_reserve_mib = _sidecar_fit_reserve_eligible_mib
                         if _sidecar_fit_reserve_eligible_mib and _fitter_spills_sidecars(binary):
-                            # The server's fit prices the drafter and moves it to the CPU when the
-                            # card stays short; a flat reserve on top can only make it refuse.
                             logger.info(
                                 "%s under --fit on: this llama.cpp sizes and spills the drafter "
                                 "itself, so Studio adds no sidecar reserve to --fit-target.",
@@ -48237,9 +48230,7 @@ class LlamaCppBackend:
                             "MTP speculative decoding crashed on the first decode "
                             "under tensor parallelism; retrying without it."
                         )
-                # The fit refused to load short of its free-memory target with Studio's sidecar
-                # reserve in --fit-target: retry once with the drafter but without that reserve,
-                # before giving up speculative decoding. UNSLOTH_SIDECAR_RESERVE_REFUSAL_RETRY=0 skips it.
+                # Fit refusal with the sidecar reserve: retry once without it, keeping the drafter.
                 if (
                     not healthy
                     and _sidecar_fit_reserve_mib
