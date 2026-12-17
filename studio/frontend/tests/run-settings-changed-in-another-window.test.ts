@@ -264,3 +264,42 @@ test("hydration keeps the sender's fixed cap when the receiver's slider is clamp
   load(32768);
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 16384);
 });
+
+test("remote custom sampling survives a status refresh until Default is selected", async () => {
+  const { mergeBackendRecommendedInference } = await import(
+    "../src/features/chat/presets/preset-policy.ts"
+  );
+  const poll = () => {
+    const state = useChatRuntimeStore.getState();
+    state.setParams(
+      mergeBackendRecommendedInference({
+        current: state.params,
+        response: { inference: { temperature: 0.6 }, is_gguf: true, context_length: 8192 },
+        modelId: MODEL,
+        presetSource: state.activePresetSource,
+        presetEditedKeys: state.presetEditedKeys,
+        loadedContextLength: 8192,
+      }),
+      { fromModelDefaults: true, maxTokensCap: 8192 },
+    );
+  };
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  const receiver = useChatRuntimeStore.getState();
+  receiver.setParams({ ...receiver.params, temperature: 0.2 }, { fromPreset: true, pinsSampling: true });
+  const custom = localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? null;
+  useChatRuntimeStore.getState().setParams(receiver.params, { fromPreset: true, pinsSampling: false });
+  const reset = localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? null;
+  useChatRuntimeStore.setState(receiver);
+  deliver(custom);
+  poll();
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+  assert.equal(useChatRuntimeStore.getState().paramsByModel[MODEL]?.temperature, undefined);
+  deliver(reset);
+  poll();
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+  assert.equal(useChatRuntimeStore.getState().activePresetSource, "builtin-default");
+});

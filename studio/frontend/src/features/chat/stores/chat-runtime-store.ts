@@ -4003,7 +4003,7 @@ function persistParamEdit(
   paramsByModel: Record<string, PersistedInferenceParams> | null,
   modelId: string | undefined,
   fromModelDefaults: boolean,
-  preset?: InferenceParams,
+  preset?: { values: InferenceParams; pinsSampling: boolean },
 ): void {
   if (!hasKeys(changedParams) && !preset) return;
   // Only what moved: the server merges per key, so sending the rest would overwrite another
@@ -4021,7 +4021,7 @@ function persistParamEdit(
     });
   }
   // An unchanged preset value still clears the corresponding model override.
-  const defaults = preset ? persistPresetDefaults(preset) : undefined;
+  const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
   // A load/status replay is not a user edit in another tab.
   if (fromModelDefaults && !defaults) return;
   writeStorageValue(
@@ -4030,6 +4030,7 @@ function persistParamEdit(
       key: CROSS_WINDOW_PARAMS_EDIT,
       raw: JSON.stringify({ ...changedParams, ...defaults }),
       forgetKeys: defaults && Object.keys(defaults),
+      pinsSampling: preset?.pinsSampling,
       // A receiver may have a different context window, or no load at all.
       rememberedMaxTokens: rememberedChanges.maxTokens,
       checkpoint: modelId,
@@ -5541,7 +5542,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           checkpointChanged || fromPreset ? null : paramsByModel,
           nextParams.checkpoint,
           fromModelDefaults,
-          fromPreset ? nextParams : undefined,
+          fromPreset ? { values: nextParams, pinsSampling: options?.pinsSampling === true } : undefined,
         );
         // Level with what was just written, or a chat opened later this session falls back to the
         // sampling from before this model loaded.
@@ -7445,6 +7446,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       checkpoint?: unknown;
       rememberedMaxTokens?: unknown;
       forgetKeys?: unknown;
+      pinsSampling?: unknown;
     };
     try {
       edit = JSON.parse(event.newValue);
@@ -7453,7 +7455,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     if (!edit || typeof edit !== "object") return;
     if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
-      adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint, edit.rememberedMaxTokens, edit.forgetKeys);
+      adoptParamsFromAnotherWindow(edit.raw, edit);
       return;
     }
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
@@ -7509,9 +7511,12 @@ function hasPinnedResearchConflict(): boolean {
 
 function adoptParamsFromAnotherWindow(
   raw: string,
-  checkpoint: unknown,
-  rememberedMaxTokens: unknown,
-  forgetKeys: unknown,
+  { checkpoint, rememberedMaxTokens, forgetKeys, pinsSampling }: {
+    checkpoint?: unknown;
+    rememberedMaxTokens?: unknown;
+    forgetKeys?: unknown;
+    pinsSampling?: unknown;
+  },
 ): void {
   let changed: Record<string, unknown>;
   try {
@@ -7554,11 +7559,22 @@ function adoptParamsFromAnotherWindow(
     }
   }
   const patch: Partial<ChatRuntimeStore> = {};
-  if (modelId && state.rememberParamsPerModel && Array.isArray(forgetKeys)) {
-    const keys = new Set(
-      Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key)),
-    );
-    if ([...keys].some(isThreadScopedParamKey)) modelsShowingPresetPick.add(modelId);
+  const presetKeys = Array.isArray(forgetKeys)
+    ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key))
+    : null;
+  if (live && presetKeys?.some(isThreadScopedParamKey) && typeof pinsSampling === "boolean") {
+    // The named preset may have just been created in the other window. Use
+    // edited Default to hold the same sampling without requiring its catalog.
+    activePresetMutationVersion += 1;
+    activePresetSourceMutationVersion += 1;
+    patch.activePreset = "Default";
+    patch.activePresetSource = pinsSampling ? "modified" : "builtin-default";
+    patch.presetEditedKeys = pinsSampling ? [...RECOMMENDED_SAMPLING_KEYS] : [];
+    presetForgottenKeys = [];
+  }
+  if (modelId && state.rememberParamsPerModel && presetKeys) {
+    const keys = new Set(presetKeys);
+    if (presetKeys.some(isThreadScopedParamKey)) modelsShowingPresetPick.add(modelId);
     if (!state.settingsHydrated) {
       const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
       const edits = modelParamEditsBeforeHydration.get(modelId);
