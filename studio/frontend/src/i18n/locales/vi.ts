@@ -1957,7 +1957,7 @@ export const vi = {
       chat: "Trò chuyện",
       personalization: "Cá nhân hóa",
       characters: "Nhân vật",
-      assistants: "Trợ lý",
+      assistants: "Trợ lý của bạn",
       voice: "Giọng nói",
       connections: "Kết nối",
       connectors: "Ứng dụng đã kết nối",

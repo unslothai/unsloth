@@ -1847,7 +1847,7 @@ export const fr = {
       knowledge: "Connaissances",
       agents: "Agents",
       debugging: "Journaux",
-      assistants: "Assistants",
+      assistants: "Vos assistants",
       voice: "Voix",
       keyboardShortcuts: "Raccourcis",
       importExport: "Importation et exportation",

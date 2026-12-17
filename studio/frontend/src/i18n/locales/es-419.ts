@@ -1967,7 +1967,7 @@ export const es419 = {
       chat: "Chat",
       personalization: "Personalización",
       characters: "Personajes",
-      assistants: "Asistentes",
+      assistants: "Tus asistentes",
       voice: "Voz",
       connections: "Conexiones",
       connectors: "Apps conectadas",

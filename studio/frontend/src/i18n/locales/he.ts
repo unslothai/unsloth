@@ -1869,7 +1869,7 @@ export const he = {
       chat: "צ'אט",
       personalization: "התאמה אישית",
       characters: "דמויות",
-      assistants: "עוזרים",
+      assistants: "העוזרים שלך",
       voice: "קול",
       connections: "חיבורים",
       connectors: "אפליקציות מחוברות",

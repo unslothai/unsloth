@@ -1954,7 +1954,7 @@ export const tr = {
       chat: "Sohbet",
       personalization: "Kişiselleştirme",
       characters: "Karakterler",
-      assistants: "Asistanlar",
+      assistants: "Asistanlarınız",
       voice: "Ses",
       connections: "Bağlantılar",
       connectors: "Bağlı uygulamalar",

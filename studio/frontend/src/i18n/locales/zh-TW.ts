@@ -1874,7 +1874,7 @@ export const zhTW = {
       chat: "聊天",
       personalization: "個人化",
       characters: "角色",
-      assistants: "助理",
+      assistants: "你的助理",
       voice: "語音",
       connections: "連線",
       connectors: "已連結的應用程式",

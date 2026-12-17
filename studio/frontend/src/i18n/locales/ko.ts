@@ -1824,7 +1824,7 @@ export const ko = {
       knowledge: "지식",
       agents: "에이전트",
       debugging: "로그",
-      assistants: "어시스턴트",
+      assistants: "내 어시스턴트",
       voice: "음성",
       keyboardShortcuts: "단축키",
       importExport: "가져오기 및 내보내기",

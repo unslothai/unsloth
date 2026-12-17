@@ -1969,7 +1969,7 @@ export const pl = {
       chat: "Czat",
       personalization: "Personalizacja",
       characters: "Postacie",
-      assistants: "Asystenci",
+      assistants: "Twoi asystenci",
       voice: "Głos",
       connections: "Połączenia",
       connectors: "Połączone aplikacje",

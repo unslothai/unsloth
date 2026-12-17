@@ -1904,7 +1904,7 @@ export const sv = {
       chat: "Chatt",
       personalization: "Anpassning",
       characters: "Karaktärer",
-      assistants: "Assistenter",
+      assistants: "Dina assistenter",
       voice: "Röst",
       connections: "Anslutningar",
       connectors: "Anslutna appar",

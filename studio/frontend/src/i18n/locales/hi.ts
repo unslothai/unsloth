@@ -1839,7 +1839,7 @@ export const hi = {
       knowledge: "ज्ञान",
       agents: "एजेंट",
       debugging: "लॉग",
-      assistants: "सहायक",
+      assistants: "आपके सहायक",
       voice: "आवाज़",
       keyboardShortcuts: "शॉर्टकट",
       importExport: "इंपोर्ट और एक्सपोर्ट",

@@ -1955,7 +1955,7 @@ export const id = {
       chat: "Chat",
       personalization: "Personalisasi",
       characters: "Karakter",
-      assistants: "Asisten",
+      assistants: "Asisten Anda",
       voice: "Suara",
       connections: "Koneksi",
       connectors: "Aplikasi terhubung",

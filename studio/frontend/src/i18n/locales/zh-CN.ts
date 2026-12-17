@@ -1817,7 +1817,7 @@ export const zhCN = {
       apiKeys: "API",
       remoteLan: "远程与局域网",
       about: "关于",
-      assistants: "助手",
+      assistants: "你的助手",
       voice: "语音",
       data: "数据与归档",
       knowledge: "知识",

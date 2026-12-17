@@ -1965,7 +1965,7 @@ export const uk = {
       chat: "Чат",
       personalization: "Персоналізація",
       characters: "Персонажі",
-      assistants: "Асистенти",
+      assistants: "Ваші асистенти",
       voice: "Голос",
       connections: "Підключення",
       connectors: "Підключені застосунки",

@@ -1836,7 +1836,7 @@ export const ar = {
       knowledge: "المعرفة",
       agents: "الوكلاء",
       debugging: "السجلات",
-      assistants: "المساعدون",
+      assistants: "مساعدوك",
       voice: "الصوت",
       keyboardShortcuts: "الاختصارات",
       importExport: "الاستيراد والتصدير",

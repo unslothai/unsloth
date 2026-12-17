@@ -1836,7 +1836,7 @@ export const ptBR = {
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
       about: "Sobre",
-      assistants: "Assistentes",
+      assistants: "Seus assistentes",
       voice: "Voz",
       data: "Dados e arquivo",
       knowledge: "Conhecimento",

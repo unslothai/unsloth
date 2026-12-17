@@ -1846,7 +1846,7 @@ export const de = {
       knowledge: "Wissen",
       agents: "Agenten",
       debugging: "Protokolle",
-      assistants: "Assistenten",
+      assistants: "Deine Assistenten",
       voice: "Sprachfunktionen",
       keyboardShortcuts: "Kürzel",
       importExport: "Import und Export",

@@ -1843,7 +1843,7 @@ export const es = {
       knowledge: "Conocimiento",
       agents: "Agentes",
       debugging: "Registros",
-      assistants: "Asistentes",
+      assistants: "Tus asistentes",
       voice: "Voz",
       keyboardShortcuts: "Atajos",
       importExport: "Importación y exportación",

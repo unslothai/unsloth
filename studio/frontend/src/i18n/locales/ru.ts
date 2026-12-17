@@ -1840,7 +1840,7 @@ export const ru = {
       knowledge: "Знания",
       agents: "Агенты",
       debugging: "Журналы",
-      assistants: "Ассистенты",
+      assistants: "Ваши ассистенты",
       voice: "Голос",
       keyboardShortcuts: "Сочетания",
       importExport: "Импорт и экспорт",

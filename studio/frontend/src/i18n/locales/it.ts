@@ -1628,7 +1628,7 @@ export const it = {
       chat: "Chat",
       personalization: "Personalizzazione",
       characters: "Personaggi",
-      assistants: "Assistenti",
+      assistants: "I tuoi assistenti",
       voice: "Voce",
       connections: "Connessioni",
       connectors: "App collegate",

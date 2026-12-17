@@ -1889,7 +1889,7 @@ export const th = {
       chat: "แชท",
       personalization: "การปรับให้เป็นส่วนตัว",
       characters: "ตัวละคร",
-      assistants: "ผู้ช่วย",
+      assistants: "ผู้ช่วยของคุณ",
       voice: "เสียงพูด",
       connections: "การเชื่อมต่อ",
       connectors: "แอปที่เชื่อมต่อ",

@@ -1960,7 +1960,7 @@ export const cs = {
       chat: "Chat",
       personalization: "Přizpůsobení",
       characters: "Postavy",
-      assistants: "Asistenti",
+      assistants: "Vaši asistenti",
       voice: "Hlas",
       connections: "Připojení",
       connectors: "Propojené aplikace",

@@ -1971,7 +1971,7 @@ export const nl = {
       chat: "Chat",
       personalization: "Personalisatie",
       characters: "Personages",
-      assistants: "Assistenten",
+      assistants: "Je assistenten",
       voice: "Spraak",
       connections: "Verbindingen",
       connectors: "Gekoppelde apps",
