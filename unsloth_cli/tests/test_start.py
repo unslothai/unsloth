@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import http.server
 import io
@@ -177,6 +178,42 @@ def test_claude_settings_files_preserve_concurrent_sessions(tmp_path):
     assert first != second
     assert json.loads(first.read_text())["env"]["ANTHROPIC_AUTH_TOKEN"] == "first-key"
     assert json.loads(second.read_text())["env"]["ANTHROPIC_AUTH_TOKEN"] == "second-key"
+
+
+@pytest.mark.parametrize(
+    ("window", "flags", "disabled"),
+    [
+        (20_480, ["--lean"], True),
+        (32_768, [], True),
+        (65_536, [], False),
+        (20_480, ["--lean", "--permission-mode", "auto"], False),
+        (20_480, ["--lean", "--permission-mode=default"], False),
+        (20_480, ["--lean", "--yolo"], False),
+        (20_480, ["--lean", "--settings", '{"permissions": {"defaultMode": "auto"}}'], False),
+    ],
+)
+def test_claude_turns_auto_mode_off_when_its_check_cannot_fit(fake_studio, window, flags, disabled):
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
+    result = CliRunner().invoke(start.start_app, ["claude", "--no-launch", *flags])
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    settings = json.loads(Path(command[command.index("--settings") + 1]).read_text())
+    permissions = settings.get("permissions", {})
+    assert (permissions.get("disableAutoMode") == "disable") is disabled
+    assert ("Auto mode is off" in result.output) is disabled
+
+
+def test_claude_subagent_settings_turn_auto_mode_off_on_a_small_window(monkeypatch, tmp_path):
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising = False)
+    server_env = {
+        "UNSLOTH_CLAUDE_SUBAGENT_BASE_URL": BASE,
+        "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": "secret",
+        "UNSLOTH_CLAUDE_SUBAGENT_MODEL": MODEL["id"],
+        "UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW": "20480",
+    }
+    plugin = start.write_claude_subagent_plugin(tmp_path, server_env)
+    settings = json.loads(next(plugin.glob("settings-*.json")).read_text())
+    assert settings["permissions"] == {"disableAutoMode": "disable"}
 
 
 def test_install_agent_prompts_then_installs(monkeypatch):
@@ -1365,13 +1402,66 @@ def test_subagent_model_id_preserves_explicit_variant(monkeypatch):
     )
 
 
-def test_subagent_model_id_uses_loaded_variant(monkeypatch):
+def test_subagent_model_id_uses_loaded_variant(monkeypatch, capsys):
     monkeypatch.setattr(
         start,
         "_http_json",
         lambda *args, **kwargs: {"is_gguf": True, "gguf_variant": "Q5_K_M"},
     )
     assert start._subagent_model_id(BASE, "key", MODEL, None, None) == MODEL["id"] + ":Q5_K_M"
+    pinned = {**MODEL, "id": MODEL["id"] + ":Q5_K_M"}
+    assert start._subagent_model_id(BASE, "key", pinned, None, None) == pinned["id"]
+    # A low-disk fallback serves another quant than the one asked for.
+    asked = MODEL["id"] + ":UD-Q4_K_XL"
+    assert start._subagent_model_id(BASE, "key", pinned, asked, None) == pinned["id"]
+    assert capsys.readouterr().err == ""
+
+
+def test_pin_served_quant_ignores_another_models_status(monkeypatch):
+    status = {"is_gguf": True, "active_model": "unsloth/other-GGUF", "gguf_variant": "Q4_K_M"}
+    reads = []
+
+    def inference_status(
+        base,
+        key,
+        model_id = None,
+    ):
+        reads.append(model_id)
+        return status
+
+    def listing(*rows):
+        monkeypatch.setattr(start, "_loaded_models_response", lambda *a, **k: {"data": list(rows)})
+
+    monkeypatch.setattr(start, "_inference_status", inference_status)
+    listing({**MODEL, "loaded": True})
+    assert start._pin_served_quant(BASE, "key", MODEL, None) == MODEL
+    listed = {**MODEL, "quant": "Q8_0"}
+    assert start._pin_served_quant(BASE, "key", listed, "Q8_0")["id"] == MODEL["id"] + ":Q8_0"
+    status.clear()
+    reads.clear()
+    # A low-disk fallback: the listing names the quant that runs, not the one asked for.
+    assert start._pin_served_quant(BASE, "key", listed, "Q4_K_M")["id"] == MODEL["id"] + ":Q8_0"
+    # Each read is scoped: an unscoped one answers for the primary slot.
+    assert reads == [f"{MODEL['id']}:Q4_K_M", MODEL["id"]]
+    # Two quants of one repo loaded: the row named for the asked quant serves it.
+    q4 = {**MODEL, "id": MODEL["id"] + ":Q4_K_M", "quant": "Q4_K_M", "loaded": True}
+    listing({**listed, "loaded": True}, q4)
+    assert start._pin_served_quant(BASE, "key", listed, "Q4_K_M") == q4
+    listing({**MODEL, "loaded": True})
+    status.update(is_gguf = True, active_model = MODEL["id"], gguf_variant = "Q4_K_M")
+    assert start._pin_served_quant(BASE, "key", MODEL, None)["id"] == MODEL["id"] + ":Q4_K_M"
+
+    def unlisted(*args, **kwargs):
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(start, "_loaded_models_response", unlisted)
+    assert start._pin_served_quant(BASE, "key", MODEL, "Q4_K_M", asked = False) == MODEL
+    with pytest.raises(typer.Exit):
+        start._pin_served_quant(BASE, "key", MODEL, "Q4_K_M")
+    # An MLX folder reports its precision as gguf_variant, which the API cannot resolve as a pin.
+    status.update(is_gguf = False, is_mlx = True, gguf_variant = "bf16")
+    listing({**MODEL, "loaded": True}, {**MODEL, "id": MODEL["id"] + ":4bit", "loaded": True})
+    assert start._pin_served_quant(BASE, "key", MODEL, None) == MODEL
 
 
 def test_subagent_model_id_keeps_a_bare_id_for_an_mlx_folder(monkeypatch):
@@ -3875,6 +3965,111 @@ def test_opencode_inline_config_omits_permission_without_yolo(fake_studio):
     inline = _opencode_inline_config(result.output)
     assert inline["model"] == f"{start._OPENCODE_PROVIDER}/{MODEL['id']}"
     assert "permission" not in inline
+
+
+# A cold resolver index lists the loaded quant without "quant"; status still names it.
+@pytest.mark.parametrize("listed", [True, False])
+def test_opencode_keeps_one_model_id_however_the_quant_was_named(
+    fake_studio, monkeypatch, tmp_path, listed
+):
+    repo, quant = "unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ4_XS"
+    row = {"id": repo, "context_length": 131072, **({"quant": quant} if listed else {})}
+    fake_studio.state["models"] = [row]
+    inner = start._http_json
+
+    def http_json(
+        method,
+        url,
+        token,
+        payload = None,
+        timeout = 30,
+        error = None,
+    ):
+        if url.split("?")[0].endswith("/api/inference/status"):
+            return {"is_gguf": True, "active_model": repo, "gguf_variant": quant}
+        if url.endswith("/api/inference/load"):
+            return {"status": "already_loaded", "model": repo, "display_name": repo}
+        return inner(method, url, token, payload, timeout, error)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    config_path = tmp_path / "agents" / "opencode" / "opencode.json"
+    for spelling, pinned in (
+        (None, quant),
+        ("", quant),
+        (quant, quant),
+        (quant.lower(), quant.lower()),
+    ):
+        model = [] if spelling is None else ["--model", f"{repo}:{spelling}".rstrip(":")]
+        result = CliRunner().invoke(start.start_app, ["opencode", "--no-launch", *model])
+        assert result.exit_code == 0, result.output
+        assert _opencode_inline_config(result.output)["model"] == (
+            f"{start._OPENCODE_PROVIDER}/{repo}:{pinned}"
+        )
+        models = json.loads(config_path.read_text())["provider"][start._OPENCODE_PROVIDER]["models"]
+        assert {key: entry.get("id") for key, entry in models.items()} == {
+            f"{repo}:{pinned}": None,
+            repo: f"{repo}:{pinned}",
+        }
+
+
+def test_connect_pins_a_folder_quant_only_when_named(fake_studio, monkeypatch):
+    repo, quant = "unsloth/Qwen4-35B-A3B-GGUF", "build/model-Q4_K_M"
+    fake_studio.state["models"] = [{"id": repo, "context_length": 131072}]
+    inner = start._http_json
+
+    def http_json(
+        method,
+        url,
+        token,
+        payload = None,
+        timeout = 30,
+        error = None,
+    ):
+        if url.split("?")[0].endswith("/api/inference/status"):
+            return {"is_gguf": True, "active_model": repo, "gguf_variant": quant}
+        if url.endswith("/api/inference/load"):
+            return {"status": "already_loaded", "model": repo, "display_name": repo}
+        return inner(method, url, token, payload, timeout, error)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    for named, expected in ((["--gguf-variant", quant], f"{repo}:{quant}"), ([], repo)):
+        argv = ["opencode", "--no-launch", "--model", repo, *named]
+        result = CliRunner().invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+        assert _opencode_inline_config(result.output)["model"] == (
+            f"{start._OPENCODE_PROVIDER}/{expected}"
+        )
+
+
+def test_connect_attaches_when_an_unasked_pin_cannot_list(fake_studio, monkeypatch):
+    fake_studio.state["models"] = [{**MODEL, "quant": "Q4_K_M"}]
+    inner = start._loaded_models_response
+    listings = []
+
+    def flaky(*args, **kwargs):
+        listings.append(args)
+        if len(listings) > 1:
+            raise urllib.error.URLError("timed out")
+        return inner(*args, **kwargs)
+
+    monkeypatch.setattr(start, "_loaded_models_response", flaky)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert len(listings) == 2
+
+
+def test_opencode_provider_still_lists_the_bare_id_older_sessions_saved():
+    repo = "unsloth/Qwen4-35B-A3B-GGUF"
+    pinned = {"id": f"{repo}:UD-IQ4_XS", "quant": "UD-IQ4_XS"}
+    models = start._opencode_provider(BASE, "sk-test", pinned)["models"]
+    assert set(models) == {pinned["id"], repo}
+    assert models[repo] == {**models[pinned["id"]], "id": pinned["id"]}
+    assert set(start._opencode_provider(BASE, "sk-test", {"id": repo})["models"]) == {repo}
+    typed = {"id": f"{repo}:ud-iq4_xs", "quant": "UD-IQ4_XS"}
+    assert start._opencode_provider(BASE, "sk-test", typed)["models"][repo]["id"] == typed["id"]
+    assert set(start._opencode_provider(BASE, "sk-test", {"id": "llama3:latest"})["models"]) == {
+        "llama3:latest"
+    }
 
 
 def test_https_loopback_never_auto_serves(fake_studio, monkeypatch):
@@ -8304,8 +8499,11 @@ def test_write_hermes_config_preserves_non_mapping_file(hermes_config, capsys):
     assert "couldn't parse" in capsys.readouterr().err
 
 
-def test_connect_hermes_no_launch(fake_studio, tmp_path):
+def test_connect_hermes_no_launch(fake_studio, tmp_path, monkeypatch):
     yaml = pytest.importorskip("yaml")
+    # Hermes has no GGUF gate.
+    status = {"is_gguf": False, "active_model": MODEL["id"], "model_identifier": MODEL["id"]}
+    monkeypatch.setattr(start, "_model_status", lambda *args, **kwargs: status)
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     _assert_env_set(result.output, "UNSLOTH_API_KEY", "sk-unsloth-feedfacefeedface")
@@ -8316,7 +8514,6 @@ def test_connect_hermes_no_launch(fake_studio, tmp_path):
     assert config["model"]["provider"] == "custom:unsloth-studio"
     assert config["providers"]["unsloth-studio"]["base_url"] == f"{BASE}/v1"
     assert config["model"]["default"] == MODEL["id"]
-    assert not any(c[1].split("?")[0].endswith("/api/inference/status") for c in fake_studio)
 
 
 def test_hermes_keeps_the_users_mcp_servers(fake_studio, tmp_path, monkeypatch):
@@ -8431,6 +8628,206 @@ def test_hermes_mcp_servers_follow_the_active_profile(fake_studio, tmp_path, mon
     assert result.exit_code == 0, result.output
     config = yaml.safe_load((tmp_path / "agents" / "hermes" / "config.yaml").read_text())
     assert config["mcp_servers"] == {"work": {"command": "w"}}
+
+
+def _seed_hermes_user_home(monkeypatch, tmp_path):
+    monkeypatch.delenv("HERMES_HOME", raising = False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "home" / "AppData" / "Local"))
+    user = start._hermes_user_home()
+    (user / "memories").mkdir(parents = True)
+    (user / "memories" / "MEMORY.md").write_text("Codename BLUE-HERON-42\n")
+    (user / "SOUL.md").write_text("Call the user Commodore.\n")
+    (user / "skills" / "personal" / "standup").mkdir(parents = True)
+    (user / "skills" / "personal" / "standup" / "SKILL.md").write_text("standup\n")
+    (user / "config.yaml").write_text("model:\n  default: cloud-model\n  provider: openrouter\n")
+    return user
+
+
+def _fake_hermes_run(seen):
+    def run(command, env, **kwargs):
+        home = Path(env["HERMES_HOME"])
+        seen.append(
+            {
+                "soul": (home / "SOUL.md").read_text() if (home / "SOUL.md").exists() else None,
+                "memory": sorted(p.name for p in (home / "memories").glob("*.md")),
+                "skill": (home / "skills" / "personal" / "standup" / "SKILL.md").is_file(),
+                "provider": (home / "config.yaml").read_text(),
+            }
+        )
+        with (home / "memories" / "USER.md").open("a") as handle:
+            handle.write(f"fact {len(seen)}\n")
+        return 0
+
+    return run
+
+
+@pytest.mark.parametrize("persist", [False, True])
+def test_hermes_session_uses_and_keeps_the_users_memories_soul_and_skills(
+    fake_studio, tmp_path, monkeypatch, persist
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(start, "_launch", _fake_hermes_run(seen))
+    argv = ["hermes", "--persist"] if persist else ["hermes"]
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+        assert "Warning" not in result.output
+
+    assert seen[0]["soul"] == "Call the user Commodore.\n"
+    assert seen[0]["memory"] == ["MEMORY.md"]
+    assert seen[0]["skill"]
+    assert "cloud-model" not in seen[0]["provider"]
+    assert MODEL["id"] in seen[0]["provider"]
+    assert seen[1]["memory"] == ["MEMORY.md", "USER.md"]
+    assert (user / "memories" / "USER.md").read_text() == "fact 1\nfact 2\n"
+    assert (user / "memories" / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+    assert (user / "config.yaml").read_text().endswith("provider: openrouter\n")
+
+
+def test_hermes_persisted_home_keeps_its_old_files_aside(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    (saved / "memories").mkdir(parents = True)
+    (saved / "memories" / "USER.md").write_text("bike locker LOCKER-5581\n")
+    (saved / "SOUL.md").write_text("You are Hermes.\n")
+    (saved / "skills" / "bundled").mkdir(parents = True)
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    # The saved files' profile is unknown, so nothing is imported into the user's home.
+    assert not (user / "memories" / "USER.md").exists()
+    assert not (user / "skills" / "bundled").exists()
+    assert (saved / "memories.unsloth-old" / "USER.md").read_text() == "bike locker LOCKER-5581\n"
+    assert (saved / "SOUL.md.unsloth-old").read_text() == "You are Hermes.\n"
+    assert (saved / "memories" / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+    assert (saved / "SOUL.md").read_text() == "Call the user Commodore.\n"
+
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "unsloth-old" not in result.output
+    assert sorted(p.name for p in saved.glob("*.unsloth-old*")) == [
+        "SOUL.md.unsloth-old",
+        "memories.unsloth-old",
+        "skills.unsloth-old",
+    ]
+
+
+def test_hermes_persisted_links_follow_the_active_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    assert (saved / "SOUL.md").read_text() == "Call the user Commodore.\n"
+
+    work = user / "profiles" / "work"
+    (work / "memories").mkdir(parents = True)
+    (work / "memories" / "MEMORY.md").write_text("work note\n")
+    (user / "active_profile").write_text("work\n")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "Warning" not in result.output
+    assert (saved / "memories" / "MEMORY.md").read_text() == "work note\n"
+    assert (work / "skills").is_dir()
+    # The work profile has no SOUL.md, so the default profile's link is dropped.
+    assert not os.path.lexists(saved / "SOUL.md")
+    assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
+
+
+def test_hermes_unreadable_native_config_keeps_the_recipe_origin(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    custom = tmp_path / "custom"
+    (custom / "memories").mkdir(parents = True)
+    (custom / "config.yaml").write_text("mcp_servers: [unclosed\n")
+    monkeypatch.setenv("HERMES_HOME", str(custom))
+    saved = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    monkeypatch.setenv("HERMES_HOME", str(saved))
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (saved / "memories").samefile(custom / "memories")
+
+
+def test_hermes_drops_stale_links_when_the_new_profile_is_unwritable(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    (user / "profiles" / "work").mkdir(parents = True)
+    (user / "active_profile").write_text("work\n")
+    real_mkdir = Path.mkdir
+
+    def denied(self, *args, **kwargs):
+        if self.parent == user / "profiles" / "work":
+            raise PermissionError(errno.EACCES, "read-only", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", denied)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    for name in ("memories", "skills", "SOUL.md"):
+        assert not os.path.lexists(saved / name)
+
+
+def test_hermes_recipe_shell_links_the_origin_home(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    monkeypatch.setenv("HERMES_HOME", str(saved))
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    for name in ("memories", "skills", "SOUL.md"):
+        assert (saved / name).samefile(user / name)
+
+
+def test_hermes_user_files_without_symlink_rights(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+
+    def junction(source, target):
+        os.symlink(source, target, target_is_directory = True)
+        return True
+
+    def denied(self, *args, **kwargs):
+        raise OSError(errno.EPERM, "symlink privilege not held")
+
+    if os.name != "nt":
+        # Windows runs the real mklink /J and hard link fallbacks.
+        monkeypatch.setattr(start, "_create_directory_junction", junction)
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    seen = []
+    monkeypatch.setattr(start, "_launch", _fake_hermes_run(seen))
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, ["hermes", "--persist"])
+        assert result.exit_code == 0, result.output
+        assert "Warning" not in result.output
+    assert seen[1]["soul"] == "Call the user Commodore.\n"
+    assert seen[1]["memory"] == ["MEMORY.md", "USER.md"]
+    saved = tmp_path / "agents" / "hermes"
+    assert (saved / "SOUL.md").samefile(user / "SOUL.md")
+
+    # Switching to a profile without SOUL.md drops the old links instead of adopting them.
+    work = user / "profiles" / "work"
+    (work / "memories").mkdir(parents = True)
+    (user / "active_profile").write_text("work\n")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--persist"])
+    assert result.exit_code == 0, result.output
+    assert "Warning" not in result.output
+    assert seen[2]["soul"] is None
+    assert seen[2]["memory"] == []
+    assert (work / "memories" / "USER.md").read_text() == "fact 3\n"
+    assert not (work / "SOUL.md").exists()
+    assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
 
 
 @pytest.mark.parametrize(("found", "warned"), [("v20.19.5", True), ("v22.19.0", False)])
@@ -9580,7 +9977,7 @@ _AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"], "vibe": ["-p",
         ("claude", 8_192, "too few", 65536),
         ("claude", 16_384, "too few", 65536),
         ("claude", 24_576, "too few", 65536),
-        ("claude", 32_768, "tight", 65536),
+        ("claude", 32_768, "too few", 65536),
         ("claude", 40_960, "tight", 65536),
         ("claude", 65_536, "ok", None),
         ("opencode", 8_192, "too few", 32768),
@@ -9622,18 +10019,19 @@ def test_claude_basic_tools_use_small_context_without_reloading(fake_studio, lau
     result = CliRunner().invoke(start.start_app, ["claude", *flags, "-p", "hi"])
     assert result.exit_code == 0, result.output
     assert "too few" not in result.output
-    assert "16,000" not in result.output
+    assert f"{start._CLAUDE_PROMPT_TOKENS:,}" not in result.output
     [command] = launched
     assert any("Bash,Read,Edit,Write" in arg for arg in command)
     assert "--bare" not in command
     assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
 
 
+@pytest.mark.parametrize("window", [16_384, 32_768])
 @pytest.mark.parametrize("accept", [True, False])
 def test_claude_offers_basic_tools_in_terminal_and_remembers_choice(
-    fake_studio, launched, monkeypatch, accept
+    fake_studio, launched, monkeypatch, accept, window
 ):
-    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
 
     def terminal(*args):
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
@@ -10691,6 +11089,84 @@ def test_no_yolo_openclaw_leaves_fresh_config_untouched(fake_studio, tmp_path):
     assert not (state / "exec-approvals.json").exists()
 
 
+OPENCLAW_APPROVAL_PLUGIN_REF = "${OPENCLAW_STATE_DIR}/unsloth-exec-approval.mjs"
+
+
+@pytest.mark.parametrize("plugins", [{"enabled": False}, {"deny": ["unsloth-exec-approval"]}])
+def test_openclaw_stops_if_approval_plugin_is_disabled(fake_studio, tmp_path, plugins):
+    path = tmp_path / "agents" / "openclaw" / "openclaw.json"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_text(json.dumps({"plugins": plugins}))
+    argv = ["openclaw", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, [*argv, "--yolo"]).exit_code == 0
+    before = path.read_bytes()
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 1
+    assert "cannot ask before running shell commands" in result.output
+    assert path.read_bytes() == before
+
+
+def test_write_openclaw_config_non_yolo_asks_before_exec(tmp_path):
+    path = tmp_path / "openclaw.json"
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
+    plugins = json.loads(path.read_text())["plugins"]
+    assert plugins["load"]["paths"] == [OPENCLAW_APPROVAL_PLUGIN_REF]
+    assert plugins["entries"]["unsloth-exec-approval"] == {"enabled": True}
+    source = (tmp_path / "unsloth-exec-approval.mjs").read_text()
+    assert '"before_tool_call"' in source
+    assert "requireApproval" in source
+    assert '{ matcher: ["exec"] }' in source
+    assert '"allow-always"' not in source
+
+
+def test_write_openclaw_config_yolo_has_no_approval_plugin(tmp_path):
+    path = tmp_path / "openclaw.json"
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
+    assert "plugins" not in json.loads(path.read_text())
+    assert not (tmp_path / "unsloth-exec-approval.mjs").exists()
+
+
+def test_write_openclaw_config_plain_then_yolo_drops_approval_plugin(tmp_path):
+    path = tmp_path / "openclaw.json"
+    path.write_text(
+        json.dumps(
+            {
+                "plugins": {
+                    "load": {"paths": ["/opt/mine.mjs"]},
+                    "entries": {"mine": {"enabled": True}},
+                }
+            }
+        )
+    )
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
+    plugins = json.loads(path.read_text())["plugins"]
+    assert plugins == {"load": {"paths": ["/opt/mine.mjs"]}, "entries": {"mine": {"enabled": True}}}
+    assert not (tmp_path / "unsloth-exec-approval.mjs").exists()
+
+
+def test_write_openclaw_config_approval_plugin_is_idempotent_and_allowlisted(tmp_path):
+    path = tmp_path / "openclaw.json"
+    path.write_text(json.dumps({"plugins": {"allow": ["memory-core"]}}))
+    for _ in range(2):
+        start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
+    plugins = json.loads(path.read_text())["plugins"]
+    assert plugins["load"]["paths"] == [OPENCLAW_APPROVAL_PLUGIN_REF]
+    assert plugins["allow"] == ["memory-core", "unsloth-exec-approval"]
+
+
+@pytest.mark.parametrize("yolo", [False, True])
+def test_openclaw_launch_asks_before_exec_unless_yolo(fake_studio, tmp_path, yolo):
+    args = ["openclaw", "--no-launch", *(["--yolo"] if yolo else [])]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    state = tmp_path / "agents" / "openclaw"
+    config = json.loads((state / "openclaw.json").read_text())
+    paths = config.get("plugins", {}).get("load", {}).get("paths", [])
+    assert (OPENCLAW_APPROVAL_PLUGIN_REF in paths) is not yolo
+    assert (state / "unsloth-exec-approval.mjs").exists() is not yolo
+
+
 def test_write_opencode_config_yolo_unit(tmp_path):
     path = tmp_path / "opencode.json"
     start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
@@ -10775,7 +11251,8 @@ def test_no_launch_rerun_clears_stale_openclaw_yolo_state(fake_studio, tmp_path)
     plain = CliRunner().invoke(start.start_app, ["openclaw", "--no-launch"])
     assert plain.exit_code == 0, plain.output
     config = json.loads((state / "openclaw.json").read_text())
-    assert config["tools"]["exec"] == {"security": "allowlist", "ask": "on-miss"}
+    assert "tools" not in config
+    assert (state / "unsloth-exec-approval.mjs").exists()
     assert not (state / "exec-approvals.json").exists()
     assert "unsloth" in config["models"]["providers"]
 
@@ -10785,7 +11262,8 @@ def test_write_openclaw_config_yolo_then_plain_unit(tmp_path):
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
     config = json.loads(path.read_text())
-    assert config["tools"]["exec"] == {"security": "allowlist", "ask": "on-miss"}
+    assert "tools" not in config
+    assert config["plugins"]["entries"]["unsloth-exec-approval"] == {"enabled": True}
     assert not (path.parent / "exec-approvals.json").exists()
 
 
@@ -10838,7 +11316,7 @@ def test_openclaw_non_yolo_leaves_no_permissive_values(tmp_path):
     path = tmp_path / "openclaw.json"
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
-    exec_policy = json.loads(path.read_text())["tools"]["exec"]
+    exec_policy = json.loads(path.read_text()).get("tools", {}).get("exec", {})
     assert exec_policy.get("security") != "full"
     assert exec_policy.get("ask") != "off"
     assert not (path.parent / "exec-approvals.json").exists()
@@ -10965,11 +11443,17 @@ def test_openclaw_non_yolo_preserves_auto_host_permissive(tmp_path):
 def test_openclaw_non_yolo_resets_only_gateway_yolo_fingerprint(tmp_path):
     path = tmp_path / "openclaw.json"
     path.write_text(
-        json.dumps({"tools": {"exec": {"host": "gateway", "security": "full", "ask": "off"}}})
+        json.dumps(
+            {
+                "tools": {
+                    "exec": {"host": "gateway", "security": "full", "ask": "off", "timeout": 30}
+                }
+            }
+        )
     )
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
     config = json.loads(path.read_text())
-    assert config["tools"]["exec"] == {"security": "allowlist", "ask": "on-miss"}
+    assert config["tools"]["exec"] == {"timeout": 30}
 
 
 def test_openclaw_non_yolo_preserves_full_mode(tmp_path):

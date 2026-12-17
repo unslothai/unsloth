@@ -125,7 +125,7 @@ import {
 } from "@/components/assistant-ui/tool-ui-image-generation";
 import { KnowledgeBaseToolUI } from "@/components/assistant-ui/tool-ui-knowledge-base";
 import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
-import { PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
+import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import {
   ChatSkillsDialog,
   contextReportBranch,
@@ -256,7 +256,7 @@ import {
   sortProjectsByActivity,
   useChatProjects,
 } from "@/features/chat/hooks/use-chat-projects";
-import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import { ResearchMessage } from "@/features/chat/components/research-message";
 import {
   DeepResearchComposerButton,
@@ -466,6 +466,7 @@ import { useRagAvailabilityStore } from "@/features/rag/api/rag-availability";
 import { ThreadDocumentsBar } from "@/features/rag/components/thread-documents-bar";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { useUserProfileStore } from "@/features/profile/stores/user-profile-store";
+import { buildHolidayWelcome, HolidayComposerFrost, HolidayHolly, useHolidayGreetings } from "@/features/holiday";
 import { resolveGreeting } from "@/features/profile/greeting";
 import { usePublishedFrame } from "@/features/settings/hooks/use-published-frame";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
@@ -548,6 +549,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
+  PlusMenuSettingsButton,
   PlusSubContent,
   PlusMenuGroup,
   PlusMenuQueryContext,
@@ -555,6 +557,8 @@ import {
   matchesPlusQuery,
   plusHeadingLabel,
   plusMenuGroups,
+  plusRowSegments,
+  PLUS_MENU_SECTIONS,
   usePlusMenuPlacement,
   usePlusMenuSearch,
   usePlusCloseOnNoResults,
@@ -3012,7 +3016,13 @@ const pickRandom = <T,>(arr: T[]): T =>
 // same mascot. Greeting varies by local time; name-bearing lines drop the
 // name when none is set. Text is a message key, translated at render so a
 // language switch updates the open greeting.
-type Welcome = { key: TranslationKey; name?: string; sloth: string };
+type Welcome = {
+  key: TranslationKey;
+  name?: string;
+  sloth: string;
+  enlarge?: boolean;
+  holly?: boolean;
+};
 const DEFAULT_WELCOME: Welcome = {
   key: "welcome.onYourMind",
   sloth: "sloth magnify final.png",
@@ -3085,14 +3095,19 @@ const ThreadWelcome: FC<{
   );
   const composerAtBottom = useNewChatComposerDocked();
   useMarkChatWelcome();
+  const holiday = useHolidayGreetings();
   const [welcome, setWelcome] = useState<Welcome>(DEFAULT_WELCOME);
   const t = useT();
 
   useEffect(() => {
     const raw = addressName({ nickname, displayName }, "");
     const name = raw.length > 20 ? `${raw.slice(0, 20)}…` : raw;
-    setWelcome(buildWelcome(new Date().getHours(), name));
-  }, [displayName, nickname]);
+    setWelcome(
+      holiday
+        ? buildHolidayWelcome(holiday, name)
+        : buildWelcome(new Date().getHours(), name),
+    );
+  }, [displayName, nickname, holiday]);
 
   const currentEmojiSrc = `Sloth emojis/${welcome.sloth}`;
 
@@ -3123,7 +3138,10 @@ const ThreadWelcome: FC<{
           {!incognito && greeting.kind === "text" && greeting.icon.kind === "sloth" && (
             <MascotImg
               src={currentEmojiSrc}
-              className="unsloth-welcome-sloth size-[calc(40px*var(--ui-space-scale,1))] -translate-y-[2px]"
+              className={cn(
+                "unsloth-welcome-sloth size-[calc(40px*var(--ui-space-scale,1))] -translate-y-[2px]",
+                welcome.enlarge && "scale-[1.15]",
+              )}
             />
           )}
           {!incognito && greeting.kind === "text" && greeting.icon.kind === "custom" && (
@@ -3146,6 +3164,9 @@ const ThreadWelcome: FC<{
                 ? customText
                 : t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}
           </h1>
+          {holiday === "christmas" && welcome.holly && !incognito && !customText && (
+            <HolidayHolly className="holiday-greeting-holly" />
+          )}
         </div>
       )}
       {incognito && (
@@ -3618,11 +3639,20 @@ const Composer: FC<{
   const hasAttachments = useAuiState(
     ({ composer }) => composer.attachments.length > 0,
   );
-  const hasPendingAttachments = useAuiState(({ composer }) =>
+  const failedImageId = useAuiState(({ composer }) =>
+    composer.attachments.find(
+      (attachment) =>
+        attachment.type === "image" &&
+        attachment.status.type === "incomplete" &&
+        attachment.status.reason === "error",
+    )?.id,
+  );
+  const hasRunningAttachments = useAuiState(({ composer }) =>
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
     ),
   );
+  const hasPendingAttachments = hasRunningAttachments || failedImageId !== undefined;
   const attachmentsAreQueueableText = useAuiState(
     ({ composer }) =>
       composer.attachments.length > 0 &&
@@ -5504,6 +5534,19 @@ const Composer: FC<{
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
 
+  // Cancel before removing a failed photo so a parked prompt cannot go out without it.
+  useEffect(() => {
+    if (!failedImageId) return;
+    const composer = aui.composer();
+    if (!composer.getState().attachments.some((a) => a.id === failedImageId)) {
+      return;
+    }
+    if (pendingSendRef.current || sendAfterDictationRef.current) {
+      cancelQueuedSend();
+    }
+    void composer.attachment({ id: failedImageId }).remove();
+  }, [aui, cancelQueuedSend, failedImageId]);
+
   const enqueueSend = useCallback(
     (
       waitingOn:
@@ -5709,6 +5752,7 @@ const Composer: FC<{
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
   useEffect(() => {
+    if (hasPendingAttachments) return;
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
     const livePromptQueueActive = Boolean(
@@ -5800,6 +5844,7 @@ const Composer: FC<{
     }
   }, [
     pendingSend,
+    hasPendingAttachments,
     indexingActive,
     threadScopedSettingsPending,
     preStreamRunActive,
@@ -6686,6 +6731,7 @@ const Composer: FC<{
       ) : null}
       {isTauri ? (
         <div className="aui-composer-attachment-dropzone unsloth-composer-surface relative z-10">
+          <HolidayComposerFrost snowBand />
           {composerContent}
           {dropOverlay}
         </div>
@@ -6696,6 +6742,7 @@ const Composer: FC<{
           onDragOverCapture={claimPortaledDrop}
           onDropCapture={claimPortaledDrop}
         >
+          <HolidayComposerFrost snowBand />
           {composerContent}
           {dropOverlay}
         </ComposerPrimitive.AttachmentDropzone>
@@ -7191,7 +7238,8 @@ function usePickComposerAttachment(): () => void {
     );
     openFilePicker(attachmentAccept, (files) => {
       for (const file of files) {
-        void aui.composer().addAttachment(file);
+        // The adapter already reported the failure to the user.
+        void aui.composer().addAttachment(file).catch(() => undefined);
       }
     });
   }, [aui, audioAttachmentsEnabled]);
@@ -7392,12 +7440,15 @@ const ComposerToolsMenu: FC<{
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
+  const connectorsShown = !mcpDisabled;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
+  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
       finishPlusMenuHint();
       void refreshRecentPrompts();
+      if (connectorsShown) void mcpMenu.refresh();
     } else {
       search.reset();
     }
@@ -7799,25 +7850,45 @@ const ComposerToolsMenu: FC<{
         </DropdownMenuItem>
     ),
   };
+  // Search reaches a section's rows even when its pin hides it.
+  const sectionShown = (key: string) =>
+    (!!query || plusPins[key as PlusMenuItemId] !== false) &&
+    (key === "connectedApps" ? connectors != null : skillMatches.length > 0 || addSkillShown);
   const rowShown = (key: string) =>
+    PLUS_MENU_SECTIONS.has(key) ? sectionShown(key) :
     key in contextualRows
       ? contextualRows[key].on && shows(key)
       : plusPins[key as PlusMenuItemId] !== false &&
         panelNodes[key as PlusMenuItemId] != null &&
         shows(key);
-  const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
-    .map((group) => ({
-      heading: group.heading,
-      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
-    }))
-    .filter((group) => group.rows.length > 0);
+  const connectors =
+    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
   );
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen;
+  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
+    .map((group) => ({
+      heading: group.heading,
+      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
+    }))
+    .filter((group) => group.rows.length > 0);
+  const sectionNode = (key: string) =>
+    key === "connectedApps" ? (
+      connectors
+    ) : (
+      <>
+        {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
+        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={(next) => aui.composer().setText(next)} />
+        {addSkillShown ? (
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+        ) : null}
+      </>
+    );
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (
@@ -7868,6 +7939,7 @@ const ComposerToolsMenu: FC<{
             : undefined
         }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+        outside={imagePickerOpen ? null : <PlusMenuSettingsButton />}
         ref={search.contentRef}
         data-plus-flat={flatMenu || query ? "" : undefined}
         data-plus-quiet={noResults ? "" : undefined}
@@ -7886,24 +7958,30 @@ const ComposerToolsMenu: FC<{
       >
         {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
-        {groups.map((group, index) => (
-          <PlusMenuGroup key={group.heading ?? `top-${index}`}>
-            {query || !group.heading ? null : (
-              <PlusMenuSection>{plusHeadingLabel(group.heading, headingLabels)}</PlusMenuSection>
-            )}
-            {group.rows.map((key) => (
-              <Fragment key={key}>
-                {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
-              </Fragment>
-            ))}
-          </PlusMenuGroup>
-        ))}
-        {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
-          <PlusMenuGroup>
-            {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-            <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={(next) => aui.composer().setText(next)} />
-          </PlusMenuGroup>
-        ) : null}
+        {groups.map((group, index) => {
+          const segments = plusRowSegments(group.rows);
+          const headingAt = segments.findIndex((segment) => !segment.section);
+          return (
+            <Fragment key={group.heading ?? `top-${index}`}>
+              {segments.map((segment, at) =>
+                segment.section ? (
+                  <PlusMenuGroup key={segment.keys[0]}>{sectionNode(segment.keys[0])}</PlusMenuGroup>
+                ) : (
+                  <PlusMenuGroup key={`rows-${at}`}>
+                    {query || !group.heading || at !== headingAt ? null : (
+                      <PlusMenuSection>{plusHeadingLabel(group.heading, headingLabels)}</PlusMenuSection>
+                    )}
+                    {segment.keys.map((key) => (
+                      <Fragment key={key}>
+                        {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
+                      </Fragment>
+                    ))}
+                  </PlusMenuGroup>
+                ),
+              )}
+            </Fragment>
+          );
+        })}
         </PlusMenuQueryContext.Provider>
         )}
         {imagePickerOpen ? null : <PlusMenuFooter />}
@@ -7914,7 +7992,14 @@ const ComposerToolsMenu: FC<{
         onOpenChange={setNewProjectOpen}
       />
       {mcpMenu.dialogs}
-      <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
+      <ChatSkillsDialog
+        open={skillsDialogOpen}
+        onOpenChange={(open) => {
+          setSkillsDialogOpen(open);
+          if (!open) setSkillsDialogNew(false);
+        }}
+        startNew={skillsDialogNew}
+      />
     </>
   );
 };

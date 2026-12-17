@@ -1653,6 +1653,17 @@ def scrub_memory_env(env: dict, settings: Optional[tuple[bool, bool]] = None) ->
 _PAGEABLE_LOAD_MODE: dict[str, Optional[str]] = {"none": None, "mlock": "mmap+mlock"}
 # Mapping modes drop only if a later reserving selector shadowed their lock; else it returns.
 _SHADOWED_LOCK_LOAD_MODE = frozenset({"mmap+mlock"})
+# Page-locking modes and their mapped, unlocked twin, for a load too large to lock.
+_UNLOCKED_LOAD_MODE: dict[str, str] = {"mlock": "mmap", "mmap+mlock": "mmap"}
+# UNSLOTH_OVERSIZED_KEEP_MLOCK=1 keeps the page-lock on an oversized load, as before.
+OVERSIZED_KEEP_MLOCK_ENV = "UNSLOTH_OVERSIZED_KEEP_MLOCK"
+
+
+def oversized_lock_drop_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether an oversized load loses its page-lock; locking more than the RAM left is an OOM kill."""
+    source = os.environ if env is None else env
+    raw = source.get(OVERSIZED_KEEP_MLOCK_ENV)
+    return raw is None or raw.strip().lower() not in _ENV_TRUE_VALUES
 
 
 def _pageable_mode_replacement(
@@ -1670,6 +1681,7 @@ def _pageable_env_value(
     name: str,
     value: str,
     drop_shadowed_mlock: bool = False,
+    drop_lock: bool = False,
 ) -> tuple[bool, Optional[str]]:
     """``(rewrite, new_value)`` for an inherited var that disables mmap.
 
@@ -1683,6 +1695,12 @@ def _pageable_env_value(
     var goes and a ``mlock`` mode is dropped rather than promoted to ``mmap+mlock``.
     """
     normalized = value.strip().lower()
+    if drop_lock:
+        # The load is larger than the RAM left: any page-lock goes, a locking mode maps instead.
+        if name == "LLAMA_ARG_MLOCK":
+            return normalized in _ENV_TRUE_VALUES, None
+        if name == "LLAMA_ARG_LOAD_MODE" and normalized in _UNLOCKED_LOAD_MODE:
+            return True, _UNLOCKED_LOAD_MODE[normalized]
     if name == "LLAMA_ARG_MLOCK":
         # Only when already shadowed: resurrecting it would page-lock the oversized mapping
         return drop_shadowed_mlock and normalized in _ENV_TRUE_VALUES, None
@@ -1702,15 +1720,21 @@ def force_pageable_load(
     env: Optional[dict] = None,
     *,
     auto_unmapped: bool = False,
+    drop_lock: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Rewrites none/mlock to pageable: effective locks become mmap+mlock, shadowed locks stay
-    dropped, decided by pre-rewrite state; auto_unmapped gives an unset mode --load-mode mmap."""
+    dropped, decided by pre-rewrite state; auto_unmapped gives an unset mode --load-mode mmap.
+    drop_lock (a load larger than the RAM left) also removes every page-lock: mlock and
+    mmap+mlock become mmap, --mlock and LLAMA_ARG_MLOCK go."""
     tokens = [str(a) for a in (argv or [])]
     if auto_unmapped and load_mode_left_auto(tokens, env):
-        return [*tokens, "--load-mode", "mmap"], ["auto, which is none on this GPU"]
+        if not drop_lock or not resolve_effective_memory_state(tokens, env)[0]:
+            return [*tokens, "--load-mode", "mmap"], ["auto, which is none on this GPU"]
     # Only RAM-reserving launches are rewritten; pageable dio or mmap keeps every token, mlock included.
     _mlock_now, _reserves_now = resolve_effective_memory_state(tokens, env)
     drop_shadowed_mlock = _reserves_now and not _mlock_now
+    if drop_lock and not _mlock_now and not _reserves_now:
+        return tokens, []
     overridden: list[str] = []
     out: list[str] = []
     i, n = 0, len(tokens)
@@ -1722,8 +1746,8 @@ def force_pageable_load(
             overridden.append(token)
             i += 1
             continue
-        # A lock a later selector already cleared; named in overridden so the log describes the rewrite.
-        if drop_shadowed_mlock and flag in _MLOCK_FLAGS:
+        # A lock a later selector already cleared, or one the RAM cannot hold; named in overridden so the log describes the rewrite.
+        if (drop_shadowed_mlock or drop_lock) and flag in _MLOCK_FLAGS:
             overridden.append(token)
             i += 1
             continue
@@ -1735,6 +1759,11 @@ def force_pageable_load(
             else:
                 value, step = "", 1
             normalized = value.strip().lower()
+            if drop_lock and normalized in _UNLOCKED_LOAD_MODE:
+                overridden.append(" ".join(tokens[i : i + step]))
+                out.extend([tokens[i].split("=", 1)[0], _UNLOCKED_LOAD_MODE[normalized]])
+                i += step
+                continue
             # After --no-mmap, mlock is unlocked, so mmap+mlock would add a lock; mmap+mlock --no-mmap locks.
             rewrite_mode, replacement = _pageable_mode_replacement(normalized, drop_shadowed_mlock)
             if rewrite_mode:
@@ -1752,7 +1781,9 @@ def force_pageable_load(
         for name in MEMORY_ENV_VARS:
             if name not in env:
                 continue
-            rewrite, new_value = _pageable_env_value(name, str(env[name]), drop_shadowed_mlock)
+            rewrite, new_value = _pageable_env_value(
+                name, str(env[name]), drop_shadowed_mlock, drop_lock
+            )
             if not rewrite:
                 continue
             if new_value is None:

@@ -122,12 +122,14 @@ test("picking a suggestion inserts the exact token the send path resolves", () =
   assert.equal(next.caret, next.text.length);
 });
 
-test("the textarea picker and the + menu share the ranked filter", () => {
+test("the textarea picker and the + menu share the ranked filter; the + menu also finds skills that are off", () => {
   for (const file of ["components/assistant-ui/skill-mentions.tsx", "components/assistant-ui/plus-menu-skills.tsx"]) {
-    const src = readSrc(file);
-    assert.match(src, /rankMentionSkills\(/, file);
-    assert.match(src, /mentionableSkills\(/, file);
+    assert.match(readSrc(file), /rankMentionSkills\(/, file);
   }
+  assert.match(readSrc("components/assistant-ui/skill-mentions.tsx"), /mentionableSkills\(/);
+  const plus = readSrc("components/assistant-ui/plus-menu-skills.tsx");
+  assert.doesNotMatch(plus, /mentionableSkills/);
+  assert.match(plus, /const usable = skills\.filter\(\(skill\) => skill\.valid && !skill\.shadowed && skill\.user_invocable !== false\);/);
 });
 
 test("a skill picked in the + menu lands as @name, spaced off the draft", () => {

@@ -86,6 +86,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "chatBackground.blur",
     "settings.appearance.theme.label",
     "settings.appearance.palette.label",
+    "settings.appearance.holiday.label",
     "settings.appearance.custom.colors.accent",
     "settings.appearance.custom.colors.background",
     "settings.appearance.custom.colors.foreground",
@@ -286,6 +287,13 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.fineTuneExport",
   ],
   knowledge: [],
+  assistants: [
+    "settings.assistants.starters",
+    "settings.assistants.modelHint",
+    "settings.assistants.defaultAssistant",
+    "settings.assistants.newSection",
+    "settings.assistants.yoursSection",
+  ],
   characters: [
     "settings.characters.cardShape",
     "settings.characters.sort",
@@ -328,6 +336,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.apiKeys.mcp.title",
   ],
   connections: [],
+  connectors: ["settings.tabs.connectors"],
   personalization: [
     "settings.chat.memory.title",
     "settings.chat.memory.enable",
@@ -647,6 +656,14 @@ export function settingsSearchRows(
       if (row.before === key) {
         rows.push(toRow(row.label, row.keywords));
       }
+    }
+    if (key === "settings.tabs.connectors") {
+      rows.push(toRow(t(key), [
+        t("settings.connectors.custom"), t("settings.connectors.signIn"), t("settings.connectors.token"),
+        "MCP Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
+        "Slack Notion HubSpot Zapier GitHub Atlassian Hugging Face Stripe Supabase",
+      ].join(" ")));
+      continue;
     }
     const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
     rows.push(toRow(t(key), keywordsKey ? t(keywordsKey) : ""));

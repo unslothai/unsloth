@@ -1826,10 +1826,26 @@ def _plan_or_defer(
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         )
+        from .diffusion_int8_cutlass_preraced import in_video_load
+
+        # a video backend load races at load (it arms no deferred race); same gates as an image load otherwise
+        video_load = bool(
+            recs
+            and not image_load
+            and triton_gemm
+            and not f16_card
+            and in_video_load()
+            and defer.current_owner() is None
+            and cut.mode() == "auto"
+            and cut.family(torch.cuda.get_device_capability(index)) == 80
+            and cutlass_wanted(torch.cuda.get_device_capability(index))
+            and not _thread_compiling()
+            and not torch.cuda.is_current_stream_capturing()
+        )
         if recs:
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
-            # only image loads are seeded, any load honours the kill switch
-            _preraced_seed(index, logger, image_load)
+            # image and video loads are seeded, any load honours the kill switch
+            _preraced_seed(index, logger, image_load, video_load = video_load)
         if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before

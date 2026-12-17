@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import base64
+import html
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +56,26 @@ def test_typed_messages_keep_line_breaks_and_indentation(role):
     response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
     assert response.status_code == 200
     assert "def f():\n    return 1\na,b\n1,2" in _text(response.content)
+
+
+def test_code_and_headings_copy_as_written():
+    code = (
+        "class Foo:\n    def __init__(self, s):\n        return s[::-1]\n"
+        "const f = (x) => x === 1 && x != 2 || x <= 3;\n"
+        "git clone https://github.com/unslothai/unsloth.git"
+    )
+    body = (
+        '<section class="message assistant"><h3 class="role">Assistant</h3><div class="content">'
+        f"<h2>Office flow fine-tuning</h2><pre><code>{html.escape(code)}</code></pre>"
+        "<p>Use <code>x =&gt; y</code> here.</p></div></section>"
+    )
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Fine-tune office files", "html": body}
+    )
+    assert response.status_code == 200
+    text = _text(response.content)
+    for needle in ("Fine-tune office files", "Office flow fine-tuning", code, "x => y"):
+        assert needle in text
 
 
 def test_long_chats_span_pages():
@@ -332,3 +353,26 @@ def test_code_background_continues_with_code_across_pages():
                 drawing["fill"] and drawing["rect"].width > 400 and drawing["rect"].height > 20
                 for drawing in page.get_drawings()
             )
+
+
+def test_pdf_fonts_keep_valid_directories_and_shaping_features():
+    import struct
+    from fontTools.ttLib import TTFont
+    from core.chat_pdf import _without_code_ligatures
+
+    fonts = Path(__file__).resolve().parents[1] / "assets/pdf"
+    for path in fonts.glob("*.ttf"):
+        raw = _without_code_ligatures(path.read_bytes())
+        count, search, _, shift = struct.unpack_from(">4H", raw, 4)
+        assert search + shift == 16 * count
+        assert sum(word for (word,) in struct.iter_unpack(">I", raw)) % (1 << 32) == 0xB1B0AFBA
+        with TTFont(path) as old, TTFont(io.BytesIO(raw), checkChecksums = 2) as new:
+            expected = old["GSUB"].table.FeatureList.FeatureRecord
+            actual = new["GSUB"].table.FeatureList.FeatureRecord
+            assert len(expected) == len(actual)
+            for before, after in zip(expected, actual):
+                assert after.FeatureTag == before.FeatureTag
+                if before.FeatureTag in {"calt", "liga", "dlig"}:
+                    assert not after.Feature.LookupListIndex
+                else:
+                    assert after.Feature.LookupListIndex == before.Feature.LookupListIndex

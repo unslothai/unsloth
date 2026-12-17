@@ -180,6 +180,7 @@ export type ProviderModelCapability = {
   studio_tools?: boolean;
   thinking?: boolean;
   thinkingByBaseUrl?: Record<string, boolean>;
+  fast?: boolean;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<

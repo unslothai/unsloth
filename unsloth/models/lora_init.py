@@ -371,6 +371,25 @@ def fast_lora_init(force = False):
             _ORIGINAL.clear()
 
 
+def fast_pissa_adapters(model):
+    """Adapters for which a local layer actually took Unsloth's PiSSA path."""
+    names = set()
+    for module in model.modules():
+        names.update(getattr(module, "_unsloth_fast_pissa", ()))
+    return names
+
+
+def write_fast_pissa_markers(save_directory, names):
+    """Bind the residual-base algorithm to the final PEFT files, including named adapters."""
+    for name in names:
+        folder = save_directory if name == "default" else os.path.join(save_directory, name)
+        weights = _adapter_weights(folder)
+        if weights is not None:
+            # A later ordinary save into this folder leaves the marker but no digest match.
+            with open(os.path.join(folder, SIDECAR), "w", encoding = "utf-8") as f:
+                json.dump({"pissa": "unsloth_randomized_svd", "sha256": _sha256(weights)}, f)
+
+
 def record_fast_pissa(model):
     """PEFT re-runs PiSSA on load; marked saves let Unsloth loaders use the same algorithm."""
     original = model.save_pretrained
@@ -381,19 +400,7 @@ def record_fast_pissa(model):
     def save_pretrained(save_directory, *args, **kwargs):
         out = original(save_directory, *args, **kwargs)
         if kwargs.get("is_main_process", True):
-            # Only fast-path adapters; PEFT saves "default" at the root, others in a subfolder.
-            fast = set()
-            for module in model.modules():
-                fast |= getattr(module, "_unsloth_fast_pissa", set())
-            for name in fast:
-                folder = save_directory if name == "default" else os.path.join(save_directory, name)
-                weights = _adapter_weights(folder)
-                if weights is not None:
-                    # Digest: a later ordinary save into this folder leaves the marker but not a match.
-                    with open(os.path.join(folder, SIDECAR), "w", encoding = "utf-8") as f:
-                        json.dump(
-                            {"pissa": "unsloth_randomized_svd", "sha256": _sha256(weights)}, f
-                        )
+            write_fast_pissa_markers(save_directory, fast_pissa_adapters(model))
         return out
 
     save_pretrained._unsloth_fast_pissa = True

@@ -677,8 +677,21 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     from PIL import Image
 
     name = frame.format.name
+    color = {}
+    if (
+        name.startswith("yuv")
+        and frame.colorspace == 1  # AVCOL_SPC_BT709
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_BT709", "1") != "0"
+    ):
+        # Equal matrices skip sws_setColorspaceDetails (BT.601 result); DEFAULT forces the tagged inverse for RGB.
+        color = dict(
+            src_colorspace = "ITU709",
+            dst_colorspace = "DEFAULT",
+            src_color_range = "JPEG" if frame.color_range == 2 or name.startswith("yuvj") else "MPEG",
+            dst_color_range = "JPEG",
+        )
     if name in _H3_RGB24_FORMATS:
-        image = frame.to_image()
+        image = frame.to_image(**color)
         return image if image.mode == "RGB" else image.convert("RGB")
     source = frame
     if frame.width % 32:
@@ -714,7 +727,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
             graph, src, sink = cached
         src.push(frame)
         source = sink.pull()
-    rgb = source.to_ndarray(format = "gbrpf32le")[: frame.height, : frame.width]
+    rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
     return Image.fromarray(h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3]), "RGB")
 
 
@@ -993,14 +1006,8 @@ def _fit_h3_video_frame(
 
 
 def _h3_video_track(container: Any) -> int:
-    videos = container.streams.video
-    # "0": always decode the first video stream, not the one the container marks as default.
-    if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
-        for index, stream in enumerate(videos):
-            flags = getattr(stream, "disposition", 0) or 0
-            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
-                return index
-    return 0
+    from .video_frames import default_video_track
+    return default_video_track(container, "UNSLOTH_H3_DEFAULT_VIDEO_TRACK")
 
 
 def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Optional[float]]:
@@ -2678,7 +2685,12 @@ class H3NativeServerSlot:
             self._stop_locked("idle timeout")
 
 
-def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
+def transcode_video_to_mp4(
+    source: Path,
+    *,
+    fps: int,
+    h3: bool = False,
+) -> bytes:
     """Convert sd.cpp's container (MJPG or uncompressed AVI, WebM) to H.264/AAC MP4 entirely in PyAV, not Diffusers, so the no-torch native runtime can export the clip."""
     import av
 
@@ -2688,7 +2700,17 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
     try:
         with av.open(str(source)) as src, av.open(str(target), mode = "w", format = "mp4") as dst:
             source_video = src.streams.video[0]
-            from .video_encode import add_x264_stream
+            from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
+
+            # The lossless H3 transport carries full-range BGR. Leave Restyle and older YUV transports alone.
+            reference = (
+                h3
+                and source_video.codec_context.name == "rawvideo"
+                and source_video.codec_context.pix_fmt == "bgr24"
+                and os.environ.get("UNSLOTH_H3_NATIVE_REFERENCE_COLOR", "1") != "0"
+            )
+            reformatter = x264_reformatter(av, reference = reference)
+            rgb = x264_reformatter(av, reference = reference)
 
             # The Diffusers export's stream: frame threads, and libx264 capped at AVX2 so output depends on frames only.
             output_video = add_x264_stream(
@@ -2696,6 +2718,7 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
                 fps,
                 int(source_video.codec_context.width),
                 int(source_video.codec_context.height),
+                reference_color = reference,
             )
 
             source_audio = src.streams.audio[0] if src.streams.audio else None
@@ -2713,7 +2736,12 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
             for packet in src.demux(*selected):
                 for frame in packet.decode():
                     if packet.stream.type == "video":
-                        if frame.format.name.startswith("yuvj"):
+                        if reference:
+                            # Match the RGB save path. Direct BGR to YUV uses different swscale rounding.
+                            frame = reference_x264_frame(
+                                rgb.reformat(frame, format = "rgb24"), reformatter
+                            )
+                        elif frame.format.name.startswith("yuvj"):
                             # MJPG yuvj is full range; RGB avoids a limited-range stretch.
                             pts, time_base = frame.pts, frame.time_base
                             frame = av.VideoFrame.from_ndarray(

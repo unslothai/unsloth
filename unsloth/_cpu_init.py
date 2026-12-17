@@ -62,18 +62,43 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
-# TRL's availability checks are always-truthy tuples on transformers >= 5.3; trl is optional.
-from .import_fixes import fix_trl_vllm_ascend
+# vLLM >= 0.12 renamed GuidedDecodingParams -> StructuredOutputsParams, and TRL's availability checks are
+# always-truthy tuples on transformers >= 5.3; both must run before install_cpu_training_defaults() imports TRL.
+from .import_fixes import (
+    fix_trl_vllm_ascend,
+    fix_vllm_guided_decoding_params,
+    fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
+)
 
-try:
-    fix_trl_vllm_ascend()
-except Exception:
-    pass
-del fix_trl_vllm_ascend
+for _cpu_vllm_trl_fix in (
+    fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
+    fix_vllm_guided_decoding_params,
+    fix_trl_vllm_ascend,
+):
+    try:
+        _cpu_vllm_trl_fix()
+    except Exception:
+        pass
+del (
+    _cpu_vllm_trl_fix,
+    fix_trl_vllm_ascend,
+    fix_vllm_guided_decoding_params,
+    fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
+)
 
 # After fix_trl_vllm_ascend: on TRL <= 0.28 with transformers >= 5.3, trl.DPOTrainer / GRPOTrainer / RLOOTrainer only
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
 install_cpu_training_defaults()
+
+# As on the GPU route: accelerate's autocast forward wrapper stays inside train / evaluate / predict.
+try:
+    from ._accelerate_amp_scope import install_accelerate_amp_scope
+    install_accelerate_amp_scope()
+except Exception:
+    pass
 
 # TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
 from .import_fixes import fix_trl_fused_lm_head_backbone
@@ -1016,7 +1041,13 @@ def _parent_create_optimizer(trainer, *args, **kwargs):
     if isinstance(trainer, UnslothTrainer):
         return super(UnslothTrainer, trainer).create_optimizer(*args, **kwargs)
     from transformers import Trainer
-    return Trainer.create_optimizer(trainer, *args, **kwargs)
+
+    # Trainer.create_optimizer is the routing hook below: call what it wraps, or a frozen pipeline stage that
+    # falls back here would be routed straight back.
+    method = Trainer.create_optimizer
+    while getattr(method, "_unsloth_cpu_lr_groups", False) and hasattr(method, "__wrapped__"):
+        method = method.__wrapped__
+    return method(trainer, *args, **kwargs)
 
 
 class UnslothTrainer(_SFTTrainer):
@@ -1026,6 +1057,11 @@ class UnslothTrainer(_SFTTrainer):
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return _parent_create_optimizer(self, *args, **kwargs)
         model = self.model
+        # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
+        pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
+        if pipeline_stage and not any(p.requires_grad for p in model.parameters()):
+            # A frozen stage (adapters on later layers only) keeps the stock empty groups.
+            return _parent_create_optimizer(self, *args, **kwargs)
         decay = set(self.get_decay_parameter_names(model))
         custom = getattr(self, "optimizer_cls_and_kwargs", None)
         if custom is not None:
@@ -1082,7 +1118,7 @@ class UnslothTrainer(_SFTTrainer):
                 row_groups.setdefault((by_rows, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
-        if ratio is not None and not lora_b_ids:
+        if ratio is not None and not lora_b_ids and not pipeline_stage:
             raise ValueError(
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
@@ -1180,10 +1216,51 @@ _install_cpu_trainer_module()
 del _install_cpu_trainer_module
 
 
+def _cpu_cp_config(args, kwargs):
+    if "args" in kwargs:
+        return kwargs["args"]
+    # The config is not always second: DPOTrainer(model, ref_model, args), GRPOTrainer(model, reward_funcs, args).
+    for item in args[1:]:
+        if hasattr(item, "context_parallel_size"):
+            return item
+    return args[1] if len(args) > 1 else None
+
+
+def _cpu_config_cp_size(args, kwargs):
+    size = getattr(_cpu_cp_config(args, kwargs), "context_parallel_size", None)
+    if "context_parallel_size" in kwargs:
+        size = kwargs["context_parallel_size"]
+    if isinstance(size, int) and not isinstance(size, bool) and size > 1:
+        return size
+    return None
+
+
+def _cpu_cp_sft_trainer(trainer_cls) -> bool:
+    """SFTTrainer and subclasses, but not TRL trainers built on it: GKDTrainer's teacher would stay unsharded."""
+    return (
+        isinstance(_SFTTrainer, type)
+        and issubclass(trainer_cls, _SFTTrainer)
+        and not any(
+            klass is not _SFTTrainer and (klass.__module__ or "").split(".")[0] == "trl"
+            for klass in trainer_cls.__mro__
+            if issubclass(klass, _SFTTrainer)
+        )
+    )
+
+
+def _refuse_cpu_cp(trainer_cls, size):
+    raise NotImplementedError(
+        f"Unsloth: context_parallel_size = {size} was requested for {trainer_cls.__name__}, but on the CPU backend "
+        "context parallelism is supported with SFTTrainer / UnslothTrainer only; every rank would otherwise train "
+        "on the whole sequence as plain data parallel. Use SFTTrainer, run DPO / GRPO context parallelism on GPUs, "
+        "or set context_parallel_size = 1."
+    )
+
+
 def _cpu_cp_requested(args, kwargs) -> bool:
     from .parallel_env import env_cp_size
 
-    config = kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None)
+    config = _cpu_cp_config(args, kwargs)
     size = getattr(config, "context_parallel_size", None)
     if "context_parallel_size" in kwargs:
         # The keyword wins over the config, and None opts out like 1 (context_parallel.patch_sft_trainer).
@@ -1221,6 +1298,37 @@ def _cpu_ulysses_collate(collator, examples):
     batch["packed_seq_lengths"] = torch.tensor(lengths, dtype = torch.int32)
     _mask_padding_free_boundary_labels(batch)
     return batch
+
+
+def _install_cpu_repeat_sampler_resume(cls):
+    # The CPU backend runs stock TRL, bypassing the generated trainers' epoch hook.
+    original = getattr(cls, "get_train_dataloader", None)
+    if original is None or getattr(original, "_unsloth_cpu_repeat_resume", False):
+        return
+
+    @functools.wraps(original)
+    def get_train_dataloader(self, *args, **kwargs):
+        loader = original(self, *args, **kwargs)
+        batch = getattr(loader, "batch_sampler", None)
+        if batch is None or hasattr(batch, "set_epoch"):
+            return loader
+        inner = getattr(batch, "batch_sampler", None)
+        sampler = getattr(batch if inner is None else inner, "sampler", None)
+        if sampler is None or hasattr(sampler, "_unsloth_tp_set_epoch"):
+            return loader
+        helper = _load_by_file("_cpu_repeat_sampler", "utils", "repeat_sampler.py")
+        helper.make_repeat_sampler_resumable(sampler)
+        return helper.forward_repeat_sampler_set_epoch(loader)
+
+    get_train_dataloader._unsloth_cpu_repeat_resume = True
+    cls.get_train_dataloader = get_train_dataloader
+
+
+# install_cpu_training_defaults already imported the available preference trainers.
+for _kind in ("GRPO", "RLOO"):
+    _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
+    _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
+del _kind, _module
 
 
 def _install_cpu_parallel_resume_guard():
@@ -1454,6 +1562,51 @@ def _install_cpu_context_parallel():
             setattr(self, key, value)
 
     _SFTConfig.__init__ = config_with_cp_fields
+
+    # GPU scripts pass CP fields to DPOConfig / GRPOConfig, even at size 1.
+    import trl
+
+    for name in ("DPOConfig", "GRPOConfig"):
+        try:
+            rl_config = getattr(trl, name, None)
+        except Exception:  # trl's lazy import of one config can fail on an optional dependency
+            rl_config = None
+        if not isinstance(rl_config, type) or "context_parallel_size" in getattr(
+            rl_config, "__dataclass_fields__", {}
+        ):
+            continue
+        rl_init = rl_config.__init__
+
+        def rl_config_with_cp_fields(
+            self,
+            *args,
+            _init = rl_init,
+            **kwargs,
+        ):
+            cp = {key: kwargs.pop(key, default) for key, default in zip(cp_keys, cp_defaults)}
+            _init(self, *args, **kwargs)
+            for key, value in cp.items():
+                setattr(self, key, value)
+
+        functools.update_wrapper(rl_config_with_cp_fields, rl_init)
+        rl_config.__init__ = rl_config_with_cp_fields
+
+    try:
+        from transformers import Trainer as _Trainer
+    except ImportError:
+        _Trainer = None
+    if isinstance(_Trainer, type):
+        trainer_init = _Trainer.__init__
+
+        @functools.wraps(trainer_init)
+        def refuse_non_sft_cp(self, *args, **kwargs):
+            if not _cpu_cp_sft_trainer(type(self)):
+                size = _cpu_config_cp_size(args, kwargs)
+                if size is not None:
+                    _refuse_cpu_cp(type(self), size)
+            return trainer_init(self, *args, **kwargs)
+
+        _Trainer.__init__ = refuse_non_sft_cp
     state = {}
 
     @functools.wraps(original_init)
@@ -1476,6 +1629,11 @@ def _install_cpu_context_parallel():
     @functools.wraps(original_init)
     def __init__(self, *args, **kwargs):
         requested = _cpu_cp_requested(args, kwargs)
+        if not _cpu_cp_sft_trainer(type(self)):
+            size = _cpu_config_cp_size(args, kwargs)
+            if size is not None:
+                _refuse_cpu_cp(type(self), size)
+            requested = False
         if requested and "init" not in state:
             current = trainer_cls.__init__
             trainer_cls.__init__ = (
@@ -1586,6 +1744,7 @@ _raw_text = _load_dataprep("raw_text")
 RawTextDataLoader = _raw_text.RawTextDataLoader
 TextPreprocessor = _raw_text.TextPreprocessor
 load_ebook_dataset = _load_dataprep("ebooks").load_ebook_dataset
+load_pretokenized_dataset = _load_dataprep("pretokenized").load_pretokenized_dataset
 del _raw_text, _load_dataprep
 
 __all__ = [
@@ -1611,6 +1770,7 @@ __all__ = [
     "RawTextDataLoader",
     "TextPreprocessor",
     "load_ebook_dataset",
+    "load_pretokenized_dataset",
     "DEVICE_TYPE",
     "DEVICE_TYPE_TORCH",
     "DEVICE_COUNT",

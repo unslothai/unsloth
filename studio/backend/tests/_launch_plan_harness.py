@@ -45,6 +45,7 @@ CUDA_CARDS = {
     16: ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
     24: ("NVIDIA GeForce RTX 4090", "8.9"),
     32: ("NVIDIA GeForce RTX 5090", "12.0"),
+    40: ("NVIDIA A100-PCIE-40GB", "8.0"),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -82,13 +83,21 @@ PROFILES = {
         "qsa_rows": True,
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
+    "lmr": {"lm_reserve_lib": True},
+    "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
     "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
-    "x4": {"width": 4},
+    "x4": {"width": 4, "prebuilt": True},
+    "x4_kv_f16": {"width": 4, "prebuilt": True, "kv": "f16"},
+    "x4_cudastep_off": {"width": 4, "prebuilt": True, "env": {"UNSLOTH_QWEN4_KV_CUDA_STEP": "off"}},
+    "x4_used182": {"width": 4, "prebuilt": True, "vram_used_mib": 182},
+    "x4_used256": {"width": 4, "prebuilt": True, "vram_used_mib": 256},
+    "x4_used512": {"width": 4, "prebuilt": True, "vram_used_mib": 512},
+    "x4_np4_used1792": {"width": 4, "prebuilt": True, "n_parallel": 4, "vram_used_mib": 1792},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
@@ -214,6 +223,11 @@ def cells(full = None):
         add("cuda-linux", model, 8, 4, 64, "x8")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 8, 4, 64, "x8_share_off")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_kv_f16")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_cudastep_off")
+    for used in (182, 256, 512):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, f"x4_used{used}")
+    add("cuda-linux", "qwen4_35b_a3b_q8kxl", 40, 3, 64, "x4_np4_used1792")
     for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         for vram in (16, 24):
             add("vulkan-linux", model, vram, 4, 32, "igpu")
@@ -239,6 +253,13 @@ def cells(full = None):
                 add("cuda-linux", model, vram, 3, ram, "txt16_kvr")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 128, "txt16_kvr_pw_off")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 3, 128, "txt16_kvr")
+    for group in ("cuda-linux", "cuda-win"):
+        for ram in (16, 32):
+            add(group, "qwen4_35b_a3b_q4kxl", 24, 4, ram, "lmr")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 32, "lmr_off")
+    add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 24, 4, 32, "lmr")
+    for vram in (12, 16):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl", vram, 4, 32, "lmr")
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -663,6 +684,13 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
+    held = PROFILES[cell["profile"]].get("vram_used_mib", 0)
+    if held:
+        free -= held
+        if spec:
+            parts = spec.split("|")
+            parts[2] = str(int(parts[2]) - held)
+            spec = "|".join(parts)
     if spec:
         os.environ["FAKE_GPU"] = spec
     else:
@@ -813,6 +841,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 os.link(os.path.join(src, name), os.path.join(dst, name))
         model_path = os.path.join(dst, os.path.basename(model_path))
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
+    if prof.get("prebuilt"):
+        # Managed unslothai CUDA prebuilt with #501 (q8_0 KV decodes near f16).
+        import utils.llama_cpp_freshness as _fresh
+        _fresh.read_install_marker = lambda _binary = None: {
+            "binary_repo": "unslothai/llama.cpp",
+            "binary_release_tag": "b13171-mix-b01aa90",
+            "backend": "cuda",
+            "supported_sms": [75, 80, 86, 89, 90, 100, 120],
+        }
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     if prof.get("qsa_rows"):
@@ -822,6 +859,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
+            d, g, name, *a, **k
+        )
+    if prof.get("lm_reserve_lib"):
+        _lm_reads = L._lib_reads_env
+        _lm_names = frozenset(
+            {
+                "LLAMA_MTP_DRAFT_HEAD_VIEW",
+                "LLAMA_MOE_LAYER_MAJOR_PARTIAL",
+                "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_UNION",
+                "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_BATCH",
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _lm_names or _lm_reads(
             d, g, name, *a, **k
         )
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))

@@ -58,7 +58,35 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
+    rl?: RlMetricPoint[];
   } | null;
+}
+
+export interface RlMetrics {
+  reward?: number;
+  reward_std?: number;
+  kl?: number;
+  completion_length?: number;
+  clipped_ratio?: number;
+  rewards?: Record<string, number>;
+  /** Held-out evaluation (GRPO with eval_steps): the same numbers on the eval prompts. */
+  eval_reward?: number;
+  eval_reward_std?: number;
+  eval_kl?: number;
+  eval_completion_length?: number;
+  eval_rewards?: Record<string, number>;
+  /** DPO / ORPO / KTO: implicit rewards of the chosen and rejected responses. */
+  chosen_reward?: number;
+  rejected_reward?: number;
+  reward_margin?: number;
+  /** Share of pairs whose chosen reward beats the rejected one (DPO, ORPO). */
+  reward_accuracy?: number;
+  log_odds_ratio?: number;
+  nll_loss?: number;
+}
+
+export interface RlMetricPoint extends RlMetrics {
+  step: number;
 }
 
 export interface TrainingMetricsResponse {
@@ -87,6 +115,7 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
+  rl_metrics?: RlMetrics | null;
 }
 
 export interface TrainingSeriesPoint {
@@ -135,6 +164,7 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  rlHistory: RlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;

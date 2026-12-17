@@ -75,6 +75,7 @@ def _image(home: Path, identifier: object) -> list[dict]:
 
 
 def _user_parts(home: Path, content) -> list[dict]:
+    images: list[dict] = []
     parts: list[dict] = []
     for item in content if isinstance(content, list) else []:
         if not isinstance(item, dict):
@@ -82,8 +83,8 @@ def _user_parts(home: Path, content) -> list[dict]:
         if item.get("type") == "text":
             parts += text_part(item.get("text"))
         elif item.get("type") == "file" and item.get("fileType") == "image":
-            parts = _image(home, item.get("fileIdentifier") or item.get("identifier")) + parts
-    return parts
+            images += _image(home, item.get("fileIdentifier") or item.get("identifier"))
+    return images + parts
 
 
 def _assistant_parts(steps) -> list[dict]:

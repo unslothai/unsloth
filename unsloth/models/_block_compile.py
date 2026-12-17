@@ -1402,8 +1402,18 @@ def _in_nonreentrant_checkpoint():
     )
 
 
-def _graphs_unsafe_moe(layer, note = True):
-    """MoE routing reads token counts the capture cannot hold; replay overwrites outputs."""
+# 16-bit MoE layers take graphs only on grad-mode calls: graphed no-grad calls (a checkpoint's first pass) returned NaN.
+# Quantized experts stay plain: they read group bounds on the host.
+# Auto mode needs unsloth_zoo's Triton grouped GEMM for all expert GEMMs (torch._grouped_mm copies offsets to host).
+_MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
+_MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
+_MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
+_MOE_GRAPHS_MIN_TORCH = "2.13"
+_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
+
+
+def _moe_layer(layer):
     moe = layer.__dict__.get("_unsloth_block_graphs_moe")
     if moe is None:
         # "experts" child: transformers 4.57 DeepSeek-V2 / V3, GLM4-MoE have no num_experts.
@@ -1414,12 +1424,134 @@ def _graphs_unsafe_moe(layer, note = True):
             for m in layer.modules()
         )
         layer.__dict__["_unsloth_block_graphs_moe"] = moe
-    if moe and note:
-        _rank0_note(
-            "moe",
-            "Unsloth: block CUDA graphs skip MoE layers; they run compiled without graphs.",
-        )
     return moe
+
+
+def _moe_16bit_experts(layer):
+    ok = layer.__dict__.get("_unsloth_block_graphs_moe_16bit")
+    if ok is None:
+        ok = True
+        for module in layer.modules():
+            if _experts_of(module) is None and module._modules.get("experts") is None:
+                continue
+            for tensor in (*module.parameters(), *module.buffers()):
+                if (
+                    type(tensor).__name__ in ("Params4bit", "Int8Params")
+                    or not tensor.is_floating_point()
+                    or tensor.element_size() < 2
+                    or hasattr(tensor, "quant_state")
+                ):
+                    ok = False
+                    break
+            if not ok:
+                break
+        layer.__dict__["_unsloth_block_graphs_moe_16bit"] = ok
+    return ok
+
+
+def _moe_graphs_static_reason(layer):
+    if not _moe_layer(layer):
+        return None
+    if not _MOE_GRAPHS:
+        return "MoE layer"
+    from packaging.version import Version
+
+    if Version(torch.__version__.split("+")[0]) < Version(_MOE_GRAPHS_MIN_TORCH):
+        return "MoE layer"
+    if not _moe_16bit_experts(layer):
+        return "quantized MoE experts"
+    if not _MOE_GRAPHS_FORCE:
+        return _moe_gemm_reason(layer)
+    return None
+
+
+def _moe_expert_device(layer):
+    for module in layer.modules():
+        if _experts_of(module) is None and module._modules.get("experts") is None:
+            continue
+        for tensor in (*module.parameters(), *module.buffers()):
+            return tensor.device
+    return None
+
+
+def _moe_gemm_reason(layer):
+    why = layer.__dict__.get("_unsloth_block_graphs_moe_gemm", False)
+    if why is False:
+        why = _moe_gemm_reason_uncached(layer)
+        layer.__dict__["_unsloth_block_graphs_moe_gemm"] = why
+    return why
+
+
+def _moe_fused_experts(layer):
+    found = False
+    for module in layer.modules():
+        child = module._modules.get("experts")
+        if child is None:
+            continue
+        experts = _experts_of(child)
+        stacks = experts._parameters if experts is not None else {}
+        if not any(
+            stacks.get(name) is not None and stacks[name].dim() == 3
+            for name in ("gate_up_proj", "down_proj")
+        ):
+            return False
+        found = True
+    return found
+
+
+def _moe_gemm_reason_uncached(layer):
+    if not _moe_fused_experts(layer):
+        return "MoE layer (per-expert loop)"
+    device = _moe_expert_device(layer)
+    if device is None or device.type != "cuda" or torch.version.hip:
+        return "MoE layer"
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if cap not in _MOE_GRAPHS_PROVEN_CAPS:
+        return f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
+    try:
+        from unsloth_zoo.temporary_patches import moe_utils
+    except Exception:
+        return "MoE layer"
+    rows = getattr(moe_utils, "_triton_grouped_mm_max_rows", None)
+    backend = getattr(moe_utils, "select_moe_backend", None)
+    if rows is None or backend is None:
+        return "MoE layer"
+    try:
+        if backend() != "grouped_mm":
+            return "MoE layer (MoE backend)"
+        if any(rows(index, kind) == 0 for kind in _MOE_TRITON_KINDS):
+            return "MoE layer (torch grouped GEMM)"
+    except Exception:
+        return "MoE layer"
+    for module in layer.modules():
+        if _experts_of(module) is None and module._modules.get("experts") is None:
+            continue
+        for name, param in module.named_parameters():
+            if param.requires_grad and "lora_" not in name:
+                return "MoE layer (trainable experts)"
+    return None
+
+
+def _graphs_unsafe_moe(layer, note = True):
+    if not _moe_layer(layer):
+        return False
+    why = _moe_graphs_static_reason(layer)
+    if why is None and torch.is_grad_enabled():
+        return False
+    if note:
+        if why is None:
+            _rank0_note(
+                "moe_no_grad",
+                "Unsloth: block CUDA graphs skip MoE layers in no-grad calls (the first pass of gradient "
+                "checkpointing); their grad-mode calls and recomputes use graphs.",
+            )
+        else:
+            _rank0_note(
+                "moe",
+                "Unsloth: block CUDA graphs skip MoE layers; they run compiled without graphs.",
+            )
+    return True
 
 
 def _graphs_unsafe_int8(layer, note = True):
@@ -1960,8 +2092,9 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "non-reentrant checkpointing"
     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
-    if _graphs_unsafe_moe(layer, note = False):
-        return "MoE layer"
+    why = _moe_graphs_static_reason(layer)
+    if why is not None:
+        return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
     if _flex_block_mask_call(args, kwargs, note = False):
@@ -2279,6 +2412,12 @@ def _region_recompile_limit(kinds):
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
 # Classes left eager unless UNSLOTH_BLOCK_COMPILE=1.
 _SKIP_UNLESS_FORCED = set()
+
+
+def _enters_cuda_stream(layer):
+    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
+    code = getattr(getattr(type(layer), "forward", None), "__code__", None)
+    return code is not None and {"cuda", "stream"} <= set(code.co_names)
 
 
 def _enabled():
@@ -5194,6 +5333,17 @@ def patch_block_compile(model):
     for layer, legacy in layers:
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
+            continue
+        if torch.version.hip is not None and _enters_cuda_stream(layer):
+            cause = (
+                f"{type(layer).__name__} is not block compiled on ROCm: its forward enters "
+                "torch.cuda.stream, which crashes the compiled backward"
+            )
+            if cause not in gated:
+                gated.append(cause)
+                print(f"Unsloth: {cause}.")
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", cause)
             continue
         if (
             type(layer).__name__ in _SKIP_UNLESS_FORCED

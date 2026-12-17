@@ -17,10 +17,33 @@ GEOMETRY_LATENTS = (32, 16, 4, 8)
 LOW_MEMORY_GEOMETRY_PX = (256, 128, 32, 64)
 LOW_MEMORY_ATTR = "_unsloth_video_seamfree_low_memory"
 STATS_ATTR = "_unsloth_video_seamfree_stats"
+# "0": try the HunyuanVideo-1.5 floor tile even when its priced decode cannot fit.
+PRICE_ENV = "UNSLOTH_VIDEO_VAE_SEAMFREE_PRICE"
+# HunyuanVideo-1.5 decodes all frames of a tile at once; its last up block keeps >= 3 full-resolution activations live.
+HV15_LIVE_FULL_RES = 3
+# Smallest batch x latent pixels whose MPS untiled decode ran out of memory: that size and larger take the tiles.
+MPS_OOM_ATTR = "_unsloth_video_mps_untiled_oom_px"
+# Apple MPS: a Wan decode whose peak fits runs untiled (seam-free and fastest there); "0" keeps the tiles.
+MPS_UNTILED_ENV = "UNSLOTH_VIDEO_VAE_MPS_UNTILED"
+# fp32 untiled peak per latent pixel on an M5 Max; the causal decode makes it independent of frame count.
+_MPS_UNTILED_BYTES_PER_LATENT_PIXEL = {8: 1.5 * 2**20, 16: 6 * 2**20}
+# Headroom x the estimate: torch 2.14's Metal convolutions hold far more outside the allocator than 2.15's.
+_MPS_MARGIN = 1.25
+_MPS_MARGIN_TORCH_214 = 3.0
+_MPS_MARGIN_BYTES = 2 * 2**30
 
 
 def disabled() -> bool:
     return (os.environ.get(SEAMFREE_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _price_enabled() -> bool:
+    return (os.environ.get(PRICE_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _device_free_bytes(device: Any) -> Optional[int]:
+    from .video_vae_untiled import _free_bytes
+    return _free_bytes(device)
 
 
 def _hv15(vae: Any) -> bool:
@@ -58,6 +81,45 @@ def tiles(vae: Any, height: int, width: int) -> tuple[int, int, list, list]:
     return th, tw, tile_starts(height, th, overlap), tile_starts(width, tw, overlap)
 
 
+def hv15_tile_bytes(vae: Any, z: Any, th: int, tw: int) -> Optional[int]:
+    """Lower bound of HunyuanVideo-1.5's decoder peak for one ``th`` x ``tw``-latent tile of ``z``; None if unreadable."""
+    try:
+        from .video_vae_untiled import _decoder_itemsize
+
+        channels = int(vae.decoder.conv_out.conv.in_channels)
+        temporal = int(getattr(vae.config, "temporal_compression_ratio", 4) or 4)
+        frames = (int(z.shape[2]) - 1) * temporal + 1
+        ratio = _ratio(vae)
+        itemsize = _decoder_itemsize(vae)
+    except Exception:  # noqa: BLE001
+        return None
+    return (
+        HV15_LIVE_FULL_RES
+        * max(1, int(z.shape[0]))
+        * channels
+        * frames
+        * (int(th) * ratio)
+        * (int(tw) * ratio)
+        * itemsize
+    )
+
+
+def floor_tile_cannot_fit(vae: Any, z: Any) -> bool:
+    """HunyuanVideo-1.5 floor tile larger than the stock tile whose lower-bound peak exceeds free memory (it would OOM)."""
+    if not _hv15(vae) or not _price_enabled():
+        return False
+    height, width = int(z.shape[-2]), int(z.shape[-1])
+    th, tw, _, _ = tiles(vae, height, width)
+    ch, cw = _caller_tile(vae)
+    if th * tw <= min(ch, height) * min(cw, width):
+        return False
+    need = hv15_tile_bytes(vae, z, th, tw)
+    if need is None:
+        return False
+    free = _device_free_bytes(getattr(z, "device", None))
+    return free is not None and need > free
+
+
 def _untiled(vae: Any, z: Any) -> Any:
     """The VAE's own untiled decode of one tile, every frame."""
     prev = vae.use_tiling
@@ -68,6 +130,46 @@ def _untiled(vae: Any, z: Any) -> Any:
         return vae._decode(z, return_dict = False)[0]
     finally:
         vae.use_tiling = prev
+
+
+def _device_type(z: Any) -> str:
+    return str(getattr(getattr(z, "device", None), "type", ""))
+
+
+def _mps_free_bytes() -> int:
+    import torch
+    return int(torch.mps.recommended_max_memory()) - int(torch.mps.driver_allocated_memory())
+
+
+def _mps_margin() -> float:
+    import torch
+
+    from .video_vae_mps_pertap import torch_version_tuple
+    return (
+        _MPS_MARGIN if torch_version_tuple(torch.__version__) >= (2, 15) else _MPS_MARGIN_TORCH_214
+    )
+
+
+def _mps_untiled_fits(vae: Any, z: Any) -> bool:
+    if (os.environ.get(MPS_UNTILED_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if _hv15(vae) or vae.__dict__.get(LOW_MEMORY_ATTR, False) or _device_type(z) != "mps":
+        return False
+    coef = _MPS_UNTILED_BYTES_PER_LATENT_PIXEL.get(_ratio(vae))
+    if coef is None or z.dim() != 5:
+        return False
+    batch, _, frames, height, width = (int(v) for v in z.shape)
+    if batch * height * width >= vae.__dict__.get(MPS_OOM_ATTR, float("inf")):
+        return False
+    ratio = _ratio(vae)
+    itemsize = max(2, int(z.element_size()))
+    output = batch * 3 * ((frames - 1) * 4 + 1) * height * ratio * width * ratio * 4
+    need = int(coef * itemsize / 4 * batch * height * width + output)
+    try:
+        free = _mps_free_bytes()
+    except Exception:  # noqa: BLE001 - unreadable: keep the tiles
+        return False
+    return need * _mps_margin() + _MPS_MARGIN_BYTES <= free
 
 
 def tiled_decode(vae: Any, z: Any) -> Any:
@@ -105,6 +207,29 @@ def tiled_decode(vae: Any, z: Any) -> Any:
     return dec
 
 
+def _mps_untiled(vae: Any, z: Any, stats: dict) -> Optional[Any]:
+    """Untiled decode on MPS when it fits, else None; an OOM frees the partial decode first."""
+    if not _mps_untiled_fits(vae, z):
+        return None
+    try:
+        dec = _untiled(vae, z)
+    except Exception as exc:  # noqa: BLE001
+        from .video_vae_untiled import _is_oom
+        if not _is_oom(exc):
+            raise
+        dec = None
+    if dec is None:
+        from .diffusion_vae_oom import clear_partial_decode
+
+        clear_partial_decode(vae, z)
+        px = int(z.shape[0]) * int(z.shape[-2]) * int(z.shape[-1])
+        vae.__dict__[MPS_OOM_ATTR] = min(px, vae.__dict__.get(MPS_OOM_ATTR, px))
+        stats["mps_untiled_oom"] = stats.get("mps_untiled_oom", 0) + 1
+        return None
+    stats["mps_untiled"] = stats.get("mps_untiled", 0) + 1
+    return dec
+
+
 def install(
     vae: Any,
     logger: Any = None,
@@ -125,7 +250,23 @@ def install(
     def _tiled_decode(self: Any, z: Any, *args: Any, **kwargs: Any) -> Any:
         if disabled():
             return stock(z, *args, **kwargs)
-        stats = self.__dict__.setdefault(STATS_ATTR, {"seamfree": 0, "oom_fallback": 0})
+        stats = self.__dict__.setdefault(
+            STATS_ATTR, {"seamfree": 0, "oom_fallback": 0, "priced_stock": 0}
+        )
+        if floor_tile_cannot_fit(self, z):
+            stats["priced_stock"] = stats.get("priced_stock", 0) + 1
+            if logger is not None:
+                logger.info(
+                    "video.vae_seamfree_tiles: %s %s-latent tiles of %d latent frames cannot fit in free memory; this "
+                    "decode takes the stock tiles",
+                    type(self).__name__,
+                    "x".join(str(v) for v in tiles(self, int(z.shape[-2]), int(z.shape[-1]))[:2]),
+                    int(z.shape[2]),
+                )
+            return stock(z, *args, **kwargs)
+        dec = _mps_untiled(self, z, stats)
+        if dec is not None:
+            return _wrap(dec, args, kwargs)
         try:
             dec = tiled_decode(self, z)
         except Exception as exc:  # noqa: BLE001
@@ -147,6 +288,9 @@ def install(
                 )
             return stock(z, *args, **kwargs)
         stats["seamfree"] += 1
+        return _wrap(dec, args, kwargs)
+
+    def _wrap(dec: Any, args: tuple, kwargs: dict) -> Any:
         if hv15:
             return dec
         return_dict = args[0] if args else kwargs.get("return_dict", True)
@@ -179,6 +323,12 @@ def uninstall(vae: Any) -> None:
         vae.__dict__.pop("tiled_decode", None)
     else:
         vae.tiled_decode = own
-    for name in ("_unsloth_last_decode_tile", "_unsloth_wide_weights", STATS_ATTR, LOW_MEMORY_ATTR):
+    for name in (
+        "_unsloth_last_decode_tile",
+        "_unsloth_wide_weights",
+        STATS_ATTR,
+        LOW_MEMORY_ATTR,
+        MPS_OOM_ATTR,
+    ):
         vae.__dict__.pop(name, None)
     vae._unsloth_video_seamfree = False
