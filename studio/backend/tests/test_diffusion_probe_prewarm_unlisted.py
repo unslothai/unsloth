@@ -113,7 +113,7 @@ def _unlisted_expected(cap, producer):
     return out
 
 
-@pytest.mark.parametrize("cap", [(8, 6), (8, 7), (9, 0), (12, 1)])
+@pytest.mark.parametrize("cap", [(8, 6), (8, 7), (9, 0), (10, 3), (12, 1)])
 @pytest.mark.parametrize("producer", [False, True])
 def test_unlisted_warm_jobs_cover_the_unlisted_probes(monkeypatch, cap, producer):
     _fake_card(monkeypatch, cap)
@@ -149,7 +149,7 @@ def test_switches_leave_unlisted_cards_unwarmed(monkeypatch, env):
     assert seen == []
 
 
-@pytest.mark.parametrize("cap", [(10, 0), (10, 3), (7, 5)])
+@pytest.mark.parametrize("cap", [(10, 0), (7, 5)])
 def test_sm100_and_turing_warm_nothing(monkeypatch, cap):
     _fake_card(monkeypatch, cap)
     seen = _record_launches(monkeypatch)

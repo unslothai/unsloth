@@ -2191,8 +2191,12 @@ def _warm_gelu_exhaustive(dev: Any) -> None:
 
 
 def _unlisted_warm_wanted(cap: tuple) -> bool:
-    """Unlisted-arch warm-up, minus sm_10x: sm100_arm runs other kernels there, so warming rotq_h16 would be wasted."""
-    if _env_mode(PROBE_PREWARM_UNLISTED_ENV) == "off" or int(cap[0]) == 10:
+    """Unlisted-arch warm-up, minus sm100_arm's archs (sm_100 only; sm_103 takes the unlisted route)."""
+    if _env_mode(PROBE_PREWARM_UNLISTED_ENV) == "off":
+        return False
+    from .diffusion_int8_sm100 import arch_ok as sm100_arch
+
+    if sm100_arch(cap):
         return False
     return rotquant_config(cap) is None and unlisted_wanted(cap)
 
