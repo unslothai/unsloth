@@ -623,7 +623,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
     tree = ast.parse(src)
     line0 = inspect.getsourcelines(LlamaCppBackend.load_model)[1] - 1
 
-    # The helper sizes from the emitted batch for a given slot count.
     helpers = [
         node
         for node in ast.walk(tree)
@@ -632,10 +631,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
     assert len(helpers) == 1, "load_model must define _ubatch_for_slots exactly once"
     assert "_emitted_n_batch(n_batch,slots)" in "".join(ast.unparse(helpers[0]).split())
 
-    # Every site that records the micro-batch must derive it from the slot count it will
-    # launch with, or restore a snapshot whose value was itself so derived. Checked per
-    # site rather than by a total, so a new correct re-derivation passes and a wrong one
-    # fails naming its line.
+    # Each record site is checked alone: derive from launch slots, or restore a snapshot that did.
     recorded = {"_effective_ubatch", "_launched_ubatch"}
     nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
     local_defs = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
@@ -648,7 +644,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         return set()
 
     def _scope_nodes(scope):
-        """Nodes of ``scope`` itself, not of the functions nested in it."""
         stack = list(ast.iter_child_nodes(scope))
         while stack:
             node = stack.pop()
@@ -701,7 +696,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         )
 
     def _position(target, name):
-        """Index path of ``name`` inside an assignment target, or None."""
         if isinstance(target, ast.Name):
             return () if target.id == name else None
         if isinstance(target, (ast.Tuple, ast.List)):
@@ -711,7 +705,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         return None
 
     def _bindings(name, scope):
-        """(path, value) for each binding of ``name`` in the nearest scope that binds it."""
         while scope is not None:
             found = [
                 (path, pair[1])
@@ -731,7 +724,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         path = (),
         seen = frozenset(),
     ):
-        """Whether ``value``, read at ``path``, holds a micro-batch derived from launch slots."""
+        """True if ``value`` at ``path`` derives from launch slots; None for a cycle or a reused name."""
         if value is None:
             return False
         if _is_derive(value):
@@ -739,26 +732,25 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         if isinstance(value, ast.Call):
             return isinstance(value.func, ast.Name) and _func_derives(value.func.id, frozenset())
         if isinstance(value, ast.Name) and value.id in recorded:
-            return True  # a snapshot of a record, itself checked at its own site
+            return True
         if isinstance(value, ast.Tuple):
             if not path:
                 return False
             if path[0] >= len(value.elts):
-                return None  # another meaning of a reused name, not this record
+                return None
             return _value_ok(value.elts[path[0]], scope, path[1:], seen)
         if isinstance(value, (ast.Dict, ast.Set, ast.List, ast.ListComp, ast.Constant)) and path:
-            return None  # a reused name bound to something no record unpacks
+            return None
         if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
             return _value_ok(value.value, scope, (value.slice.value, *path), seen)
         if isinstance(value, ast.Name):
             key = (value.id, id(scope), path)
             if key in seen:
-                return None  # a loop through the same binding adds nothing
+                return None
             seen = seen | {key}
             found, owner = _bindings(value.id, scope)
             verdicts = [_value_ok(v, owner, (*p, *path), seen) for p, v in found]
             relevant = [v for v in verdicts if v is not None]
-            # None: every binding was a cycle or another meaning; the caller decides.
             return all(relevant) if relevant else None
         return False
 
@@ -770,7 +762,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         targets, value = pair
         sites.append(node.lineno)
         if isinstance(value, ast.Call) and _is_derive(value):
-            # A direct record names the live slot count, never a stale one.
             ok = _is_derive(value, "n_parallel")
         else:
             paths = [
