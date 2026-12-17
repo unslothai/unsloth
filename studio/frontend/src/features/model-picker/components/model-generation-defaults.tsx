@@ -81,6 +81,9 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
     null,
   );
+  // The PUT replaces the model's whole entry, so a failed read must not stand in for "none saved".
+  const [readFailed, setReadFailed] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -91,15 +94,16 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     setMaxTokens(null);
     setSeed(null);
     setMinPMode(null);
+    setReadFailed(false);
     readSavedSampling(modelId, controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) setSaved(value);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setSaved(null);
+        if (!controller.signal.aborted) setReadFailed(true);
       });
     return () => controller.abort();
-  }, [modelId]);
+  }, [modelId, readAttempt]);
 
   const loaded = saved !== undefined;
   const value = (key: keyof Sampling): number =>
@@ -213,6 +217,20 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           system prompt keeps it.
         </p>
       </div>
+
+      {readFailed ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted px-3 py-2 text-ui-12 text-muted-foreground">
+          <span>Couldn't read this model's saved settings.</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setReadAttempt((attempt) => attempt + 1)}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
 
       {rememberParamsPerModel ? null : (
         <p className="rounded-md border border-border bg-muted px-3 py-2 text-ui-12 leading-relaxed text-muted-foreground">

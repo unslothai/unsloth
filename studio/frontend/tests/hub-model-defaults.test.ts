@@ -135,3 +135,24 @@ test("the Hub opens Advanced, and a row menu opens the config through the inspec
     /useConfigureIntent\(\s*configureIntent,\s*showRunAction && onConfigure && selected/,
   );
 });
+
+test("a failed read of saved sampling keeps the section locked instead of saving over it", () => {
+  const generation = read(
+    "features/model-picker/components/model-generation-defaults.tsx",
+  );
+  // The server's PUT replaces the whole entry: treating a failed read as "none saved" would null
+  // every saved field the user did not touch on the next Save.
+  assert.match(
+    generation,
+    /\.catch\(\(\) => \{\s*if \(!controller\.signal\.aborted\) \{?\s*setReadFailed\(true\);/,
+  );
+  assert.doesNotMatch(
+    generation,
+    /\.catch\(\(\) => \{\s*if \(!controller\.signal\.aborted\) \{?\s*setSaved\(null\)/,
+  );
+  assert.match(
+    generation,
+    /if \(!loaded \|\| typedSeed === "invalid" \|\| !dirty\) \{?\s*return;?/,
+  );
+  assert.match(generation, /\}, \[modelId, readAttempt\]\);/);
+});
