@@ -212,10 +212,13 @@ def _output_head(trainer, model):
             active = getattr(mod, "active_adapter", ())
         if isinstance(active, str):
             active = (active,)
-        present = [name for name in (active or ()) if name in saved]
-        if len(present) > 1:
-            return None
-        return saved[present[0]] if len(present) == 1 else orig
+        active = list(active or ())
+        names = getattr(mod, "_adapters", None)
+        names = saved if names is None else names
+        # PEFT runs original_module unless every active adapter has a saved copy, then copy [0].
+        if not active or any(name not in names or name not in saved for name in active):
+            return orig
+        return saved[active[0]] if len(active) == 1 else None
 
     head = _unwrap_saved(head)
     # A LoRA head computes more than weight @ h; leave it to its own forward.

@@ -178,3 +178,21 @@ def test_hidden_state_scoring_and_opd_exact_parity_with_modules_to_save(monkeypa
     torch.testing.assert_close(logps_fused * mask, logps_ref * mask, rtol = 1e-5, atol = 1e-5)
     torch.testing.assert_close(grad_h_fused, grad_h_ref, rtol = 1e-5, atol = 1e-5)
     torch.testing.assert_close(grad_w_fused, grad_w_ref, rtol = 1e-5, atol = 1e-5)
+
+
+def test_mixed_active_adapters_follow_peft_passthrough(monkeypatch):
+    dpo_mod, fused_head, _, _, _, _unsloth_gkd_dense_head = _imports(monkeypatch)
+    model = _make_peft_mts(tied = False)
+    wrapper = model.get_output_embeddings()
+    base_linear = wrapper.original_module
+    hidden = torch.randn(2, 3, 32)
+    dummy_trainer = types.SimpleNamespace()
+    # An active adapter without a saved copy sends PEFT to original_module.
+    wrapper._active_adapter = ["default", "other"]
+    try:
+        torch.testing.assert_close(wrapper(hidden), base_linear(hidden))
+        assert _unsloth_gkd_dense_head(model) is base_linear
+        assert fused_head(model)[0] is base_linear
+        assert dpo_mod._output_head(dummy_trainer, model)[1][0] is base_linear.weight
+    finally:
+        wrapper._active_adapter = "default"
