@@ -33,13 +33,22 @@ def _advantages(
 
 
 @pytest.mark.parametrize(
-    "nproc, peer_rewards_differ",
-    [(2, False), (4, False), (2, True)],
-    ids = ["tp2", "dp2_tp2", "tp2_peer_rewards_differ"],
+    "nproc, peer_rewards_differ, explicit, custom",
+    [
+        (2, False, False, False),
+        (4, False, False, False),
+        (2, True, False, False),
+        (2, False, True, False),
+        (2, False, False, True),
+    ],
+    ids = ["tp2", "dp2_tp2", "tp2_peer_rewards_differ", "tp2_explicit_batch", "tp2_custom"],
 )
 def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
-    tmp_path, nproc, peer_rewards_differ
+    tmp_path, nproc, peer_rewards_differ, explicit, custom
 ):
+    if custom:
+        # Earlier releases can restrict rollout_func to vLLM or pass different arguments.
+        pytest.importorskip("trl", minversion = "1.20.0")
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
     env = dict(
@@ -48,6 +57,8 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
         OMP_NUM_THREADS = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "c"),
         UNSLOTH_TEST_PEER_REWARDS_DIFFER = "1" if peer_rewards_differ else "0",
+        UNSLOTH_TEST_EXPLICIT_GENERATION_BATCH = "1" if explicit else "0",
+        UNSLOTH_TEST_CUSTOM_ROLLOUT = "1" if custom else "0",
     )
     for key in (
         "UNSLOTH_PP_SIZE",
@@ -96,11 +107,13 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
     replicas = results[::2]
     for algo in ("grpo", "rloo"):
         steps = len(replicas[0][algo]["steps"])
-        assert steps == 2, replicas[0][algo]
+        assert steps == (1 if explicit else 2), replicas[0][algo]
         seen = 0
         for step in range(steps):
             draws = [res[algo]["draws"][step] for res in replicas]
             scores = [s for d in draws for s in d["scores"]]
+            if explicit:
+                assert len(scores) == 4
             assert len(set(scores)) == len(scores), scores
             expected = _advantages(algo, scores)
             local = len(draws[0]["scores"])

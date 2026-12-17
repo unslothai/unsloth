@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import torch
 from transformers import (
     BitsAndBytesConfig,
@@ -241,6 +242,7 @@ from ._utils import (
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
+from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
 from ._decode_promote import generate_with_decode_promote, demote_for_training
@@ -4373,9 +4375,23 @@ def _register_gc_offload_root(model, offload = True):
 
 def _gc_checkpointed_module(function):
     # GradientCheckpointingLayer passes partial(super().__call__, ...); older stacks a bound __call__ or closure.
+    # Later transformers (5.27) checkpoint the unbound forward instead: partial(forward, layer, ...).
     for _ in range(8):
+        # unsloth_zoo wraps a layer called with grad-requiring keyword tensors in _KeywordArgumentCall.
+        if type(function).__name__ == "_KeywordArgumentCall":
+            function = getattr(function, "function", None)
+            continue
+        if isinstance(function, torch.nn.Module):
+            return function
         if not isinstance(function, functools.partial):
             break
+        if (
+            function.args
+            and isinstance(function.args[0], torch.nn.Module)
+            and not isinstance(function.func, torch.nn.Module)
+            and getattr(function.func, "__self__", None) is None
+        ):
+            return function.args[0]
         function = function.func
     module = getattr(function, "__self__", None)
     if isinstance(module, torch.nn.Module):
@@ -6734,6 +6750,27 @@ class FastBaseModel:
             if trust_remote_code
             else None
         )
+        # Restore before post_patch_model, which would upcast the norms a 16-bit load already rounded.
+        # The helper reads only the default safetensors: skip loads that selected other weight files.
+        if (
+            full_finetuning
+            and not fast_inference
+            and not kwargs.get("variant")
+            and not kwargs.get("gguf_file")
+            and not kwargs.get("transformers_weights")
+            and kwargs.get("use_safetensors") is not False
+        ):
+            from ._fp32_checkpoint_restore import restore_float32_checkpoint_weights
+            restore_float32_checkpoint_weights(
+                model,
+                model_name,
+                full_finetuning,
+                float32_mixed_precision = float32_mixed_precision,
+                revision = kwargs.get("revision"),
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                token = token,
+            )
         model = FastBaseModel.post_patch_model(
             model,
             use_gradient_checkpointing = use_gradient_checkpointing,
@@ -6813,6 +6850,7 @@ class FastBaseModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -7199,6 +7237,7 @@ class FastBaseModel:
         _moe_module_targets = get_moe_target_modules(model, _moe_module_detect)
 
         # Auto-detect MoE models and populate target_parameters for expert layers.
+        _user_target_parameters = target_parameters is not None
         if target_parameters is not None:
             target_parameters = _scope_parameter_targets_to_core(model, target_parameters)
         else:
@@ -7271,8 +7310,12 @@ class FastBaseModel:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
 
+        from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
+
+        target_modules, target_parameters = drop_blocked_expert_targets(
+            model, target_modules, target_parameters, kwargs, user_given = _user_target_parameters
+        )
         validate_init_target_parameters(init_lora_weights, target_parameters)
-        from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
         _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
@@ -7544,6 +7587,9 @@ class FastBaseModel:
             _bind_torch_checkpoint_funcs(model, _nonre_checkpoint)
         # Persist the configured GC mode so the trainer restores it verbatim: for_inference() clears the module flags every GRPO generation step, and TrainingArguments defaults gradient_checkpointing=False, which would silently disable it at train time (#4735).
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
+        # Full finetuning never reaches get_peft_model, where UNSLOTH_GC_KEEP_LAYERS is applied for LoRA; apply it here.
+        if full_finetuning and use_gradient_checkpointing and _gc_keep_layers_env() is not None:
+            skip_checkpointing(model, 0)
 
         # The Gemma3N audio conformer's variable-length tensors cause stride mismatches in the AOT autograd compiled backward under non-reentrant checkpointing, and TRL may override gradient_checkpointing_kwargs later, so intercept the enable and force use_reentrant=True.
         if "gemma3n" in _model_type.lower() or "gemma4" in _model_type.lower():

@@ -510,7 +510,9 @@ def test_latent_moe_scores_expert_outputs_in_hidden_space():
     hook = block.experts.register_forward_pre_hook(lambda module, args: calls.append(args[:3]))
     with torch.no_grad():
         for x in samples:
-            model(torch.tensor([x]))
+            # As reap_prune runs it: no cache (transformers 5.27.1 Nemotron-H cannot build one when
+            # layer 0 is a MoE block, since its DynamicCache asks the DummyLayer for a length).
+            model(torch.tensor([x]), use_cache = False)
     hook.remove()
     total = torch.zeros(8, dtype = torch.float64)
     count = torch.zeros(8, dtype = torch.float64)

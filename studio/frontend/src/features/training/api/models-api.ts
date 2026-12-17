@@ -62,6 +62,8 @@ interface BackendLoraDefaults {
   use_rslora?: boolean;
   use_loftq?: boolean;
   use_dora?: boolean;
+  use_pissa?: boolean;
+  loraplus_lr_ratio?: number | null;
   finetune_vision_layers?: boolean;
   finetune_language_layers?: boolean;
   finetune_attention_modules?: boolean;

@@ -234,6 +234,21 @@ export function validateTrainingConfig(
       errorKey: "studio.training.validation.learningRatePositive",
     };
   }
+  if (config.loraVariant === "pissa" && config.trainingMethod === "qlora") {
+    return { ok: false, errorKey: "studio.params.pissaNeeds16bit" };
+  }
+  if (
+    config.trainingMethod !== "full" &&
+    config.loraPlusRatio != null &&
+    (!Number.isFinite(config.loraPlusRatio) ||
+      config.loraPlusRatio <= 0 ||
+      config.loraPlusRatio > 1024)
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.loraPlusRatioRange",
+    };
+  }
   if (
     config.trainingMethod === "cpt" &&
     config.embeddingLearningRate != null &&

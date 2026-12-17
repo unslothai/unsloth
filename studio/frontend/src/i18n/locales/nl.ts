@@ -5353,6 +5353,11 @@ export const nl = {
       trainWithLora: "Trainen met LoRA",
       stableRank: "Rangstabiele LoRA",
       memoryEfficient: "Met SVD geïnitialiseerde LoRA",
+      pissaInit: "LoRA uit de grootste singuliere vectoren",
+      pissaNeeds16bit: "Vereist LoRA (16-bit)",
+      loraPlusRatio: "LoRA+-verhouding",
+      loraPlusRatioTooltip:
+        "LoRA B-matrices trainen met de learning rate maal deze verhouding (LoRA+). 16 is de keuze van het LoRA+-paper. Laat leeg om LoRA+ uit te schakelen.",
       weightDecomposed: "LoRA met vermenigvuldigers",
       notSupportedAppleSilicon: "Niet ondersteund op Apple Silicon",
       doraNeedsVisionLayersOff:
@@ -5495,6 +5500,8 @@ export const nl = {
           "Geef S3-toegangssleutels op of schakel IAM-rol in.",
         modelRequired: "Selecteer eerst een basismodel.",
         learningRatePositive: "Voer een leersnelheid groter dan nul in.",
+        loraPlusRatioRange:
+          "Voer een LoRA+-verhouding groter dan 0 en hoogstens 1024 in, of laat het veld leeg.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
         cptLoraTargetRequired:

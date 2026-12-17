@@ -195,7 +195,12 @@ from .diffusion_hidream import (
     HIDREAM_LLAMA_REPO,
     hidream_te4_kwargs,
 )
-from .diffusion_krea2 import KREA2_FAMILY_NAME, krea2_hub_patterns, load_krea2_pipeline
+from .diffusion_krea2 import (
+    KREA2_COMPONENT_FOLDERS,
+    KREA2_FAMILY_NAME,
+    krea2_hub_patterns,
+    load_krea2_pipeline,
+)
 from .diffusion_families import (
     ANIMA_TURBO_KEY,
     MINIMAX_H3_IMAGE_FAMILY_NAME,
@@ -5064,6 +5069,74 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
+def _native_build_act_int8(
+    target: Any,
+    native_scheme: Optional[str],
+    family: Optional[str],
+    *,
+    rdna_auto_w8a8: Any,
+    rdna_explicit_int8: Any,
+) -> bool:
+    """``act_int8`` of the load's in-place native build (W8A8 vs weight-only int8)."""
+    return native_scheme == TQ_INT8 and bool(
+        native_int8_act(target)
+        or rdna_auto_w8a8 is not None
+        or (
+            rdna_explicit_int8 is not None
+            and (
+                rdna_auto_w8a8_reason(target, family) is not None
+                or rdna_explicit_w8a8_reason(target, family) is not None
+            )
+        )
+    )
+
+
+def _native_resident_cache_act(
+    target: Any,
+    native_scheme: Optional[str],
+    native_offload_scheme: Optional[str],
+    family: Optional[str],
+    *,
+    kind: str,
+    rdna_auto_w8a8: Any,
+    rdna_explicit_int8: Any,
+    forced_offload: bool,
+    lora_active: bool,
+) -> Optional[bool]:
+    """``act_int8`` of a resident ROCm RDNA int8 build the native cache may serve back, else None: the compiled
+    resident RDNA int8 tiers (``rdna_auto_w8a8`` / ``rdna_explicit_int8``), bf16 compute, no LoRA, no forced offload.
+    Never raises."""
+    try:
+        from .diffusion_native_cache import resident_cache_enabled
+
+        if (
+            not resident_cache_enabled()
+            or kind != "pipeline"
+            or native_scheme != TQ_INT8
+            or native_offload_scheme is not None
+            or forced_offload
+            or lora_active
+            or (rdna_auto_w8a8 is None and rdna_explicit_int8 is None)
+            or getattr(target, "device", None) != "cuda"
+        ):
+            return None
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not is_rocm_torch(torch) or getattr(target, "dtype", None) != torch.bfloat16:
+            return None
+        return _native_build_act_int8(
+            target,
+            native_scheme,
+            family,
+            rdna_auto_w8a8 = rdna_auto_w8a8,
+            rdna_explicit_int8 = rdna_explicit_int8,
+        )
+    except Exception:  # noqa: BLE001 - unanswerable: build at load, as before
+        return None
+
+
 def _rocm_hosted_int8_route_reason(
     fam: Any,
     target: Any,
@@ -8456,6 +8529,7 @@ class DiffusionBackend:
             fetch_repos: dict[str, str] = {}
             planned_sizes: dict[str, dict[str, int]] = {}
             planned_keys: dict[str, dict[str, str]] = {}
+            planned_revisions: dict[str, str] = {}
             # The pipeline listing's gated answer per repo, so the base access check below skips a repeat model_info.
             listed_gated: dict[str, Any] = {}
             expected, base_files = self._estimate_download_bytes(
@@ -8493,6 +8567,7 @@ class DiffusionBackend:
                 fetch_repos_out = fetch_repos,
                 file_sizes_out = planned_sizes,
                 file_keys_out = planned_keys,
+                revisions_out = planned_revisions,
                 gated_out = listed_gated,
             )
             if (
@@ -8727,19 +8802,29 @@ class DiffusionBackend:
 
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
-                kwargs["_base_local_dir"] = (
-                    self._prefetch_files(
-                        kwargs["repo_id"],
-                        kwargs.get("gguf_filename"),
-                        base,
-                        base_files,
-                        kwargs.get("hf_token"),
-                        cancel_event = cancel_event,
-                        fetch_base = fetch_base,
-                        local_files_only = offline,
-                    )
-                    or base_snapshot
+                staged = self._prefetch_files(
+                    kwargs["repo_id"],
+                    kwargs.get("gguf_filename"),
+                    base,
+                    base_files,
+                    kwargs.get("hf_token"),
+                    cancel_event = cancel_event,
+                    fetch_base = fetch_base,
+                    local_files_only = offline,
                 )
+                kwargs["_base_local_dir"] = staged or base_snapshot
+                # Only a single-root prefetch can vouch for all the files. The access check
+                # may return just the directory of a cached manifest.
+                if (
+                    not offline
+                    and kind == "pipeline"
+                    and getattr(fam, "name", None) == KREA2_FAMILY_NAME
+                    and staged
+                    and (Path(staged) / "text_encoder" / "config.json").is_file()
+                    and Path(staged).name == planned_revisions.get(fetch_base)
+                    and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                ):
+                    kwargs["_krea_staged_dir"] = staged
                 self.load_pipeline(**kwargs)
 
             try:
@@ -11617,6 +11702,7 @@ class DiffusionBackend:
         allow_oversized_load: bool = False,
         _load_token: Optional[int] = None,
         _base_local_dir: Optional[str] = None,
+        _krea_staged_dir: Optional[str] = None,
         # Only when True may the dense-quant fallback materialise transformer/ shards; default for direct calls.
         _transformer_prefetched: bool = True,
         # Repo the background prefetch staged companions from; direct calls re-derive it below.
@@ -12238,6 +12324,17 @@ class DiffusionBackend:
                     and native_scheme is None
                     and getattr(target, "device", None) == "cuda"
                 )
+                native_resident_act = _native_resident_cache_act(
+                    target,
+                    native_scheme,
+                    native_offload_scheme,
+                    getattr(fam, "name", None),
+                    kind = kind,
+                    rdna_auto_w8a8 = rdna_auto_w8a8,
+                    rdna_explicit_int8 = rdna_explicit_int8,
+                    forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload),
+                    lora_active = _has_active_lora(loras),
+                )
                 if transformer_quant_pinned is not None and not dense_quant_supported_kind(kind):
                     transformer_quant_decline = dense_quant_unsupported_kind_reason(kind)
                     transformer_quant_decline_status = RESOLVED_UNSUPPORTED
@@ -12856,6 +12953,7 @@ class DiffusionBackend:
                 native_streamed = False
                 # Set when an fp16-only card read its int8 DiT from the hosted ConvRot file (no at-load quantise).
                 hosted_native_scheme = None
+                native_resident_hit = False
 
                 def supply_vae(pipe_kwargs: dict[str, Any]) -> None:
                     if "vae" not in pipe_kwargs:
@@ -13155,9 +13253,8 @@ class DiffusionBackend:
                                     )
                                     self._raise_if_load_cancelled(_load_token)
                                 _twins_ok = self._dense_twins_ok(fam, gpu_ordinal)
-                                # Offline, staging may resolve the base in the import-time cache root after a
-                                # Settings cache change (one root only, else None); Krea assembles from that
-                                # snapshot then. Online it still resolves its components by repository id.
+                                # Keep the online dense fallback by repo id. For Krea the actual components
+                                # are checked below, once the hosted encoder and denoiser are known.
                                 component_dir = _base_local_dir
                                 if fam.name == KREA2_FAMILY_NAME and not local_files_only:
                                     component_dir = None
@@ -13174,7 +13271,7 @@ class DiffusionBackend:
                                         local_files_only = local_files_only,
                                         dense_source = component_dir
                                         or (fetch_base if local_files_only else None),
-                                        config_source = component_dir,
+                                        config_source = component_dir or _krea_staged_dir,
                                         dense_twins = _twins_ok,
                                     )
                                 )
@@ -13315,6 +13412,48 @@ class DiffusionBackend:
                                         pipe_kwargs["transformer"] = native_cached
                                         native_scheme = native_offload_scheme
                                         transformer_quant_engaged = native_offload_scheme
+                                if (
+                                    pipeline_seed_scheme is None
+                                    and native_resident_act is not None
+                                    and native_scheme == TQ_INT8
+                                    and hosted_native_scheme is None
+                                    and not _has_active_lora(loras)
+                                    and not _pipeline_prequant_skipped
+                                    and "transformer" not in pipe_kwargs
+                                    and self._native_resident_cache_plan_ok(
+                                        fam,
+                                        target,
+                                        base = base,
+                                        repo_id = repo_id,
+                                        memory_mode = memory_mode,
+                                        cpu_offload = cpu_offload,
+                                        base_local_dir = _base_local_dir,
+                                        fetch_base = fetch_base,
+                                        text_encoder_quant = text_encoder_quant,
+                                    )
+                                ):
+                                    # A hit skips the at-load quantise, as a hosted native read does.
+                                    resident_cached = self._native_quant_from_cache(
+                                        fam,
+                                        transformer_cls,
+                                        native_scheme,
+                                        target,
+                                        base = base,
+                                        source_base = _base_local_dir or fetch_base,
+                                        config_kwargs = {
+                                            "local_files_only": local_files_only,
+                                            "cache_dir": hub_cache_dir(),
+                                            **({"token": hf_token} if hf_token else {}),
+                                        },
+                                        cancel_check = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        act_int8 = native_resident_act,
+                                    )
+                                    if resident_cached is not None:
+                                        pipe_kwargs["transformer"] = resident_cached
+                                        hosted_native_scheme = native_scheme
+                                        native_resident_hit = True
                                 if (
                                     pipeline_seed_scheme is None
                                     and not _has_active_lora(loras)
@@ -13489,6 +13628,18 @@ class DiffusionBackend:
                                     # krea's transformers-5.x configs break the 4.x line: assemble per component from
                                     # pipe_kwargs (pre-cast TE, seeded denoiser or None = dense shards).
                                     try:
+                                        # A fresh, complete snapshot avoids a second download into the new
+                                        # cache after a Settings change. Older or partial copies still use the Hub.
+                                        if (
+                                            _krea_staged_dir
+                                            and local_pipeline_components_are_complete(
+                                                _krea_staged_dir,
+                                                "model_index.json",
+                                                fixed_component_folders = KREA2_COMPONENT_FOLDERS,
+                                                excluded_components = tuple(pipe_kwargs),
+                                            )
+                                        ):
+                                            component_dir = _krea_staged_dir
                                         # fp32 on an fp16-only card would widen the DiT to 51 GB in host RAM.
                                         small_host = self._small_host_decision(
                                             component_dir or fetch_base,
@@ -14220,7 +14371,14 @@ class DiffusionBackend:
                             if rdna_explicit_int8 is not None and not keeps_resident:
                                 # Measured resident only: an offloaded int8 DiT keeps the eager weight-only path.
                                 rdna_explicit_int8 = None
-                            if rdna_auto_w8a8 is not None and not keeps_resident:
+                            if native_resident_hit and not keeps_resident:
+                                # The dense DiT was never read: keep (and report) the cached int8 build.
+                                logger.info(
+                                    "diffusion.transformer_quant: the '%s' offload keeps the cached resident "
+                                    "int8 build",
+                                    plan.offload_policy,
+                                )
+                            elif rdna_auto_w8a8 is not None and not keeps_resident:
                                 # Measured resident only: AUTO keeps bf16 when even the int8 plan offloads.
                                 native_scheme = rdna_auto_w8a8 = None
                                 plan = bf16_plan
@@ -14288,23 +14446,12 @@ class DiffusionBackend:
                                 native_kwargs = (
                                     {
                                         "offload": plan.offload_policy != OFFLOAD_NONE,
-                                        "act_int8": native_scheme == TQ_INT8
-                                        and (
-                                            native_int8_act(target)
-                                            or rdna_auto_w8a8 is not None
-                                            or (
-                                                rdna_explicit_int8 is not None
-                                                and (
-                                                    rdna_auto_w8a8_reason(
-                                                        target, getattr(fam, "name", None)
-                                                    )
-                                                    is not None
-                                                    or rdna_explicit_w8a8_reason(
-                                                        target, getattr(fam, "name", None)
-                                                    )
-                                                    is not None
-                                                )
-                                            )
+                                        "act_int8": _native_build_act_int8(
+                                            target,
+                                            native_scheme,
+                                            getattr(fam, "name", None),
+                                            rdna_auto_w8a8 = rdna_auto_w8a8,
+                                            rdna_explicit_int8 = rdna_explicit_int8,
                                         ),
                                     }
                                     if native_scheme is not None
@@ -14386,7 +14533,8 @@ class DiffusionBackend:
                                                 _load_token
                                             ),
                                             defer = True,
-                                            native_cache = native_cache_ok,
+                                            native_cache = native_cache_ok
+                                            or (native_resident_act is not None and keeps_resident),
                                         )
                                     if not hasattr(pending_cache_write, "start"):
                                         pending_cache_write = None
@@ -16379,8 +16527,10 @@ class DiffusionBackend:
         source_base: Optional[str],
         config_kwargs: Optional[dict] = None,
         cancel_check: Optional[Callable[[], None]] = None,
+        act_int8: Optional[bool] = None,
     ) -> Any:
-        """The forced-offload native ``transformer`` from the local prequant cache, or None. CUDA only. Never raises."""
+        """The native ``transformer`` from the local prequant cache, or None. CUDA only. Never raises. ``act_int8``:
+        the build's activation flag (default: the forced-offload build's, ``native_int8_act``)."""
         try:
             if fam is None or scheme is None or getattr(target, "device", None) != "cuda":
                 return None
@@ -16389,7 +16539,8 @@ class DiffusionBackend:
             spec = native_spec(
                 scheme,
                 getattr(fam, "name", None),
-                act_int8 = scheme == TQ_INT8 and native_int8_act(target),
+                act_int8 = scheme == TQ_INT8
+                and (native_int8_act(target) if act_int8 is None else bool(act_int8)),
             )
             module = read_for_load(
                 fam,
@@ -16411,6 +16562,45 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
             logger.warning("diffusion.prequant_cache: native read skipped (%s)", exc)
             return None
+
+    def _native_resident_cache_plan_ok(
+        self,
+        fam: Any,
+        target: Any,
+        *,
+        base: Optional[str],
+        repo_id: Optional[str],
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        base_local_dir: Optional[str],
+        fetch_base: Optional[str],
+        text_encoder_quant: Optional[str],
+    ) -> bool:
+        """Whether the load's int8 plan keeps the denoiser resident, priced on the whole card (as the hosted RDNA int8
+        read) and on the memory free now (the later in-place replan's view; a miss rebuilds as before). Never
+        raises."""
+        try:
+            memory = snapshot_device_memory(target)
+            for override in (replace(memory, free_mib = memory.total_mib), memory):
+                planned = self._seeded_pipeline_plan(
+                    TQ_INT8,
+                    target,
+                    base or repo_id or "",
+                    fam,
+                    memory_mode,
+                    cpu_offload,
+                    repo_id = repo_id or "",
+                    base_local_dir = base_local_dir,
+                    fetch_base = fetch_base,
+                    device_memory_override = override,
+                    text_encoder_quant = text_encoder_quant,
+                )
+                if planned is None or not plan_keeps_transformer_resident(planned):
+                    return False
+            return True
+        except Exception as exc:  # noqa: BLE001 - unanswerable: build at load, as before
+            logger.info("diffusion.prequant_cache: resident native read skipped (%s)", exc)
+            return False
 
     @staticmethod
     def _native_quant_build_streamed(

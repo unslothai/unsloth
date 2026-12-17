@@ -345,11 +345,15 @@ _run_install_cmd_once() {
     return $_rc
 }
 
-# uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+# uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+# unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+# count: a cache clean cannot fix an unwritable site-packages.
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
-        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p) }
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
+        p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
+        /^[ \t]*(cause|Caused by):/ { next }
         { p = "" }
         /Failed to install: [^ ]+ \(/ {
             p = $0; sub(/.*Failed to install: [^ ]+ \(/, "", p); sub(/(==| @ ).*/, "", p)

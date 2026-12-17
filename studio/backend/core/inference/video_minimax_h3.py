@@ -447,6 +447,12 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
+    # Margins that meet would crop to nothing (resized to black): keep the central pair.
+    if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
+        "UNSLOTH_H3_NONEMPTY_CROP", "1"
+    ) != "0":
+        left = min(left, (source_w - 1) // 2)
+        top = min(top, (source_h - 1) // 2)
     # Cropped first: a resize box would let LANCZOS read pixels beyond the crop.
     return image.crop((left, top, source_w - left, source_h - top)).resize(target, Image.LANCZOS)
 
@@ -1321,11 +1327,30 @@ def _decode_audio_stream(
     end_sample = math.floor(trim[1] * sample_rate + 1e-6) if trim else untrimmed_end_sample
     chunks = []
     source_total = 0
+    # Untrimmed: keep pauses between packets as silence, never leading silence.
+    keep_gaps = (
+        trim is None
+        and untrimmed_duration_seconds is None
+        and os.environ.get("UNSLOTH_H3_AUDIO_GAPS", "1") != "0"
+    )
+    previous_end = None
+    tick = max(1, math.ceil(float(stream.time_base or 0) * sample_rate)) if keep_gaps else 0
 
     def _take(resampled: Any) -> bool:
-        nonlocal source_total
+        nonlocal source_total, previous_end
         block = resampled.to_ndarray().reshape(-1, channels)
-        block_start = source_total
+        gap = 0
+        if keep_gaps:
+            timestamp = _frame_timestamp_seconds(resampled)
+            if timestamp is None:
+                previous_end = None
+            else:
+                position = round(timestamp * sample_rate)
+                # Adjacent stamps can round in opposite directions by half a source tick each.
+                if previous_end is not None and position - previous_end > tick:
+                    gap = position - previous_end
+                previous_end = position + block.shape[0]
+        block_start = source_total + gap
         block_end = block_start + block.shape[0]
         source_total = block_end
         if trim is None and untrimmed_duration_seconds is None and source_total > max_samples:
@@ -1333,6 +1358,8 @@ def _decode_audio_stream(
                 f"MiniMax-H3 reference audio runs up to {H3_REF_VIDEO_MAX_SECONDS:g} seconds; "
                 f"this one is longer. Trim it first."
             )
+        if gap:  # After the duration check: a huge timestamp jump must not allocate.
+            chunks.append(np.zeros((gap, channels), dtype = "float32"))
         take_start = max(block_start, start_sample)
         take_end = min(block_end, end_sample) if end_sample is not None else block_end
         if take_start < take_end:
@@ -2651,7 +2678,12 @@ class H3NativeServerSlot:
             self._stop_locked("idle timeout")
 
 
-def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
+def transcode_video_to_mp4(
+    source: Path,
+    *,
+    fps: int,
+    h3: bool = False,
+) -> bytes:
     """Convert sd.cpp's container (MJPG or uncompressed AVI, WebM) to H.264/AAC MP4 entirely in PyAV, not Diffusers, so the no-torch native runtime can export the clip."""
     import av
 
@@ -2661,7 +2693,17 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
     try:
         with av.open(str(source)) as src, av.open(str(target), mode = "w", format = "mp4") as dst:
             source_video = src.streams.video[0]
-            from .video_encode import add_x264_stream
+            from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
+
+            # The lossless H3 transport carries full-range BGR. Leave Restyle and older YUV transports alone.
+            reference = (
+                h3
+                and source_video.codec_context.name == "rawvideo"
+                and source_video.codec_context.pix_fmt == "bgr24"
+                and os.environ.get("UNSLOTH_H3_NATIVE_REFERENCE_COLOR", "1") != "0"
+            )
+            reformatter = x264_reformatter(av, reference = reference)
+            rgb = x264_reformatter(av, reference = reference)
 
             # The Diffusers export's stream: frame threads, and libx264 capped at AVX2 so output depends on frames only.
             output_video = add_x264_stream(
@@ -2669,6 +2711,7 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
                 fps,
                 int(source_video.codec_context.width),
                 int(source_video.codec_context.height),
+                reference_color = reference,
             )
 
             source_audio = src.streams.audio[0] if src.streams.audio else None
@@ -2686,7 +2729,12 @@ def transcode_video_to_mp4(source: Path, *, fps: int) -> bytes:
             for packet in src.demux(*selected):
                 for frame in packet.decode():
                     if packet.stream.type == "video":
-                        if frame.format.name.startswith("yuvj"):
+                        if reference:
+                            # Match the RGB save path. Direct BGR to YUV uses different swscale rounding.
+                            frame = reference_x264_frame(
+                                rgb.reformat(frame, format = "rgb24"), reformatter
+                            )
+                        elif frame.format.name.startswith("yuvj"):
                             # MJPG yuvj is full range; RGB avoids a limited-range stretch.
                             pts, time_base = frame.pts, frame.time_base
                             frame = av.VideoFrame.from_ndarray(

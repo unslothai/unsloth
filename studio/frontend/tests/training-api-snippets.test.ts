@@ -172,6 +172,8 @@ test("every extra setting the form changes reaches the example, and nothing host
     use_rslora: true,
     use_loftq: true,
     use_dora: true,
+    use_pissa: true,
+    loraplus_lr_ratio: 16,
     train_on_completions: false,
     finetune_vision_layers: true,
     finetune_language_layers: false,

@@ -4892,6 +4892,11 @@ export const zhCN = {
       trainWithLora: "使用 LoRA 训练",
       stableRank: "Rank 稳定化 LoRA",
       memoryEfficient: "SVD 初始化的 LoRA",
+      pissaInit: "由最大奇异向量初始化的 LoRA",
+      pissaNeeds16bit: "需要 LoRA（16 位）",
+      loraPlusRatio: "LoRA+ 比率",
+      loraPlusRatioTooltip:
+        "LoRA B 矩阵以学习率乘以此比率进行训练（LoRA+）。16 是 LoRA+ 论文的选择。留空即关闭 LoRA+。",
       weightDecomposed: "带乘数的 LoRA",
       notSupportedAppleSilicon: "Apple 芯片暂不支持",
       doraNeedsVisionLayersOff: "关闭视觉层训练以使用 DoRA",
@@ -5045,6 +5050,8 @@ export const zhCN = {
         s3CredentialsRequired: "请提供 S3 访问密钥或启用 IAM 角色。",
         modelRequired: "请先选择基础模型。",
         learningRatePositive: "请输入大于零的学习率。",
+        loraPlusRatioRange:
+          "请输入大于 0 且不超过 1024 的 LoRA+ 比率，或留空。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
         cptLoraTargetRequired:
