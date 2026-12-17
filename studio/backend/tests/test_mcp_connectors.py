@@ -1353,6 +1353,56 @@ def test_dropbox_public_client_registered_callback_and_fallback(provider_api, mo
     asyncio.run(retry())
 
 
+@pytest.mark.parametrize("tenant", ["common", "consumers"])
+def test_personal_microsoft_device_access(provider_api, monkeypatch, tenant):
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_TENANT_ID", tenant)
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_MCP_CLIENT_ID", "ms-public")
+    monkeypatch.delenv("UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET", raising = False)
+    provider_api.device_errors = []
+    apps = {c["id"]: c for c in mcp_connectors.catalog() if c["category"] == "microsoft"}
+    assert len(apps) == (4 if tenant == "consumers" else 6)
+    assert not any(app["needs_client"] for app in apps.values())
+
+    async def connect(server):
+        pending = await _start(server)
+        assert pending["microsoft_user_code"] == "TESTCODE"
+        live = mcp_connectors.get_flow(pending["flow_id"])
+        await asyncio.wait_for(live.task, 10)
+        assert live.status == "connected", live.error
+
+    rows = {}
+    for service in ("mail", "calendar", "files", "excel"):
+        entry = apps["microsoft-" + service]
+        rows[service] = _create(entry["url"], connector_id = entry["id"])
+        asyncio.run(connect(rows[service]))
+    assert "Agenda" in _chat(rows["mail"], "list_mail")
+    assert "Agenda" in _chat(rows["calendar"], "list_events", start = "2026-01-01T00:00Z", end = "2026-01-02T00:00Z")
+    provider_api.reject_once = True
+    assert "Budget.xlsx" in _chat(rows["files"], "list_files")
+    assert "Budget.xlsx" in _chat(rows["excel"], "search_workbooks")
+    identity = [r for r in provider_api.requests if r.url.host == "login.microsoftonline.com"]
+    assert sum(r.url.path.endswith("/devicecode") for r in identity) == 4
+    assert sum(r.url.path.endswith("/token") for r in identity) == 5  # four grants and one refresh
+    assert all(r.url.path.startswith(f"/{tenant}/oauth2/v2.0/") for r in identity)
+    assert all(b"client_secret" not in r.content and b"redirect_uri" not in r.content for r in identity)
+
+
+@pytest.mark.parametrize("app", ["microsoft-teams", "microsoft-sharepoint"])
+def test_work_only_graph_apps_respect_tenant(provider_api, monkeypatch, app):
+    from core.inference.mcp_provider_auth import metadata
+
+    url = mcp_connectors.get_connector(app).url
+    monkeypatch.delenv("UNSLOTH_MICROSOFT_TENANT_ID", raising = False)
+    assert urlsplit(str(metadata(url).issuer)).path == "/organizations"
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_TENANT_ID", "example.org")
+    assert urlsplit(str(metadata(url).issuer)).path == "/example.org"
+    monkeypatch.setenv("UNSLOTH_MICROSOFT_TENANT_ID", "consumers")
+    assert app not in {entry["id"] for entry in mcp_connectors.catalog()}
+    with pytest.raises(mcp_connectors.SignInError, match = "work or school"):
+        metadata(url)
+    assert not provider_api.requests
+
+
 def test_microsoft_device_sign_in_without_secret_or_callback(provider_api, monkeypatch):
     from models.mcp_servers import McpWorkspaceClientUpdate
 

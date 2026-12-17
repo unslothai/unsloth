@@ -169,6 +169,24 @@ for (const stage of ["create", "start"]) {
   });
 }
 
+test("Microsoft device sign-in opens the verification page only on user action", async (context) => {
+  const browser = browserWindow(context);
+  const harness = hookHarness();
+  const url = "https://microsoft.com/devicelogin";
+  const { useConnectorSignIn, external } = loadSignIn(harness, {
+    tauri: false,
+    start: async () => ({ ...WAITING, microsoft_user_code: "TESTCODE", authorization_url: url }),
+  });
+  const useSignIn = () => useConnectorSignIn(() => undefined);
+  await harness.render(useSignIn).start("s1");
+  assert.deepEqual(external, []);
+  harness.render(useSignIn).reopen("s1");
+  assert.deepEqual(external, [url]);
+  assert.equal(browser.opened.length, 1);
+  assert.deepEqual(browser.opened[0].popup.location, { href: "about:blank" });
+  harness.unmount();
+});
+
 test("the provider page in the sign-in popup cannot reach back into Studio through window.opener", async (context) => {
   const browser = browserWindow(context);
   const harness = hookHarness();

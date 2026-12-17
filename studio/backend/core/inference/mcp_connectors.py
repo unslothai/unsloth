@@ -498,6 +498,17 @@ def connector_oauth_kwargs(row: dict) -> dict:
     return kwargs
 
 
+def microsoft_authority(entry: Connector) -> Optional[str]:
+    """Keep personal accounts out of the Graph APIs that require an organization."""
+    tenant = os.environ.get("UNSLOTH_MICROSOFT_TENANT_ID", "").strip().lower() or "common"
+    if entry.id in ("microsoft-teams", "microsoft-sharepoint"):
+        if tenant == "consumers":
+            return None
+        if tenant == "common":
+            return "organizations"
+    return tenant
+
+
 def catalog() -> list[dict]:
     private = ("client_env", "scopes", "allowed_tools")
     return [
@@ -507,6 +518,7 @@ def catalog() -> list[dict]:
             **({"slack_scopes": SLACK_SCOPES} if entry.id == "slack" else {}),
         }
         for entry in CONNECTORS
+        if entry.category != "microsoft" or microsoft_authority(entry) is not None
     ]
 
 

@@ -12,7 +12,9 @@ import time
 from urllib.parse import urlencode
 
 from core.inference import mcp_client
-from core.inference.mcp_connectors import DROPBOX_URL, MICROSOFT_BY_URL, SIGN_IN_WINDOW_SECONDS, SignInError
+from core.inference.mcp_connectors import (
+    DROPBOX_URL, MICROSOFT_BY_URL, SIGN_IN_WINDOW_SECONDS, SignInError, microsoft_authority,
+)
 
 
 def http_client():
@@ -26,7 +28,10 @@ def metadata(url):
     from mcp.shared.auth import OAuthMetadata
 
     if url in MICROSOFT_BY_URL:
-        tenant = os.environ.get("UNSLOTH_MICROSOFT_TENANT_ID") or "common"
+        app = MICROSOFT_BY_URL[url]
+        tenant = microsoft_authority(app)
+        if tenant is None:
+            raise SignInError(f"{app.name} requires a work or school Microsoft account.")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", tenant):
             raise SignInError("Check the Microsoft tenant ID in Studio's environment.")
         issuer = f"https://login.microsoftonline.com/{tenant}"

@@ -311,7 +311,9 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     (serverId: string) => {
       const url = states[serverId]?.authorizationUrl;
       if (!isSafeAuthorizationUrl(url)) return;
-      if (isTauri) {
+      // Microsoft device login completes by polling. Leave its tab under the user's
+      // control instead of trying to close a cross-origin window in WebKit.
+      if (isTauri || states[serverId]?.microsoftUserCode) {
         openExternalLink(url);
         return;
       }

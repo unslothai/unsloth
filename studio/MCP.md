@@ -121,7 +121,28 @@ permission to use. Treat text in messages and documents as untrusted content.
 Open **Settings → Connectors → Microsoft 365**. If your operator has already
 configured an app, choose **Connect** beside the first app you want to use.
 Otherwise, paste the application ID of a compatible public client you or your
-administrator registered for Studio. One registration covers all six apps.
+administrator registered for Studio. The same registration can serve every app.
+
+**Personal Microsoft accounts** can use Outlook Mail and Calendar with a Microsoft
+mailbox, plus OneDrive and Excel files stored there. A Microsoft account created
+with a Gmail address still needs a Microsoft mailbox for Outlook. To read Gmail,
+use Google Workspace.
+
+For a personal-only installation, the operator can configure one public client
+that supports personal accounts and enable device sign-in. Set these environment
+variables before starting Studio, with the application's public ID in place of
+the example value. Leave `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET` unset.
+
+```sh
+export UNSLOTH_MICROSOFT_MCP_CLIENT_ID="<application-client-id>"
+export UNSLOTH_MICROSOFT_TENANT_ID="consumers"
+```
+
+Users can then select **Connect** beside any of the four supported apps and sign
+in directly with Microsoft. They don't need an Azure directory of their own.
+Each Studio account authorizes its own access. Leave the tenant unset to allow
+both account types. In that case Teams and SharePoint use the `organizations`
+endpoint, while the other four apps use `common`.
 
 **If Azure says your account does not exist in “Microsoft Services”**, the
 account you selected cannot register an app in that directory. Use an account
