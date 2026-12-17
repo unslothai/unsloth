@@ -79,6 +79,7 @@ def _backend(
     streams,
     busy_slots,
     own_slot = None,
+    own_response = None,
 ):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._process = object()
@@ -92,6 +93,7 @@ def _backend(
     backend._supports_preserve_thinking = False
     backend._slot_save_dir = "/nonexistent-slot-dir"
     closed = []
+    opened = []
 
     @contextlib.contextmanager
     def fake_stream(
@@ -102,15 +104,17 @@ def _backend(
         headers = None,
         first_token_deadline = None,
     ):
-        yield type(
+        resp = type(
             "R",
             (),
             {
                 "status_code": 200,
                 "chunks": streams.pop(0),
-                "close": lambda self: closed.append(True),
+                "close": lambda self: closed.append(self),
             },
         )()
+        opened.append(resp)
+        yield resp
 
     monkeypatch.setattr(backend, "_stream_with_retry", fake_stream)
     monkeypatch.setattr(
@@ -134,7 +138,8 @@ def _backend(
     def fake_get(url, **_kw):
         assert url.endswith("/slots")
         # closing the stream frees only the slot still decoding it
-        busy = busy_slots - {own_slot} if closed else busy_slots
+        owner_closed = closed and (own_response is None or opened[own_response] in closed)
+        busy = busy_slots - {own_slot} if owner_closed else busy_slots
         return _Resp(200, [{"id": i, "is_processing": i in busy} for i in range(4)])
 
     def fake_post(
@@ -221,3 +226,31 @@ def test_a_reply_with_a_comment_banner_streams_through(monkeypatch, run):
         e["text"] for e in events if isinstance(e, dict) and e.get("type") == "content"
     ]
     assert any(t.endswith("////////\nint x;") for t in texts)
+
+
+def test_a_slash_run_after_a_tool_parse_retry_erases_the_retry_slot(monkeypatch):
+    rejection = 'data: {"error": {"message": "Failed to parse input at pos 0"}}\n'
+    backend, _closed, erased = _backend(
+        monkeypatch,
+        [[rejection, _DONE], _slashes("content")],
+        busy_slots = {3},
+        own_slot = 3,
+        own_response = 1,
+    )
+    monkeypatch.setattr(
+        backend,
+        "_slot_freed_by_close",
+        functools.partial(backend._slot_freed_by_close, timeout = 0.2),
+    )
+    tool = {"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}
+    with pytest.raises(LlamaStreamError) as info:
+        list(
+            backend.generate_chat_completion_with_tools(
+                messages = [{"role": "user", "content": "hi"}],
+                tools = [tool],
+                max_tool_iterations = 1,
+                max_tokens = 4096,
+            )
+        )
+    assert info.value.friendly == DEGENERATE_OUTPUT_MESSAGE
+    assert erased == [3]

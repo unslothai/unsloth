@@ -52123,8 +52123,9 @@ class LlamaCppBackend:
         cancel_event: Optional[threading.Event],
         first_token_deadline: Optional[float],
         on_respawn: Optional[Callable[[], None]] = None,
+        active_response: Optional[list] = None,
     ) -> Generator[str, None, None]:
-        """Raw SSE text of one tool round. A tool-call parse rejection before any output (Llama 3.x
+        """Raw SSE text of one tool round; ``active_response[0]`` tracks the response being read. A tool-call parse rejection before any output (Llama 3.x
         ``{"type": "function", ...}``, ``;``-joined calls) is retried once with tool_choice "none",
         which turns llama-server's parser off so Studio's parser reads the raw reply."""
         stream = self._iter_text_cancellable(
@@ -52155,6 +52156,8 @@ class LlamaCppBackend:
                     with self._open_chat_stream_with_respawn_retry(
                         payload, cancel_event, on_respawn = on_respawn
                     ) as (retry_response, retry_deadline):
+                        if active_response is not None:
+                            active_response[0] = retry_response
                         yield from self._iter_text_cancellable(
                             retry_response, cancel_event, first_token_deadline = retry_deadline
                         )
@@ -55146,6 +55149,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
                     _degenerate = DegenerateRunDetector()
+                    _active_response = [response]
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
@@ -55155,6 +55159,7 @@ class LlamaCppBackend:
                         cancel_event,
                         first_token_deadline,
                         on_respawn = _refit_iteration_after_respawn,
+                        active_response = _active_response,
                     )
                     if self._repair_marco_reasoning(payload):
                         chunks = repair_marco_reasoning_stream(chunks)
@@ -55410,7 +55415,7 @@ class LlamaCppBackend:
                                 # Reasoning streams live except while DRAINING: it is orthogonal to tool detection, and the route resets prev_text on tool_start so think stays a monotonic prefix.
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
-                                    self._abort_degenerate_stream(response)
+                                    self._abort_degenerate_stream(_active_response[0])
                                 if reasoning:
                                     if _reasoning_started_at is None:
                                         _reasoning_started_at = time.monotonic()
@@ -55460,7 +55465,7 @@ class LlamaCppBackend:
                                 # ── Content tokens ──
                                 token = delta.get("content", "")
                                 if token and _degenerate.feed(token):
-                                    self._abort_degenerate_stream(response)
+                                    self._abort_degenerate_stream(_active_response[0])
                                 if (
                                     token
                                     and answer_stops is not None
