@@ -1167,6 +1167,19 @@ def test_editing_a_connector_keeps_its_masked_token(studio, connector_id):
 
 
 @pytest.mark.parametrize("connector_id", ["github", "discord"])
+def test_lowercase_authorization_is_masked_and_kept(studio, connector_id):
+    entry = mcp_connectors.get_connector(connector_id)
+    original = {"authorization": entry.token_prefix + "original", "X-Extra": "1"}
+    row = _add(display_name = entry.name, url = entry.url, connector_id = entry.id, headers = original)
+    assert row.headers == {"X-Extra": "1", "Authorization": ""}
+    _update(row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = row.headers)
+    assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == {
+        "X-Extra": "1",
+        "Authorization": entry.token_prefix + "original",
+    }
+
+
+@pytest.mark.parametrize("connector_id", ["github", "discord"])
 def test_adding_a_header_keeps_the_masked_token(studio, connector_id):
     entry = mcp_connectors.get_connector(connector_id)
     original = {"Authorization": entry.token_prefix + "original"}
@@ -1282,7 +1295,7 @@ def test_provider_file_previews():
         return asyncio.run(extract(buf.getvalue(), 0))["text"]
 
     assert "Hello" in preview({"word/document.xml": "<document><p><t>Hello</t></p></document>"})
-    cells = '<c r="A1" t="s"><v>0</v></c><c r="B1"><v>42</v></c>'
+    cells = '<c r="A1" t="s"><v>0</v></c><c r="B1"><v>42</v></c><c r="C1" t="s"/>'
     sheet = preview(
         {
             "xl/sharedStrings.xml": "<sst><si><t>Revenue</t></si></sst>",
