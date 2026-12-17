@@ -109,7 +109,8 @@ def patch_conv_as_linear(x: Any, weight: Any, bias: Any) -> Any:
     """``F.conv3d(x, weight, bias, stride = kernel)`` for x of shape [N, *weight.shape[1:]], as a matmul."""
     import torch.nn.functional as F
 
-    out = F.linear(x.reshape(x.shape[0], -1), weight.reshape(weight.shape[0], -1), bias)
+    # flatten(1), not reshape(N, -1): an empty patch batch keeps its width.
+    out = F.linear(x.flatten(1), weight.flatten(1), bias)
     return out.view(x.shape[0], weight.shape[0], 1, 1, 1)
 
 
@@ -129,33 +130,33 @@ def _dtype_ok(x: Any, weight: Any, rocm: bool) -> bool:
     return x.dtype == weight.dtype or x.dtype == torch.float32
 
 
-def _linear_patch_conv(module: Any, x: Any) -> Any:
+def _linear_patch_conv(module: Any, input: Any) -> Any:  # noqa: A002 - Conv3d.forward's keyword
     """One patch per row ([N, C, kt, kh, kw]) on the GPU in a supported dtype: the matmul; anything else: stock."""
     import torch
 
     weight = module.weight
     if (
-        x.dim() != 5
-        or tuple(x.shape[1:]) != tuple(weight.shape[1:])
-        or not _dtype_ok(x, weight, getattr(module, "_unsloth_patch_embed_rocm", False))
-        or not _is_cuda(x)
+        input.dim() != 5
+        or tuple(input.shape[1:]) != tuple(weight.shape[1:])
+        or not _dtype_ok(input, weight, getattr(module, "_unsloth_patch_embed_rocm", False))
+        or not _is_cuda(input)
     ):
-        return torch.nn.Conv3d.forward(module, x)
-    return patch_conv_as_linear(x, weight, module.bias)
+        return torch.nn.Conv3d.forward(module, input)
+    return patch_conv_as_linear(input, weight, module.bias)
 
 
-def _linear_conv_forward(module: Any, x: Any, weight: Any, bias: Any) -> Any:
+def _linear_conv_forward(module: Any, input: Any, weight: Any, bias: Any) -> Any:  # noqa: A002
     """``Conv3d._conv_forward`` replacement for a hook-owned forward; same rules as ``_linear_patch_conv``."""
     import torch
 
     if (
-        x.dim() != 5
-        or tuple(x.shape[1:]) != tuple(weight.shape[1:])
-        or not _dtype_ok(x, weight, getattr(module, "_unsloth_patch_embed_rocm", False))
-        or not _is_cuda(x)
+        input.dim() != 5
+        or tuple(input.shape[1:]) != tuple(weight.shape[1:])
+        or not _dtype_ok(input, weight, getattr(module, "_unsloth_patch_embed_rocm", False))
+        or not _is_cuda(input)
     ):
-        return torch.nn.Conv3d._conv_forward(module, x, weight, bias)
-    return patch_conv_as_linear(x, weight, bias)
+        return torch.nn.Conv3d._conv_forward(module, input, weight, bias)
+    return patch_conv_as_linear(input, weight, bias)
 
 
 def _hook_wraps_conv3d_forward(conv: Any) -> bool:

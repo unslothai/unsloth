@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-import json
+import os
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -140,28 +140,14 @@ PROBE_TOOLS = [
 
 
 def _compile_probe(chat_template: str, today: date):
+    from core.inference.chat_template_helpers import chat_template_tojson
+
     from jinja2.exceptions import TemplateError
     from jinja2.ext import Extension
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
         raise TemplateError(message)
-
-    def tojson(
-        value,
-        ensure_ascii = False,
-        indent = None,
-        separators = None,
-        sort_keys = False,
-    ):
-        # Transformers disables HTML escaping, so the probe must match the same bytes.
-        return json.dumps(
-            value,
-            ensure_ascii = ensure_ascii,
-            indent = indent,
-            separators = separators,
-            sort_keys = sort_keys,
-        )
 
     class _GenerationTag(Extension):
         tags = {"generation"}
@@ -176,7 +162,7 @@ def _compile_probe(chat_template: str, today: date):
         lstrip_blocks = True,
         extensions = [_GenerationTag, "jinja2.ext.loopcontrols"],
     )
-    env.filters["tojson"] = tojson
+    env.filters["tojson"] = chat_template_tojson
     env.globals["raise_exception"] = raise_exception
     # the user's day, so a default that dates itself (or works out yesterday) is dated for them.
     env.globals["strftime_now"] = today.strftime
@@ -244,7 +230,8 @@ def template_system_turn(
             try:
                 prefix = _render_probe(template, [], catalog, kwargs)
             except Exception:
-                prefix = ""
+                # A template that reads messages[0] cannot render no chat: take what both renders open with.
+                prefix = os.path.commonprefix([bare, head])
         # what the template writes before any message, like BOS or GLM's [gMASK]<sop>, is no turn.
         fixed = len(prefix) if bare.startswith(prefix) and head.startswith(prefix) else 0
         if fixed and _is_whitespace_normalized_substring(bare[fixed:], without_system[fixed:]):

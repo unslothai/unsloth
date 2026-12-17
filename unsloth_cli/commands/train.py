@@ -357,7 +357,11 @@ def train(
         import yaml
 
         data = cfg.model_dump()
-        data["training"]["output_dir"] = str(data["training"]["output_dir"])
+        # Unset = a per-run folder picked at launch; printing ./outputs would pin it if saved as a config.
+        if "output_dir" in cfg.training.model_fields_set:
+            data["training"]["output_dir"] = str(data["training"]["output_dir"])
+        else:
+            del data["training"]["output_dir"]
         # This goes to stdout (CI logs, notebooks): mask set tokens, keep unset ones null.
         for name in ("hf_token", "wandb_token"):
             if data["logging"].get(name) is not None:

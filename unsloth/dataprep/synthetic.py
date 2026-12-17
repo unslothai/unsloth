@@ -195,6 +195,11 @@ def _port_is_free(port):
     return True
 
 
+def _bind_host(host):
+    """`host` without URL brackets: vLLM binds an IPv6 literal only in its bare form."""
+    return host[1:-1] if host.startswith("[") and host.endswith("]") else host
+
+
 def _client_host(host):
     """Host the kit itself connects to: localhost for IPv4 loopback and wildcard binds, else the bind address."""
     if host in ("0.0.0.0", "127.0.0.1", "localhost"):
@@ -298,6 +303,7 @@ class SyntheticDataKit:
 
         # Picked here, not before the model download, so a released fallback port is not left free for minutes.
         self.port = _pick_vllm_port(port)
+        host = _bind_host(host)
         self.client_host = _client_host(host)
         subprocess_commands = [
             "vllm",

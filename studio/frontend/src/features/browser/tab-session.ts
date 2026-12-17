@@ -34,7 +34,7 @@ const MAX_URL_CHARS = 8192;
 const MAX_TITLE_CHARS = 200;
 const MAX_ICON_CHARS = 2048;
 const MAX_ID_CHARS = 200;
-const INTERNAL_PAGES: readonly string[] = ["history", "downloads", "bookmarks"] satisfies InternalPage[];
+const INTERNAL_PAGES: readonly string[] = ["history", "downloads", "bookmarks", "editor"] satisfies InternalPage[];
 
 // Per account: a write after an account switch lands under the account that made it.
 export const TAB_SESSION_KEY = accountDatabaseName("unsloth_browser_tabs");

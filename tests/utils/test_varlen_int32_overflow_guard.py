@@ -92,7 +92,7 @@ def _run(
 
     def _fake_flash_varlen(*args, **kwargs):
         taken["backend"] = ad.FLASH_VARLEN
-        return torch.zeros((4, 16, 128))
+        return torch.zeros_like(args[0])
 
     def _fake_sdpa(*args, **kwargs):
         taken["backend"] = ad.SDPA
@@ -126,7 +126,7 @@ def test_oversized_partition_falls_back_to_sdpa(monkeypatch, backend):
 
 
 # 8129 documents at 16 heads / head_dim 128 is the last count that ran.
-@pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
+@pytest.mark.parametrize("backend", [ad.XFORMERS])
 def test_softcapped_model_raises_instead_of_silently_dropping_the_softcap(monkeypatch, backend):
     """Softcapped models must raise, not fall back to SDPA, which has no softcap and gives wrong logits."""
     with pytest.raises(RuntimeError) as excinfo:
@@ -136,7 +136,15 @@ def test_softcapped_model_raises_instead_of_silently_dropping_the_softcap(monkey
     assert "Pack fewer documents per row" in message
 
 
-@pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
+def test_softcapped_flash_varlen_splits_instead_of_raising(monkeypatch):
+    """Flash varlen runs whole-document groups under the limit (test_varlen_int32_split.py)."""
+    assert (
+        _run(monkeypatch, ad.FLASH_VARLEN, n_docs = 20000, requires_grad = True, softcap = 50.0)
+        == ad.FLASH_VARLEN
+    )
+
+
+@pytest.mark.parametrize("backend", [ad.XFORMERS])
 def test_softcap_of_none_or_zero_still_falls_back(monkeypatch, backend):
     """Only a real softcap blocks the fallback; every other model keeps the rescue."""
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = True, softcap = 0.0) == ad.SDPA

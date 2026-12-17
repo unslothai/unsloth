@@ -11,6 +11,7 @@ import {
   UnmeasuredCollapsibleTrigger as CollapsibleTrigger,
   CLOSE_FALLBACK_MARGIN_MS,
 } from "@/components/ui/unmeasured-collapsible";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
@@ -27,6 +28,10 @@ import {
   type McpUiToolResult,
   isMcpUiToolResult,
 } from "@/features/chat/mcp-apps/mcp-ui";
+import { mcpSignInRequired } from "@/features/chat/mcp-sign-in-required";
+import { useConnectorsDeepLink } from "@/features/connectors";
+import { useSettingsDialogStore } from "@/features/settings";
+import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
@@ -208,10 +213,13 @@ function ToolFallbackTrigger({
   icon: ToolIcon,
   singleLine = false,
   detail,
+  suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
+  /** Muted text after the name, e.g. a background task's state. */
+  suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
   toolName: unknown;
   mcpServer?: string;
@@ -278,6 +286,15 @@ function ToolFallbackTrigger({
         >
           {label}:{" "}
           <span className="font-medium">{displayName}</span>
+          {suffix ? (
+            <span
+              data-slot="tool-fallback-trigger-suffix"
+              className="text-muted-foreground"
+            >
+              {" "}
+              · {suffix}
+            </span>
+          ) : null}
         </span>
         {isRunning && (
           <span
@@ -407,6 +424,43 @@ function ToolFallbackMcpApp({
   );
 }
 
+/** Outside ToolFallbackContent, like the widget: the way back in shows with the card collapsed. */
+function ToolFallbackMcpSignIn({
+  serverId,
+  name,
+  message,
+}: {
+  serverId: string;
+  name?: string;
+  message: string;
+}) {
+  const t = useT();
+  return (
+    <div
+      data-slot="tool-fallback-mcp-sign-in"
+      className="mt-2 ml-5 flex w-fit max-w-full items-center gap-3 rounded-lg border border-border px-3 py-2"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-medium text-sm">
+          {name ?? t("settings.tabs.connectors")}
+        </p>
+        <p className="text-muted-foreground text-xs">{message}</p>
+      </div>
+      <Button
+        type="button"
+        size="xs"
+        variant="primary"
+        onClick={() => {
+          useConnectorsDeepLink.setState({ serverId, signIn: true });
+          useSettingsDialogStore.getState().openDialog("connectors");
+        }}
+      >
+        {t("settings.connectors.signIn")}
+      </Button>
+    </div>
+  );
+}
+
 function ToolFallbackImages({
   images,
   className,
@@ -523,7 +577,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   const isCancelled = isToolCallCancelled(status);
   // A widget result's pane shows the text (and images) the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
-  // edit_file comes wrapped when it created a file: the pane shows its text, the file row sits below.
+  // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
       ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
@@ -547,11 +601,17 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       ? shown
       : null;
 
+  const signIn =
+    isCancelled || isToolCallRunning(status)
+      ? null
+      : mcpSignInRequired(toolName, result);
+
   // Open while it waits on Allow / Deny, so what is being approved is readable.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
       className={cn(isCancelled && "bg-muted/30")}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}
@@ -574,6 +634,13 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
           toolName={toolName}
           result={widget}
           argsText={argsText}
+        />
+      )}
+      {signIn && (
+        <ToolFallbackMcpSignIn
+          serverId={signIn.serverId}
+          name={mcpServerFromProvenance(provenance)}
+          message={signIn.message}
         />
       )}
       <ToolFallbackContent>

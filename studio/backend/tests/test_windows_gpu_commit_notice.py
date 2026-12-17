@@ -31,6 +31,12 @@ from core.inference.llama_cpp import LlamaCppBackend
 _MIB = 1024 * 1024
 
 
+@pytest.fixture(autouse = True)
+def _legacy_warn_threshold(monkeypatch):
+    # These scenarios were written against the 4 GiB threshold; the shipped 1 GiB one is pinned in test_windows_gpu_commit_prelaunch.py.
+    monkeypatch.setattr(llama_cpp_module, "_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB", 4096)
+
+
 def test_report_numbers_warn_with_page_file_advice():
     # The report: ~15.9 GiB untouched commit on llama-server, 1.2 GB of commit left.
     message = LlamaCppBackend._gpu_commit_headroom_message(16_265, 1_150)

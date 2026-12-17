@@ -1334,6 +1334,49 @@ Invoke-Expression $m.Value
 
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
+@pytest.mark.parametrize("no_torch,denied", [(True, False), (False, False), (False, True)])
+def test_a_no_torch_install_makes_no_inductor_cache(tmp_path, no_torch, denied):
+    """Chat-only setup created C:\\tc, and failed where the account cannot (#21398)."""
+    ps = SETUP_PS1.read_text(encoding = "utf-8")
+    block = _slice(ps, "$TorchCacheDir = $null", "$PinnedTorchIndexUrl = Get-PinnedTorchIndexUrl")
+    cache = tmp_path / "tc"
+    if denied:
+        # A file as parent makes CreateDirectory throw, as a denied drive root does.
+        (tmp_path / "blocker").write_text("")
+        cache = tmp_path / "blocker" / "tc"
+    block = block.replace(r'"C:\tc"', _ps_quote(str(cache)))
+    assert _ps_quote(str(cache)) in block, "the C:\\tc fallback moved"
+    script = tmp_path / "no_torch_cache.ps1"
+    script.write_text(
+        f"""$ErrorActionPreference = 'Stop'
+$NoTorchMode = ${'true' if no_torch else 'false'}
+$StageRoot = $null
+$LongPathsEnabled = $false
+$RuntimeRoot = 'x'
+$StudioHome = 'x'
+$StudioHomeIsCustom = $false
+Remove-Item -LiteralPath Env:TORCHINDUCTOR_CACHE_DIR -ErrorAction SilentlyContinue
+function substep {{ param($m, $c) }}
+function Test-TorchCacheMayPersist {{ $false }}
+{block}
+Write-Output ("CREATED=" + (Test-Path -LiteralPath {_ps_quote(str(cache))}))
+Write-Output ("ENV=" + $env:TORCHINDUCTOR_CACHE_DIR)
+""",
+        encoding = "utf-8",
+    )
+    out = run_pwsh(
+        [PWSH, "-NoProfile", "-File", str(script)],
+        capture_output = True,
+        text = True,
+        check = False,
+    ).stdout.splitlines()
+    if no_torch or denied:
+        assert out == ["CREATED=False", "ENV="], out
+    else:
+        assert out == ["CREATED=True", f"ENV={cache}"], out
+
+
+@pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
 def test_a_custom_home_never_repoints_another_installs_inductor_cache(tmp_path):
     """A scratch UNSLOTH_STUDIO_HOME setup run used to overwrite the real install's USER value."""
     scratch = r"C:\work\0023\studio_home_emul"

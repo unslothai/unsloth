@@ -152,7 +152,8 @@ def _trained(monkeypatch, arch, targets, **kwargs):
     )
     ids = torch.randint(0, 64, (2, 8), generator = torch.Generator().manual_seed(5))
     helpers._loss(model, ids).backward()
-    assert calls, "training did not take the fused path"
+    if helpers._has_fused(arch):
+        assert calls, "training did not take the fused path"
     grads = [p.grad for p in helpers._lora_param(model, "dt_proj", "B")]
     assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
     with torch.no_grad():

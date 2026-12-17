@@ -8,6 +8,7 @@
 #   docker exec <container> unsloth-llama-update            # latest release
 #   docker exec <container> unsloth-llama-update --tag b9773-mix-1f1aaa4
 #   docker exec <container> unsloth-llama-update --check    # report only, no download
+#   docker exec <container> unsloth-llama-update --if-newer # only when --check finds one
 #
 # This reuses the build-time fetcher, which resolves the latest release via the
 # GitHub /releases/latest redirect (no API token, not rate-limited) and installs
@@ -27,14 +28,16 @@ FETCHER="${UNSLOTH_LLAMA_FETCHER:-/usr/local/lib/unsloth/fetch_llama_prebuilt.py
 REPO="unslothai/llama.cpp"
 TAG="latest"
 CHECK_ONLY=0
+IF_NEWER=0
 
-usage() { sed -n '2,21p' "$0"; }
+usage() { sed -n '2,22p' "$0"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --tag)          TAG="$2"; shift 2;;
         --install-dir)  INSTALL_DIR="$2"; shift 2;;
         --check)        CHECK_ONLY=1; shift;;
+        --if-newer)     IF_NEWER=1; shift;;
         -h|--help)      usage; exit 0;;
         *) echo "unsloth-llama-update: unknown argument: $1" >&2; usage; exit 2;;
     esac
@@ -101,6 +104,20 @@ if [ "$CHECK_ONLY" = "1" ]; then
         echo "[llama-update] up to date"
     fi
     exit 0
+fi
+
+# --if-newer installs exactly the release it compared against
+if [ "$IF_NEWER" = "1" ]; then
+    LATEST="$(resolve_latest)"
+    if [ -z "$LATEST" ]; then
+        echo "[llama-update] could not reach the release feed; llama.cpp was left as it is" >&2
+        exit 1
+    fi
+    if [ "$LATEST" = "$CUR" ]; then
+        echo "[llama-update] up to date"
+        exit 0
+    fi
+    TAG="$LATEST"
 fi
 
 # a sibling temp dir is on the same filesystem, so the swap is an atomic rename

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Unsloth connects to private network sites you approve in the browser panel.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Unsloth uses the microphone you select for local voice dictation and audio recording.</string>
 </dict>

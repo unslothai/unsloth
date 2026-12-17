@@ -44,10 +44,18 @@ _TYPES = {
         "*bf16",
         "*bf16",
         "*bf16",
+        "*bf16",
+        "*bf16",
         "i32",
         "i32",
         "i32",
         "i32",
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "fp32",
+        "fp32",
     ),
 }
 
@@ -57,7 +65,11 @@ def _compile_sm80(kernel, constexprs, warps, stages):
     types = _TYPES[kernel.__name__]
     sig = dict(zip(names, types))
     sig.update({name: "constexpr" for name in constexprs})
-    attrs = {(names.index(n),): [["tt.divisibility", 16]] for n in names[: len(types)] if n != "M"}
+    attrs = {
+        (names.index(n),): [["tt.divisibility", 16]]
+        for n, t in zip(names, types)
+        if n != "M" and not t.startswith("fp")
+    }
     try:
         src = ASTSource(fn = kernel, signature = sig, constexprs = constexprs, attrs = attrs)
     except TypeError:
@@ -84,6 +96,8 @@ def _cases(arch):
     bm, br, gm, dwarps, dstages = arch.dgrad_tile
     dg = {
         "HAS_D": True,
+        "HAS_L": False,
+        "BLOCK_LR": 16,
         "INV_SQRT_G": 1.0 / 128**0.5,
         "G": IL.GROUP,
         "BLOCK_M": bm,
@@ -131,7 +145,8 @@ def test_arch_configuration(monkeypatch):
     assert l4.rotq_one_pass and not a100.rotq_one_pass and not a10.rotq_one_pass
     # sm_90 / sm_120 keep the configuration #19965 measured
     for other in (g4, h100):
-        assert other == (False, IL._DGRAD_TILE, False, False)
+        assert other == (False, IL._DGRAD_TILE, False, False, False)
+    assert not any(a.cublas for a in (a100, l4, a10, g4, h100))
     # kill switch: the prefetch pass stays, and with it the default input-gradient tile
     monkeypatch.setattr(IL, "_SKIP_PREFETCH", False)
     off = IL._arch_for((8, 0))

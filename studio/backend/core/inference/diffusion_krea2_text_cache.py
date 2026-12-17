@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TEXT_CACHE_ENV = "UNSLOTH_DIFFUSION_KREA2_TEXT_CACHE"
 CLASS_NAME = "Krea2Transformer2DModel"
@@ -104,9 +105,7 @@ def _uncacheable() -> bool:
 
 
 def _cached_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
-    import torch
-
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         # before touching any Python state: it would become a Dynamo guard failing every step
         return type(self).forward(self, *args, **kwargs)
     held_stock = _STOCK.get(self)

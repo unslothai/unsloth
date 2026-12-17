@@ -15,6 +15,9 @@ type SyncOptions = { pruneMissing?: boolean; deletedMessageIds?: string[]; echo?
 
 type ApiModule = {
   syncChatMessages: (threadId: string, messages: Record_[], options?: SyncOptions) => Promise<Record_[]>;
+  saveChatMessage: (message: Record_) => Promise<Record_>;
+  listChatMessages: (threadId: string) => Promise<Record_[]>;
+  confirmedChatMessageIds: (threadId: string) => Set<string>;
 };
 
 function jsonResponse(status: number, body: unknown) {
@@ -61,6 +64,7 @@ function apiHarness(response: ReturnType<typeof jsonResponse>) {
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
+      "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },
       "@/features/igpu-carveout": {
         dismissCarveoutAdviceForModel: () => {},
@@ -116,6 +120,25 @@ test("the default sync and every delete keep the echo", async () => {
 test("a failed no-echo sync still throws", async () => {
   const { module } = apiHarness(jsonResponse(500, { detail: "boom" }));
   await assert.rejects(module.syncChatMessages("t1", sent, { echo: false }));
+});
+
+test("only rows the server accepted or returned count as confirmed", async () => {
+  const failed = apiHarness(jsonResponse(500, { detail: "boom" }));
+  await assert.rejects(failed.module.saveChatMessage(sent[1]));
+  assert.deepEqual([...failed.module.confirmedChatMessageIds("t1")], []);
+
+  const saved = apiHarness(jsonResponse(200, sent[1]));
+  await saved.module.saveChatMessage(sent[1]);
+  assert.deepEqual([...saved.module.confirmedChatMessageIds("t1")], ["m2"]);
+
+  const synced = apiHarness(jsonResponse(200, { messages: [] }));
+  await synced.module.syncChatMessages("t1", sent, { echo: false });
+  assert.deepEqual([...synced.module.confirmedChatMessageIds("t1")].sort(), ["m1", "m2"]);
+
+  const listed = apiHarness(jsonResponse(200, { messages: stored }));
+  await listed.module.listChatMessages("t1");
+  assert.deepEqual([...listed.module.confirmedChatMessageIds("t1")], ["m1"]);
+  assert.deepEqual([...listed.module.confirmedChatMessageIds("t2")], []);
 });
 
 type Exported = {

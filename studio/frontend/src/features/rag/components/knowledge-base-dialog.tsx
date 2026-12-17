@@ -47,7 +47,7 @@ import { useRagAvailabilityStore } from "../api/rag-availability";
 import { type KnowledgeBase, isLinkedFolderManaged } from "../types/rag";
 import { DocumentStatusChip } from "./document-status-chip";
 import { LinkedFoldersManager } from "./linked-folders-manager";
-import { RAG_SOURCE_UPLOAD_ACCEPT } from "./source-drop-policy";
+import { RAG_LIBRARY_UPLOAD_ACCEPT } from "./source-drop-policy";
 import { embeddedSummary } from "./source-folder-copy";
 import { type RagUploadItem, useRagDocuments } from "./use-rag-documents";
 import { useSourceDrop } from "./use-source-drop";
@@ -105,6 +105,7 @@ export interface KnowledgeBaseManagerProps {
   renderHeader: (title: string, description: string, inKnowledgeBase: boolean) => ReactNode;
   /** Wraps everything but the delete confirmation; the dialog passes DialogContent. */
   frame?: (content: ReactNode) => ReactNode;
+  listFooter?: ReactNode;
 }
 
 export function KnowledgeBaseManager({
@@ -112,6 +113,7 @@ export function KnowledgeBaseManager({
   focus = null,
   renderHeader,
   frame = (content) => content,
+  listFooter,
 }: KnowledgeBaseManagerProps) {
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
   const [loading, setLoading] = useState(false);
@@ -442,6 +444,7 @@ export function KnowledgeBaseManager({
               )}
             </div>
           )}
+          {view.kind === "list" ? listFooter : null}
         </>,
       )}
       <AlertDialog
@@ -505,6 +508,7 @@ function KnowledgeBaseDocuments({
   const { enqueue } = useUploadQueue(uploadNow, uploading, kb.id);
   const { dragging, dropProps, nativeDropTarget } = useSourceDrop({
     onItems: enqueue,
+    allowMedia: true,
   });
 
   // Deferred a tick: the hook's unmount cleanup aborts an upload started on StrictMode's first mount.
@@ -536,7 +540,7 @@ function KnowledgeBaseDocuments({
           ref={fileInputRef}
           type="file"
           multiple={true}
-          accept={RAG_SOURCE_UPLOAD_ACCEPT}
+          accept={RAG_LIBRARY_UPLOAD_ACCEPT}
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
@@ -558,7 +562,7 @@ function KnowledgeBaseDocuments({
           )}
         >
           No documents yet. Upload or drop documents, spreadsheets, slides,
-          e-books, email, text or code.
+          e-books, email, text, code, images or videos.
         </div>
       ) : (
         <div

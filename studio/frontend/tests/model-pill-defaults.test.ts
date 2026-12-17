@@ -358,3 +358,29 @@ test("Research switching itself off after a run does not rewrite the model's pic
   state.open(null);
   assert.equal(state().deepResearchEnabled, true, "New chat keeps the pick");
 });
+
+test("Reset preferences forgets the pills a model remembered", async () => {
+  threadRows.reset();
+  browser.store.delete("unsloth_chat_pills_by_model");
+  browser.store.set("unsloth_chat_tools_enabled", "true");
+  threadRows.rows.set("chat-a", { toolsEnabled: true });
+  const state = await load("pills-reset");
+  state.setModel(MODEL_A);
+  state.open("chat-a");
+  state().setToolsEnabled(false);
+  await settle();
+  assert.equal(browser.store.get("unsloth_chat_tools_enabled"), "true");
+  state.open(null);
+  assert.equal(state().toolsEnabled, false, "remembered before the reset");
+
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const source = await readSrcAsync("features/settings/tabs/general-tab.tsx");
+  const start = source.indexOf("const PREFS_KEYS");
+  const list = source.slice(start, source.indexOf("];", start));
+  for (const [, key] of list.matchAll(/"([^"]+)"/g)) browser.store.delete(key);
+
+  const reloaded = await load("pills-reset-reload");
+  reloaded.setModel(MODEL_A);
+  reloaded.open(null);
+  assert.equal(reloaded().toolsEnabled, true, "Search is back to the default");
+});

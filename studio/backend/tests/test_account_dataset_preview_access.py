@@ -85,7 +85,7 @@ def offline_hub(monkeypatch):
     real_load_dataset = datasets.load_dataset
 
     def _offline_load_dataset(*args, **kwargs):
-        if "path" in kwargs:
+        if "path" in kwargs and not Path(kwargs["path"]).is_dir():
             raise ConnectionError("offline")
         return real_load_dataset(*args, **kwargs)
 

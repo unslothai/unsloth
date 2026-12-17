@@ -834,6 +834,62 @@ def test_find_unused_parameters_is_off_under_cp_unless_the_user_set_it(monkeypat
     assert args.ddp_find_unused_parameters is expected
 
 
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        (dict(layerdrop = 0.5), True),
+        (dict(layerdrop = 0.0), False),
+        (dict(text_config = dict(decoder_layerdrop = 0.1)), True),
+        (dict(add_cross_attention = True), True),
+        (dict(add_cross_attention = True, is_encoder_decoder = True), False),
+        (dict(cross_attention_layers = [3, 8]), True),
+        (dict(num_experts_per_tok = 2), False),
+    ],
+)
+def test_find_unused_parameters_stays_on_for_models_that_skip_layers(monkeypatch, config, expected):
+    import types
+
+    def ns(d):
+        return types.SimpleNamespace(
+            **{k: ns(v) if isinstance(v, dict) else v for k, v in d.items()}
+        )
+
+    _cp_env(monkeypatch)
+    monkeypatch.setattr(
+        cp,
+        "ContextParallelManager",
+        lambda size, *rest, **kwargs: types.SimpleNamespace(
+            size = size,
+            backend = "ring",
+            device_mesh = object(),
+            attach_attention_hooks = lambda model: None,
+        ),
+    )
+    args = types.SimpleNamespace(
+        context_parallel_size = 2, label_smoothing_factor = 0.0, ddp_find_unused_parameters = None
+    )
+    handler = types.SimpleNamespace(find_unused_parameters = True)
+    accelerator = types.SimpleNamespace(
+        distributed_type = types.SimpleNamespace(name = "MULTI_GPU"),
+        state = types.SimpleNamespace(device_mesh = None),
+        ddp_handler = handler,
+    )
+    trainer = types.SimpleNamespace(
+        _context_parallel_manager = types.SimpleNamespace(device_mesh = object(), fsdp2 = False),
+        accelerator = accelerator,
+        args = args,
+        model = types.SimpleNamespace(config = ns(config)),
+    )
+    monkeypatch.setattr(cp, "_restore_parallelism_config", lambda state: None)
+    monkeypatch.setattr(cp, "_cp_scaler_start", lambda trainer, accelerator: None)
+    cp._install_accelerator_state(trainer)
+    assert args.ddp_find_unused_parameters is expected
+    assert handler.find_unused_parameters is expected
+    args.ddp_find_unused_parameters = False
+    cp._install_accelerator_state(trainer)
+    assert args.ddp_find_unused_parameters is False and handler.find_unused_parameters is False
+
+
 def test_active_manager_is_visible_from_the_autograd_device_thread(monkeypatch):
     import threading
 
@@ -1422,6 +1478,31 @@ def test_generated_sft_config_carries_the_cp_options(tmp_path):
     assert cp.context_parallel_options(default) == (1, "auto", "allgather")
 
 
+def test_stock_sft_config_takes_the_cp_options(tmp_path):
+    # The CPU backend keeps TRL's own SFTConfig, which has no CP fields: the options still go in the config.
+    import dataclasses
+    import trl
+
+    if "context_parallel_size" in {f.name for f in dataclasses.fields(trl.SFTConfig)}:
+        pytest.skip("SFTConfig is the Unsloth-generated class in this process")
+    if not getattr(trl.SFTConfig.__init__, "__wrapped__", None):
+        pytest.skip("not the CPU backend's SFTConfig")
+    config = trl.SFTConfig(
+        output_dir = str(tmp_path),
+        context_parallel_size = 2,
+        context_parallel_backend = "ulysses",
+        context_parallel_rotate_method = "alltoall",
+        report_to = "none",
+    )
+    assert cp.context_parallel_options(config) == (2, "ulysses", "alltoall")
+    default = trl.SFTConfig(output_dir = str(tmp_path), report_to = "none")
+    assert (
+        default.context_parallel_size,
+        default.context_parallel_backend,
+        default.context_parallel_rotate_method,
+    ) == (1, "auto", "allgather")
+
+
 class _FakeCPMesh:
     def __init__(self, rank):
         self.rank = rank
@@ -1771,3 +1852,30 @@ def test_position_bound_is_the_callers_before_alignment_padding(backend):
     assert inputs["position_ids"].shape[1] == 8
     assert int(inputs["position_ids"].max()) == 7
     assert int(manager.position_bound) == 5
+
+
+def test_pure_cp_sft_trainer_keeps_every_shard_scalar_in_metrics(monkeypatch):
+    import types
+
+    def make(num_processes):
+        calls = []
+        accelerator = types.SimpleNamespace(
+            distributed_type = types.SimpleNamespace(name = "MULTI_GPU"),
+            state = types.SimpleNamespace(device_mesh = None),
+            num_processes = num_processes,
+            gather = lambda x: calls.append("gather") or x,
+            gather_for_metrics = lambda x, *a, **k: calls.append("trimmed") or x,
+        )
+        return accelerator, calls
+
+    accelerator, calls = make(2)
+    Trainer, _, built = _gated_trainer(monkeypatch, accelerator = accelerator)
+    trainer = Trainer()
+    assert built == [(2, "ulysses", "allgather")]
+    trainer.accelerator.gather_for_metrics(torch.tensor(3.0))
+    trainer.accelerator.gather_for_metrics(torch.ones(2))
+    assert calls == ["gather", "trimmed"]
+    accelerator, calls = make(4)
+    Trainer, _, _ = _gated_trainer(monkeypatch, accelerator = accelerator)
+    Trainer().accelerator.gather_for_metrics(torch.tensor(3.0))
+    assert calls == ["trimmed"]

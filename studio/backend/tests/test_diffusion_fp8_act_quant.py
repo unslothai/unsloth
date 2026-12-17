@@ -15,6 +15,12 @@ from core.inference import diffusion_fp8_act_quant as fq  # noqa: E402
 from core.inference import diffusion_modelopt_fp8 as mo  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _no_stored_verdicts(monkeypatch):
+    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
 def _linear(policy = None):
     torch.manual_seed(0)
     w = torch.randn(48, 32) * 0.05

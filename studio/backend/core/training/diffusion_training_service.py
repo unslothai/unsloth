@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 from utils.paths.path_utils import drop_appledouble_metadata
 from hub.services import training_downloads
 from loggers import get_logger
+from loggers.job_errors import log_job_error, log_job_warning
 
 logger = get_logger(__name__)
 
@@ -987,6 +988,11 @@ class DiffusionTrainingService:
                                 message = self._unexpected_exit_message(proc),
                                 updated_at = time.time(),
                             )
+                            log_job_error(
+                                "diffusion training",
+                                self._state["message"],
+                                self._state.get("job_id"),
+                            )
                         discarding = self._discard_requested
                         training_downloads.settle(
                             self._download_key,
@@ -1064,11 +1070,13 @@ class DiffusionTrainingService:
         """Best-effort and never fatal. Interim mode records the run as interrupted so a checkpoint survives if Unsloth itself dies."""
         if account_is_retired():
             return
+        job_id = None
         try:
             with self._lock:
                 s = dict(self._state)
+                job_id = s.get("job_id")
                 cfg = dict(self._config)
-            if not s.get("job_id"):
+            if not job_id:
                 return
             if interim:
                 s["status"] = "error"
@@ -1132,8 +1140,8 @@ class DiffusionTrainingService:
             }
             path = _runs_dir() / f"{s['job_id']}.json"
             path.write_text(json.dumps(record), encoding = "utf-8")
-        except Exception:  # noqa: BLE001 -- persisting history must never break the run
-            pass
+        except Exception as exc:  # noqa: BLE001 -- persisting history must never break the run
+            log_job_error("diffusion training history", str(exc), job_id)
 
     def _apply_event(
         self,
@@ -1243,6 +1251,7 @@ class DiffusionTrainingService:
             elif etype == "warning":
                 # Non-fatal trainer notes; keep training state, surface the text.
                 s["message"] = str(ev.get("message", "warning"))
+                log_job_warning("diffusion training", s["message"], s.get("job_id"))
             elif etype == "resumed":
                 # This is the step resumed FROM, not a checkpoint this run wrote, so it does not touch checkpoint_step.
                 s.update(
@@ -1270,6 +1279,7 @@ class DiffusionTrainingService:
             elif etype == "checkpoint_failed":
                 # Sticky: resuming from an older bundle would silently lose steps.
                 s["resume_blocked_reason"] = str(ev.get("message", "checkpoint write failed"))
+                log_job_error("diffusion checkpoint", s["resume_blocked_reason"], s.get("job_id"))
                 # Persisted: in memory only, an exit left the record advertising an older checkpoint as resumable.
                 self._persist_interim = True
             elif etype == "progress":
@@ -1379,6 +1389,9 @@ class DiffusionTrainingService:
                     download_progress = None,
                     message = str(ev.get("message", "error")),
                 )
+                log_job_error(
+                    "diffusion training", s["message"], s.get("job_id"), stack = ev.get("stack")
+                )
             if etype == "model_load_started":
                 try:
                     self._download_key = training_downloads.claim(
@@ -1391,6 +1404,7 @@ class DiffusionTrainingService:
                     )
                 except RuntimeError as exc:
                     s.update(status = "error", message = str(exc), in_model_load = False)
+                    log_job_error("diffusion training", s["message"], s.get("job_id"))
                     if self._proc is not None and hasattr(self._proc, "terminate"):
                         self._proc.terminate()
             elif etype in ("preparing", "model_load_completed", "progress", "complete", "error"):

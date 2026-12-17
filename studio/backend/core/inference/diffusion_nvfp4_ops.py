@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NVFP4_BACKEND_ENV = "UNSLOTH_NVFP4_BACKEND"
 NVFP4_BACKENDS = ("auto", "torchao", "flashinfer")
@@ -307,7 +308,7 @@ def e2m1_lut(device: Any):
     import torch
 
     # Traced: a graph constant. Reading the memo would guard on it, and its first insert would recompile the caller.
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return torch.tensor(_E2M1_LUT, device = device, dtype = torch.float32)
     key = (str(device.type), device.index)
     table = _LUT_CACHE.get(key)
@@ -519,6 +520,19 @@ def _resolve_backend(device: Any = None) -> tuple[str, str]:
     requested = nvfp4_backend_env()
     if requested == BACKEND_TORCHAO:
         return BACKEND_TORCHAO, f"{NVFP4_BACKEND_ENV}=torchao"
+    from .rocm_bf16 import is_rocm_torch
+
+    try:
+        import torch
+        rocm = is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        rocm = False
+    # ROCm gfx caps can equal an NVFP4 sm (gfx1201 reads 12.0); torch.version.hip is unset on AMD SDK wheels.
+    if rocm:
+        return (
+            BACKEND_TORCHAO,
+            "flashinfer NVFP4 kernels are CUDA only (this torch is a ROCm build)",
+        )
 
     available, detail = _flashinfer_available()
     if not available:

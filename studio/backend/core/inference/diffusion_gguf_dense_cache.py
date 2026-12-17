@@ -21,6 +21,7 @@ import os
 import threading
 import types
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENV = "UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE"
 CAP_ENV = "UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE_GB"
@@ -408,7 +409,7 @@ def _forward_native(self: Any, inputs: Any) -> Any:
 
     stock = type(self).forward_native
     entry = self.__dict__.get(_ENTRY)
-    if torch.compiler.is_compiling() or inputs.requires_grad:
+    if _thread_compiling() or inputs.requires_grad:
         # compiled: the graph fuses the dequant itself; autograd: a kept inference tensor cannot be saved for backward
         return stock(self, inputs)
     if entry is not None:

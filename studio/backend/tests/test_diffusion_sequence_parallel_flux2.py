@@ -6,6 +6,7 @@ diffusers Flux2 transformer (double- and single-stream blocks, joint text + imag
 against one card; the joint swap's token order; and the refusals (guidance, odd token counts, KV cache, two different
 cards)."""
 
+import sys
 import threading
 
 import pytest
@@ -24,6 +25,14 @@ STEPS = 4
 IMG, TXT = 24, 16
 CH, JOINT = 8, 16
 LAYERS, SINGLE = 1, 2
+
+
+def _assert_split_matches(out, ref):
+    """Bit-exact only if GEMMs keep each row's bits at any row count; macOS Accelerate does not."""
+    if sys.platform == "darwin":
+        torch.testing.assert_close(out, ref, rtol = 1e-4, atol = 1e-5)
+    else:
+        assert torch.equal(out, ref)
 
 
 @pytest.fixture(autouse = True)
@@ -119,7 +128,7 @@ def test_single_call_steps_split_by_tokens_and_match_one_card_bit_for_bit(batche
     model = _model()
     router, built = _router(model)
     out = _loop(model, batched_ids = batched_ids)
-    assert torch.equal(out, ref)
+    _assert_split_matches(out, ref)
     # step 1 learns there is one call per step; steps 2-4 run half the text and half the image tokens on each card
     assert router.stats["sequence_splits"] == STEPS - 1, router.stats
     assert len(built) == 1
@@ -275,6 +284,55 @@ def test_the_default_threshold_takes_a_1024px_image_but_not_512px(monkeypatch):
     with torch.no_grad():
         assert sp.refusal(model, 4096 + 512) is None  # 1024 x 1024 + the padded prompt
         assert sp.refusal(model, 1024 + 512) == f"{1024 + 512} tokens, under {sp.MIN_TOKENS}"
+
+
+def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
+    assert sp.priced_min_tokens(9e9, 48.0) == 400
+    assert sp.priced_min_tokens(4e9, 48.0) == 900
+    assert sp.priced_min_tokens(9e9, 600.0) == sp.MIN_TOKENS
+    for tflops in (None, 0.0, float("nan"), float("inf")):
+        assert sp.priced_min_tokens(9e9, tflops) == sp.MIN_TOKENS
+    assert sp.priced_min_tokens(0, 48.0) == sp.MIN_TOKENS
+
+
+# FLUX.2 klein logical_weight_elements as loaded on Kaggle 2x T4
+KLEIN_4B, KLEIN_9B = 3_875_544_576, 9_078_581_248
+
+
+def test_t4_floor_keeps_a_512px_klein_request_split_across_the_probe_spread():
+    for tflops in (27.0, 35.0, 44.0, 46.5, 48.6, 50.0, 55.0, 60.0, 65.0):
+        for params in (KLEIN_4B, KLEIN_9B):
+            floor = sp.priced_min_tokens(params, tflops)
+            assert floor < 1024 + 512 < sp.MIN_TOKENS, (params, tflops, floor)
+
+
+def test_t4_floor_at_a_usual_reading_keeps_256px_klein_4b_on_one_card():
+    for tflops in (40.0, 44.0, 46.5, 48.6, 50.0, 55.0):
+        floor = sp.priced_min_tokens(KLEIN_4B, tflops)
+        assert 256 + 512 < floor < 1024 + 512, (tflops, floor)
+
+
+def test_fast_card_floor_stays_at_the_shipped_threshold():
+    for tflops in (600.0, 750.0, 2000.0):
+        for params in (KLEIN_4B, KLEIN_9B):
+            assert sp.priced_min_tokens(params, tflops) == sp.MIN_TOKENS
+
+
+def test_a_load_floor_lets_the_router_split_a_call_under_the_shipped_threshold(monkeypatch):
+    monkeypatch.delenv(sp.SP_ENV)
+    model = _model()
+    with torch.no_grad():
+        assert sp.refusal(model, IMG + TXT) == f"{IMG + TXT} tokens, under {sp.MIN_TOKENS}"
+        sp.note_min_tokens(model, IMG + TXT)
+        assert sp.min_tokens(model) == IMG + TXT and sp.refusal(model, IMG + TXT) is None
+        ref = _loop(_model())
+        router, built = _router(model)
+        out = _loop(model)
+    assert built and router.stats["sequence_splits"] == STEPS - 1, router.stats
+    _assert_split_matches(out, ref)
+    sp.note_min_tokens(model, None)
+    assert sp.min_tokens(model) == sp.MIN_TOKENS
+    assert sp.min_tokens(_model()) == sp.MIN_TOKENS
 
 
 F2 = "Flux2Transformer2DModel"

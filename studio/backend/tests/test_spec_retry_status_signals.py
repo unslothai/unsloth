@@ -63,6 +63,7 @@ def test_answers_only_for_the_two_binary_reasons():
         None,
         "drafter_not_found",
         "drafter_no_vram",
+        "drafter_moe_spill",
         "runtime_error",
         "mla_mtp_disabled",
     ):
