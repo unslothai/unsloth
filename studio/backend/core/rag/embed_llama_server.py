@@ -861,7 +861,9 @@ class LlamaServerBackend:
                 if is_process_shutting_down():
                     raise
                 if self._media_wanted and self._mmproj_path is not None:
-                    logger.warning("embed server failed with the vision projector; serving text only")
+                    logger.warning(
+                        "embed server failed with the vision projector; serving text only"
+                    )
                     self._media_wanted = False
                     continue
                 if not use_gpu or not self._on_gpu or config.embed_device_requires_gpu():
@@ -874,12 +876,7 @@ class LlamaServerBackend:
             else:
                 return
 
-    def _spawn_once(
-        self,
-        use_gpu: bool,
-        binary: str,
-        model_path: str,
-    ) -> None:
+    def _spawn_once(self, use_gpu: bool, binary: str, model_path: str) -> None:
         # Pooling read once per spawn: GGUF may change in place; flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling

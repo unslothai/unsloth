@@ -572,11 +572,7 @@ def test_failed_model_switch_preserves_prior_cpu_fallback(monkeypatch):
         b._spawn("org/second")
     b._spawn("org/first")
 
-    assert calls == [
-        ("org/first", True),
-        ("org/first", False),
-        ("org/first", False),
-    ]
+    assert calls == [("org/first", True), ("org/first", False), ("org/first", False)]
 
 
 def test_model_resolution_failure_does_not_retry_or_pin_cpu(monkeypatch):
