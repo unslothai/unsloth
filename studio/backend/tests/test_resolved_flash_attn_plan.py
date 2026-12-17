@@ -371,8 +371,6 @@ class TestTheDowngradesRePlanTheAttention:
         import ast
 
         func = self._load_model_body()
-        # Block -> (owner statement, enclosing block), so a strip that ends a conditional
-        # `if` body can be followed to the statement that runs right after that `if`.
         parents = {}
         for node in ast.walk(func):
             for attr in ("body", "orelse", "finalbody"):
