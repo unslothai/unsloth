@@ -151,6 +151,51 @@ def test_conversation_pairs_with_an_implicit_prompt():
     assert row["rejected"][0]["content"] == "go away"
 
 
+def test_implicit_prompt_is_the_shared_prefix_of_diverging_conversations():
+    pref = _pref()
+    user = {"role": "user", "content": "2+2?"}
+    double = {"role": "user", "content": "double it"}
+    ds = _dataset(
+        [
+            {
+                "chosen": [
+                    user,
+                    {"role": "assistant", "content": "4"},
+                    double,
+                    {"role": "assistant", "content": "8"},
+                ],
+                "rejected": [
+                    user,
+                    {"role": "assistant", "content": "5"},
+                    double,
+                    {"role": "assistant", "content": "10"},
+                ],
+            }
+        ]
+    )
+    row = pref.build_preference_dataset(ds, "dpo")[0][0]
+    assert row["prompt"] == [user]
+    assert [m["content"] for m in row["chosen"]] == ["4", "double it", "8"]
+    assert [m["content"] for m in row["rejected"]] == ["5", "double it", "10"]
+
+
+def test_conversations_without_a_shared_opening_need_a_prompt_column():
+    pref = _pref()
+    ds = _dataset(
+        [
+            {
+                "chosen": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "x"}],
+                "rejected": [
+                    {"role": "user", "content": "b"},
+                    {"role": "assistant", "content": "y"},
+                ],
+            }
+        ]
+    )
+    with pytest.raises(pref.PreferenceConfigError, match = "share no opening turns"):
+        pref.build_preference_dataset(ds, "dpo")
+
+
 def test_sharegpt_turns_are_normalised():
     pref = _pref()
     ds = _dataset(

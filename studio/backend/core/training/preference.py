@@ -147,7 +147,41 @@ def label_value(value: Any) -> bool:
     raise PreferenceConfigError(f"A KTO label must be true / false (or 1 / 0); got {value!r}.")
 
 
+def _shared_prefix_row(
+    chosen_messages: list[dict], rejected_messages: list[dict], system_prompt: Optional[str]
+) -> dict:
+    """Implicit prompt from two conversations: their longest shared prefix (never a final turn);
+    each side keeps everything after it, so histories that diverge early are not rewritten."""
+    for messages in (chosen_messages, rejected_messages):
+        if messages[-1]["role"] != "assistant":
+            raise PreferenceConfigError(
+                "A chosen / rejected conversation does not end on an assistant turn."
+            )
+    limit = min(len(chosen_messages), len(rejected_messages)) - 1
+    shared = 0
+    while shared < limit and chosen_messages[shared] == rejected_messages[shared]:
+        shared += 1
+    if shared == 0:
+        raise PreferenceConfigError(
+            "No prompt column was found and the chosen / rejected conversations share no opening turns; "
+            "set preference.prompt_column."
+        )
+    chosen, rejected = chosen_messages[shared:], rejected_messages[shared:]
+    if not chosen[-1]["content"].strip() or not rejected[-1]["content"].strip():
+        raise PreferenceConfigError("A chosen or rejected response is empty.")
+    return {
+        "prompt": _prompt_messages(chosen_messages[:shared], system_prompt),
+        "chosen": chosen,
+        "rejected": rejected,
+    }
+
+
 def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
+    if cols.get("prompt") is None:
+        chosen_messages = _messages(example[cols["chosen"]])
+        rejected_messages = _messages(example[cols["rejected"]])
+        if chosen_messages is not None and rejected_messages is not None:
+            return _shared_prefix_row(chosen_messages, rejected_messages, system_prompt)
     chosen_prompt, chosen = _split_conversation(example[cols["chosen"]])
     rejected_prompt, rejected = _split_conversation(example[cols["rejected"]])
     if cols.get("prompt") is not None:
