@@ -9563,18 +9563,32 @@ def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_pat
     assert not moved[1].exists()
 
 
-def test_hermes_recipe_retains_custom_root_with_invalid_yaml(fake_studio, tmp_path, monkeypatch):
+@pytest.mark.parametrize("saved_yaml", [None, "bad: [", "- non-mapping"])
+def test_hermes_recipe_retains_custom_root_with_invalid_yaml(
+    fake_studio, tmp_path, monkeypatch, saved_yaml
+):
     pytest.importorskip("yaml")
     _seed_hermes_user_home(monkeypatch, tmp_path)
     root = tmp_path / "custom"
     root.mkdir()
-    (root / "config.yaml").write_text("bad: [")
-    (root / "SOUL.md").write_text("custom")
+    if saved_yaml is None:
+        (root / "config.yaml").write_text("bad: [")
+        source = root
+    else:
+        saved = tmp_path / "agents" / "hermes"
+        saved.mkdir(parents = True)
+        (saved / "config.yaml").write_text(saved_yaml)
+        (root / "active_profile").write_text("first")
+        source = root / "profiles" / "first"
+        source.mkdir(parents = True)
+    (source / "SOUL.md").write_text("custom")
     monkeypatch.setenv("HERMES_HOME", str(root))
     runner = CliRunner()
     argv = ["hermes", "--persist"]
     homes = _record_hermes_homes(monkeypatch)
     assert runner.invoke(start.start_app, argv).exit_code == 0
+    if saved_yaml is not None:
+        (saved / "config.yaml").write_text("{}")
     monkeypatch.setenv("HERMES_HOME", str(homes[0]))
     assert runner.invoke(start.start_app, argv).exit_code == 0
     assert homes[1] == homes[0]

@@ -7216,6 +7216,16 @@ def _same_hermes_path(first: Optional[Path], second: Path) -> bool:
         return first.resolve(strict = False) == second.resolve(strict = False)
 
 
+def _hermes_recipe_origin(home: Path) -> Optional[str]:
+    # An invalid saved config skips MCP setup, but user files may already
+    # belong to a profile selected from a different root.
+    files = _read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}
+    origin = files.get("origin", _hermes_mcp_manifest(home)[0])
+    if origin is None:
+        origin = files.get("source")
+    return origin if isinstance(origin, str) else None
+
+
 def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
     if resumed and os.path.isabs(resumed):
@@ -7226,7 +7236,7 @@ def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     if configured:
         # A saved recipe can remain at this logical path while its storage moves.
         recipe = Path(configured).expanduser().absolute()
-        origin = _hermes_mcp_manifest(recipe)[0]
+        origin = _hermes_recipe_origin(recipe)
         if resume:
             pinned = (_read_json_object(recipe / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
             if isinstance(pinned, str) and os.path.isabs(pinned):
@@ -7640,7 +7650,11 @@ def _link_hermes_entry(entry: Path, target: Path, state: dict) -> Optional[str]:
         return digest
 
 
-def _link_hermes_user_files(home: Path, source: Path) -> None:
+def _link_hermes_user_files(
+    home: Path,
+    source: Path,
+    origin: Optional[str] = None,
+) -> None:
     manifest = home / _HERMES_USER_FILES_MANIFEST
     state = _read_json_object(manifest) or {}
     previous = state.get("source")
@@ -7648,6 +7662,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         # Adopting the user files does not partition the pre-profile database.
         state["legacy_sessions"] = True
     state["source"] = str(source)
+    state["origin"] = str(source) if origin is None else origin
     # A relocation can succeed for only some entries. Keep the last published
     # target for each link so a retry never has to guess which links we own.
     links = _subdict(state, "links")
@@ -10299,7 +10314,7 @@ def hermes(
                 if ctx.meta.get("unsloth_resume_hermes"):
                     # A pinned source is for this resume only. Keep the recipe's root
                     # (including the implicit empty origin) for subsequent launches.
-                    origin = _hermes_mcp_manifest(selected)[0]
+                    origin = _hermes_recipe_origin(selected)
                     if origin is not None:
                         configured = origin
                 if (
@@ -10321,7 +10336,7 @@ def hermes(
                 hermes_source = found,
             )
             if found is not None:
-                _link_hermes_user_files(home, source)
+                _link_hermes_user_files(home, source, configured)
                 ctx.meta["hermes_home"] = home.name
                 ctx.meta["hermes_source"] = str(source)
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
