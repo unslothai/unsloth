@@ -1085,7 +1085,6 @@ def test_missing_path_hint_under_full_access_never_claims_a_sandbox():
 
 
 def test_full_access_hint_names_a_windows_path_bash_unquoted(monkeypatch):
-    # `dir /s E:\Games\X` under Git Bash: the switch reads as a path and the backslashes vanish.
     monkeypatch.setattr(sys, "platform", "win32")
     err = (
         "Exit code 2:\n"
