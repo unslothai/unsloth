@@ -8,6 +8,7 @@ import {
   numberedBatch,
   parseSubtitles,
   rebuildSubtitles,
+  segmentsToSrt,
   splitNumberedBatch,
   subtitleBatches,
   subtitleFileName,
@@ -95,6 +96,53 @@ test("a WebVTT file keeps its header, notes, identifiers and cue settings", () =
     out,
     /intro\n00:01\.000 --> 00:02\.000 align:start\n<v Anna>Hola\./,
   );
+});
+
+test("WebVTT translation keeps the cues of CR, LF and CRLF files, and writes CR as LF", async () => {
+  for (const eol of ["\r", "\n", "\r\n"]) {
+    const source = [
+      "WEBVTT",
+      "",
+      "intro",
+      "00:01.000 --> 00:02.000 align:start",
+      "Hello",
+      "world",
+      "",
+      "00:03.000 --> 00:04.000",
+      "Goodbye",
+      "",
+    ].join(eol);
+    const written = eol === "\r" ? source.replaceAll("\r", "\n") : source;
+    const doc = parseSubtitles(source);
+    assert.ok(doc);
+    assert.equal(doc.format, "vtt");
+    assert.equal(rebuildSubtitles(doc, []), written);
+    const output = await translateSubtitles(
+      doc,
+      async (prompt) => {
+        assert.equal(prompt, "1. Hello\nworld\n2. Goodbye");
+        return "1. Bonjour\nmonde\n2. Au revoir";
+      },
+      { signal: new AbortController().signal, onPhase() {}, onOutput() {} },
+    );
+    const newline = eol === "\r" ? "\n" : eol;
+    assert.equal(
+      output,
+      written
+        .replace(`Hello${newline}world`, `Bonjour${newline}monde`)
+        .replace("Goodbye", "Au revoir"),
+    );
+  }
+});
+
+test("a stray CR before CRLF stays inside its SRT cue", () => {
+  const source =
+    "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\r\nworld\r\n\r\n" +
+    "2\r\n00:00:03,000 --> 00:00:04,000\r\nBye\r\n";
+  const doc = parseSubtitles(source);
+  assert.ok(doc);
+  assert.equal(doc.cues.length, 2);
+  assert.equal(rebuildSubtitles(doc, []), source);
 });
 
 test("plain text, prose with a timestamp and broken subtitles stay plain text", () => {
@@ -212,13 +260,14 @@ test("the download is named after the opened file and the target language", () =
   );
   assert.equal(subtitleFileName("talk.vtt", "ja", "vtt"), "talk.ja.vtt");
   assert.equal(subtitleFileName(null, "de", "srt"), "subtitles.de.srt");
+  assert.equal(subtitleFileName("Trip.MP4", "es", "srt"), "Trip.es.srt");
 });
 
 test("only text that parses as subtitles takes the cue path; other text is chunked as before", () => {
   const runner = readSrc("features/translate/translate-runner.ts");
   assert.match(
     runner,
-    /const subtitles = parseSubtitles\(text\);\s*let output = "";\s*if \(subtitles\) \{\s*output = await translateSubtitles\(subtitles, complete,/,
+    /const subtitles = parseSubtitles\(text\);[\s\S]*?let output = "";\s*if \(subtitles\) \{\s*output = await translateSubtitles\(\s*subtitles,/,
   );
   assert.match(
     runner,
@@ -228,9 +277,16 @@ test("only text that parses as subtitles takes the cue path; other text is chunk
   // .srt and .vtt still open through the text reader, so the box shows the file as saved.
   assert.match(page, /const TEXT_FILE_EXTENSIONS =\s*"[^"]*\.srt,\.vtt,/);
   assert.match(page, /loadText\(text, file\.name\);/);
+  const onPaste = page.match(/onPaste=\{\(event\) => \{([\s\S]*?)\n {18}\}\}/)?.[1] ?? "";
+  assert.match(onPaste, /overflowingPaste\.current = true/);
+  assert.doesNotMatch(
+    onPaste,
+    /preventDefault|loadText|setSource/,
+    "a paste over the limit stays native: the draft is kept and undo works",
+  );
   assert.match(
     page,
-    /result && !stale && !busy\s*\?\s*\(parseSubtitles\(output\)\?\.format \?\? null\)/,
+    /result && !stale && !busy && !result\.clipped && !clipped\s*\?\s*\(parseSubtitles\(output\)\?\.format \?\? null\)/,
   );
 });
 
@@ -264,4 +320,28 @@ test("cues whose own lines look numbered go one by one", async () => {
     /00:00:01,000 --> 00:00:02,000\nSHOPPING LIST:\n2\. APPLES/,
   );
   assert.match(out, /00:00:03,000 --> 00:00:04,000\nBANANAS/);
+});
+
+test("timed transcript segments become an SRT file the subtitle path reads", () => {
+  const srt = segmentsToSrt([
+    { start: 0, end: 1.5, text: " Hello there. " },
+    { start: 1.5, end: 1.2, text: "General\n\nKenobi." },
+    { start: 2, end: 3, text: "   " },
+    { start: 3725.0004, end: 3727.9996, text: "Bye." },
+  ]);
+  assert.equal(
+    srt,
+    "1\n00:00:00,000 --> 00:00:01,500\nHello there.\n\n" +
+      "2\n00:00:01,500 --> 00:00:01,500\nGeneral\nKenobi.\n\n" +
+      "3\n01:02:05,000 --> 01:02:08,000\nBye.\n",
+  );
+  const doc = parseSubtitles(srt ?? "");
+  assert.ok(doc);
+  assert.equal(doc.format, "srt");
+  assert.deepEqual(
+    doc.cues.map((cue) => cue.text),
+    ["Hello there.", "General\nKenobi.", "Bye."],
+  );
+  assert.equal(segmentsToSrt([]), null);
+  assert.equal(segmentsToSrt([{ start: 0, end: 1, text: " " }]), null);
 });

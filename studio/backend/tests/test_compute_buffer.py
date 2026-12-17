@@ -1292,7 +1292,8 @@ class TestSplitRateRecheckAfterSelection:
                 r"|_cc_split_extra\(\w+, cache_type='q8_0'\)",
                 expression,
             ), expression
-        assert "gpu_indices,use_fit=self._select_gpus_split_aware(" in load
+        assert "returnself._select_gpus_split_aware(" in load
+        assert "gpu_indices,use_fit=_explicit_placement()" in load
         assert (
             "returnmax(0,_cc_bytes(ctx,2,slots,cache_type)//2-_cc_bytes(ctx,1,slots,cache_type),)"
             in load
@@ -1652,8 +1653,7 @@ class TestComputeBufferInkling2:
         assert b._compute_buffer_ctx_bytes(65536, ub, ct, flash_attn = fa) >= dense * 65536
 
     def test_generic_path_underestimated_the_failed_load(self):
-        # Before inkling2 had its own branch it took the generic rate: 928 MiB for a load that
-        # needed 77531 MiB on the build without #385/#386.
+        # Generic rate gave 928 MiB; failed load needed 77531 MiB on builds lacking #385/#386.
         b = self._inkling2_mini(arch = "llama")
         assert self._total_mib(b, 800000, 512, "f16", True) < 1000
 

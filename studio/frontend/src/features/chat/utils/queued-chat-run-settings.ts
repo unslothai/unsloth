@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { ThreadRecord } from "../types";
+import { useCreateImageStore } from "../stores/create-image-store.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -11,6 +14,7 @@ const QUEUED_SETTING_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
   "reasoningEnabled",
   "reasoningEffort",
@@ -18,7 +22,6 @@ const QUEUED_SETTING_KEYS = [
   "toolsEnabled",
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
-  "imageToolsEnabled",
   "mcpEnabledForChat",
   "confirmToolCalls",
   "bypassPermissions",
@@ -49,6 +52,9 @@ const QUEUED_SETTING_KEYS = [
   "autoCompactEnabled",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
+  // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
+  "activePresetSource",
+  "presetEditedKeys",
 ] as const;
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -58,6 +64,12 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
+  // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
+  chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // When the turn was decided: a pick made after queueing outranks this turn's model.
+  modelIntent?: number;
+  // Create image lives in its own store; a queued turn sent with it off stays off.
+  createImageEnabled?: boolean;
 };
 
 type PendingSettings = {
@@ -71,13 +83,24 @@ const pendingSettings: PendingSettings[] = [];
 
 export function snapshotQueuedChatRunSettings(
   state: ChatRuntimeState,
-  options?: { deferModelResolution?: boolean },
+  options?: {
+    deferModelResolution?: boolean;
+    chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    modelIntent?: number;
+  },
 ): QueuedChatRunSettings {
   const snapshot = {
     params: { ...state.params },
   } as QueuedChatRunSettings;
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
+  }
+  snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
+  if (options?.chatOwnedSamplingKeys) {
+    snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.modelIntent !== undefined) {
+    snapshot.modelIntent = options.modelIntent;
   }
   if (options?.deferModelResolution) {
     snapshot.params.checkpoint = "";
@@ -100,22 +123,20 @@ export function resolveDeferredQueuedModelSettings(
   };
 }
 
-/** A chat remembers the model it last sent to, so reopening it offers that one back. Compare panes
- *  keep the model they were opened with: their labels and pairing read it. An unknown variant
- *  never clears a saved one for the same model. */
 export function shouldPersistRunModel(
   storedThread:
-    | {
-        modelId?: string | null;
-        modelGgufVariant?: string | null;
-        pairId?: string | null;
-      }
+    | Partial<Pick<ThreadRecord, "modelId" | "modelGgufVariant" | "pairId" | "modelType">>
     | null
     | undefined,
   modelId: string,
   modelGgufVariant: string | null,
 ): boolean {
-  if (!storedThread || !modelId || storedThread.pairId) return false;
+  if (!storedThread || !modelId) return false;
+  if (
+    storedThread.pairId &&
+    storedThread.modelType !== "model1" &&
+    storedThread.modelType !== "model2"
+  ) return false;
   if (storedThread.modelId !== modelId) return true;
   return (
     modelGgufVariant != null &&

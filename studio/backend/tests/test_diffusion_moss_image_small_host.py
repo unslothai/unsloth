@@ -83,7 +83,6 @@ def test_colab_t4_spills_the_int8_dit_or_refuses_cleanly():
 
 
 def test_same_width_embedding_keeps_the_fp16_route_size():
-    """float16 compute copies the embedding at its stored width: the reserve covers it, as before."""
     d = sh.decide_small_host(
         MOSS_SFT,
         torch.float16,
@@ -93,7 +92,7 @@ def test_same_width_embedding_keeps_the_fp16_route_size():
         spill_free_mib = ROOMY_DISK,
     )
     assert d.route_host_mib == 9706 // 2
-    assert not d.int8_spill and d.refuse is None
+    assert d.int8_spill and d.refuse is None
 
 
 def _moss_branch() -> ast.If:

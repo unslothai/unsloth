@@ -46,34 +46,39 @@ test("a failing OpenRouter connection leaves the catalog for the next connection
   catalog.clearProviderModelCatalog("openrouter");
 });
 
-test("an OpenRouter connection on a gateway base URL never writes the shared catalog", async () => {
+test("replay reads the selected gateway's catalog without changing the public catalog", async () => {
   const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
     "/src/features/chat/sync-external-providers.ts",
   );
+  const { providerModelTakesMcpImages } = await vite.ssrLoadModule("/src/features/chat/external-providers.ts");
   const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
   catalog.setModelsDevCatalog({ fetched_at: Date.now() / 1000, providers: {} });
-  const asked: string[] = [];
+  const gateway = { id: "gateway", providerType: "openrouter", baseUrl: "https://gateway.example/api/v1" };
+  const other = { ...gateway, id: "other" };
+  const official = { ...gateway, id: "official", baseUrl: "https://openrouter.ai/api/v1/" };
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const { provider_id: providerId } = JSON.parse(String(init?.body));
-    asked.push(providerId);
-    return providerId === "gateway"
-      ? Response.json([{ id: "acme/fresh", reasoning: { supported_efforts: ["max"] } }])
-      : Response.json([{ id: "acme/fresh", reasoning: { supported_efforts: ["low", "high"] } }]);
-  }) as typeof fetch;
-  try {
-    await refreshProviderModelCatalogs([
-      { id: "gateway", providerType: "openrouter", baseUrl: "https://gateway.example/api/v1" },
-      { id: "openrouter", providerType: "openrouter", baseUrl: "https://openrouter.ai/api/v1/" },
+  globalThis.fetch = async (_input, init) => {
+    const { provider_id } = JSON.parse(String(init?.body));
+    return Response.json([
+      { id: "acme/fresh", input_modalities: provider_id === gateway.id ? ["image"] : ["text"] },
+      { id: "acme/public", input_modalities: provider_id === official.id ? ["image"] : ["text"] },
     ]);
+  };
+  try {
+    await refreshProviderModelCatalogs([official, gateway, other]);
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/fresh", gateway), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/fresh", other), false);
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/fresh", official), false);
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/public", official), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/public", gateway), false);
+    const edited = { ...gateway, baseUrl: "https://another.example/v1" };
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/fresh", edited), false);
+    assert.equal(providerModelTakesMcpImages("openrouter", "acme/public", edited), false);
   } finally {
     globalThis.fetch = realFetch;
-  }
-  try {
-    assert.deepEqual(asked, ["openrouter"]);
-    assert.deepEqual(catalog.resolveModelCatalogEntry("openrouter", "acme/fresh")?.efforts, ["low", "high"]);
-  } finally {
-    catalog.clearProviderModelCatalog("openrouter");
+    for (const connection of [gateway, other, official]) {
+      catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("openrouter", connection));
+    }
   }
 });
 

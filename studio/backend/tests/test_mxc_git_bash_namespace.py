@@ -60,9 +60,16 @@ def _run_probe(
     return mxc_probe._probe(str(tmp_path / executable), kind)
 
 
-def test_git_bash_namespace_failure_is_named(monkeypatch, tmp_path):
+@pytest.mark.parametrize("cleanup", ["complete", "deferred"])
+def test_git_bash_namespace_failure_is_named(monkeypatch, tmp_path, cleanup):
     available, reason = _run_probe(
-        monkeypatch, tmp_path, "bash.exe", "terminal", MSYS_STARTUP_FAILURE, DLL_INIT_FAILED
+        monkeypatch,
+        tmp_path,
+        "bash.exe",
+        "terminal",
+        MSYS_STARTUP_FAILURE,
+        DLL_INIT_FAILED,
+        cleanup,
     )
     assert available is False
     assert reason == mxc_probe.MSYS_NAMESPACE_REASON
@@ -89,6 +96,13 @@ def test_other_failures_keep_the_generic_reason(
     assert reason == "the live MXC probe did not complete cleanly"
 
 
+@pytest.mark.parametrize("cleanup", ["uncertain", "pending", None])
+def test_unknown_cleanup_is_rejected_even_after_a_successful_exit(monkeypatch, tmp_path, cleanup):
+    available, reason = _run_probe(monkeypatch, tmp_path, "python.exe", "python", "", 0, cleanup)
+    assert available is False
+    assert reason == "the live MXC probe did not complete cleanly"
+
+
 # wxc-exec's last line with the fallback off on Windows Server 2025 (windows-latest), which has no BaseContainer.
 NO_BASECONTAINER = (
     "error: BaseContainer is unavailable on this system and DACL fallback is disabled "
@@ -97,7 +111,7 @@ NO_BASECONTAINER = (
 )
 
 
-@pytest.mark.parametrize("cleanup", ["complete", "uncertain"])
+@pytest.mark.parametrize("cleanup", ["complete", "deferred", "uncertain"])
 @pytest.mark.parametrize("executable, kind", [("python.exe", "python"), ("cmd.exe", "terminal")])
 def test_a_missing_builtin_container_is_named(monkeypatch, tmp_path, executable, kind, cleanup):
     """It refuses before any container exists, so the cleanup state cannot hide it."""
@@ -254,3 +268,10 @@ def test_an_in_place_git_update_probes_the_shell_again(monkeypatch, tmp_path):
     runtime.write_bytes(b"msys-new-and-longer")
     mxc_probe.probe(str(bash), execution_kind = "terminal")
     assert len(calls) == 2
+
+
+@pytest.fixture(autouse = True)
+def _dacl_capable_pin(monkeypatch):
+    # The AppContainer + DACL tier exists only in the MXC 1.0.1 pin; 1.1.0 turns all of it off.
+    from core.inference import mxc_runtime
+    monkeypatch.setenv(mxc_runtime.PIN_ENV, mxc_runtime.LEGACY_PIN.version)

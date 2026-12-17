@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { formatFastApiDetail } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
 import {
   getMcpServerMutationEpoch,
@@ -17,6 +17,9 @@ export type McpImageInputMapping = {
   encoding: "base64" | "data_url";
 };
 
+export type McpOauthCallbackHost = "127.0.0.1" | "localhost";
+export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1";
+
 export interface McpServerConfig {
   id: string;
   builtin_id: string | null;
@@ -27,8 +30,10 @@ export interface McpServerConfig {
   use_oauth: boolean;
   oauth_client_id?: string | null;
   has_oauth_client_secret?: boolean;
+  oauth_callback_host?: McpOauthCallbackHost | null;
   image_input_mappings?: McpImageInputMapping[];
   image_mappings_active?: boolean;
+  probe_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -37,6 +42,19 @@ export interface McpServerProbeResult {
   ok: boolean;
   tool_count: number;
   error: string | null;
+  probe_id?: string | null;
+}
+
+async function settleMcpProbe(
+  result: McpServerProbeResult,
+): Promise<McpServerProbeResult> {
+  while (result.probe_id) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    result = await mcpRequest<McpServerProbeResult>(
+      `/probes/${result.probe_id}`,
+    );
+  }
+  return result;
 }
 
 export type EditorMcpId = "unity" | "unreal" | "godot" | "figma" | "roblox";
@@ -53,6 +71,7 @@ export interface McpBuiltinConfig {
   min_blender_version: string | null;
   project_path?: string;
   installed?: boolean | null;
+  hosted?: boolean;
 }
 
 export interface BlenderMcpSettings {
@@ -148,16 +167,6 @@ let mcpServerSettlementListRequest: {
   promise: Promise<McpServerConfig[]>;
 } | null = null;
 
-function parseErrorText(status: number, body: unknown): string {
-  if (body && typeof body === "object") {
-    const { detail, message } = body as { detail?: unknown; message?: unknown };
-    const formatted = formatFastApiDetail(detail);
-    if (formatted) return formatted;
-    if (typeof message === "string" && message) return message;
-  }
-  return `Request failed (${status})`;
-}
-
 async function mcpRequest<T>(
   path: string,
   init?: { method?: string; body?: object },
@@ -170,7 +179,9 @@ async function mcpRequest<T>(
   // 204 No Content (DELETE) has no body — calling .json() would throw.
   if (response.status === 204) return undefined as T;
   const json = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(parseErrorText(response.status, json));
+  if (!response.ok) {
+    throw new Error(formatApiErrorBody(json) ?? `Request failed (${response.status})`);
+  }
   return json as T;
 }
 
@@ -234,6 +245,7 @@ export function createMcpServer(payload: {
   useOauth?: boolean;
   oauthClientId?: string | null;
   oauthClientSecret?: string;
+  oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
@@ -247,6 +259,7 @@ export function createMcpServer(payload: {
         use_oauth: payload.useOauth ?? false,
         oauth_client_id: payload.oauthClientId ?? null,
         oauth_client_secret: payload.oauthClientSecret ?? null,
+        oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
       },
     }),
@@ -265,6 +278,7 @@ export function updateMcpServer(
     oauthClientId?: string | null;
     /** omit to keep the stored secret */
     oauthClientSecret?: string;
+    oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
   },
 ): Promise<McpServerConfig> {
@@ -279,6 +293,8 @@ export function updateMcpServer(
     body.oauth_client_id = payload.oauthClientId;
   if (payload.oauthClientSecret !== undefined)
     body.oauth_client_secret = payload.oauthClientSecret;
+  if (payload.oauthCallbackHost !== undefined)
+    body.oauth_callback_host = payload.oauthCallbackHost;
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
   return trackMcpServerMutation(
@@ -295,7 +311,9 @@ export function deleteMcpServer(serverId: string): Promise<void> {
 export function refreshMcpServerTools(
   serverId: string,
 ): Promise<McpServerProbeResult> {
-  return mcpRequest(`/${serverId}/refresh`, { method: "POST" });
+  return mcpRequest<McpServerProbeResult>(`/${serverId}/refresh`, {
+    method: "POST",
+  }).then(settleMcpProbe);
 }
 
 export function listMcpServerTools(
@@ -315,15 +333,32 @@ export function listResearchMcpTools(): Promise<ResearchMcpTool[]> {
   return mcpRequest("/research-tools");
 }
 
+export interface McpOauthSignin {
+  url: string;
+  authorization_url: string;
+}
+
+export function listMcpOauthSignins(): Promise<McpOauthSignin[]> {
+  return mcpRequest("/oauth/pending");
+}
+
+export function completeMcpOauthSignin(callbackUrl: string): Promise<void> {
+  return mcpRequest("/oauth/complete", {
+    method: "POST",
+    body: { callback_url: callbackUrl },
+  });
+}
+
 export function testMcpServer(payload: {
   url: string;
   headers?: Record<string, string>;
   useOauth?: boolean;
   oauthClientId?: string | null;
   oauthClientSecret?: string;
+  oauthCallbackHost?: McpOauthCallbackHost | null;
   serverId?: string;
 }): Promise<McpServerProbeResult> {
-  return mcpRequest("/test", {
+  return mcpRequest<McpServerProbeResult>("/test", {
     method: "POST",
     body: {
       url: payload.url,
@@ -331,9 +366,10 @@ export function testMcpServer(payload: {
       use_oauth: payload.useOauth ?? false,
       oauth_client_id: payload.oauthClientId ?? null,
       oauth_client_secret: payload.oauthClientSecret ?? null,
+      oauth_callback_host: payload.oauthCallbackHost ?? null,
       server_id: payload.serverId ?? null,
     },
-  });
+  }).then(settleMcpProbe);
 }
 
 export function decodeMcpStdioCommand(url: string): Promise<McpStdioCommand> {

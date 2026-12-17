@@ -28,6 +28,7 @@ if str(BACKEND) not in sys.path:
 from core.inference import diffusion_native_hosted as NH  # noqa: E402
 from core.inference import diffusion_prequant as PQ  # noqa: E402
 from core.inference import diffusion_transformer_quant as tq  # noqa: E402
+from core.inference import rocm_bf16  # noqa: E402
 from core.inference import video as V  # noqa: E402
 from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
 from core.inference.diffusion_memory import (  # noqa: E402
@@ -68,6 +69,8 @@ def _host(monkeypatch, *, rocm: bool):
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: True)
     monkeypatch.setattr(tq, "_rdna_compile_tier_proven", lambda target: True)
+    # the measured RDNA arch (rdna_explicit_w8a8_reason reads the target card's gfx arch)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -142,6 +145,7 @@ def _verified(
         api,
         h3_task = None,
         readable = None,
+        **_,
     ):
         seen["readable"] = readable
         return real_hub(fam, quant, base, _Api(hub_names), h3_task, readable = readable)
@@ -156,6 +160,7 @@ def _verified(
         online = None,
         hf_token = None,
         readable = None,
+        **_,
     ):
         seen["readable"] = readable
         return "unsloth/LTX-2.5-FP8"
@@ -195,7 +200,6 @@ def test_stubbed_torchao_with_only_a_pickle_hosted_keeps_the_dense_shards(monkey
 
 
 def test_stubbed_torchao_seed_check_is_unchanged(monkeypatch):
-    # A torchao seed (not the native read) still needs torchao.
     ok, _ = _verified(monkeypatch, native_hosted = False, torchao = False)
     assert ok is False
 
@@ -348,6 +352,5 @@ def test_windows_gfx1151_dense_is_refused_and_the_hosted_int8_dit_fits():
     hosted = _ltx25_plan(memory, 25.11)
     assert round(dense.estimates["safe_device_budget_mib"] / GIB) == 61
     assert "needs about 73 GB" in unified_memory_shortfall_message(dense, family = "ltx-2.5")
-    # The guard itself is unchanged: the dense DiT is still refused on this device.
     assert unified_memory_shortfall_message(dense, family = "ltx-2.5") is not None
     assert unified_memory_shortfall_message(hosted, family = "ltx-2.5") is None

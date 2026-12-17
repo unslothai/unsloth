@@ -68,6 +68,11 @@ ITEM = {
 }
 
 
+def _hub_httpx(hf_http):
+    """The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x."""
+    return getattr(hf_http, "httpx2", None) or hf_http.httpx
+
+
 def _upstream(request: httpx.Request) -> httpx.Response:
     path = request.url.path
     if path in ("/Qwen/Tiny.git/info/refs", "/datasets/org/ds.git/info/refs"):
@@ -111,6 +116,61 @@ def test_search_answers_in_hub_shape_with_absolute_paging(hub):
     assert hub.get("/api/models", params = {"filter": "gguf"}).json() == []
     assert len(hub.get("/api/models", params = {"pipeline_tag": "Text-Generation"}).json()) == 1
     assert hub.get("/api/models", params = {"pipeline_tag": "image-classification"}).json() == []
+
+
+def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypatch):
+    pages = {
+        1: [
+            {
+                "id": "unsloth/Old-GGUF",
+                "created_at": "2025-01-01T00:00:00Z",
+                "last_modified": "2026-12-08T00:00:00Z",
+            },
+            {
+                "id": "unsloth/Mid-GGUF",
+                "created_at": "2026-11-01T00:00:00Z",
+                "last_modified": "2026-12-07T00:00:00Z",
+            },
+        ],
+        2: [
+            {
+                "id": "unsloth/New-GGUF",
+                "created_at": "2026-12-06T00:00:00Z",
+                "last_modified": "2026-12-06T00:00:00Z",
+            }
+        ],
+        3: [
+            {
+                "id": "unsloth/Tail-GGUF",
+                "created_at": "2024-01-01T00:00:00Z",
+                "last_modified": "2024-01-01T00:00:00Z",
+            }
+        ],
+    }
+    calls = []
+
+    async def search(kind, query, author, sort, page):
+        calls.append((query, sort, page))
+        return pages.get(page, []), 50 * 3
+
+    monkeypatch.setattr(upstream, "search", search)
+    response = hub.get("/api/models", params = {"author": "unsloth", "sort": "createdAt"})
+    assert [e["id"] for e in response.json()] == [
+        "unsloth/New-GGUF",
+        "unsloth/Mid-GGUF",
+        "unsloth/Old-GGUF",
+    ]
+    assert sorted(calls) == [("", "last_modified", 1), ("", "last_modified", 2)]
+    assert "p=3" in response.headers["link"]
+    calls.clear()
+    assert [
+        e["id"] for e in hub.get("/api/models", params = {"sort": "createdAt", "p": "3"}).json()
+    ] == ["unsloth/Tail-GGUF"]
+    assert calls == [("", "last_modified", 3)]
+    calls.clear()
+    typed = hub.get("/api/models", params = {"search": "gguf", "sort": "createdAt"}).json()
+    assert [e["id"] for e in typed] == ["unsloth/Old-GGUF", "unsloth/Mid-GGUF"]
+    assert calls == [("gguf", "last_modified", 1)]
 
 
 def test_info_names_the_commit_and_files(hub):
@@ -211,7 +271,8 @@ def test_modelscope_dataset_metadata_is_hidden_from_datasets(hub):
 
 
 def test_an_aliased_repo_is_served_under_its_hugging_face_id(hub, monkeypatch):
-    assert upstream.upstream_id("model", "minimaxai/minimax-music3") == "MiniMax/MiniMax-Music3"
+    assert upstream.upstream_id("dataset", "OpenAI/GSM8K") == "AI-ModelScope/gsm8k"
+    assert upstream.upstream_id("dataset", "Rowan/hellaswag") == "evalscope/hellaswag"
     monkeypatch.setattr(
         upstream,
         "_ALIAS_INDEX",
@@ -227,6 +288,21 @@ def test_an_aliased_repo_is_served_under_its_hugging_face_id(hub, monkeypatch):
         hub.get("/datasets/hf/ds").headers["location"]
         == "https://www.modelscope.cn/datasets/org/ds"
     )
+
+
+def test_an_org_alias_maps_its_models_except_aliased_and_kept_ones(hub, monkeypatch):
+    assert upstream.upstream_id("model", "ZAI-ORG/New-Model") == "ZhipuAI/New-Model"
+    assert upstream.upstream_id("dataset", "nvidia/New-Set") == "nvidia/New-Set"
+    assert upstream.upstream_id("model", "zai-org/cogvlm-chat-hf") == "zai-org/cogvlm-chat-hf"
+    assert upstream.upstream_id("model", "tencent/Hy3-preview") == "Tencent-Hunyuan/Hy3-preview"
+    assert upstream.upstream_id("model", "zai-org") == "zai-org"
+    links = upstream.page_links()
+    assert links["orgs"]["zai-org"] == "ZhipuAI"
+    assert links["aliases"]["model"]["zai-org/cogvlm-chat-hf"] == "zai-org/cogvlm-chat-hf"
+    monkeypatch.setattr(upstream, "_ORG_INDEX", {"hf": "Qwen"})
+    body = hub.get("/api/models/HF/Tiny").json()
+    assert (body["id"], body["sha"]) == ("HF/Tiny", SHA)
+    assert hub.get("/HF/Tiny").headers["location"] == "https://www.modelscope.cn/models/Qwen/Tiny"
 
 
 def test_a_listed_hugging_face_pin_is_served_from_the_matching_modelscope_commit(hub, monkeypatch):
@@ -251,11 +327,11 @@ def test_every_error_reader_names_a_repo_missing_on_modelscope(hub, monkeypatch)
 
     sentence = not_on_modelscope("o/tiny.en-GGUF")
     answer = hub.get("/api/models/o/tiny.en-GGUF")
-    response = hf_http.httpx.Response(
+    response = _hub_httpx(hf_http).Response(
         answer.status_code,
         headers = answer.headers,
         content = answer.content,
-        request = hf_http.httpx.Request("GET", str(answer.url)),
+        request = _hub_httpx(hf_http).Request("GET", str(answer.url)),
     )
     missing = pytest.raises(RepositoryNotFoundError, hf_raise_for_status, response)
     wrapped = RuntimeError("load failed")
@@ -283,11 +359,11 @@ def test_a_commit_modelscope_lacks_is_a_missing_revision_not_a_missing_repo(hub)
     ):
         answer = hub.head(path) if "/resolve/" in path else hub.get(path)
         assert (answer.status_code, answer.headers["x-error-code"]) == (404, "RevisionNotFound")
-    response = hf_http.httpx.Response(
+    response = _hub_httpx(hf_http).Response(
         answer.status_code,
         headers = answer.headers,
         content = answer.content,
-        request = hf_http.httpx.Request("GET", str(answer.url)),
+        request = _hub_httpx(hf_http).Request("GET", str(answer.url)),
     )
     missing = pytest.raises(RevisionNotFoundError, hf_raise_for_status, response)
     assert modelscope_missing(missing.value) is None
@@ -323,7 +399,8 @@ def test_cache_gate_asks_hugging_face_while_modelscope_serves(monkeypatch):
             return hf_http_response(401, url)
 
     def hf_http_response(status, url):
-        return httpx.Response(status, request = httpx.Request("GET", url))
+        lib = _hub_httpx(hf_utils._http)
+        return lib.Response(status, request = lib.Request("GET", url))
 
     monkeypatch.setattr(hf_utils, "get_session", lambda: Session())
     monkeypatch.setattr(hub_settings, "hugging_face_endpoint", lambda: "https://hf.example")

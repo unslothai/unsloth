@@ -106,11 +106,11 @@ class _RemoteModel(torch.nn.Module):
 def test_float8_names_and_gates_unchanged():
     # The literals main had before the registry; byte-identical behaviour for the shipped recipe.
     assert f8t.FLOAT8_TRAINING_RECIPES == ("tensorwise",)
-    assert f8t._MEASURED_FASTER == {"tensorwise": ((12, 0), (12, 1))}
+    assert f8t._MEASURED_FASTER == {"tensorwise": ((8, 9), (12, 0), (12, 1))}
 
 
 def test_every_recipe_is_well_formed():
-    gpu_classes = {"sm75", "sm80", "sm89", "sm90", "sm100", "sm120", "rocm"}
+    gpu_classes = {"sm75", "sm80", "sm89", "sm90", "sm100", "sm120", "rocm", "rocm_gfx12"}
     for name, r in P.RECIPES.items():
         assert r.kind in ("dtype", "float8_training", "qat", "frozen_base"), name
         assert r.status in ("shipped", "planned", "refused"), name
@@ -198,16 +198,53 @@ def test_refuse_fp16_for_formats_whose_quantizer_rejects_it(name):
         f8t.resolve_float8_training(name, dtype = torch.float16)
 
 
-def test_refuse_blockwise_off_sm90(monkeypatch):
-    monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None: "sm120")
-    with pytest.raises(P.PrecisionRefused, match = "SM90 only"):
+@pytest.mark.parametrize("gpu", ["sm89", "sm100", "sm120"])
+def test_blockwise_runs_off_sm90_through_triton_but_is_not_offered(monkeypatch, gpu):
+    # The 1x128 / 128x128 Triton GEMMs ran on L4, B200 and RTX PRO 6000 (torch's blockwise scaled_mm
+    # is SM90 only), so the gate says explicit; the recipe is still planned, so it is not trainable by name.
+    gate = P.get_recipe("fp8_blockwise").gate(gpu)
+    assert gate.status == "explicit", gate
+    assert "Triton" in gate.evidence and "SM90 only" in gate.evidence
+    monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None: gpu)
+    with pytest.raises(P.PrecisionRefused, match = "not available in Unsloth yet"):
         f8t.resolve_float8_training("blockwise")
 
 
-@pytest.mark.parametrize("name", ["mxfp8", "nvfp4"])
-def test_planned_formats_refuse_with_their_gates(name):
+def test_blockwise_still_refused_without_fp8_tensor_cores(monkeypatch):
+    for gpu in ("sm75", "sm80"):
+        monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None, g = gpu: g)
+        with pytest.raises(P.PrecisionRefused, match = "fp8 tensor cores"):
+            f8t.resolve_float8_training("blockwise")
+
+
+def test_mxfp8_grouped_gates_measured():
+    r = P.get_recipe("mxfp8_grouped")
+    assert r.status == "planned"
+    # sm100: torch._scaled_grouped_mm with Unsloth's MX quantizer ran fwd / dgrad / wgrad at real MoE shapes.
+    assert r.gate("sm100").status == "explicit"
+    assert "torch._scaled_grouped_mm" in r.gate("sm100").evidence
+    # sm120 / sm89: torch refuses the scaled grouped GEMM outright.
+    for gpu in ("sm89", "sm120"):
+        with pytest.raises(P.PrecisionRefused, match = "compute capability 9.0 / 10.0"):
+            P.check_recipe("mxfp8_grouped", gpu = gpu, allow_planned = True)
+    assert P.check_recipe("mxfp8_grouped", gpu = "sm100", allow_planned = True).status == "explicit"
     with pytest.raises(P.PrecisionRefused, match = "not available in Unsloth yet"):
-        f8t.resolve_float8_training(name, dtype = torch.bfloat16)
+        P.check_recipe("mxfp8_grouped", gpu = "sm100")
+
+
+@pytest.mark.parametrize("name", ["mxfp8", "nvfp4"])
+def test_planned_formats_refuse_with_their_gates(name, monkeypatch):
+    # check_recipe raises a refusing GPU gate before "not available yet", so pin each class.
+    recipe = P.get_recipe(name)
+    for gpu in (None, "rocm", "sm75", "sm80", "sm89", "sm90", "sm100", "sm120"):
+        monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None, g = gpu: g)
+        gate = recipe.gate(gpu) if gpu is not None else None
+        if gate is not None and gate.status == "refused":
+            match = f"{name} is refused on {gpu}"
+        else:
+            match = "not available in Unsloth yet"
+        with pytest.raises(P.PrecisionRefused, match = match):
+            f8t.resolve_float8_training(name, dtype = torch.bfloat16)
 
 
 def test_gw_hp_refused_by_name_with_the_config_hint():
@@ -245,8 +282,7 @@ def test_gate_evidence_names_no_local_paths():
 def test_check_recipe_gate_table():
     with pytest.raises(P.PrecisionRefused, match = "fp8 tensor cores"):
         P.check_recipe("fp8_tensorwise", gpu = "sm75")
-    with pytest.raises(P.PrecisionRefused, match = "NaN"):
-        P.check_recipe("fp8_tensorwise", gpu = "sm89")
+    assert P.check_recipe("fp8_tensorwise", gpu = "sm89").status == "named"
     assert P.check_recipe("fp8_tensorwise", gpu = "sm120").status == "named"
     assert P.check_recipe("fp8_rowwise", gpu = "sm89").status == "explicit"
     with pytest.raises(P.PrecisionRefused, match = "block-scaled"):
@@ -259,9 +295,9 @@ def test_check_recipe_gate_table():
 
 
 def test_gate_table_agrees_with_float8_hardware_check():
-    # float8_training._check_hardware refuses tensorwise below sm90 and everything below 8.9.
-    for gpu in ("sm75", "sm80", "sm89"):
+    for gpu in ("sm75", "sm80"):
         assert P.get_recipe("fp8_tensorwise").gate(gpu).status == "refused"
+    assert P.get_recipe("fp8_tensorwise").gate("sm89").status == "named"
     for gpu in ("sm75", "sm80"):
         assert P.get_recipe("fp8_rowwise").gate(gpu).status == "refused"
 

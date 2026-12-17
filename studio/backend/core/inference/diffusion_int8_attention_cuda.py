@@ -18,6 +18,7 @@ compiles it at load, as before.
 from __future__ import annotations
 
 import ctypes
+import functools
 import glob
 import hashlib
 import json
@@ -321,10 +322,12 @@ __device__ __forceinline__ u32 bytesum(u32 w, u32 acc) {
   return y;
 }
 
+// fp32 -> bf16, round to nearest even. NaN -> 0x7fff: the rounding bias can carry a NaN payload into Inf or wrap it to -0.
 __device__ __forceinline__ u32 f2bf16(float x) {
   u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
   u += 0x7fffu + ((u >> 16) & 1u);
-  return u >> 16;
+  return nan ? 0x7fffu : u >> 16;
 }
 
 __device__ __forceinline__ u32 f2h(float x) {
@@ -1560,6 +1563,14 @@ extern "C" __global__ void unsloth_i8quant_kv(
 #define RMAGIC_I 0x4b400000
 #define RMAGIC_F 12582912.0f
 
+// Same as the attention kernel's f2bf16.
+__device__ __forceinline__ u32 f2bf16(float x) {
+  u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
+  u += 0x7fffu + ((u >> 16) & 1u);
+  return nan ? 0x7fffu : u >> 16;
+}
+
 // The keys a head clipped (attention sinks, v_range), added back after the attention kernel: each key's exact P,
 // 255 * 2^(score - mref) from the same int8 score as the kernel's (qi . ki, the q scale times the K scale of its
 // lane group) in the frame of the kernel's row maximum mref, times the part of its (v - centre) / gain clipped off,
@@ -1644,9 +1655,7 @@ extern "C" __global__ void unsloth_i8resid(
       } else {
         u16 h;
         if (out_kind == 1) {
-          u32 u = __float_as_uint(y);
-          u += 0x7fffu + ((u >> 16) & 1u);
-          h = (u16)(u >> 16);
+          h = (u16)f2bf16(y);
         } else {
           asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(y));
         }
@@ -1764,6 +1773,35 @@ def nvrtc() -> Any:
         except OSError as exc:
             errors.append(f"{name}: {exc}")
     raise RuntimeError("NVRTC not found: " + "; ".join(errors[:3]))
+
+
+@functools.lru_cache(maxsize = 1)
+def _nvrtc_supported_archs() -> Optional[frozenset]:
+    """The SM numbers (75, 80, ..., 121) the installed NVRTC can target (``nvrtcGetSupportedArchs``), or None when
+    NVRTC does not load or cannot say."""
+    try:
+        lib = nvrtc()
+        count = ctypes.c_int()
+        if lib.nvrtcGetNumSupportedArchs(ctypes.byref(count)) != 0 or count.value <= 0:
+            return None
+        archs = (ctypes.c_int * count.value)()
+        if lib.nvrtcGetSupportedArchs(archs) != 0:
+            return None
+        return frozenset(int(a) for a in archs)
+    except Exception:  # noqa: BLE001 - no NVRTC, or one too old to list its targets
+        return None
+
+
+def nvrtc_arch_supported(capability: Any) -> bool:
+    """Whether the installed NVRTC can compile the kernels for an arch of ``capability`` (they are built for the
+    card's own arch). False when NVRTC cannot say: callers gate only the nearest-family fallback on it, never a card
+    with its own measured config."""
+    archs = _nvrtc_supported_archs()
+    try:
+        sm = int(capability[0]) * 10 + int(capability[1])
+    except Exception:  # noqa: BLE001
+        return False
+    return archs is not None and sm in archs
 
 
 def nvrtc_version() -> tuple:

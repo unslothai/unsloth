@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AdaLN modulation precompute for FLUX.1 / Qwen-Image: the modulation Linears read only the timestep embedding,
-so they move to host and every request's rows are computed in one pass (each step at its own batch shape:
-bit-identical). Shared-modulation families (FLUX.2/3, Z-Image, Qwen-Image-2.1) save 1-4% and are skipped.
-
-UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE: 0 / 1 / auto (default, on when offloaded / streamed / split).
-UNSLOTH_DIFFUSION_ADALN_VERIFY=1 checks each served row against the real module (eager only)."""
+"""AdaLN modulation precompute for FLUX.1 / Qwen-Image (Linears read only the timestep embedding,
+bit-identical); shared-modulation families save 1-4% and are skipped;
+UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE: 0 / 1 / auto (on when offloaded / streamed / split);
+UNSLOTH_DIFFUSION_ADALN_VERIFY=1 checks rows against the real module (eager only)."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import os
@@ -18,6 +17,7 @@ import time
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
@@ -103,7 +103,7 @@ class AdaLNTable(_torch().nn.Module):
             )
         if self.unsloth_adaln_ref is not None:
             torch = _torch()
-            if not torch.compiler.is_compiling():
+            if not _thread_compiling():
                 COUNTS["verify_checks"] += 1
                 if x.shape != self.unsloth_adaln_ref.shape or not torch.equal(
                     x, self.unsloth_adaln_ref
@@ -113,7 +113,7 @@ class AdaLNTable(_torch().nn.Module):
                     )
         if cur.device != x.device:
             # A block placed on another card (layer split, a replica): its row follows its own input.
-            if not _torch().compiler.is_compiling():
+            if not _thread_compiling():
                 # Under compile a counter read is a value guard: every call would recompile.
                 COUNTS["cross_device"] += 1
             return cur.to(x.device, non_blocking = True)
@@ -233,8 +233,19 @@ def _pin(t: Any) -> Any:
         return t
 
 
+def _pageable(t: Any) -> Any:
+    return t
+
+
 def _host_pinner(modules: list) -> Callable[[Any], Any]:
     """Pins via one packed arena: per-tensor ``pin_memory()`` rounds up to a power of two (6.05 -> 7.19 GiB)."""
+    from .host_pinning import host_pinning_allowed
+
+    device = next(
+        (t.device for m in modules for t in _tensors(m) if t.device.type != "cpu"), "cuda"
+    )
+    if not host_pinning_allowed(device):
+        return _pageable
     try:
         from .diffusion_pinned_arena import PinnedArena, pin_arena_enabled
         if not pin_arena_enabled():
@@ -262,7 +273,7 @@ def _tensors(mod: Any) -> list:
     ]
 
 
-def _to_host(mod: Any, pin: Callable[[Any], Any] = _pin) -> int:
+def _to_host(mod: Any, pin: Callable[[Any], Any]) -> int:
     """Moves ``mod``'s tensors to (pinned) host memory in place; returns bytes moved."""
     torch = _torch()
     moved = 0
@@ -275,7 +286,7 @@ def _to_host(mod: Any, pin: Callable[[Any], Any] = _pin) -> int:
                 host = t.detach()
                 if host.device.type != "cpu":
                     host = host.to("cpu")
-                host = _same_kind(t, pin(host))
+                host = _same_kind(t, pin(host), pin)
                 store[n] = (
                     torch.nn.Parameter(host, requires_grad = False)
                     if store is m._parameters and not isinstance(host, torch.nn.Parameter)
@@ -284,7 +295,7 @@ def _to_host(mod: Any, pin: Callable[[Any], Any] = _pin) -> int:
     return moved
 
 
-def _same_kind(orig: Any, pinned: Any) -> Any:
+def _same_kind(orig: Any, pinned: Any, pin: Callable[[Any], Any]) -> Any:
     """Rewraps an arena view as ``orig``'s Parameter subclass (GGUFLinear needs it and ``quant_type``)."""
     torch = _torch()
     cls = type(orig)
@@ -295,7 +306,8 @@ def _same_kind(orig: Any, pinned: Any) -> Any:
         out.__dict__.update(orig.__dict__)
         return out
     except Exception:  # noqa: BLE001 - a subclass that cannot wrap a plain view keeps its own pinned copy
-        return _pin(orig.detach().to("cpu"))
+        host = orig.detach().to("cpu")
+        return host if pin is _pageable else _pin(host)
 
 
 def _nbytes(t: Any) -> int:
@@ -973,14 +985,57 @@ def uninstall(
                 continue
             if target is not None and str(target) not in ("cpu", "meta"):
                 orig.to(target)
+        # recorded CUDA graphs read these buffers: they must outlive every graph of the pipe
+        held = (dict(st.layouts), dict(st.rows))
+        pipe = st.pipe_ref() if st.pipe_ref is not None else None
         st.rows.clear()
         st.layouts.clear()
     del model.__dict__[STATE_ATTR]
     if logger is not None:
         logger.info("diffusion.adaln_precompute: removed (%s)", reason or "requested")
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    _drop_graphs_then_free(model, pipe, held, torch)
     return True
+
+
+def _keep(_held: Any) -> None:
+    pass
+
+
+def _drop_graphs_then_free(model: Any, pipe: Any, held: tuple, torch: Any) -> None:
+    """Reset graphs over ``model`` before freeing ``held``; found via the model, as a bound workflow pipe lacks the handles."""
+    from .diffusion_cuda_graph import (
+        _holds_graphs,
+        recording_here,
+        release_when_capture_idle,
+        reset_all,
+        wrappers_over,
+    )
+
+    handles = list(getattr(pipe, "_unsloth_cuda_graphs", ()) or ()) if pipe is not None else []
+    for wrapper in wrappers_over(model):
+        if not any(wrapper is h for h in handles):
+            handles.append(wrapper)
+
+    def drop(held = held) -> None:  # the default holds the buffers until this ran
+        if handles:
+            reset_all(handles)
+            for handle in handles:
+                if _holds_graphs(handle):
+                    # a reset that failed: the buffers live as long as the graph that may still replay them
+                    with contextlib.suppress(TypeError):
+                        weakref.finalize(handle, _keep, held)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    capturing = False
+    try:
+        capturing = bool(torch.cuda.is_available() and torch.cuda.is_current_stream_capturing())
+    except Exception:  # noqa: BLE001
+        pass
+    if capturing or recording_here():
+        release_when_capture_idle(drop)
+    else:
+        drop()
 
 
 def bind_pipe(pipe: Any) -> None:

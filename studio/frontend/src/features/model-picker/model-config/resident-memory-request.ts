@@ -7,6 +7,8 @@ import type { MemoryEstimateRequest } from "../api/memory-estimate.ts";
 type ResidentState = Pick<
   ReturnType<typeof useChatRuntimeStore.getState>,
   | "modelLoading"
+  | "loadedEngramPrecision"
+  | "loadedEffectiveKvCacheDtype"
   | "loadedKvCacheDtype"
   | "loadedNParallel"
   | "loadedNBatch"
@@ -21,6 +23,7 @@ type ResidentState = Pick<
   | "loadedGpuLayers"
   | "loadedNCpuMoe"
   | "loadedGpuIds"
+  | "loadedSplitRatio"
   | "loadedLlamaExtraArgs"
   | "loadedCpuFallback"
   | "specFallbackReason"
@@ -43,7 +46,8 @@ export function selectResidentEstimateSettings(state: ResidentState) {
     return null;
   }
   return {
-    cacheTypeKv: state.loadedKvCacheDtype,
+    engramPrecision: state.loadedEngramPrecision,
+    cacheTypeKv: state.loadedEffectiveKvCacheDtype ?? state.loadedKvCacheDtype,
     nParallel: state.loadedNParallel,
     nBatch: state.loadedNBatch,
     nUbatch: state.loadedNUbatch,
@@ -60,6 +64,7 @@ export function selectResidentEstimateSettings(state: ResidentState) {
         : null,
     nCpuMoe: state.loadedNCpuMoe,
     selectedGpuIds: state.loadedGpuIds,
+    tensorSplit: state.loadedSplitRatio,
     llamaExtraArgs: state.loadedLlamaExtraArgs,
   };
 }
@@ -72,6 +77,7 @@ export function resolveResidentEstimateRequest(
   settings: ReturnType<typeof selectResidentEstimateSettings>,
   context: number | null,
   mlx?: {
+    loadIn4bit?: boolean;
     kvQuant: string | null;
     pleOffload?: number | null;
     expertOffload?: number | null;
@@ -95,6 +101,7 @@ export function resolveResidentEstimateRequest(
     ...(mlx
       ? {
           maxSeqLength: Math.floor(context),
+          ...(mlx.loadIn4bit === undefined ? {} : { loadIn4bit: mlx.loadIn4bit }),
           mlxKvQuant: mlx.kvQuant,
           mlxPleOffload: mlx.pleOffload ?? "off",
           mlxExpertOffload: mlx.expertOffload ?? "off",

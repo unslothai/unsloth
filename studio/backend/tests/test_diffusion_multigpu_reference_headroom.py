@@ -61,6 +61,8 @@ def _place(
     if not tier_seeds:
         monkeypatch.setenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_DENSE_TIERS", "0")
     Host(cards).install(monkeypatch)
+    # unpriced stream: the lopsided-split gate keeps the split and opens no CUDA context
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: None)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(KLEIN_LOADED))
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda _: torchao)
     monkeypatch.setattr(
@@ -145,7 +147,6 @@ def test_a_text_to_image_family_keeps_the_seeded_split(monkeypatch, cards):
     measured, plan = _place(monkeypatch, cards, unpriced = False)
     assert not measured.estimates.get("measured_omits_references")
     _, flat = _place(monkeypatch, cards, unpriced = False, tier_seeds = False)
-    # the seed still packs more of the model onto the primary than the flat estimate
     assert _primary_weights(plan) > _primary_weights(flat)
 
 

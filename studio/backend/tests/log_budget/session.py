@@ -18,6 +18,7 @@ IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/inference/status": (5.0, "measured"),
     "/api/liveness": (15.0, "measured"),
     "/api/settings/remote-access": (5.0, "measured"),
+    "/api/settings/cors-origins": (5.0, "declared"),
     "/api/train/runs": (20.0, "measured"),
     "/api/models/checkpoints": (20.0, "measured"),
     "/api/models/local": (20.0, "measured"),
@@ -39,6 +40,7 @@ IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/inference/images/queue": (5.0, "declared"),
     # Cross-device chat sync: every 4s while the page is visible (REMOTE_HISTORY_POLL_MS, remote-history-sync.ts).
     "/api/chat/revision": (4.0, "declared"),
+    "/api/chat/sidebar-sections": (30.0, "declared"),
 }
 
 # Polls only while an operation is in flight; separate so the idle envelope is not averaged.

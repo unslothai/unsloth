@@ -51,6 +51,20 @@ export function sessionStepsPerSecond(
   return sessionSteps / elapsedSeconds;
 }
 
+/** Steps per second implied by the backend's ETA, which times the steps after the session's first one (its
+ * compile and autotuning can take minutes); null when there is no ETA or no step left. */
+export function etaStepsPerSecond(
+  currentStep: number,
+  totalSteps: number,
+  etaSeconds: number | null | undefined,
+): number | null {
+  const remaining = totalSteps - currentStep;
+  if (etaSeconds == null || !Number.isFinite(etaSeconds) || etaSeconds <= 0 || remaining <= 0) {
+    return null;
+  }
+  return remaining / etaSeconds;
+}
+
 export function sessionEtaSeconds(
   currentStep: number,
   sessionStartStep: number,

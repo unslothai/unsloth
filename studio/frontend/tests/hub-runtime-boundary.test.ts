@@ -327,7 +327,7 @@ test("the Run handoff opens configuration immediately and remains nonce-scoped",
   );
   assert.match(
     chatPage,
-    /open=\{active && modelConfigRequest === null && settingsOpen\}/,
+    /const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;[\s\S]*open=\{runSettingsOpen\}/,
   );
   // On a first Chat mount the new composer's autofocus would dismiss the handed-off settings.
   const thread = readFileSync(

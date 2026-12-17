@@ -1223,7 +1223,7 @@ def test_both_loaders_size_the_bound_for_the_world():
 
     for loader in ("run_training_process", "_run_mlx_training"):
         assert "_data_parallel_world_size" in calls[loader]
-    assert worker_src.count("world_size = _data_parallel_world_size()") == 2
+    assert worker_src.count("world_size = _data_parallel_world_size(config)") == 2
     # World size belongs to this launch; never read it from a config shipped across a spawn.
     assert 'config.get("world_size")' not in worker_src
 
@@ -1259,6 +1259,8 @@ def test_data_parallel_world_size_counts_ranks_and_devices(monkeypatch):
     # non-distributed multi-GPU runs get DataParallel, scaling the batch by visible devices.
     monkeypatch.setitem(sys.modules, "torch", _torch(4))
     assert training_worker._data_parallel_world_size() == 4
+    # A layer split trains one copy over every visible GPU (Trainer sets n_gpu to 1 for a split model).
+    assert training_worker._data_parallel_world_size({"parallel": {"mode": "layer_split"}}) == 1
 
     # A torchrun rank pins n_gpu to 1: take the larger, never the product.
     monkeypatch.setenv("WORLD_SIZE", "8")
@@ -1765,6 +1767,70 @@ def test_mlx_worker_helpers_cover_cli_paths(tmp_path, monkeypatch):
     assert _resolve_mlx_output_dir(
         {"output_dir": "cli-out", "allow_external_output_dir": True},
         "mlx-community/Qwen3-0.6B-4bit",
+    ) == str((tmp_path / "cli-out").resolve())
+
+
+def test_mlx_default_output_dir_keeps_the_project_name_like_cuda(monkeypatch):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.paths import resolve_output_dir
+    from utils.training_runs import build_default_output_dir_name
+
+    monkeypatch.setattr("time.time", lambda: 1771227800.75)
+    model = "unsloth/Qwen3-0.6B"
+
+    resolved = _resolve_mlx_output_dir({"project_name": "Sales Assistant"}, model)
+
+    assert resolved == str(
+        resolve_output_dir(build_default_output_dir_name(model, "Sales Assistant"))
+    )
+    assert Path(resolved).name == "unsloth_Qwen3-0.6B__project-sales-assistant_1771227800"
+
+
+@pytest.mark.parametrize("config", [{}, {"project_name": None}, {"project_name": "  "}])
+def test_mlx_default_output_dir_without_a_project_is_unchanged(monkeypatch, config):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.paths import resolve_output_dir
+
+    monkeypatch.setattr("time.time", lambda: 1771227800.75)
+
+    assert _resolve_mlx_output_dir(config, "unsloth/Qwen3-0.6B") == str(
+        resolve_output_dir("unsloth_Qwen3-0.6B_1771227800")
+    )
+
+
+def test_mlx_default_output_dir_escapes_a_project_marker_in_the_model_like_cuda(monkeypatch):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.training_runs import build_default_output_dir_name
+
+    monkeypatch.setattr("time.time", lambda: 1771227800.75)
+    model = "org/foo__project-bar"
+
+    name = Path(_resolve_mlx_output_dir({}, model)).name
+    assert name == build_default_output_dir_name(model, None)
+    assert name == "org_foo__project--bar_1771227800"
+
+
+def test_mlx_explicit_output_dir_ignores_the_project_name(tmp_path, monkeypatch):
+    _load_trainer_module(monkeypatch, "mlx")
+    from core.training.worker import _resolve_mlx_output_dir
+    from utils.paths import resolve_output_dir
+
+    monkeypatch.chdir(tmp_path)
+    model = "unsloth/Qwen3-0.6B"
+
+    assert _resolve_mlx_output_dir(
+        {"output_dir": "my-run", "project_name": "Sales Assistant"}, model
+    ) == str(resolve_output_dir("my-run"))
+    assert _resolve_mlx_output_dir(
+        {
+            "output_dir": "cli-out",
+            "allow_external_output_dir": True,
+            "project_name": "Sales Assistant",
+        },
+        model,
     ) == str((tmp_path / "cli-out").resolve())
 
 

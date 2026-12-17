@@ -182,7 +182,7 @@ def test_every_third_party_action_is_pinned_to_a_commit_sha():
         + "\n\nA tag is a pointer the upstream owner can move, so each of these runs "
         "whatever that repository contains on the day CI runs, inside a job holding this "
         "repo's secrets and token permissions. That is the tj-actions/changed-files "
-        "compromise (GHSA-mrrh-fwg8-l2gq), which needed nothing but a moved tag.\n\n"
+        "compromise, which needed nothing but a moved tag.\n\n"
         "Pin to the 40-character commit the tag currently points at and keep the version "
         "in a trailing comment, which is what the rest of this tree does:\n"
         "  uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n\n"
@@ -273,7 +273,6 @@ def test_a_sub_action_is_pinned_with_its_repository():
     assert _owner_repo("actions/cache") == "actions/cache"
     assert _owner_repo("actions/checkout") == "actions/checkout"
     assert _owner_repo("owner/repo/a/b/c") == "owner/repo"
-    # The rule must be parametrized over this grouping.
     groups = {_owner_repo(r) for _, _, _, r, _ in _references()}
     assert "actions/cache/save" not in groups
 

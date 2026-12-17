@@ -173,7 +173,7 @@ def test_research_presentation_is_integrated() -> None:
     safe_markdown_url = source("lib/safe-markdown-url.ts")
     coordinator = source("features/chat/stores/research-run-store.ts")
     assert "DeepResearchComposerButton" in thread
-    assert "Deep research" in thread
+    assert 't("settings.chat.menu.deepResearch")' in thread
     research_gate = thread.split("const researchDisabled =", 1)[1].split(";", 1)[0]
     assert "!modelLoaded" not in research_gate
     assert re.search(r"modelLoaded\s*&&\s*!externalSelection\s*&&\s*!supportsTools", research_gate)
@@ -209,9 +209,7 @@ def test_research_presentation_is_integrated() -> None:
     assert "Boolean(getResearchRunId(metadata))" in thread
     assert "isResearchReply(message.metadata)" in owners
     assert "owners.add(parentId)" in owners
-    user_actions = thread.split("const UserActionBar: FC = () =>", 1)[1].split(
-        "const EditComposer:", 1
-    )[0]
+    user_actions = thread.split("const UserActionBar: FC", 1)[1].split("const EditComposer:", 1)[0]
     assert "!ownsResearchMessage &&" in user_actions
     assert "<ActionBarPrimitive.Edit" in user_actions
     message_error = thread.split("const MessageError: FC = () =>", 1)[1].split(
@@ -264,8 +262,10 @@ def test_research_presentation_is_integrated() -> None:
     assert "MutationObserver" in activity
     assert "[overflow-anchor:none]" in activity
     assert 'behavior: "smooth"' not in activity
-    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854).
+    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854). The editor
+    # preview is a browser tab since #22785, so the browser panel alone decides.
     assert "collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}" in page
+    assert "showEditorPreview" not in page
     assert "(!artifactLayoutActive || browserFullView) &&" in page
     assert '? "30%"' in page
     assert '? "58%"' in page
@@ -280,9 +280,9 @@ def test_research_presentation_is_integrated() -> None:
     # Since ref 8686 a chat-scoped override precedes the global read, so the read must stay per
     # call: toggling deep research re-resolves permission from the chat or the persisted global;
     # scoped to the setter because a whole-file match would hit the initial-state constant.
-    deep_research_update = store.split("setDeepResearchEnabled: (deepResearchEnabled) =>", 1)[
-        1
-    ].split("setResearchWebsitePolicy:", 1)[0]
+    deep_research_update = store.split(
+        "setDeepResearchEnabled: (deepResearchEnabled, options) =>", 1
+    )[1].split("setResearchWebsitePolicy:", 1)[0]
     assert re.search(
         r"const\s+permissionMode\s*=\s*threadScopedOverride\(\s*[\"']permissionMode[\"']\s*\)"
         r"\s*\?\?\s*loadPermissionMode\(\)",
@@ -333,13 +333,13 @@ def test_research_is_one_shot_per_thread_without_disabling_normal_chat() -> None
     assert "setThreadClaimed" in coordinator
     assert "researchThreadState.hasRun" in runtime
     assert "threadAlreadyResearched" in adapter
-    assert "runtime.setDeepResearchEnabled(false)" in adapter
+    assert "runtime.setDeepResearchEnabled(false, { remember: false })" in adapter
     assert "effectiveDeepResearchEnabled" in thread
     assert "researchAvailable={!researchUsed}" in thread
     # #13679: the + menu is a keyed list.
     assert "deepResearch: researchAvailable ? (" in thread
     assert "setToolsEnabled" in thread
-    assert "Web search" in thread
+    assert 't("settings.chat.menu.webSearch")' in thread
 
 
 def test_settled_terminal_research_never_stays_disconnected() -> None:
@@ -376,7 +376,7 @@ def test_research_stop_is_prompt_only_and_deduplicated() -> None:
     assert "stoppingResearchRunIdRef" in thread
     # The composer selects the run status, not the run object, so deltas do not re-render it.
     assert 'activeResearchRunStatus === "cancelling"' in thread
-    assert 'aria-label={researchStopping ? "Stopping research"' in thread
+    assert 'aria-label={researchStopping ? t("chatComposer.stoppingResearch")' in thread
     assert "cancelResearchRun" not in activity
     assert "Stop research" not in activity
     assert "abortSignal.reason as { detach?: boolean }" in adapter
@@ -429,7 +429,7 @@ def test_a_local_model_without_tools_cannot_consume_research_without_classifying
     assert "!supportsTools" in fallback
     assert "!isExternalModelId(params.checkpoint)" in fallback
     assert "deepResearchArmed = false" in fallback
-    assert "runtime.setDeepResearchEnabled(false)" in fallback
+    assert "runtime.setDeepResearchEnabled(false, { remember: false })" in fallback
     assert "yield* startDeepResearch" not in fallback
 
 

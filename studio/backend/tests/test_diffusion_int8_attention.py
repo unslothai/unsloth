@@ -41,9 +41,11 @@ SM_REGISTERS = 65536
 
 
 def _cuda_config(head_dim: int = 128):
-    if not torch.cuda.is_available():
+    """The CUDA kernel config this card runs (its own entry or the nearest-family fallback), so a newly eligible
+    card runs the kernel tests instead of skipping them; None off NVIDIA CUDA."""
+    if not torch.cuda.is_available() or I._is_rocm():
         return None
-    return I.kernel_config(torch.cuda.get_device_capability(), head_dim)
+    return I.device_config(torch.cuda.current_device(), head_dim, "cuda")
 
 
 needs_kernel = pytest.mark.skipif(
@@ -314,6 +316,32 @@ def test_every_config_fits_its_card():
     assert I.kernel_config((9, 0), 128) is None and I.kernel_config((12, 0), 96) is None
     assert I.kernel_config((7, 0), 128) is None and I.kernel_config((6, 1), 128) is None
     assert I.kernel_config(None, 128) is None
+
+
+def test_unlisted_newer_arch_gets_the_nearest_lower_config_that_fits():
+    """An NVIDIA arch newer than a measured one is offered the nearest LOWER measured config (raced and verified on
+    the card like any other); below every listed card, or with too little shared memory, nothing."""
+    sm90 = 227 * 1024
+    for cap, want in (
+        ((9, 0), (8, 9)),
+        ((10, 0), (8, 9)),
+        ((10, 3), (8, 9)),
+        ((11, 0), (8, 9)),
+        ((12, 1), (12, 0)),
+        ((13, 0), (12, 0)),
+        ((8, 7), (8, 6)),
+    ):
+        for head_dim in (64, 128):
+            src, config = I.nearest_kernel_config(cap, head_dim, sm90)
+            assert src == want and config == I.KERNEL_CONFIGS[want][head_dim], (cap, head_dim)
+    for cap in I.KERNEL_CONFIGS:  # a listed card keeps its own entry
+        assert I.nearest_kernel_config(cap, 128, 1)[1] == I.kernel_config(cap, 128)
+    assert I.nearest_kernel_config((7, 0), 128, sm90) == (None, None)
+    assert I.nearest_kernel_config((9, 0), 96, sm90) == (None, None)
+    assert I.nearest_kernel_config(None, 128) == (None, None)
+    # sm89's head-dim-128 tile needs 99 KB: a 64 KB part skips to the next lower card whose tile fits (sm75's)
+    src, config = I.nearest_kernel_config((9, 0), 128, 64 * 1024)
+    assert src == (7, 5) and I.shared_bytes(128, config) <= 64 * 1024
 
 
 def test_long_overrides_apply_from_long_keys_on():
@@ -883,7 +911,8 @@ def test_install_scope_incumbent_and_refusals(monkeypatch):
     )
     assert n == 1 and [m.processor._unsloth_int8 for m in dit.blocks] == [True, False, False, False]
     assert seen == [(2, 128, "sage_hub", True)]
-    _fake_cuda(monkeypatch, capability = (9, 0), found = {"ok": True, "min_tokens": 0})
+    # below every listed card (a newer unlisted one is offered the nearest listed config): no kernel, nothing installed
+    _fake_cuda(monkeypatch, capability = (7, 0), found = {"ok": True, "min_tokens": 0})
     assert I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.bfloat16) == 0
     _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
     assert I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.float64) == 0
@@ -1521,7 +1550,13 @@ class _ClockedAttention:
         self.calls += 1
 
 
-def _clocked_race(monkeypatch, step: int, after: float, kernel: bool):
+def _clocked_race(
+    monkeypatch,
+    step: int,
+    after: float,
+    kernel: bool,
+    kernel_pair = False,
+):
     H = _h3_image()
     attn = _ClockedAttention(step, after, kernel)
 
@@ -1542,8 +1577,17 @@ def _clocked_race(monkeypatch, step: int, after: float, kernel: bool):
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
     block = types.SimpleNamespace(attn = attn, norm1 = types.SimpleNamespace(normalized_shape = (8,)))
     transformer = types.SimpleNamespace(transformer_blocks = [block], rope = lambda pos: None)
-    found = H.race_checkpoint_attention(transformer, {attn: "native"}, torch.float32, kernel = kernel)
+    found = H.race_checkpoint_attention(
+        transformer, {attn: "native"}, torch.float32, kernel = kernel, kernel_pair = kernel_pair
+    )
     return found, attn.calls
+
+
+def test_gfx1151_times_only_two_arms_at_2k(monkeypatch):
+    result, calls = _clocked_race(monkeypatch, 10**6, 1.0, True, kernel_pair = True)
+    assert calls == 2 * (2 + _h3_image()._RACE_ROUNDS)
+    assert result["ms"] == pytest.approx([10.0, 8.8])
+    assert result["ratio"] == pytest.approx(0.88)
 
 
 @pytest.mark.parametrize("after", [0.85, 1.15])
@@ -2574,7 +2618,7 @@ OTHER = 1  # the second card of the two-card tests
 needs_two_cards = pytest.mark.skipif(
     _cuda_config() is None
     or torch.cuda.device_count() <= OTHER
-    or I.kernel_config(torch.cuda.get_device_capability(OTHER), 128) is None,
+    or I.device_config(OTHER, 128) is None,  # the card's own entry or the nearest-family fallback
     reason = "needs two CUDA cards with an INT8 kernel config",
 )
 
@@ -2601,7 +2645,7 @@ def test_each_card_loads_its_own_kernels(head_dim):
     assert sorted(plan["index"] for plan in I._plans().values()) == [0, OTHER]
     loaded = {}
     for index in (0, OTHER):
-        config = I.kernel_config(torch.cuda.get_device_capability(index), head_dim)
+        config = I.device_config(index, head_dim)
         attn, quant, _ = I._functions(index, head_dim, config)
         loaded[index] = [attn, *quant.values()]
         assert I.accuracy(out[index], I.reference_attention(*calls[index]))["cos"] >= I.MIN_COSINE
@@ -2692,7 +2736,9 @@ def test_a_cuda_graph_of_another_card_replays_the_call():
                 dst.copy_(src)
             graph.replay()
             torch.cuda.synchronize()
-            assert torch.equal(out, I.int8_attention(*fresh))
+            # a fallback card records torch's attention (its finite check cannot run while a graph records)
+            fallback = I._fallback_card(OTHER, 128, I.implementation(OTHER, 128))
+            assert torch.equal(out, (I.native_attention if fallback else I.int8_attention)(*fresh))
 
 
 @needs_kernel
@@ -2845,6 +2891,7 @@ def test_tracers_that_look_like_plain_tensors_still_see_the_op(monkeypatch):
     assert not I._tracing()
 
 
+@pytest.mark.skipif(not hasattr(torch.jit, "trace"), reason = "torch 2.16 removed torch.jit.trace")
 def test_torchscript_tracing_records_the_op(monkeypatch):
     """torch.jit.trace sees plain tensors; tracing the op body would record its allocations but not its launches."""
     I.int8_attention_op()
@@ -2858,3 +2905,90 @@ def test_torchscript_tracing_records_the_op(monkeypatch):
     traced = torch.jit.trace(Attend(), (q, q, q), check_trace = False)
     assert "int8_attention_nhd" in str(traced.graph), traced.graph
     assert not I._tracing()
+
+
+def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
+    import logging
+
+    from core.inference import diffusion_minimax_h3_image_rdna as rdna
+
+    H = _h3_image()
+    model = types.SimpleNamespace()
+    log = logging.getLogger(__name__)
+    proc = types.SimpleNamespace(_unsloth_int8 = False, _unsloth_stock_dispatch = True)
+    mods = [types.SimpleNamespace(heads = 56, head_dim = 128, processor = proc)]
+    monkeypatch.setattr(H.sys, "platform", "linux")
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    monkeypatch.setattr(I, "_gfx_arch", lambda i: ("gfx1100", "gfx1151")[i])
+    monkeypatch.setattr(rdna, "rdna_native_qkv", lambda model: True)
+    monkeypatch.delenv(I.INT8_ATTENTION_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_GFX1151_RACE", raising = False)
+    calls = []
+
+    def check(*args, **kwargs):
+        calls.append(True)
+        proc._unsloth_int8 = True
+        proc._unsloth_int8_impl = "triton"
+        return 1
+
+    def run(dev = "cuda:1", sage = False):
+        return H._race_int8_kernel(model, mods, {}, dev, torch.bfloat16, sage, False, log)[0]
+
+    monkeypatch.setattr(I, "install_int8_attention", check)
+    monkeypatch.setenv(H.GFX1151_RACE_ENV, "0")
+    assert not run()
+    monkeypatch.delenv(H.GFX1151_RACE_ENV)
+    monkeypatch.setattr(H.sys, "platform", "win32")
+    assert not run()
+    monkeypatch.setattr(H.sys, "platform", "linux")
+    assert not run("cuda:0") and not run(sage = None) and not run(sage = True)
+    assert not calls
+    monkeypatch.setattr(H, "race_checkpoint_attention", lambda *a, **kw: None)
+    assert not run() and len(calls) == 1 and not proc._unsloth_int8
+    times = [10.0, 9.5]
+    monkeypatch.setattr(
+        H,
+        "race_checkpoint_attention",
+        lambda *a, **kw: {"ms": times, "ratio": times[1] / times[0]},
+    )
+    assert not run() and not proc._unsloth_int8
+    times[1] = 8.8
+    assert run() == 1 and proc._unsloth_int8 and proc._unsloth_int8_image_2k
+    assert proc._unsloth_int8_min_tokens == 4096
+
+
+def test_h3_image_gfx1151_race_only_routes_the_measured_bucket(monkeypatch, _active_backend):
+    h3, A = _h3()
+    model = _tiny_h3(h3)
+    model.set_attention_backend("_native_math")
+    assert A.install_strided_attention(model) == 3
+    attn = I.int8_processors(model)[0]
+    proc = attn.processor
+    proc._unsloth_int8 = proc._unsloth_int8_image_2k = True
+    proc._unsloth_int8_min_tokens = 4096
+    calls = []
+    monkeypatch.setattr(I, "int8_attention_call", lambda q, k, v: calls.append(q.shape[:2]) or q)
+    monkeypatch.setattr(F, "scaled_dot_product_attention", lambda q, k, v, **kw: q)
+    with torch.no_grad():
+        for batch, rows in ((1, 4095), (1, 4113), (1, 4608), (1, 4609), (2, 4113)):
+            attn(torch.zeros(batch, rows, attn.to_q.in_features), None, None)
+    assert calls == [(1, 4113), (1, 4608)]
+
+
+def test_gfx1151_solo_win_needs_its_own_exact_batch_verdict(monkeypatch):
+    from core.inference import diffusion_batch_race as base
+    from core.inference import diffusion_minimax_h3_image_batch_race as batch
+
+    H = _h3_image()
+    dit = types.SimpleNamespace()
+    state = types.SimpleNamespace(pipe = types.SimpleNamespace(transformer = dit))
+    monkeypatch.setattr(base, "load_key", lambda state: "same-load")
+    stock = batch.verdict_key(state, 2048, 2048, 6, 2)
+    attn = torch.nn.Module()
+    attn.processor = types.SimpleNamespace(_unsloth_int8 = True, _unsloth_int8_image_2k = True)
+    setattr(state.pipe, H.ATTENTION_SAVED_ATTR, ({attn: None}, None))
+    assert batch.verdict_key(state, 2048, 2048, 6, 2) != stock
+    attn.processor._unsloth_int8 = False
+    assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
+    setattr(state.pipe, H.ATTENTION_SAVED_ATTR, None)
+    assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock

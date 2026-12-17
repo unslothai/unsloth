@@ -199,7 +199,6 @@ def test_an_unknown_free_reading_keeps_the_flat_plan():
     [
         (MEMORY_MODE_LOW_VRAM, False),
         (MEMORY_MODE_BALANCED, False),
-        (MEMORY_MODE_FAST, False),
         (None, True),
     ],
 )
@@ -207,6 +206,20 @@ def test_explicit_modes_keep_the_flat_plan(mode, explicit):
     for gib in (6, 8, 12, 16, 20, 24, 48):
         assert _plan(gib, QWEN21_GGUF, QWEN21_ACT, mode, explicit) == _plan(
             gib, QWEN21_GGUF, None, mode, explicit
+        )
+
+
+def test_fast_that_offloads_takes_the_calibrated_auto_plan():
+    for gib in (6, 8, 12, 16, 20, 24, 48):
+        fast = _plan(gib, QWEN21_GGUF, QWEN21_ACT, MEMORY_MODE_FAST)
+        auto = _plan(gib, QWEN21_GGUF, QWEN21_ACT)
+        if fast.offload_policy == OFFLOAD_NONE and not fast.estimates.get("fast_fell_back_to_auto"):
+            continue
+        assert fast.estimates == {**auto.estimates, "fast_fell_back_to_auto": 1}
+        assert (fast.offload_policy, fast.stream_transformer, fast.vae_tiling) == (
+            auto.offload_policy,
+            auto.stream_transformer,
+            auto.vae_tiling,
         )
 
 

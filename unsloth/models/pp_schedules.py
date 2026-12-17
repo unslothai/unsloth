@@ -14,6 +14,7 @@ offload slots must then be leased per checkpoint, unsloth-zoo PR #2071) and whet
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 from typing import Optional
@@ -186,35 +187,75 @@ def non_reentrant_checkpointing_only(model) -> Optional[bool]:
     """None: no checkpointing; True: all non-reentrant torch checkpointing; False otherwise."""
     import torch.utils.checkpoint as checkpointing
 
-    # unsloth_zoo smart checkpointing patches checkpoint (original kept as _old_checkpoint).
+    # unsloth_zoo smart checkpointing patches checkpoint (original kept as _old_checkpoint). Unsloth's
+    # non_reentrant_checkpoint wrapper (models/non_reentrant_checkpoint.py) replaces it too, but calls torch's
+    # (kept as _unsloth_original) with use_reentrant = False whatever it is passed.
     original = getattr(checkpointing, "_old_checkpoint", None) or checkpointing.checkpoint
-    patched = checkpointing.checkpoint is not original
+    original = getattr(original, "_unsloth_original", original)
+
+    def non_reentrant_wrapper(func):
+        return getattr(func, "_unsloth_original", None) is original
+
+    current = checkpointing.checkpoint
+    patched = current is not original and not non_reentrant_wrapper(current)
     found = False
     for module in model.modules():
         if getattr(module, "gradient_checkpointing", False) is not True:
             continue
         found = True
+        if patched:
+            return False
         func = getattr(module, "_gradient_checkpointing_func", None)
-        if patched or not isinstance(func, functools.partial) or func.func is not original:
+        if isinstance(func, functools.partial):
+            if non_reentrant_wrapper(func.func):
+                continue
+            if func.func is not original or func.keywords.get("use_reentrant", True) is not False:
+                return False
+        elif not non_reentrant_wrapper(func):
             return False
-        if func.keywords.get("use_reentrant", True) is not False:
-            return False
-    if not found and bool(getattr(model, "is_gradient_checkpointing", False)):
+    from unsloth.models._gc_config_default import (
+        is_activation_checkpointing as _is_activation_checkpointing,
+    )
+
+    if not found and bool(_is_activation_checkpointing(model)):
         return False
     return True if found else None
 
 
 def allow_split_backward():
-    """Disable AOTAutograd donated buffers: zero bubble backward's retain_graph is refused with them
-    on. True if changed; call before the first forward (compiled blocks keep theirs)."""
+    """True if AOTAutograd donated buffers are on, so a zero bubble step must turn them off
+    (split_backward_scope). Reads the config only: nothing is written."""
     try:
         import torch._functorch.config as functorch_config
     except ImportError:
         return False
-    if getattr(functorch_config, "donated_buffer", False):
-        functorch_config.donated_buffer = False
-        return True
-    return False
+    return bool(getattr(functorch_config, "donated_buffer", False))
+
+
+@contextlib.contextmanager
+def split_backward_scope(enabled = True):
+    """AOTAutograd donated buffers off while one zero bubble step runs: its backward calls autograd.grad
+    with retain_graph, which a donated buffer refuses. The previous value comes back on exit, so every
+    other compiled graph in the process keeps torch's default. A plain write, not config.patch: on
+    torch >= 2.12 patch() is thread local, and the backward can run on an autograd device thread
+    (import_fixes mirrors plain functorch writes to every thread). Blocks compiled inside the scope
+    keep no donated buffers, also when they run later outside it."""
+    try:
+        import torch._functorch.config as functorch_config
+    except ImportError:
+        functorch_config = None
+    if (
+        not enabled
+        or functorch_config is None
+        or not getattr(functorch_config, "donated_buffer", False)
+    ):
+        yield
+        return
+    functorch_config.donated_buffer = False
+    try:
+        yield
+    finally:
+        functorch_config.donated_buffer = True
 
 
 @functools.lru_cache(maxsize = None)
@@ -279,8 +320,7 @@ def _is_compiled(value):
 
 
 def _calls_compiled(forward):
-    """True if `forward` calls a compiled global or closure: unsloth_zoo compiled modules keep the class
-    forward eager and call a compiled `Gemma3MLP_forward`-style function."""
+    """True if forward calls a compiled function; unsloth_zoo keeps class forward eager."""
     fn = _unwrap_callable(forward)
     code = getattr(fn, "__code__", None)
     scope = getattr(fn, "__globals__", None)

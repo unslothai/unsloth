@@ -394,3 +394,14 @@ test("the default-download preflight stays outside the budget", () => {
     "the default-download preflight must not be gated on the validate budget",
   );
 });
+
+test("the first default-model load supplies its audio capability before generation", () => {
+  const start = source.indexOf("model_path: DEFAULT_CHAT_MODEL_REPO,");
+  const loaded = source.indexOf("const loadResp = await loadModel", start);
+  const record = source.indexOf("recordLastLocalModelLoad", loaded);
+  assert.ok(loaded > start && record > loaded);
+  assert.match(
+    source.slice(loaded, record),
+    /syncModelCapabilities\(DEFAULT_CHAT_MODEL_REPO,\s*\{\s*\.\.\.loadResp,/,
+  );
+});

@@ -56,7 +56,7 @@ def _convert(workers, monkeypatch, tmp_path):
     ds = Dataset.from_dict(
         {
             "image": [f"{i}.png" if i % 5 else f"images/{i}.png" for i in range(N)],
-            # A list caption is picked with the global random module, so the pick order must not move.
+            # List captions show each row keeps its own pick under pooled fetches.
             "text": [[f"cap {i} a", f"cap {i} b", f"cap {i} c"] for i in range(N)],
         }
     )

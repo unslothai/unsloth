@@ -196,6 +196,12 @@ def _split_lse(output, lse_kwargs):
     return out, (aux.lse if "return_aux" in lse_kwargs else aux)
 
 
+def _is_rocm_torch():
+    # AMD SDK / Radeon wheels leave torch.version.hip unset and carry the ROCm tag in __version__
+    # (import_fixes._is_rocm_torch; this module also loads standalone, so it keeps its own copy).
+    return bool(getattr(torch.version, "hip", None)) or "rocm" in str(torch.__version__).lower()
+
+
 def _flex_function(device):
     """torch.compile'd flex_attention on CUDA (the uncompiled HOP materializes the scores). CPU keeps the HOP: only
     the tests run it, through flex's reference math."""
@@ -206,7 +212,7 @@ def _flex_function(device):
     if _COMPILED_FLEX is None:
         # ROCm: a dynamic-shape flex recompiled at a second length gave inf / NaN LoRA gradients on gfx1151 and
         # dynamic = False was clean (unsloth-zoo#2663), so a forced ROCm run compiles one kernel per length.
-        dynamic = False if getattr(torch.version, "hip", None) else None
+        dynamic = False if _is_rocm_torch() else None
         _COMPILED_FLEX = torch.compile(flex_attention, dynamic = dynamic)
     return _COMPILED_FLEX
 
@@ -327,7 +333,7 @@ def _auto_min_length(device):
     # ROCm reports gfx numbers as capability (gfx1151 = (11, 5)), so the sm80 rule would take every AMD card. This
     # path compiles flex with dynamic shapes, which gave inf / NaN LoRA gradients on gfx1151 after a recompile
     # (unsloth-zoo#2663); AMD stays eager unless forced.
-    if getattr(torch.version, "hip", None):
+    if _is_rocm_torch():
         return None
     capability = _capability(device)
     if capability is None:
@@ -434,8 +440,12 @@ def _mask_interface(*args, **kwargs):
     return _block_or_eager_mask(*args, **kwargs)
 
 
-# Unsloth compiles transformers' mask builders (dynamic, not fullgraph); building the BlockMask inside that trace graph
-# breaks on the padding check and hands create_block_mask to dynamo, so this builder always runs eagerly.
+# Read by unsloth_zoo's compiled mask builders: this interface builds its mask eagerly, so they call transformers'
+# uncompiled builder for it instead of graph-breaking around _block_or_eager_mask.
+_mask_interface._unsloth_eager_mask_builder = True
+
+
+# BlockMask built inside the compiled trace breaks on the padding check, so it runs eagerly.
 @torch.compiler.disable
 def _block_or_eager_mask(
     batch_size,
@@ -487,8 +497,7 @@ def _block_or_eager_mask(
 
 
 def _attention_interface(module, query, key, value, attention_mask, **kwargs):
-    """ATTN_KEY in the AttentionInterface: the language attention layers call their patched forward instead, so only
-    the block / message attention residuals (learned queries, no mask) and unpatched callers land here: eager."""
+    """ATTN_KEY eager fallback: only block/message residuals and unpatched callers reach it."""
     eager = getattr(sys.modules.get(type(module).__module__), "eager_attention_forward", None)
     if eager is None:
         from transformers.integrations.sdpa_attention import sdpa_attention_forward as eager
@@ -500,9 +509,8 @@ def _attention_interface(module, query, key, value, attention_mask, **kwargs):
 
 
 def _move_closure(obj, device, memo):
-    """Copy of a mask function whose captured tensors (padding mask, packed-sequence ids, position ids) live on
-    ``device``: the BlockMask is built once on the embedding device, and layers placed on another card evaluate its
-    mask_mod on theirs."""
+    """Copy of a mask function whose captured tensors live on device, since the BlockMask is built
+    once on the embedding device and other cards evaluate its mask_mod."""
     if id(obj) in memo:
         return memo[id(obj)]
     if isinstance(obj, torch.Tensor):
@@ -673,21 +681,48 @@ def _wrap_text_forward(original):
     return forward
 
 
-def _wrap_relative_distance(original):
-    @functools.wraps(original)
-    def get_relative_distance(inputs_embeds, cache, is_sliding):
+def _skip_relative_distance(original):
+    # transformers 5.27.1 passes the text model's **kwargs through.
+    def get_relative_distance(inputs_embeds, cache, is_sliding, **kwargs):
         if torch.compiler.is_compiling():
-            return original(inputs_embeds, cache, is_sliding)
+            return original(inputs_embeds, cache, is_sliding, **kwargs)
         state = _FORWARD_STATE.get()
         if state is not None and state.get("sliding" if is_sliding else "full"):
             # Flex layers compute q - kv themselves; skip the L x L int64 matrix (512 MB at 8192 tokens). Empty, so
             # any eager use fails loudly instead of broadcasting.
             _count("distance_skipped")
             return torch.empty((0, 0), dtype = torch.long, device = inputs_embeds.device)
-        return original(inputs_embeds, cache, is_sliding)
+        return original(inputs_embeds, cache, is_sliding, **kwargs)
 
+    return get_relative_distance
+
+
+def _wrap_relative_distance(original):
+    if isinstance(original, torch.nn.Module):
+        # Patch the global in place: kernels unpickles per-model Funcs as type(global)(), so its type must stay.
+        original.__dict__["forward"] = _skip_relative_distance(
+            types.MethodType(type(original).forward, original)
+        )
+        original.__dict__["_unsloth_inkling2_flex_original"] = original
+        return original
+    get_relative_distance = functools.wraps(original)(_skip_relative_distance(original))
     get_relative_distance._unsloth_inkling2_flex_original = original
     return get_relative_distance
+
+
+def _hub_kernel_original(obj):
+    """Return the original function a hub-kernel Func wraps (transformers >= 5.27.1 with kernels), else obj."""
+    if inspect.isfunction(obj) or not isinstance(obj, torch.nn.Module):
+        return obj
+    forward = getattr(type(obj), "forward", None)
+    for cell in getattr(forward, "__closure__", None) or ():
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            continue
+        if inspect.isfunction(value) and value.__name__ == "get_relative_distance":
+            return value
+    return obj
 
 
 def _source(obj):
@@ -746,7 +781,9 @@ def _check_text_class(cls):
         if distance is None:
             continue
         found = True
-        distance = getattr(distance, "_unsloth_inkling2_flex_original", distance)
+        distance = _hub_kernel_original(
+            getattr(distance, "_unsloth_inkling2_flex_original", distance)
+        )
         if not _has_all(_source(distance), _RELATIVE_DISTANCE_MARKERS):
             return f"get_relative_distance of {cls.__name__} changed"
     return None if found else f"{cls.__name__} has no get_relative_distance"
@@ -806,9 +843,7 @@ def _patch_classes(model):
 
 
 def _rebind_hooked_instances(model, classes):
-    """accelerate's device-map hooks (a model split over GPUs) call the forward bound at load, ``_old_forward``, not the
-    class attribute: point those at the wrapped forward, or the split model would keep running eager attention on
-    flex masks."""
+    """Repoint accelerate hooks' load-time _old_forward, or split models run eager attention."""
     rebound = 0
     for module in model.modules():
         cls = type(module)
@@ -881,8 +916,7 @@ def enable_inkling2_flex(model, verbose = True):
         devices = _cuda_devices(model)
         if not devices:
             return False
-        # The mask picks flex from the embedding device, so a model split over an L4 and a T4 would run flex on the
-        # T4 too: auto takes flex only when every card does.
+        # Flex is chosen from the embedding device, so auto needs every card to qualify.
         if _mode() == "auto" and any(_auto_min_length(d) is None for d in devices):
             return False
     if _patch_classes(model) is not None:

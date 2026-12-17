@@ -4,8 +4,7 @@
 """sync_chat_messages skips rows the thread already stores unchanged.
 
 The client resends the whole thread on every run start and end, so the stored state after any
-sequence of syncs must match a sync that rewrites every row, while unchanged rows cost no writes
-and no attachment inventory rebuild.
+sequence of syncs must match a sync that rewrites every accepted row.
 """
 
 import base64
@@ -217,10 +216,26 @@ def _run(path, monkeypatch, ops, *, rewrite_all: bool) -> dict:
     path.mkdir()
     _use_home(path, monkeypatch)
     if rewrite_all:
-        # Nothing looks stored, so every row is upserted and its inventory rebuilt: the old behaviour.
-        monkeypatch.setattr(
-            studio_db, "_stored_chat_message_values", lambda *args: {}, raising = False
-        )
+
+        class RewriteRow(tuple):
+            def __eq__(self, other):
+                return False
+
+        class RewriteRows(dict):
+            def get(
+                self,
+                key,
+                default = None,
+            ):
+                row = super().get(key)
+                return RewriteRow(row) if row is not None else default
+
+        stored_values = studio_db._stored_chat_message_values
+
+        def rewrite_rows(*args):
+            return RewriteRows(stored_values(*args))
+
+        monkeypatch.setattr(studio_db, "_stored_chat_message_values", rewrite_rows)
     studio_db.upsert_chat_thread(_thread())
     for op in ops:
         try:

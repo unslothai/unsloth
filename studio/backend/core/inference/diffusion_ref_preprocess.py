@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GPU FLUX.2 edit-reference preprocessing (Lanczos resize + crop + normalise), byte-identical to the CPU path.
-
-`install(pipe)` patches the pipe's image processor; a per-device probe against Pillow gates it, run at load by
-`warm(pipe)` after placement (lazily on the first request for a device warm() did not see). NVIDIA CUDA only
-(kernel not validated on ROCm). `UNSLOTH_DIFFUSION_GPU_REF_PREPROCESS=0` turns it off.
-"""
+"""GPU FLUX.2 edit-ref preprocessing, byte-identical to CPU; install(pipe) patches the processor,
+gated by a per-device Pillow probe in warm(pipe) after placement (lazily for unseen devices);
+NVIDIA CUDA only (kernel not validated on ROCm); UNSLOTH_DIFFUSION_GPU_REF_PREPROCESS=0 disables
+it."""
 
 from __future__ import annotations
 
@@ -130,9 +128,11 @@ def _gpu_preprocess(
             raise ValueError("reference image too large for the GPU resize's 32-bit offsets")
     host = torch.from_numpy(np.asarray(src, dtype = np.uint8))
     device = torch.device(device)
+    from .host_pinning import host_pinning_allowed
+
     px = (
         host.pin_memory().to(device, non_blocking = True)
-        if device.type == "cuda"
+        if device.type == "cuda" and host_pinning_allowed(device)
         else host.to(device)
     )
     if isinstance(image, DeferredResize):
@@ -204,6 +204,14 @@ def _device_of(pipe: Any):
     return dev if dev is not None and getattr(dev, "type", "") == "cuda" else None
 
 
+def _is_oom(exc: BaseException) -> bool:
+    try:
+        from .diffusion_vae_oom import is_oom
+        return is_oom(exc)
+    except Exception:  # noqa: BLE001
+        return "out of memory" in str(exc).lower()
+
+
 def _probed(
     proc: Any,
     stock_area,
@@ -211,7 +219,7 @@ def _probed(
     device,
     logger: Any = None,
 ) -> bool:
-    """The device's probe verdict, running the probe (Triton compile + two images) once per device."""
+    """The device's probe verdict, running the probe (Triton compile + two images) once per device (an OOM is retried)."""
     key = str(device)
     ok = _PROBED.get(key)
     if ok is None:
@@ -221,9 +229,12 @@ def _probed(
                 try:
                     ok = _probe(proc, stock_area, stock_pre, device)
                 except Exception as exc:  # noqa: BLE001 - probe failure: CPU path for this device
-                    ok = False
                     if logger is not None:
                         logger.warning("diffusion.ref_preprocess: probe failed on %s: %s", key, exc)
+                    if _is_oom(exc):
+                        # transient (e.g. memory pressure at load): CPU path now, probe again next request
+                        return False
+                    ok = False
                 _PROBED[key] = ok
                 if logger is not None:
                     logger.info(
