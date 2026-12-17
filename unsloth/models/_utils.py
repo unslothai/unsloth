@@ -2322,9 +2322,6 @@ def _param_gpu_indices(model):
 
 
 def _bf16_weights_on(model, indices):
-    """torch.bfloat16 when a parameter of that dtype sits on one of these GPU indices (None: any GPU),
-    else None. The live check has no load-time dtype, and a Trainer may have placed a bf16 model on
-    an older card."""
     try:
         current = None
         for p in model.parameters():
@@ -2343,8 +2340,7 @@ def _bf16_weights_on(model, indices):
 
 
 def _trainer_amp_bf16(trainer):
-    """True when the Trainer will autocast to bf16: fp32 weights then still run bf16 matmuls. The
-    Accelerator's precision counts too (ACCELERATE_MIXED_PRECISION=bf16 with args.bf16 False)."""
+    """True when the Trainer autocasts to bf16, even over fp32 weights."""
     try:
         if getattr(getattr(trainer, "args", None), "bf16", False) is True:
             return True
@@ -2354,8 +2350,7 @@ def _trainer_amp_bf16(trainer):
 
 
 def _trainer_replicas(trainer):
-    """GPU indices a single-process Trainer replicates the model onto with DataParallel (n_gpu > 1:
-    every visible card), else (). Transformers never wraps an 8-bit model."""
+    """Cards DataParallel replicates onto (n_gpu > 1: every visible one); none for 8-bit models."""
     try:
         if getattr(getattr(trainer, "model", None), "is_loaded_in_8bit", False):
             return ()
@@ -2366,8 +2361,6 @@ def _trainer_replicas(trainer):
 
 
 def _unsloth_check_live_placement(trainer):
-    """check_mixed_gpu_placement as a Trainer runs it (train start, standalone evaluate / predict):
-    only a gfx10 bf16 placement escapes, anything else is swallowed."""
     model = getattr(trainer, "model", None)
     if model is None:
         return
@@ -2398,11 +2391,7 @@ def check_mixed_gpu_placement(
     """bf16 and the compile switches answer for the current device; check where the load really
     put the weights. A card that cannot compile turns Dynamo off before the first forward, and
     bf16 weights on a card without bf16 get a warning. A sole current-device placement is checked
-    too: the current device may have changed since import. One-GPU hosts walk nothing, except on
-    HIP, where a lone gfx10 still gets the bf16 check; the capability reads hit the per-device
-    cache. live: called when training starts, after a later .to() or Trainer placement, so the
-    parameters are read too (see _placed_gpu_indices). amp_bf16: the Trainer autocasts to bf16.
-    replicas: HIP cards DataParallel copies the whole model onto."""
+    too: the current device may have changed since import; live=True also reads the parameters."""
     single = DEVICE_COUNT <= 1
     if DEVICE_TYPE not in ("cuda", "hip") or (single and DEVICE_TYPE != "hip"):
         return
@@ -2450,7 +2439,6 @@ def check_mixed_gpu_placement(
         # A replica holds every parameter, so any bf16 one counts.
         dtype = _bf16_weights_on(model, None if replicas & set(no_bf16) else set(no_bf16))
     if no_bf16 and live and amp_bf16 and DEVICE_TYPE == "hip":
-        # Only cards that run now: a map entry left behind by a later .to() runs nothing.
         running = replicas | _param_gpu_indices(model)
         running = [i for i in no_bf16 if i in running]
         if running:
@@ -4844,7 +4832,6 @@ def _cache_device_capability(get_device_capability):
 SUPPORTS_BFLOAT16 = False
 # {device index: bf16} on a one-process host whose NVIDIA cards differ, else None (SUPPORTS_BFLOAT16 holds).
 _BF16_BY_DEVICE = None
-# HIP device indices whose arch lacks bf16, so a cast there stays fp16 after a set_device (#7922).
 _BF16_LACKING_DEVICES = frozenset()
 HAS_FLASH_ATTENTION = False
 HAS_FLASH_ATTENTION_SOFTCAPPING = False
@@ -5942,7 +5929,6 @@ def is_bfloat16_supported():
     # unsloth_zoo probe sees it. Cheap (device properties only).
     if DEVICE_TYPE == "xpu" and zoo_shares_xpu_bf16():
         return xpu_supports_native_bf16()
-    # HIP: _gpu_init's patched probe judges the current card.
     if DEVICE_TYPE == "hip":
         return torch.cuda.is_bf16_supported()
     if _BF16_BY_DEVICE is None:
@@ -5954,8 +5940,6 @@ def is_bfloat16_supported():
 
 
 def _gpu_lacks_bf16(device = None):
-    """True for a HIP gfx10 device: is_bfloat16_supported() answers for the current card, which may
-    have bf16 while the model runs on the gfx10 one (#7922)."""
     if DEVICE_TYPE != "hip" or getattr(device, "type", None) != "cuda":
         return False
     try:

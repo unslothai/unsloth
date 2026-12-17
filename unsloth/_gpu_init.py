@@ -655,8 +655,7 @@ elif DEVICE_TYPE == "cuda":
 elif DEVICE_TYPE == "hip":
     _hip_torch_bf16 = torch.cuda.is_bf16_supported()
 
-    # The current card, so an unused gfx10 iGPU costs nothing and set_device is followed. Every
-    # visible card when distributed (ranks agree) or the current one is unreadable (#7922).
+    # Current card, so set_device is followed; all visible cards when distributed (ranks agree).
     def is_bf16_supported(*args, **kwargs):
         arch = "" if distributed_launch() else hip_current_arch()
         archs = [arch] if arch else hip_visible_archs()

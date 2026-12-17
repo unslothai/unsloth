@@ -118,7 +118,6 @@ def _fake_torch(
         is_available = lambda: True,
         get_device_capability = lambda *a, **k: (9, 0),
     )
-    # current=None leaves current_device out, as an unreadable current device.
     if current is not None:
         cuda.current_device = lambda: cuda._current
         cuda._current = current
@@ -224,7 +223,6 @@ def test_patched_probe_accepts_every_call_form(monkeypatch, archs, expected, arg
 def test_mixed_host_without_a_readable_current_device_judges_every_card(
     monkeypatch, archs, expected
 ):
-    """No current device to judge, so one gfx10 anywhere must still disable bf16 (#7922)."""
     namespace = _run_chain(monkeypatch, _fake_torch(archs), "hip")
     assert namespace["SUPPORTS_BFLOAT16"] is expected
 
@@ -291,7 +289,7 @@ def test_the_chain_turns_triton_buffer_ops_off_only_for_a_visible_gfx101x(
     assert len(namespace["_workarounds"]) == (1 if applied else 0)
 
 
-_R9700_HOST = ["gfx1201", "gfx1201", "gfx1036"]  # two RDNA4 cards plus a Ryzen gfx10 iGPU
+_R9700_HOST = ["gfx1201", "gfx1201", "gfx1036"]
 
 
 @pytest.mark.parametrize(
@@ -306,8 +304,7 @@ _R9700_HOST = ["gfx1201", "gfx1201", "gfx1036"]  # two RDNA4 cards plus a Ryzen 
     ],
 )
 def test_one_process_judges_the_card_in_use(monkeypatch, archs, current, world_size, expected):
-    """An unused gfx10 iGPU must not cost the RDNA4 card bf16 (#18403); a distributed launch keeps
-    every visible card so ranks agree, and a current gfx10 still loses it (#7922)."""
+    """The card in use counts (#18403); a distributed launch judges all cards so ranks agree."""
     if world_size is None:
         monkeypatch.delenv("WORLD_SIZE", raising = False)
     else:
@@ -371,7 +368,6 @@ class _FakeQKV:
 
 @pytest.mark.parametrize("index, expected", [(0, "bfloat16"), (2, "float16"), (None, "bfloat16")])
 def test_fp32_attention_downcast_keeps_fp16_on_a_gfx10_card(monkeypatch, index, expected):
-    """Import on an RDNA4 card leaves SUPPORTS_BFLOAT16 True; a tensor on the gfx10 iGPU must still get fp16 (#7922)."""
     torch = pytest.importorskip("torch")
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
     monkeypatch.setattr(ad, "_SHARED_BF16", False)
@@ -385,11 +381,11 @@ def test_fp32_attention_downcast_keeps_fp16_on_a_gfx10_card(monkeypatch, index, 
 @pytest.mark.parametrize(
     "device_type, by_device, index, expected",
     [
-        ("hip", None, 0, "bfloat16"),  # imported on the gfx10 card, then set_device to an RDNA4 one
+        ("hip", None, 0, "bfloat16"),
         ("hip", None, 2, "float16"),
-        ("cuda", {0: False, 1: True}, 1, "bfloat16"),  # imported on a Turing card, tensor on Ampere
+        ("cuda", {0: False, 1: True}, 1, "bfloat16"),
         ("cuda", {0: False, 1: True}, 0, "float16"),
-        ("cuda", None, 1, "float16"),  # identical cards: SUPPORTS_BFLOAT16 holds
+        ("cuda", None, 1, "float16"),
     ],
 )
 def test_fp32_attention_downcast_follows_the_tensors_card(
@@ -413,7 +409,6 @@ def test_fp32_attention_downcast_follows_the_tensors_card(
 @pytest.mark.parametrize("device_type", ["hip", "cuda"])
 @pytest.mark.parametrize("index", [0, 1])
 def test_fp32_attention_downcast_agrees_across_ranks(monkeypatch, device_type, index):
-    """A distributed gfx12 + gfx10 pair: both ranks keep the shared fp16 answer, not one bf16 each."""
     torch = pytest.importorskip("torch")
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
     monkeypatch.setattr(ad, "_SHARED_BF16", True)

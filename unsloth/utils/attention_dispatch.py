@@ -1663,7 +1663,6 @@ _SHARED_BF16 = distributed_launch()
 
 
 def _bf16_on_device(index):
-    """bf16 on the tensor's card, not the one current at import (a set_device after it, #7922)."""
     if index is None or _SHARED_BF16:
         return SUPPORTS_BFLOAT16
     if index in _BF16_LACKING_DEVICES:

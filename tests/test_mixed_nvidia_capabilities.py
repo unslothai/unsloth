@@ -928,7 +928,6 @@ R9700_AND_IGPU = ["gfx1201", "gfx1201", "gfx1036"]
 
 
 def test_bf16_layers_on_a_gfx10_igpu_refuse_the_load(monkeypatch):
-    # device_map = "auto" spilled onto the iGPU: bf16 there ends the process in Triton (#7922).
     import torch
     with pytest.raises(RuntimeError, match = "bfloat16 layers on GPU 2"):
         _check_placement(
@@ -944,8 +943,8 @@ def test_bf16_layers_on_a_gfx10_igpu_refuse_the_load(monkeypatch):
 @pytest.mark.parametrize(
     "device_map,dtype",
     [
-        ({"model.layers.0": 0, "model.layers.1": 1}, "bfloat16"),  # both R9700s
-        ({"model.layers.0": 0, "model.layers.1": 2}, "float16"),  # iGPU in fp16 runs
+        ({"model.layers.0": 0, "model.layers.1": 1}, "bfloat16"),
+        ({"model.layers.0": 0, "model.layers.1": 2}, "float16"),
     ],
 )
 def test_hip_placement_without_bf16_on_gfx10_loads(monkeypatch, capsys, device_map, dtype):
@@ -993,7 +992,6 @@ def test_an_unreadable_card_does_not_hide_a_gfx10_beside_it(monkeypatch):
 
 
 def test_a_gfx10_placement_found_at_train_start_stops_training(monkeypatch):
-    # Loaded safely, then moved onto the iGPU before train(): the train-start hook must not swallow it.
     import torch
 
     import unsloth.models._utils as model_utils
@@ -1030,7 +1028,7 @@ def test_a_lone_gfx10_still_refuses_bf16_layers_at_train_start(monkeypatch):
 @pytest.mark.parametrize(
     "device_type, amp_bf16, raises",
     [
-        ("hip", True, True),  # fp32 weights, but bf16 autocast runs bf16 matmuls on the iGPU
+        ("hip", True, True),
         ("hip", False, False),
         ("cuda", True, False),
     ],
@@ -1059,7 +1057,6 @@ def test_bf16_autocast_over_fp32_layers_on_a_gfx10_stops_training(
 
 @pytest.mark.parametrize("n_gpu, raises", [(3, True), (2, False), (1, False)])
 def test_dataparallel_replicas_onto_a_gfx10_stop_training(monkeypatch, n_gpu, raises):
-    """Full finetuning keeps DataParallel: a bf16 model on the R9700 is copied onto every visible card."""
     import torch
 
     import unsloth.models._utils as model_utils
@@ -1079,7 +1076,6 @@ def test_dataparallel_replicas_onto_a_gfx10_stop_training(monkeypatch, n_gpu, ra
 
 
 def test_bf16_autocast_ignores_a_stale_gfx10_map_entry(monkeypatch):
-    """Loaded onto the iGPU, then moved wholly onto the R9700: nothing runs on the gfx10 card."""
     import torch
 
     model = _ParamsOn("cuda:0", dtype = torch.float32)
@@ -1098,7 +1094,6 @@ def test_bf16_autocast_ignores_a_stale_gfx10_map_entry(monkeypatch):
 
 
 def test_an_8bit_model_is_never_replicated(monkeypatch):
-    """Transformers skips DataParallel for an 8-bit model, so n_gpu > 1 adds no gfx10 replica."""
     import torch
 
     model = _ParamsOn("cuda:0", dtype = torch.bfloat16)
@@ -1117,7 +1112,6 @@ def test_an_8bit_model_is_never_replicated(monkeypatch):
 
 
 def test_a_forced_float32_load_is_not_judged_on_its_temporary_bf16():
-    """Forced float32 loads bf16 and casts to float16 afterwards: the load-time check must not see bf16."""
     import ast
 
     src = (Path(__file__).resolve().parents[1] / "unsloth" / "models" / "vision.py").read_text()
@@ -1139,7 +1133,7 @@ def test_a_forced_float32_load_is_not_judged_on_its_temporary_bf16():
     "args_bf16, accelerator, expected",
     [
         (True, None, True),
-        (False, "bf16", True),  # ACCELERATE_MIXED_PRECISION=bf16 with args.bf16 False
+        (False, "bf16", True),
         (False, "fp16", False),
         (False, None, False),
     ],
@@ -1156,7 +1150,7 @@ def test_trainer_bf16_autocast_reads_the_accelerator_too(args_bf16, accelerator,
 @pytest.mark.parametrize(
     "device_type, index, expected",
     [
-        ("hip", 2, False),  # the gfx10 iGPU, while the R9700 is current and has bf16
+        ("hip", 2, False),
         ("hip", 0, True),
         ("hip", None, True),
         ("cuda", 2, True),  # CUDA keeps its per-device answer from is_bfloat16_supported()
@@ -1179,7 +1173,6 @@ def test_inference_dtype_consumers_judge_the_models_gpu(monkeypatch, device_type
 
 
 def test_an_automatic_dtype_inference_load_on_a_gfx10_card_gets_the_upcast_check():
-    """dtype=None on a gfx10 card while a bf16 card is current: the float32 fallback must still run."""
     import ast
 
     src = (
@@ -1202,7 +1195,6 @@ def test_an_automatic_dtype_inference_load_on_a_gfx10_card_gets_the_upcast_check
 
 @pytest.mark.parametrize("is_in_train, raises", [(False, True), (True, False)])
 def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_train, raises):
-    """evaluate() / predict() before train(): bf16 autocast over a gfx10 shard must stop first."""
     import ast
     import torch
 
@@ -1243,7 +1235,6 @@ def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_tra
 
 
 def test_full_eval_rechecks_the_placement_after_moving_the_model(monkeypatch):
-    """A CPU-loaded bf16 model that full eval moves onto the gfx10 card is refused before the loop."""
     import ast
     import torch
 
