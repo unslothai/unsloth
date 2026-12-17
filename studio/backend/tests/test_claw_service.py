@@ -162,6 +162,20 @@ async def claw(fake, tmp_path, monkeypatch):
         await service.stop()
 
 
+@pytest.fixture()
+def recorded(claw, monkeypatch):
+    """The claw fixture, with each run_turn call's arguments kept."""
+    service, script, fake = claw
+    calls: list[dict] = []
+
+    async def run_turn(app, **kwargs):
+        calls.append(kwargs)
+        return await script(app, **kwargs)
+
+    monkeypatch.setattr(engine, "run_turn", run_turn)
+    return service, script, fake, calls
+
+
 async def _sent(
     fake: FakeTelegram,
     seq: int,

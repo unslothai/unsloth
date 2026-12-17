@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from core.claw import browser, engine, prompt
+from core.claw import browser, prompt
 from state import browser_actions
 from utils.account_context import current_account_id
 
@@ -29,6 +29,7 @@ from .test_claw_service import (  # noqa: F401
     _window,
     claw,
     fake,
+    recorded,
 )
 
 FRONTEND_TOOLS = (
@@ -64,19 +65,6 @@ def _forwarded(service) -> list[dict]:
 
 
 CLOSED = {"ok": False, "error": browser.WINDOW_CLOSED}
-
-
-@pytest.fixture()
-def recorded(claw, monkeypatch):
-    service, script, fake = claw
-    calls: list[dict] = []
-
-    async def run_turn(app, **kwargs):
-        calls.append(kwargs)
-        return await script(app, **kwargs)
-
-    monkeypatch.setattr(engine, "run_turn", run_turn)
-    return service, script, fake, calls
 
 
 @pytest_asyncio.fixture()

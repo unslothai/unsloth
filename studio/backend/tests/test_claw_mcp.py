@@ -29,6 +29,7 @@ from .test_claw_service import (  # noqa: F401
     _window,
     claw,
     fake,
+    recorded,
 )
 
 UNREACHABLE = (
@@ -53,20 +54,6 @@ async def _select(service, **mcp) -> None:
     config["mcp"] = {"chat": [], "jobs": [], "trusted": [], **mcp}
     claw_config.save_config(config)
     await service.apply_settings({"mcp": config["mcp"]})
-
-
-@pytest.fixture()
-def recorded(claw, monkeypatch):
-    """The claw fixture, with each run_turn call's arguments kept."""
-    service, script, fake = claw
-    calls: list[dict] = []
-
-    async def run_turn(app, **kwargs):
-        calls.append(kwargs)
-        return await script(app, **kwargs)
-
-    monkeypatch.setattr(engine, "run_turn", run_turn)
-    return service, script, fake, calls
 
 
 @pytest.mark.asyncio
