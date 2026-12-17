@@ -202,12 +202,7 @@ def mapped_source_releaser() -> Optional[_MappedSourceReleaser]:
 
 
 def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
-    """Whether a background pin of ``need`` bytes should drop the checkpoint pages it copied from the page cache.
-
-    Only where the cache could not hold the unread sources beside the pins (as ``pin_release_mapped_needed``): there,
-    the pins' growth evicts the oldest cached pages, which are the sources the pin has not read yet, so every byte is
-    read from disk a second time (LTX-2.5 hosted int8 on a 52 GB L4 host: 22.6 GiB re-read in 73 s, the first render
-    waits 72 s). On a host with room, the cache is kept for the next load. Unknown budget keeps it too."""
+    """Whether a pin of ``need`` bytes drops its copied checkpoint pages: by default only where the cache can't hold the unread sources beside the pins."""
     import sys
 
     raw = (os.environ.get(PIN_DROP_PAGES_ENV) or "").strip().lower()
@@ -223,16 +218,8 @@ def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
 
 
 class _SourcePageDropper:
-    """``drop(sources)``: MADV_DONTNEED then POSIX_FADV_DONTNEED the whole pages of each source tensor that lies on a
-    clean file mapping (read-only shared, or private with no copy-on-write page), so a page the pin has copied leaves
-    the page cache at once instead of an unread one. A later read of a source faults the same bytes back from the file.
-
-    MADV_DONTNEED rounds outward (a page shared with an uncopied neighbour is only unmapped: the mapping is clean, so
-    the neighbour faults the same cached bytes back). FADV_DONTNEED rounds inward, so it never drops a page a neighbour
-    still has to read (its fault would read around it from disk and re-cache the folio just dropped). FADV_DONTNEED
-    skips a folio that is still mapped or only partly in range, so each new span is re-advised within the run of
-    spans already dropped around it (up to ``_FOLIO_SLACK`` back and forward): a folio straddling two tensors leaves
-    once both are copied."""
+    """Drops the pages each copied source touches on a clean file mapping (MADV_DONTNEED, then POSIX_FADV_DONTNEED).
+    FADV rounds inward, so a page an uncopied neighbour still reads stays; a folio straddling two copied tensors leaves once both are copied."""
 
     _FOLIO_SLACK = 2 << 20
 
@@ -265,7 +252,7 @@ class _SourcePageDropper:
             try:
                 ptr = int(src.data_ptr())
                 end = ptr + int(src.numel()) * int(src.element_size())
-            except Exception:  # noqa: BLE001 - not a plain tensor: left alone
+            except Exception:  # noqa: BLE001
                 continue
             i = self._bisect(self._starts, ptr) - 1
             if i < 0 or end > self._mappings[i][1]:
@@ -284,15 +271,12 @@ class _SourcePageDropper:
             ]
             if not fresh:
                 continue
-            # runs of copied tensors (outward bounds, and inward bounds at the run's two ends): inside a run a page
-            # shared by two copied tensors is copied; at the ends it may still be read by an uncopied neighbour
             merged = _merge_runs(self._dropped.get(i, []) + list(ranges))
             self._dropped[i] = merged
             fd = self._fd(path)
             if fd is None:
                 continue
             for lo, hi in _merge_spans(fresh):
-                # widen within the run holding it: a folio across a boundary inside the run is now wholly copied
                 run = next((r for r in merged if r[0] <= lo and hi <= r[1]), (lo, hi, lo, hi))
                 a = max(run[2], lo - self._FOLIO_SLACK)
                 b = min(run[3], hi + self._FOLIO_SLACK)
@@ -339,7 +323,6 @@ def _merge_runs(runs: list) -> list:
 
 
 def source_page_dropper() -> Optional[_SourcePageDropper]:
-    """A ``_SourcePageDropper`` over this process's clean file mappings, or None (not Linux, no mapping, no libc)."""
     import sys
 
     if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
@@ -358,7 +341,7 @@ def source_page_dropper() -> Optional[_SourcePageDropper]:
         madvise = libc.madvise
         madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
         madvise.restype = ctypes.c_int
-    except Exception:  # noqa: BLE001 - nothing dropped is the old behaviour
+    except Exception:  # noqa: BLE001
         return None
     return _SourcePageDropper(
         mappings, lambda lo, n: madvise(lo, n, _MADV_DONTNEED), _mmap.PAGESIZE

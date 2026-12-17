@@ -10662,7 +10662,6 @@ class _GroupPinner:
         self.copied = 0
         # logical bytes served by a tied partner's pinned copy (``pinned`` still counts them, as the cap charged them)
         self.shared_bytes = 0
-        # checkpoint page-cache bytes dropped after their pinned copies replaced them (``_page_dropper``)
         self.dropped = 0
         self.arena = None
         self.gguf_arena = None
@@ -10842,9 +10841,7 @@ class _GroupPinner:
         return pin
 
     def _page_dropper(self) -> Any:
-        """A dropper for the checkpoint pages this pin copies, or None: only where the page cache cannot hold the unread
-        sources beside the pins (``pin_drop_pages_wanted``), else the pin's growth evicts the sources it has not read
-        yet and re-reads them from disk."""
+        """A dropper for the pages this pin copies, or None when ``pin_drop_pages_wanted`` declines or anything fails."""
         try:
             from .diffusion_offload_prefetch import pin_drop_pages_wanted, source_page_dropper
 
@@ -10855,7 +10852,7 @@ class _GroupPinner:
             if not pin_drop_pages_wanted(need, budget):
                 return None
             return source_page_dropper()
-        except Exception:  # noqa: BLE001 - nothing dropped is the old behaviour
+        except Exception:  # noqa: BLE001
             return None
 
     def _capped_groups(self) -> list:
@@ -10995,7 +10992,7 @@ class _GroupPinner:
                 if dropper is not None and copied:
                     try:
                         self.dropped += dropper(copied)
-                    except Exception:  # noqa: BLE001 - the pages just stay cached
+                    except Exception:  # noqa: BLE001
                         pass
         except Exception as exc:  # noqa: BLE001 - diffusers pins what is left on each onload
             failed = exc

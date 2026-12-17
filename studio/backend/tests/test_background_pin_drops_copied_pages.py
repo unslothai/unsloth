@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A background pin on a RAM-short Linux host drops each checkpoint page it copied from the page cache, so the pins'
-growth evicts copied pages instead of the sources it has not read yet (which it would then re-read from disk)."""
-
 import ctypes
 import ctypes.util
 import mmap
@@ -29,7 +26,6 @@ _FOLIO = 2 * _MIB  # largest page-cache folio a filesystem may use here (PMD siz
 
 
 def _mincore_pages(path: str, ranges = None) -> int:
-    """Pages of ``path`` (or of the given (offset, length) ranges) resident in the page cache, from a fresh mapping."""
     import numpy as np
 
     libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
@@ -59,7 +55,6 @@ def _mincore_pages(path: str, ranges = None) -> int:
 
 
 def _fs_drops_pages(directory) -> bool:
-    """tmpfs / some overlays keep pages through FADV_DONTNEED: the real page-cache check needs a disk filesystem."""
     probe = os.path.join(str(directory), "probe.bin")
     with open(probe, "wb") as fh:
         fh.write(os.urandom(4 * _MIB))
@@ -83,7 +78,6 @@ def _checkpoint(
     rows = 2048,
     cols = 1024,
 ):
-    """A safetensors file of ``n`` int8 weights (2 MiB each) read back as mmap views, one fake offload group each."""
     g = torch.Generator().manual_seed(0)
     tensors = {
         f"blocks.{i}.weight": torch.randint(-128, 127, (rows, cols), dtype = torch.int8, generator = g)
@@ -105,7 +99,7 @@ def _checkpoint(
     for key in sorted(state):
         weight = torch.nn.Parameter(state[key], requires_grad = False)
         groups.append(types.SimpleNamespace(cpu_param_dict = {weight: weight.data}))
-    # file offsets of each tensor's bytes (header length + data offset)
+    # file offset of each tensor: 8-byte length prefix + JSON header + data offset
     import json
     import struct
 
@@ -144,7 +138,7 @@ def test_ram_short_pin_drops_each_copied_checkpoint_page(tmp_path, monkeypatch, 
     monkeypatch.setenv(_ENV, "1")
     path, tensors, groups, spans = _checkpoint(tmp_path)
     total = sum(n for _o, n in spans)
-    for group in groups:  # every source read once (cached), as the load's fingerprint check does
+    for group in groups:  # read every source once so its pages are cached before the pin
         for src in group.cpu_param_dict.values():
             src.to(torch.int32).sum()
     real_check = _fs_drops_pages(tmp_path)
@@ -159,7 +153,6 @@ def test_ram_short_pin_drops_each_copied_checkpoint_page(tmp_path, monkeypatch, 
         assert _mincore_pages(path) * mmap.PAGESIZE <= 2 * _FOLIO + mmap.PAGESIZE
     # whole pages of every copied source were advised (inward rounding loses at most one page per tensor end)
     assert getattr(pinner, "dropped", 0) >= total - 2 * mmap.PAGESIZE * len(spans)
-    # the pinned copies hold the checkpoint bytes; a later read of a source faults the same bytes back
     for (key, ref), group in zip(sorted(tensors.items()), groups):
         ((tensor, pinned),) = group.cpu_param_dict.items()
         assert getattr(pinned, "_fake_pin", False)
@@ -185,7 +178,6 @@ def test_a_host_with_room_keeps_the_cache(tmp_path, monkeypatch, fake_pins):
     monkeypatch.delenv(_ENV, raising = False)
     path, tensors, groups, spans = _checkpoint(tmp_path)
     total = sum(n for _o, n in spans)
-    # room for the pins and the cached sources beside them
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 3 * total // _MIB + 64)
     assert getattr(_pin(groups), "dropped", 0) == 0
 
@@ -194,7 +186,6 @@ def test_a_ram_short_host_drops_by_default(tmp_path, monkeypatch, fake_pins):
     monkeypatch.delenv(_ENV, raising = False)
     path, tensors, groups, spans = _checkpoint(tmp_path)
     total = sum(n for _o, n in spans)
-    # the pins fit, the cached sources do not fit beside them
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: total // _MIB + 1)
     assert getattr(_pin(groups), "dropped", 0) >= total - 2 * mmap.PAGESIZE * len(spans)
 
@@ -206,7 +197,6 @@ def test_gate():
     try:
         # LTX-2.5 hosted int8 DiT on a 52 GB L4 host: 22.6 GiB to pin, ~29 GiB pin budget
         assert pf.pin_drop_pages_wanted(int(22.6 * gib), 29 * 1024)
-        # the same pin on a 128 GB host keeps the cache for the next load
         assert not pf.pin_drop_pages_wanted(int(22.6 * gib), 81 * 1024)
         assert not pf.pin_drop_pages_wanted(int(22.6 * gib), None)
         assert not pf.pin_drop_pages_wanted(0, 1)
