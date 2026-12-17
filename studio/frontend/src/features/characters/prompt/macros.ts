@@ -13,6 +13,7 @@ export interface MacroContext {
   random?: () => number;
   /** Stops expanding past this many characters, so a macro-heavy card cannot balloon in memory. */
   limit?: number;
+  model?: string;
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -117,7 +118,13 @@ export function applyMacros(text: string, context: MacroContext): string {
       case "char":
         return literal(context.char);
       case "user":
+      case "username":
         return literal(context.user);
+      case "model":
+      case "model_name":
+        return literal(context.model ?? "");
+      case "language":
+        return typeof navigator === "undefined" ? "" : navigator.language;
       case "original":
         return literal(context.original ?? "");
       case "group":
@@ -127,6 +134,8 @@ export function applyMacros(text: string, context: MacroContext): string {
         return now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
       case "date":
         return now.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      case "datetime":
+        return `${now.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })} ${now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
       case "weekday":
         return WEEKDAYS[now.getDay()];
       case "isotime":

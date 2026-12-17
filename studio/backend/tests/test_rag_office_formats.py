@@ -1130,6 +1130,24 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
 
 
+@pytest.mark.parametrize("extension", [".xhtml", ".epub"])
+def test_print_page_markers_stay_out_of_document_text(tmp_path, extension):
+    chapter = (
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<body><p>The quick <span epub:type="pagebreak">12</span>brown fox.</p>'
+        '<p>inter<span role="doc-pagebreak">13</span>rupted</p></body></html>'
+    )
+    path = tmp_path / ("chapter" + extension)
+    if extension == ".epub":
+        with zipfile.ZipFile(build_epub(tmp_path / "original.epub")) as book:
+            members = {name: book.read(name) for name in book.namelist()}
+        members["OEBPS/text/c2.xhtml"] = chapter
+        _zip(path, members)
+    else:
+        path.write_text(chapter, encoding = "utf-8")
+    assert "The quick brown fox.\ninterrupted" in _text(path)
+
+
 def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
     with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
         members = {name: z.read(name) for name in z.namelist()}

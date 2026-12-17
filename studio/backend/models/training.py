@@ -746,9 +746,15 @@ class TrainingStartRequest(BaseModel):
             "Global gradient norm clipping threshold. Unset keeps the training "
             "backend's own default; 0 turns global-norm clipping off, which on "
             "MLX leaves per-parameter clipping in force unless max_grad_leaf_norm "
-            "is also 0. Honored on MLX; the CUDA path trains with its own fixed "
-            "thresholds."
+            "is also 0."
         ),
+    )
+    # Unset keeps each optimizer's own default (MLX Lion's beta2 is 0.99, not AdamW's 0.999).
+    adam_beta1: Optional[float] = Field(
+        None, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta1"
+    )
+    adam_beta2: Optional[float] = Field(
+        None, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta2"
     )
     max_grad_value: Optional[float] = Field(
         None,
@@ -1475,6 +1481,9 @@ class TrainingRunMetrics(BaseModel):
     eval_step_history: List[int] = Field(default_factory = list)
     final_epoch: Optional[float] = None
     final_num_tokens: Optional[int] = None
+    # GRPO / RL runs: one point per logged step (step, reward, reward_std, kl, completion_length,
+    # clipped_ratio, rewards: {name: mean}); empty for SFT runs.
+    rl_history: List[Dict[str, Any]] = Field(default_factory = list)
 
 
 class TrainingRunDetailResponse(BaseModel):

@@ -29,12 +29,20 @@ OPENING_TEXT = "[Start a new chat]"
 
 def assistant_chat_settings(assistant: dict, levels: Optional[list[str]] = None) -> dict:
     settings: dict = {}
-    for key in ("temperature", "topP"):
+    for key in ("temperature", "topP", "topK", "minP", "presencePenalty"):
         if key in assistant:
             settings[key] = assistant[key]
             settings[f"{key}Edited"] = True
+    if "minP" in assistant:
+        settings["minPMode"] = "custom"
+    if "repetitionPenalty" in assistant:
+        settings["repetitionPenalty"] = assistant["repetitionPenalty"]
     if "webSearch" in assistant:
         settings["toolsEnabled"] = assistant["webSearch"]
+    if "webFetch" in assistant:
+        settings["webFetchToolsEnabled"] = assistant["webFetch"]
+    if "deepResearch" in assistant:
+        settings["deepResearchEnabled"] = assistant["deepResearch"]
     if "codeTools" in assistant:
         settings["codeToolsEnabled"] = assistant["codeTools"]
     if "mcpTools" in assistant:

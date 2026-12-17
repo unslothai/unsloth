@@ -533,7 +533,11 @@ from .diffusion_fp16_hosted_int8 import (
     hosted_auto_host_ram_shortfall,
     small_host_hosted_int8_reason,
 )
-from .diffusion_hosted_vae import hosted_vae_pipe_kwargs, hosted_vae_plan_files
+from .diffusion_hosted_vae import (
+    cached_hosted_vae_scope,
+    hosted_vae_pipe_kwargs,
+    hosted_vae_plan_files,
+)
 from .diffusion_fp16_variant import (
     fp16_variant_enabled,
     is_fp16_dtype,
@@ -676,12 +680,14 @@ from .diffusion_transformer_quant import (
     mark_source_precision,
     nvfp4_gated_base,
     native_int8_act,
+    RDNA_AUTO_W8A8_CACHED_BUILD,
     RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
     rdna_auto_w8a8_reason,
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
     rdna_w8a8_host_quant_device,
+    cuda_w8a8_host_quant_device,
     fp16_card_w8a8_host_quant_device,
     turing_auto_int8_reason,
     native_offload_host,
@@ -8309,6 +8315,7 @@ class DiffusionBackend:
     @scoped_local_files_only
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
+    @cached_hosted_vae_scope()
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -8618,9 +8625,11 @@ class DiffusionBackend:
             # load_pipeline downloads the pre-cast encoder. A mirrored file is read in place, never cached.
             from .diffusion_te_prequant import te_prequant_unmirrored
 
+            # GGUF reuses the cached VAE in place; only a pipeline load downloads it.
+            vae_downloads = vae_hosted_files.values() if kind == "pipeline" else ()
             te_hub_files = [
                 (repo, name, int(size or 0))
-                for repo, files in (*te_prequant_files.values(), *vae_hosted_files.values())
+                for repo, files in (*te_prequant_files.values(), *vae_downloads)
                 for name, size in te_prequant_unmirrored(repo, files)
             ]
             expected += sum(size for _repo, _name, size in te_hub_files)
@@ -12248,8 +12257,13 @@ class DiffusionBackend:
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and pipeline_seed_scheme is None
-                    # Hosted-file-only rows: a quantise at load from the dense shards lost the cold start (Krea-2).
+                    # Hosted-file-only rows: a quantise at load from the dense shards lost the cold start.
                     and getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+                    # The resident cache never serves a LoRA load, so a cached-build row would rebuild every time.
+                    and not (
+                        getattr(fam, "name", None) in RDNA_AUTO_W8A8_CACHED_BUILD
+                        and _has_active_lora(loras)
+                    )
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     # Compiling tiers only; the fused W8A8 linear compiles regardless.
                     and (
@@ -14488,14 +14502,26 @@ class DiffusionBackend:
                                     )
                                 if cached_scheme is not None:
                                     engaged.append(cached_scheme)
-                                quant_device = rdna_w8a8_host_quant_device(
-                                    target,
-                                    getattr(fam, "name", None),
-                                    native_kwargs.get("act_int8"),
-                                ) or fp16_card_w8a8_host_quant_device(
-                                    target,
-                                    getattr(fam, "name", None),
-                                    native_scheme,
+                                quant_device = (
+                                    rdna_w8a8_host_quant_device(
+                                        target,
+                                        getattr(fam, "name", None),
+                                        native_kwargs.get("act_int8"),
+                                    )
+                                    or fp16_card_w8a8_host_quant_device(
+                                        target,
+                                        getattr(fam, "name", None),
+                                        native_scheme,
+                                    )
+                                    or (
+                                        cuda_w8a8_host_quant_device(
+                                            target,
+                                            native_scheme,
+                                            native_kwargs.get("act_int8"),
+                                        )
+                                        if not keeps_resident
+                                        else None
+                                    )
                                 )
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (
@@ -16633,16 +16659,23 @@ class DiffusionBackend:
             spec = native_spec(
                 scheme, family, act_int8 = scheme == TQ_INT8 and native_int8_act(target)
             )
-            return build_from_shards(
-                transformer_cls,
-                str(source_base),
-                spec,
-                family = family,
-                dtype = dtype,
-                config_kwargs = config_kwargs,
-                logger = logger,
-                cancel_check = cancel_check,
-            )
+            keep_fp32_stream = os.environ.get(
+                "UNSLOTH_DIFFUSION_NATIVE_STREAM_KEEP_FP32", "1"
+            ).strip().lower() not in ("0", "off", "false", "no")
+            quant_device = cuda_w8a8_host_quant_device(target, scheme, spec.get("act_int8"))
+            with quantise_host_linears_on(quant_device):
+                return build_from_shards(
+                    transformer_cls,
+                    str(source_base),
+                    spec,
+                    family = family,
+                    dtype = dtype,
+                    config_kwargs = config_kwargs,
+                    logger = logger,
+                    cancel_check = cancel_check,
+                    cast_floats = keep_fp32_stream
+                    and bool(getattr(transformer_cls, "_keep_in_fp32_modules", None)),
+                )
         except Exception as exc:  # noqa: BLE001 - the dense load still runs
             logger.warning("diffusion.transformer_quant: per-tensor native build skipped (%s)", exc)
             return None

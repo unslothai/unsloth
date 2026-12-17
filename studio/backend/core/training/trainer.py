@@ -131,11 +131,13 @@ from .grpo import (
     drop_overlong_prompts,
     build_reward_functions,
     grpo_config_kwargs,
-    rl_metrics_from_logs,
+    merged_rl_metrics,
+    GRPO_EVAL_MAX_PROMPTS,
     total_grpo_steps,
 )
 from .training import (
     TrainingProgress,
+    _optimizer_overrides,
     apply_save_strategy,
     create_mlx_trainer_adapter,
     should_use_mlx_training_backend,
@@ -1435,7 +1437,7 @@ class UnslothTrainer:
                 )
 
                 num_tokens = getattr(state, "num_input_tokens_seen", None)
-                rl_metrics = rl_metrics_from_logs(logs)
+                rl_metrics = merged_rl_metrics(logs)
 
                 trainer_ref._update_progress(
                     step = current_step,
@@ -1535,6 +1537,7 @@ class UnslothTrainer:
         batch_size = training_args.get("batch_size", 2)
         gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
         warmup_steps_val = training_args.get("warmup_steps", 5)
+        warmup_ratio_val = training_args.get("warmup_ratio")
         max_steps_val = training_args.get("max_steps", 0)
         learning_rate = training_args.get("learning_rate", 2e-4)
         weight_decay = training_args.get("weight_decay", 0.001)
@@ -1545,7 +1548,6 @@ class UnslothTrainer:
         config = {
             "per_device_train_batch_size": batch_size,
             "gradient_accumulation_steps": gradient_accumulation_steps,
-            "warmup_steps": warmup_steps_val if warmup_steps_val is not None else 5,
             "learning_rate": learning_rate,
             "fp16": not is_bfloat16_supported(),
             "bf16": is_bfloat16_supported(),
@@ -1565,6 +1567,17 @@ class UnslothTrainer:
                 resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
             )
 
+        # transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
+        # 1.0 as one step, so full warmup is sent just under 1.
+        if warmup_steps_val is None and warmup_ratio_val is not None:
+            from transformers import TrainingArguments
+
+            has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
+            ratio = min(float(warmup_ratio_val), math.nextafter(1.0, 0.0))
+            config["warmup_ratio" if has_ratio else "warmup_steps"] = ratio
+        else:
+            config["warmup_steps"] = warmup_steps_val if warmup_steps_val is not None else 5
+
         if max_steps_val and max_steps_val > 0:
             config["max_steps"] = max_steps_val
         else:
@@ -1573,6 +1586,7 @@ class UnslothTrainer:
         apply_save_strategy(
             config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
         )
+        config.update(_optimizer_overrides(training_args))
         if extra_args:
             config.update(extra_args)
 
@@ -4345,7 +4359,14 @@ class UnslothTrainer:
                 )
 
             if grpo is not None:
-                return self._prepare_grpo_dataset(dataset, grpo)
+                return self._prepare_grpo_dataset(
+                    dataset,
+                    grpo,
+                    eval_dataset = eval_dataset if has_separate_eval_source else None,
+                    split_for_eval = bool(eval_enabled)
+                    and not has_separate_eval_source
+                    and not dataset_streaming,
+                )
 
             if raw_text_mode:
                 # Name the env var: a stale world size from mpirun/HPC images is otherwise invisible.
@@ -5503,6 +5524,8 @@ class UnslothTrainer:
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
 
+            config_args.update(_optimizer_overrides(training_args))
+
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
                 config_args["packing"] = False
@@ -5938,8 +5961,15 @@ class UnslothTrainer:
                 self._early_stopping.release_best_weights()
             self.is_training = False
 
-    def _prepare_grpo_dataset(self, dataset, grpo: dict) -> Optional[tuple]:
-        """Prompt-only rows (prompt as chat messages, optional answer) for GRPOTrainer; no eval split."""
+    def _prepare_grpo_dataset(
+        self,
+        dataset,
+        grpo: dict,
+        eval_dataset = None,
+        split_for_eval: bool = False,
+    ) -> Optional[tuple]:
+        """Prompt-only rows (prompt as chat messages, optional answer) for GRPOTrainer, plus the held-out
+        prompts the rewards are evaluated on: a separate eval split, else (split_for_eval) a slice of train."""
         _raise_if_empty_train_split(dataset, "")
         if detect_streaming_dataset(dataset):
             raise ValueError("GRPO needs the whole prompt dataset; turn off dataset streaming.")
@@ -5956,10 +5986,37 @@ class UnslothTrainer:
             return None
         if self.should_stop:
             return None
+        eval_mapped = None
+        if eval_dataset is not None:
+            try:
+                eval_mapped, _, _ = build_prompt_dataset(
+                    eval_dataset,
+                    prompt_column = prompt_col,
+                    # answer_col == prompt_col means the answer is the last assistant turn, not a column.
+                    answer_column = None if answer_col == prompt_col else answer_col,
+                    system_prompt = grpo.get("system_prompt"),
+                    rewards = grpo.get("rewards") or [],
+                )
+            except GRPOConfigError as exc:
+                self._record_warning(
+                    f"The eval dataset cannot be used for GRPO, so this run has no evaluation: {exc}"
+                )
+                eval_mapped = None
+        elif split_for_eval:
+            split_result = self._resolve_eval_split_from_dataset(mapped)
+            if split_result is not None:
+                mapped, eval_mapped = split_result
+        if eval_mapped is not None and len(eval_mapped) > GRPO_EVAL_MAX_PROMPTS:
+            logger.info(
+                f"GRPO eval: using the first {GRPO_EVAL_MAX_PROMPTS} of {len(eval_mapped):,} eval prompts\n"
+            )
+            eval_mapped = eval_mapped.select(range(GRPO_EVAL_MAX_PROMPTS))
         n = len(mapped)
         detail = f"prompt column '{prompt_col}'" + (
             f", answer column '{answer_col}'" if answer_col else ", no answer column"
         )
+        if eval_mapped is not None:
+            detail += f", {len(eval_mapped):,} eval prompts"
         logger.info(f"GRPO dataset ready: {n:,} prompts ({detail})\n")
         self._update_progress(status_message = f"Dataset ready ({n:,} prompts, {detail})")
         return (
@@ -5969,7 +6026,7 @@ class UnslothTrainer:
                 "final_format": "grpo_prompts",
                 "success": True,
             },
-            None,
+            eval_mapped,
         )
 
     def _train_grpo(self, dataset: Dataset | dict, grpo: dict, **training_args):
@@ -6036,6 +6093,7 @@ class UnslothTrainer:
                 training_args.get("save_steps", 0),
                 training_args.get("save_total_limit", 2),
             )
+            config_args.update(_optimizer_overrides(training_args))
             max_steps = int(training_args.get("max_steps") or 0)
             if max_steps > 0:
                 del config_args["num_train_epochs"]
@@ -6053,12 +6111,46 @@ class UnslothTrainer:
                 logger.info(message + "\n")
                 self._update_progress(status_message = message)
 
+            eval_dataset = None
+            eval_steps = training_args.get("eval_steps", 0)
+            if training_args.get("eval_dataset") is not None and evaluation_enabled(eval_steps):
+                eval_source = training_args["eval_dataset"]
+                if len(eval_source):
+                    try:
+                        eval_dataset, eval_dropped = drop_overlong_prompts(
+                            eval_source, self.tokenizer, config_args["max_prompt_length"]
+                        )
+                    except GRPOConfigError:
+                        eval_dataset, eval_dropped = None, len(eval_source)
+                    if eval_dropped:
+                        logger.info(
+                            f"Dropped {eval_dropped:,} eval prompts over max_prompt_length\n"
+                        )
+                if eval_dataset is None:
+                    self._record_warning(
+                        "Every GRPO eval prompt is empty or longer than max_prompt_length, so this run "
+                        "has no evaluation."
+                    )
+            if eval_dataset is not None:
+                # One eval batch generates as many completions as one training generation round
+                # (batch_size * gradient_accumulation_steps, whole num_generations groups by validation).
+                config_args["eval_strategy"] = "steps"
+                config_args["eval_steps"] = float(eval_steps)
+                config_args["per_device_eval_batch_size"] = max(
+                    config_args["num_generations"],
+                    self.batch_size * self.gradient_accumulation_steps,
+                )
+                logger.info(
+                    f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
+                )
+
             self.trainer = GRPOTrainer(
                 model = self.model,
                 processing_class = self.tokenizer,
                 reward_funcs = reward_funcs,
                 args = build_training_args(GRPOConfig, **config_args),
                 train_dataset = train_dataset,
+                eval_dataset = eval_dataset,
             )
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)

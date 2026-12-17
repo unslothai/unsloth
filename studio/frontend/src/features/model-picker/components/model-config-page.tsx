@@ -268,7 +268,15 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
+import {
+  DeleteConfirmDialog,
+  type EngramTableDetail,
+  deleteEngramTable,
+  formatBytes,
+  listGgufVariants,
+  useGgufVariantsCacheVersion,
+} from "@/features/hub";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
@@ -540,6 +548,8 @@ function ChatTemplateSetting({
   );
 }
 
+const formatCount = (v: number) => v.toLocaleString();
+
 function MaxSeqLengthSetting({
   value,
   max,
@@ -594,9 +604,8 @@ function MaxSeqLengthSetting({
           max={inputMax}
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
-          displayValue={
-            isMlx && windowUnknown && !dragging ? unknownLabel : (draft ?? value).toLocaleString()
-          }
+          displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          formatValue={formatCount}
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -727,7 +736,8 @@ function GgufContextLengthSetting({
         max={max}
         step={1}
         onChange={onChange}
-        displayValue={isAuto ? t("modelConfigPage.common.auto") : shown.toLocaleString()}
+        displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        formatValue={formatCount}
         emptyOnFocus={isAuto && autoValue == null}
         placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
         ariaLabel={t("modelConfigPage.context.label")}
@@ -2201,8 +2211,11 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
   const repoId = source?.repoId ?? null;
   const ggufVariant = source?.ggufVariant ?? null;
   const hfToken = source?.hfToken ?? null;
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
   useEffect(() => {
     setListing(null);
+  }, [repoId, ggufVariant, hfToken]);
+  useEffect(() => {
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
     // Not preferLocalCache: a cache-only answer has no Hub listing, so it cannot name the tables.
@@ -2214,7 +2227,10 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
           (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
         );
         const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) return;
+        if (tables.length === 0 || !variant || !own) {
+          setListing(null);
+          return;
+        }
         setListing({
           tables,
           own,
@@ -2225,7 +2241,7 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [repoId, ggufVariant, hfToken]);
+  }, [repoId, ggufVariant, hfToken, variantsVersion]);
   return listing;
 }
 
@@ -2241,6 +2257,10 @@ function EngramTableRow({
   const t = useT();
   const noteId = useId();
   const listing = useEngramTables(source);
+  const isAccountOwner = useIsAccountOwner();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<EngramTableDetail | null>(null);
+  const [deleting, setDeleting] = useState(false);
   if (!listing) return null;
   const { tables, own, ready, quantDownloaded, supported } = listing;
   const chosen = config.engramPrecision ?? null;
@@ -2278,6 +2298,8 @@ function EngramTableRow({
         </div>
         <Select
           value={selected}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
           disabled={supported === false && !swapped}
           onValueChange={(v) =>
             update({ engramPrecision: sameEngramPrecision(v, own) ? null : v })
@@ -2296,8 +2318,28 @@ function EngramTableRow({
             {tables.map((e) => {
               const builtIn = sameEngramPrecision(e.precision, own);
               const downloaded = !builtIn && e.downloaded;
+              // Deleting is owner-only server side.
+              const deletable =
+                isAccountOwner &&
+                downloaded &&
+                e.deletable === true &&
+                !sameEngramPrecision(e.precision, selected);
               return (
-                <SelectItem key={e.precision} value={e.precision}>
+                <SelectItem
+                  key={e.precision}
+                  value={e.precision}
+                  aria-keyshortcuts={deletable ? "Delete" : undefined}
+                  onKeyDown={
+                    deletable
+                      ? (ev) => {
+                          if (ev.key !== "Delete") return;
+                          ev.preventDefault();
+                          setMenuOpen(false);
+                          setPendingDelete(e);
+                        }
+                      : undefined
+                  }
+                >
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span>{e.precision}</span>
                     <span className="text-ui-12 tabular-nums text-muted-foreground">
@@ -2309,6 +2351,24 @@ function EngramTableRow({
                           : ""}
                     </span>
                   </span>
+                  {deletable && (
+                    // Radix selects on pointer up; keyboard users press Delete on the row.
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t("modelConfigPage.engram.deleteAria", { precision: e.precision })}
+                      className="ml-auto flex size-5 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground/80 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onPointerUp={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setMenuOpen(false);
+                        setPendingDelete(e);
+                      }}
+                    >
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+                    </button>
+                  )}
                 </SelectItem>
               );
             })}
@@ -2320,6 +2380,41 @@ function EngramTableRow({
           {note}
         </p>
       )}
+      <DeleteConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+        title={t("modelConfigPage.engram.deleteTitle", {
+          precision: pendingDelete?.precision ?? "",
+        })}
+        description={
+          pendingDelete
+            ? t("modelConfigPage.engram.deleteDescription", {
+                precision: pendingDelete.precision,
+                size: formatBytes(pendingDelete.size_bytes),
+              })
+            : ""
+        }
+        deleting={deleting}
+        onConfirm={() => {
+          if (!pendingDelete || !source) return;
+          setDeleting(true);
+          deleteEngramTable(source.repoId, pendingDelete.precision)
+            .then(() => {
+              toast.success(
+                t("modelConfigPage.engram.deleted", { precision: pendingDelete.precision }),
+              );
+              setPendingDelete(null);
+            })
+            .catch((err: unknown) =>
+              toast.error(
+                err instanceof Error ? err.message : t("modelConfigPage.engram.deleteFailed"),
+              ),
+            )
+            .finally(() => setDeleting(false));
+        }}
+      />
     </div>
   );
 }
@@ -3982,6 +4077,7 @@ export function ModelConfigPage({
           selectedGpuIds: runtimeConfig.selectedGpuIds ?? null,
           tensorSplit: target.isGguf ? (runtimeConfig.tensorSplit ?? null) : null,
           llamaExtraArgs: runtimeConfig.llamaExtraArgs ?? null,
+          loadMode: target.isGguf ? (runtimeConfig.loadMode ?? null) : null,
         }
       : null;
   const estimateGpuDevices = gpuSelectionContext.indexKind

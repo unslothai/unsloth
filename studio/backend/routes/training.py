@@ -2426,14 +2426,12 @@ def _validate_grpo_request(request: TrainingStartRequest) -> None:
         )
     if request.dataset_streaming:
         raise _grpo_refusal("GRPO needs the whole prompt dataset; turn off dataset_streaming.")
-    if request.local_eval_datasets or request.eval_split or evaluation_enabled(request.eval_steps):
-        raise _grpo_refusal(
-            "GRPO runs in Studio do not evaluate yet: set eval_steps to 0 and leave out eval_split and "
-            "local_eval_datasets."
-        )
+    # Evaluation (eval_steps > 0 with eval_split / local_eval_datasets, else a held-out slice of the prompts)
+    # scores the rewards on held-out prompts; it stays off unless eval_steps is set.
     if request.early_stopping_patience:
         raise _grpo_refusal(
-            "Early stopping watches the eval loss, which GRPO runs do not have; set early_stopping_patience to 0."
+            "Early stopping watches the eval loss, which does not track GRPO's rewards; set "
+            "early_stopping_patience to 0."
         )
     if request.drafter is not None and request.drafter.enabled:
         raise _grpo_refusal(
@@ -2858,6 +2856,8 @@ async def _admit_training_request(
         "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
         "max_grad_norm": request.max_grad_norm,
+        "adam_beta1": request.adam_beta1,
+        "adam_beta2": request.adam_beta2,
         "max_grad_value": request.max_grad_value,
         "max_grad_leaf_norm": request.max_grad_leaf_norm,
         "cast_norm_output_to_input_dtype": request.cast_norm_output_to_input_dtype,

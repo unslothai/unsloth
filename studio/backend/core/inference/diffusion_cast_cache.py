@@ -860,6 +860,10 @@ def save(
                 logger, "info", f"{cand.component}: not cached (rescaled in place for fp16 decode)"
             )
             return None
+        # A LoRA merged into the live weights (video_lora.LORAS_BAKED_ATTR) would be replayed into base loads.
+        if getattr(module, "_unsloth_loras_baked", False):
+            _log(logger, "info", f"{cand.component}: not cached (LoRA merged into its weights)")
+            return None
         reader = _Reader(module, check)
         why = _matches_source(cand, reader)
         if why is not None:

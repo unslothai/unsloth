@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { ChipInput } from "@/components/chip-input";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -22,7 +23,6 @@ import {
   MaskTheater01Icon,
   Mic01Icon,
   QuillWrite02Icon,
-  Settings02Icon,
   SourceCodeIcon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
@@ -239,7 +239,7 @@ export function CharacterEditorPage({
 
           {assistant ? (
             <EditorSection
-              icon={Settings02Icon}
+              icon={Settings01Icon}
               title={t("characters.assistants.defaults")} memory={{ scope: sectionScope, id: "defaults" }}
               defaultOpen={true}
             >

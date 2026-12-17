@@ -69,6 +69,12 @@ export interface RlMetrics {
   completion_length?: number;
   clipped_ratio?: number;
   rewards?: Record<string, number>;
+  /** Held-out evaluation (GRPO with eval_steps): the same numbers on the eval prompts. */
+  eval_reward?: number;
+  eval_reward_std?: number;
+  eval_kl?: number;
+  eval_completion_length?: number;
+  eval_rewards?: Record<string, number>;
 }
 
 export interface RlMetricPoint extends RlMetrics {

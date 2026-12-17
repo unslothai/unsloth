@@ -4092,6 +4092,9 @@ def _run_mlx_training(
         mlx_config_kwargs["dataset_order"] = "sequential" if dataset_streaming else "torch_randperm"
     if "max_grad_leaf_norm" in _supported_fields:
         mlx_config_kwargs["max_grad_leaf_norm"] = max_grad_leaf_norm
+    for key in ("adam_beta1", "adam_beta2"):
+        if key in _supported_fields and config.get(key) is not None:
+            mlx_config_kwargs[key] = float(config[key])
     if "save_total_limit" in _supported_fields:
         mlx_config_kwargs["save_total_limit"] = int(config.get("save_total_limit", 2) or 0)
     if "report_grad_norm" in _supported_fields:
@@ -5998,6 +6001,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             vision_image_size = config.get("vision_image_size"),
             optim = config.get("optim", "adamw_8bit"),
             lr_scheduler_type = config.get("lr_scheduler_type", "linear"),
+            max_grad_norm = config.get("max_grad_norm"),
+            adam_beta1 = config.get("adam_beta1"),
+            adam_beta2 = config.get("adam_beta2"),
             is_cpt = is_cpt,
             resume_from_checkpoint = resume_from_checkpoint,
         )
@@ -6860,7 +6866,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
     from core.training.early_stopping import attach_early_stopping, early_stopping_summary
     from core.training.trainer import _drop_hf_stdout_callbacks, _hf_stdout_progress_disabled
-    from core.training.training import apply_save_strategy
+    from core.training.training import _optimizer_overrides, apply_save_strategy
 
     training_args_kwargs = {
         "output_dir": output_dir,
@@ -6879,6 +6885,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         # No terminal (stdout goes to the server log); embedding progress callback already publishes the bar.
         "disable_tqdm": _hf_stdout_progress_disabled(),
     }
+    training_args_kwargs.update(_optimizer_overrides(config))
 
     if max_steps_val and max_steps_val > 0:
         training_args_kwargs["max_steps"] = max_steps_val

@@ -331,6 +331,7 @@ export function ChartsContent({
     () =>
       rlChartRows(rlHistory, (point) => ({
         reward: point.reward,
+        eval_reward: point.eval_reward,
         ...Object.fromEntries(
           Object.entries(point.rewards ?? {}).map(([name, value]) => [
             `r_${name}`,
@@ -338,6 +339,10 @@ export function ChartsContent({
           ]),
         ),
       })),
+    [rlHistory],
+  );
+  const hasEvalReward = useMemo(
+    () => rlHistory.some((point) => typeof point.eval_reward === "number"),
     [rlHistory],
   );
   const klRows = useMemo(
@@ -402,6 +407,15 @@ export function ChartsContent({
           xAxisTicks={xAxisTicks}
           lines={[
             { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
+            ...(hasEvalReward
+              ? [
+                  {
+                    key: "eval_reward",
+                    label: t("studio.charts.grpoEvalReward"),
+                    color: "#f97316",
+                  },
+                ]
+              : []),
             ...rewardNames.map((name, index) => ({
               key: `r_${name}`,
               label: rewardLabel(name),

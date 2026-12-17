@@ -22,6 +22,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from core.training.training import _optimizer_overrides  # noqa: E402
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -557,8 +558,6 @@ def test_supervised_runs_carry_no_rl_settings():
         ({}, {"device": "cpu"}, "needs a GPU"),
         ({"is_embedding": True}, {}, "embedding and decision"),
         ({"is_dataset_image": True}, {}, "text prompts only"),
-        ({"eval_steps": 0.1}, {}, "do not evaluate yet"),
-        ({"eval_split": "test"}, {}, "do not evaluate yet"),
         ({"early_stopping_patience": 3}, {}, "early_stopping_patience"),
         ({"offload_layers": 4}, {}, "offload_layers to 0"),
         ({"parallel_mode": "ddp"}, {}, "one training process"),
@@ -752,7 +751,7 @@ def _trainer_methods(*names):
 
 def test_progress_callback_reports_rl_metrics():
     source = "\n".join(ast.unparse(n) for n in _trainer_methods("_create_progress_callback"))
-    assert "rl_metrics = rl_metrics_from_logs(logs)" in source
+    assert "rl_metrics = merged_rl_metrics(logs)" in source
     assert "rl_metrics=rl_metrics" in source
 
 
@@ -831,6 +830,9 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         def _update_progress(self, **kw):
             self.progress.append(kw)
 
+        def _record_warning(self, message):
+            self.progress.append({"warning": message})
+
         def _create_progress_callback(self):
             return "progress-callback"
 
@@ -853,11 +855,16 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "grpo_config_kwargs": grpo.grpo_config_kwargs,
         "total_grpo_steps": grpo.total_grpo_steps,
         "drop_overlong_prompts": grpo.drop_overlong_prompts,
+        "evaluation_enabled": __import__(
+            "core.training.eval_dataset", fromlist = ["x"]
+        ).evaluation_enabled,
+        "GRPOConfigError": grpo.GRPOConfigError,
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
         "resolve_tensorboard_dir": lambda d: d,
         "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "_optimizer_overrides": _optimizer_overrides,
         "checked_resume_checkpoint": lambda path: path,
         "_drop_hf_stdout_callbacks": lambda trainer: None,
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
@@ -933,6 +940,29 @@ def test_train_grpo_puts_loraplus_on_the_grpo_config(monkeypatch, tmp_path):
     assert recorded["config"]["loraplus_lr_ratio"] == 16.0
 
 
+def test_train_grpo_takes_only_the_optimizer_settings_that_were_set(monkeypatch, tmp_path):
+    common = dict(grpo = _request().grpo.model_dump(), max_steps = 2, max_seq_length = 1024)
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        output_dir = str(tmp_path),
+        max_grad_norm = 0.1,
+        adam_beta1 = 0.85,
+        adam_beta2 = 0.99,
+        **common,
+    )
+    config = recorded["config"]
+    assert (config["max_grad_norm"], config["adam_beta1"], config["adam_beta2"]) == (
+        0.1,
+        0.85,
+        0.99,
+    )
+
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo({"dataset": dataset}, output_dir = str(tmp_path), **common)
+    assert not {"max_grad_norm", "adam_beta1", "adam_beta2"} & set(recorded["config"])
+
+
 def test_train_grpo_reports_a_missing_chat_template(monkeypatch, tmp_path):
     host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
     host.tokenizer = SimpleNamespace(chat_template = None)
@@ -943,7 +973,7 @@ def test_train_grpo_reports_a_missing_chat_template(monkeypatch, tmp_path):
 
 def test_dataset_loader_routes_grpo_before_sft_formatting():
     source = "\n".join(ast.unparse(n) for n in _trainer_methods("load_and_format_dataset"))
-    grpo_at = source.index("return self._prepare_grpo_dataset(dataset, grpo)")
+    grpo_at = source.index("return self._prepare_grpo_dataset(")
     assert grpo_at < source.index("if raw_text_mode:")
     assert grpo_at < source.index("format_and_template_dataset(")
 
@@ -1002,3 +1032,266 @@ def test_every_prompt_over_budget_is_a_clear_error():
     ds = datasets.Dataset.from_list([{"prompt": [{"role": "user", "content": "a b c d e"}]}])
     with pytest.raises(grpo.GRPOConfigError, match = "max_prompt_length"):
         grpo.drop_overlong_prompts(ds, _WordTokenizer(), 2)
+
+
+# ---------------------------------------------------------------- held-out reward evaluation
+
+
+def test_route_admits_grpo_evaluation():
+    captured = _start(_request(eval_steps = 0.1, eval_split = "test"))
+    assert captured["eval_steps"] == 0.1 and captured["eval_split"] == "test"
+    assert captured["rl_method"] == "grpo"
+
+
+def test_eval_rl_metrics_from_logs():
+    grpo = _grpo_module()
+    train_logs = {"loss": 0.0, "reward": 0.5, "rewards/exact_match/mean": 0.5}
+    eval_logs = {
+        "eval_loss": 0.01,
+        "eval_reward": 0.75,
+        "eval_reward_std": 0.1,
+        "eval_completions/mean_length": 42.0,
+        "eval_rewards/exact_match/mean": 0.75,
+        "eval_runtime": 3.0,
+    }
+    assert grpo.eval_rl_metrics_from_logs(train_logs) is None
+    assert grpo.eval_rl_metrics_from_logs({"eval_loss": 1.0}) is None
+    assert grpo.eval_rl_metrics_from_logs(eval_logs) == {
+        "eval_reward": 0.75,
+        "eval_reward_std": 0.1,
+        "eval_completion_length": 42.0,
+        "eval_rewards": {"exact_match": 0.75},
+    }
+    assert grpo.rl_metrics_from_logs(eval_logs) is None
+    assert grpo.merged_rl_metrics(train_logs) == {"reward": 0.5, "rewards": {"exact_match": 0.5}}
+    assert grpo.merged_rl_metrics(eval_logs)["eval_reward"] == 0.75
+    assert grpo.merged_rl_metrics({"loss": 1.0}) is None
+
+
+def _eval_rows(n, words = 1):
+    return [
+        {"prompt": [{"role": "user", "content": " ".join([f"e{i}"] * words)}], "answer": "#### 4"}
+        for i in range(n)
+    ]
+
+
+def test_train_grpo_evaluates_on_the_eval_prompts(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    eval_rows = _eval_rows(3) + _eval_rows(1, words = 50)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo(max_prompt_length = 16)).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 2,
+        max_seq_length = 512,
+        eval_dataset = datasets.Dataset.from_list(eval_rows),
+        eval_steps = 0.5,
+    )
+    config = recorded["config"]
+    assert config["eval_strategy"] == "steps" and config["eval_steps"] == 0.5
+    # One training generation round of completions (batch_size * grad accum), whole groups of num_generations.
+    assert config["per_device_eval_batch_size"] == 4 and config["num_generations"] == 4
+    assert len(recorded["trainer"]["eval_dataset"]) == 3
+
+
+@pytest.mark.parametrize("eval_steps, has_eval", [(0, True), (0.1, False), (None, True)])
+def test_train_grpo_without_evaluation_sets_no_eval(monkeypatch, tmp_path, eval_steps, has_eval):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 1,
+        eval_dataset = datasets.Dataset.from_list(_eval_rows(2)) if has_eval else None,
+        eval_steps = eval_steps,
+    )
+    assert "eval_strategy" not in recorded["config"]
+    assert "per_device_eval_batch_size" not in recorded["config"]
+    assert recorded["trainer"]["eval_dataset"] is None
+
+
+def test_train_grpo_with_only_overlong_eval_prompts_trains_without_evaluation(
+    monkeypatch, tmp_path
+):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo(max_prompt_length = 16)).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 512,
+        eval_dataset = datasets.Dataset.from_list(_eval_rows(2, words = 50)),
+        eval_steps = 0.1,
+    )
+    assert recorded["trainer"]["eval_dataset"] is None
+    assert any("no evaluation" in str(p.get("warning")) for p in host.progress)
+    assert finalized
+
+
+def _prepare_harness():
+    grpo = _grpo_module()
+    from core.training.eval_dataset import split_dataset_for_evaluation
+
+    class Host:
+        should_stop = False
+
+        def __init__(self):
+            self.progress = []
+
+        def _update_progress(self, **kw):
+            self.progress.append(kw)
+
+        def _record_warning(self, message):
+            self.progress.append({"warning": message})
+
+        def _resolve_eval_split_from_dataset(self, dataset):
+            return split_dataset_for_evaluation(dataset)
+
+    namespace = {
+        "Optional": __import__("typing").Optional,
+        "logger": SimpleNamespace(info = lambda *a, **k: None),
+        "_raise_if_empty_train_split": lambda dataset, label: None,
+        "detect_streaming_dataset": lambda dataset: False,
+        "build_prompt_dataset": grpo.build_prompt_dataset,
+        "GRPOConfigError": grpo.GRPOConfigError,
+        "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
+    }
+    module = ast.Module(
+        body = [
+            ast.ClassDef(
+                name = "Base",
+                bases = [],
+                keywords = [],
+                body = _trainer_methods("_prepare_grpo_dataset"),
+                decorator_list = [],
+            )
+        ],
+        type_ignores = [],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
+    return type("PrepHost", (Host, namespace["Base"]), {})()
+
+
+def _qa_rows(n, prefix = "q"):
+    return [{"question": f"{prefix}{i}", "answer": "#### 4"} for i in range(n)]
+
+
+def test_prepare_grpo_dataset_maps_the_eval_split_like_train():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(10)),
+        _grpo(),
+        eval_dataset = datasets.Dataset.from_list(_qa_rows(300, prefix = "e")),
+    )
+    assert len(info["dataset"]) == 10
+    # Capped: every eval prompt is sampled num_generations times.
+    assert len(eval_mapped) == _grpo_module().GRPO_EVAL_MAX_PROMPTS
+    assert eval_mapped[0]["prompt"][-1]["content"].startswith("e0")
+    assert set(eval_mapped.column_names) == set(info["dataset"].column_names)
+
+
+def test_prepare_grpo_dataset_eval_conversations_keep_the_last_assistant_answer():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+
+    def rows(n):
+        return [
+            {
+                "messages": [
+                    {"role": "user", "content": f"q{i}"},
+                    {"role": "assistant", "content": f"a{i}"},
+                ]
+            }
+            for i in range(n)
+        ]
+
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(rows(10)),
+        {"rewards": [{"type": "exact_match"}]},
+        eval_dataset = datasets.Dataset.from_list(rows(4)),
+    )
+    assert info["dataset"][0]["answer"] == "a0"
+    assert [row["answer"] for row in eval_mapped] == ["a0", "a1", "a2", "a3"]
+
+
+def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(400)), _grpo(), split_for_eval = True
+    )
+    assert eval_mapped is not None and 0 < len(eval_mapped) <= _grpo_module().GRPO_EVAL_MAX_PROMPTS
+    assert len(info["dataset"]) + len(eval_mapped) == 400
+    held_out = {row["prompt"][-1]["content"] for row in eval_mapped}
+    assert not held_out & {row["prompt"][-1]["content"] for row in info["dataset"]}
+
+
+def test_prepare_grpo_dataset_without_evaluation_returns_no_eval():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(400)), _grpo()
+    )
+    assert eval_mapped is None and len(info["dataset"]) == 400
+
+
+def test_prepare_grpo_dataset_warns_on_an_unusable_eval_split():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(10)),
+        _grpo(),
+        eval_dataset = datasets.Dataset.from_list([{"other": "x"}] * 4),
+    )
+    assert eval_mapped is None and len(info["dataset"]) == 10
+    assert any("no evaluation" in str(p.get("warning")) for p in host.progress)
+
+
+def test_eval_record_merges_into_the_trained_steps_rl_history(monkeypatch):
+    import core.training.training as tr
+    from storage import studio_db
+
+    monkeypatch.setattr(tr, "account_is_retired", lambda: False)
+    monkeypatch.setattr(studio_db, "insert_metrics_with_progress", lambda *a, **k: None)
+    backend = tr.TrainingBackend()
+    monkeypatch.setattr(backend, "_start_stop_watchdog", lambda *a, **k: None)
+    backend.current_job_id = "job-eval"
+    backend._db_run_created = True
+    backend._db_total_steps_set = True
+    backend._db_config = {"model_name": "m", "hf_dataset": "d"}
+    base = {"type": "progress", "epoch": 0.1, "learning_rate": 5e-6, "total_steps": 4}
+    backend._handle_event({**base, "step": 2, "loss": 0.0, "rl_metrics": {"reward": 0.25}})
+    backend._handle_event(
+        {**base, "step": 2, "eval_loss": 0.01, "rl_metrics": {"eval_reward": 0.5}}
+    )
+    backend._handle_event({**base, "step": 3, "loss": 0.0, "rl_metrics": {"reward": 0.75}})
+    assert backend.rl_metric_history == [
+        {"step": 2, "reward": 0.25, "eval_reward": 0.5},
+        {"step": 3, "reward": 0.75},
+    ]
+
+
+def test_grpo_eval_batch_matches_a_training_generation_round(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 1,
+        eval_dataset = datasets.Dataset.from_list(_eval_rows(4)),
+        eval_steps = 1,
+    )
+    assert recorded["config"]["per_device_eval_batch_size"] == 8

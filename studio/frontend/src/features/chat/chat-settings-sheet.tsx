@@ -934,7 +934,7 @@ export function ChatSettingsPanel({
     ) &&
     activeExternalProvider.providerType === "openai";
   const showFastModeControl =
-    activeExternalProvider != null &&
+    activeExternalProvider?.providerType === "anthropic" &&
     providerSupportsFastMode(
       activeExternalProvider.providerType,
       externalSelection?.modelId,

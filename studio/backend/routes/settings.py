@@ -1003,6 +1003,11 @@ class IgpuCarveoutNoticeResponse(BaseModel):
     dismissed_at_gb: Optional[float] = None
 
 
+class IgpuCarveoutNoticeStateResponse(IgpuCarveoutNoticeResponse):
+    # Reported even when dismissed.
+    advice: Optional[dict] = None
+
+
 class ChatPreferencesPayload(BaseModel):
     show_model_disclaimer: StrictBool
 
@@ -2328,6 +2333,43 @@ def post_igpu_carveout_notice_dismiss(
             log = logger,
         ) from exc
     return IgpuCarveoutNoticeResponse(dismissed_at_gb = stored)
+
+
+@_account_settings_router.get(
+    "/igpu-carveout-notice", response_model = IgpuCarveoutNoticeStateResponse
+)
+def get_igpu_carveout_notice(
+    current_subject: str = Depends(get_current_subject),
+) -> IgpuCarveoutNoticeStateResponse:
+    from utils.igpu_carveout_notice_settings import get_dismissed_at_gb
+    try:
+        from routes.inference import resident_carveout_advice
+        advice = resident_carveout_advice()
+    except Exception:
+        # Advisory; a failed read must not block clearing the dismissal.
+        logger.debug("Could not read the resident carve-out advice", exc_info = True)
+        advice = None
+    return IgpuCarveoutNoticeStateResponse(dismissed_at_gb = get_dismissed_at_gb(), advice = advice)
+
+
+@_account_settings_router.delete(
+    "/igpu-carveout-notice/dismiss", response_model = IgpuCarveoutNoticeResponse
+)
+def delete_igpu_carveout_notice_dismiss(
+    current_subject: str = Depends(get_current_subject),
+) -> IgpuCarveoutNoticeResponse:
+    from utils.igpu_carveout_notice_settings import clear_dismissal
+    try:
+        clear_dismissal()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            safe_error_detail(exc, fallback = "Could not restore the GPU memory notice."),
+            event = "settings.clear_igpu_carveout_notice_failed",
+            log = logger,
+        ) from exc
+    return IgpuCarveoutNoticeResponse(dismissed_at_gb = None)
 
 
 @_account_settings_router.get("/chat-preferences", response_model = ChatPreferencesResponse)
@@ -5601,7 +5643,13 @@ class PersonalizationAppearance(BaseModel):
         "wasabi",
         "yuzu",
         "trick-or-treat",
+        "evergreen",
+        "candy-cane",
+        "gingerbread",
+        "frost-night",
+        "fireside",
     ] = "standard"
+    restorePalette: Optional[str] = Field(None, max_length = 40)
     language: Optional[str] = Field(None, max_length = 20)
     customization: PersonalizationCustomization = Field(
         default_factory = PersonalizationCustomization
@@ -5752,6 +5800,8 @@ class PlusMenuPrefsPayload(BaseModel):
     headingLabels: Optional[dict[_PlusMenuId, _PlusMenuHeading]] = Field(None, max_length = 32)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    recentConnectorIds: Optional[list[_PinnedId]] = Field(None, max_length = 30)
+    usedMcpExamples: Optional[list[_PinnedId]] = Field(None, max_length = 30)
     showDescriptions: Optional[bool] = None
     # Share of the composer's width; the client clamps to the same range.
     widthPercent: Optional[int] = Field(None, ge = 40, le = 100)

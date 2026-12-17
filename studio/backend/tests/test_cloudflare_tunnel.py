@@ -7,6 +7,7 @@ import ast
 import errno
 import importlib.util
 import io
+import logging
 import os
 import ssl
 import sys
@@ -467,6 +468,8 @@ def test_reader_ignores_api_endpoint_failure_line():
 
 
 class _FakeResponse:
+    status = 200
+
     def __init__(self, body):
         self._body = body
 
@@ -827,6 +830,31 @@ def test_edge_verification_leaves_the_fallback_room_in_the_deadline(monkeypatch)
     assert clock[0] <= ct._EDGE_WAIT_MAX + ct._EDGE_PROBE_RETRY_DELAY
     left = ct._PUBLIC_PROBE_TIMEOUT - ct._EDGE_WAIT_MAX - ct._DNS_WAIT_MAX
     assert left >= 5 * ct._PUBLIC_PROBE_RETRY_DELAY
+
+
+def test_edge_that_starts_serving_35s_after_registration_verifies(monkeypatch):
+    clock = [0.0]
+
+    def probe(
+        _address,
+        _host,
+        _timeout = None,
+    ):
+        clock[0] += 0.2
+        return clock[0] >= 35.0
+
+    def dns(_host, deadline):
+        clock[0] = min(deadline, clock[0] + ct._DNS_WAIT_MAX)
+
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
+    monkeypatch.setattr(ct, "_probe_edge", probe)
+    monkeypatch.setattr(ct, "_wait_for_dns", dns)
+    _patch_urlopen(
+        monkeypatch, lambda req: (_ for _ in ()).throw(OSError("Name or service not known"))
+    )
+    monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    assert ct.verify_public_url("https://words.trycloudflare.com") is True
 
 
 def test_blocked_edge_falls_back_to_the_hostname(monkeypatch):
@@ -2045,3 +2073,79 @@ def test_download_later_attempts_get_only_the_remaining_time(monkeypatch, tmp_pa
         is False
     )
     assert timeouts == [60.0, 48.5, 35.5]
+
+
+def test_edge_addresses_try_ipv4_when_ipv6_records_come_first(monkeypatch):
+    import socket as socket_module
+
+    resolved = [
+        (socket_module.AF_INET6, 1, 6, "", ("2606:4700::6810:e684", 443, 0, 0)),
+        (socket_module.AF_INET6, 1, 6, "", ("2606:4700::6810:e784", 443, 0, 0)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.230.132", 443)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.231.132", 443)),
+    ]
+    monkeypatch.setattr(socket_module, "getaddrinfo", lambda *_a, **_kw: resolved)
+    assert ct._edge_addresses() == ["2606:4700::6810:e684", "104.16.230.132"]
+
+
+def test_edge_addresses_keep_one_frontend_when_only_ipv4_resolves(monkeypatch):
+    import socket as socket_module
+
+    resolved = [
+        (socket_module.AF_INET, 1, 6, "", ("104.16.230.132", 443)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.231.132", 443)),
+    ]
+    monkeypatch.setattr(socket_module, "getaddrinfo", lambda *_a, **_kw: resolved)
+    assert ct._edge_addresses() == ["104.16.230.132"]
+
+
+def test_edge_probe_notes_why_the_edge_did_not_answer(monkeypatch):
+    _fake_edge(monkeypatch, b"", connect_error = "Network is unreachable")
+    assert ct._probe_edge("2606:4700::6810:e684", "words.trycloudflare.com") is None
+    assert ct._last_probe() == (
+        "edge 2606:4700::6810:e684 unreachable (OSError: Network is unreachable)"
+    )
+
+    _fake_edge(monkeypatch, _edge_response(b"530 Origin Unreachable", b"error code: 1033"))
+    assert ct._probe_edge("104.16.0.1", "words.trycloudflare.com") is False
+    assert ct._last_probe() == "edge 104.16.0.1 answered HTTP 530 without Studio's health reply"
+
+
+def test_verify_public_url_logs_why_it_failed(monkeypatch, caplog):
+    def probe(
+        address,
+        host,
+        _timeout = None,
+    ):
+        ct._note_probe(f"edge {address} unreachable (OSError: Network is unreachable)")
+        return None
+
+    def handler(req):
+        raise OSError("Temporary failure in name resolution")
+
+    clock = [0.0]
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
+    monkeypatch.setattr(ct, "_probe_edge", probe)
+    monkeypatch.setattr(ct, "_wait_for_dns", lambda *a, **kw: None)
+    monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    _patch_urlopen(monkeypatch, handler)
+    with caplog.at_level(logging.WARNING, logger = ct.__name__):
+        assert ct.verify_public_url("https://words.trycloudflare.com", timeout = 3) is False
+    messages = [r.getMessage() for r in caplog.records if "did not verify" in r.getMessage()]
+    assert messages == [
+        "Cloudflare URL https://words.trycloudflare.com did not verify within 3s: "
+        "edge probe: edge 104.16.0.1 unreachable (OSError: Network is unreachable); "
+        "hostname probe: OSError: Temporary failure in name resolution"
+    ]
+
+
+def test_verify_public_url_logs_a_wrong_answer_from_the_hostname(monkeypatch, caplog):
+    _patch_urlopen(monkeypatch, lambda req: _FakeResponse(b"<html>error 1033</html>"))
+    monkeypatch.setattr(ct.time, "sleep", lambda _s: None)
+    with caplog.at_level(logging.WARNING, logger = ct.__name__):
+        assert ct.verify_public_url("https://words.trycloudflare.com", timeout = 0.05) is False
+    messages = [r.getMessage() for r in caplog.records if "did not verify" in r.getMessage()]
+    assert len(messages) == 1
+    assert "edge probe: could not resolve trycloudflare.com" in messages[0]
+    assert "hostname probe: HTTP 200 without Studio's health reply" in messages[0]

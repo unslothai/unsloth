@@ -9979,6 +9979,14 @@ def unsloth_compile_transformers(
 
     supports_sdpa = [True]
 
+    # Restore the kernels GRPO's tree wrappers replaced: the compiler reads these modules' functions as their source.
+    import sys
+
+    rl = sys.modules.get(__name__.rsplit(".", 1)[0] + ".rl")
+    release = getattr(rl, "release_tree_namespace_patches", None)
+    if callable(release):
+        release()
+
     # Run patches BEFORE the compiler so class replacements (GptOssTopKRouter, GptOssExperts) are in place before it caches references to them.
     _run_temporary_patches("pre_compile")
 
@@ -13430,6 +13438,11 @@ def _pipeline_stand_in(layer):
     return bool(getattr(layer, "_unsloth_pipeline_stand_in", False))
 
 
+def _stores_shared_kv(layer):
+    """Stores K/V for later layers (store_full_length_kv); must stay checkpointed or readers' reentrant recompute nests backward."""
+    return getattr(getattr(layer, "self_attn", None), "store_full_length_kv", False) is True
+
+
 def _fsdp2_sharded(model):
     try:
         from torch.distributed.fsdp import FSDPModule
@@ -13540,6 +13553,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
         if not eligible:
             return None
@@ -14272,6 +14286,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
 
     def _pp_step_rows(self):
@@ -14389,7 +14404,10 @@ class _AutoCheckpointSkip:
             [
                 i
                 for i in indices
-                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+                if i in real
+                and i not in swapped
+                and hasattr(real[i], "gradient_checkpointing")
+                and not _stores_shared_kv(real[i])
             ]
             for _, indices in multi["stages"]
         ]
@@ -14768,6 +14786,7 @@ def _mark_checkpoint_skips(model, layers):
         if i not in swapped
         and hasattr(layer, "gradient_checkpointing")
         and not _pipeline_stand_in(layer)
+        and not _stores_shared_kv(layer)
     ]
     if layers == "max":
         chosen = eligible

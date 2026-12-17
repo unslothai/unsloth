@@ -74,6 +74,8 @@ function pageOptions(
   nonce: string,
   store: unknown,
   savedScopes: Map<string, string>,
+  implicitDropTarget: { current: string | null },
+  implicit = false,
 ): DropOptions {
   const keyStart = findNode(
     (node) =>
@@ -96,7 +98,9 @@ function pageOptions(
     `${source.text.slice(keyStart, keyEnd)}\n${names.map(declaration).join("\n")} return nativeModelDropState;`,
     {
       view,
-      search: {},
+      search: implicit ? {} : { thread: view.threadId },
+      useRef: () => implicitDropTarget,
+      createThreadNonce: () => nonce,
       projectNewThreadNonce: nonce,
       nativeAttachmentScopesByThread: { current: savedScopes },
       active: true,
@@ -217,7 +221,8 @@ async function harness(
       select(realStore.getState()),
     { getState: realStore.getState },
   );
-  let options = pageOptions(view, nonce, store, savedScopes);
+  const implicitDropTarget = { current: null };
+  let options = pageOptions(view, nonce, store, savedScopes, implicitDropTarget);
   const optionsRef = { current: options };
   let overlay: ReturnType<typeof useNativeModelDrop> = { status: "idle" };
   let mounted = false;
@@ -294,8 +299,8 @@ async function harness(
     },
     dispatch: (type: string, paths: string[]) =>
       deliver({ payload: { type, paths, position: { x: 0, y: 0 } } }),
-    navigate(nextView: View, nextNonce = nonce) {
-      options = pageOptions(nextView, nextNonce, store, savedScopes);
+    navigate(nextView: View, nextNonce = nonce, implicit = false) {
+      options = pageOptions(nextView, nextNonce, store, savedScopes, implicitDropTarget, implicit);
       hook.useNativeModelDrop(options);
     },
     dispose: () => dispose?.(),
@@ -595,3 +600,57 @@ for (const finishInSavedChat of [true, false]) {
     }
   });
 }
+
+test("a drop begun at bare /chat follows its first save and stays out of the next draft", async () => {
+  let release!: () => void;
+  const registration = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single" }, "first", async (path) => {
+    await registration;
+    return intent(path);
+  });
+  try {
+    const original = h.options.attachmentTargetKey!;
+    const drop = h.dispatch("drop", ["/tmp/notes.pdf"]);
+    h.navigate({ mode: "single", threadId: "saved" }, "first", true);
+    assert.equal(h.options.attachmentTargetKey, original);
+    h.navigate({ mode: "single", threadId: "saved" });
+    assert.equal(h.options.attachmentTargetKey, original);
+    h.navigate({ mode: "single" }, "next");
+    assert.notEqual(h.options.attachmentTargetKey, original);
+    release();
+    await drop;
+    const store = h.store.getState();
+    assert.deepEqual(store.takeOpenDocumentAttachments(h.options.attachmentTargetKey!), []);
+    h.navigate({ mode: "single", threadId: "saved" });
+    const files = store.takeOpenDocumentAttachments(h.options.attachmentTargetKey!);
+    assert.deepEqual(files.map((item) => item.id), ["/tmp/notes.pdf"]);
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
+test("Compare keeps the background draft's pending drop separate from its own", async () => {
+  let release!: () => void;
+  const registration = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single" }, "initial", async (path) => {
+    await registration;
+    return intent(path);
+  });
+  try {
+    const original = h.options.attachmentTargetKey!;
+    const drop = h.dispatch("drop", ["/tmp/notes.pdf"]);
+    h.navigate({ mode: "compare", pairId: "pair" });
+    assert.equal(h.options.attachmentTargetKey, "compare:pair");
+    h.navigate({ mode: "single" }, "after-compare");
+    assert.equal(h.options.attachmentTargetKey, original);
+    release();
+    await drop;
+    const store = h.store.getState();
+    assert.deepEqual(store.takeOpenDocumentAttachments("compare:pair"), []);
+    assert.deepEqual(store.takeOpenDocumentAttachments(original).map((item) => item.id), ["/tmp/notes.pdf"]);
+  } finally {
+    release();
+    h.dispose();
+  }
+});
