@@ -9972,6 +9972,15 @@ def unsloth_compile_transformers(
 
     supports_sdpa = [True]
 
+    # A GRPO run leaves tree wrappers in transformers' modeling namespaces; the compiler reads those as the
+    # module's own functions and would copy the wrapper body over the kernel. Put the originals back first.
+    import sys
+
+    rl = sys.modules.get(__name__.rsplit(".", 1)[0] + ".rl")
+    release = getattr(rl, "release_tree_namespace_patches", None)
+    if callable(release):
+        release()
+
     # Run patches BEFORE the compiler so class replacements (GptOssTopKRouter, GptOssExperts) are in place before it caches references to them.
     _run_temporary_patches("pre_compile")
 

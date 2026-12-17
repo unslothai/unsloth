@@ -312,6 +312,55 @@ def test_main_gate_marks_qwen3_5_and_counts_dispatches(exact_ops):
     assert len(calls) == model.config.num_hidden_layers - gdn_layers
 
 
+def _compile_after_tree_run(monkeypatch, model, modeling, model_type):
+    """GRPO leaves tree wrappers in the modeling namespace. The next Unsloth compile of this family reads the
+    module's functions as their own source, so a wrapper still there would replace the conv and delta rule in
+    every model of the family in the process (Qwen4: logits 49% off). It must read the real kernels."""
+    import inspect
+
+    from unsloth.models import _utils as unsloth_utils
+
+    assert pg.prefix_seg_info_applied(model) is True
+    names = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
+    assert all(getattr(getattr(modeling, n), "_unsloth_tree_recurrent", False) for n in names)
+    seen = {}
+
+    def compile_family(model_type, **kwargs):
+        seen[model_type] = {n: getattr(modeling, n) for n in names}
+
+    for name, value in (
+        ("_unsloth_compile_transformers", compile_family),
+        ("_run_temporary_patches", lambda *args, **kwargs: None),
+        ("_start_layernorm_check", lambda: None),
+        ("_finish_layernorm_check", lambda *args: None),
+        ("patch_fla_rocm_autotune", lambda: None),
+    ):
+        monkeypatch.setattr(unsloth_utils, name, value)
+    unsloth_utils.unsloth_compile_transformers(torch.float32, "tiny", [model_type])
+    for name, fn in seen[model_type].items():
+        assert not getattr(fn, "_unsloth_tree_recurrent", False), name
+        if inspect.isfunction(fn):  # with `kernels` installed, a Func module
+            assert "tree_segment_parents" not in inspect.getsource(fn), name
+    # The next tree forward reinstalls them.
+    assert pg.prefix_seg_info_applied(model) is True
+    assert all(getattr(getattr(modeling, n), "_unsloth_tree_recurrent", False) for n in names)
+
+
+def test_a_later_compile_reads_the_real_kernels(exact_ops):
+    model = _model(torch.float64)
+    _compile_after_tree_run(exact_ops, model, qwen3_5_modeling, "qwen3_5")
+    from unsloth.models.rl import _ASYNC_GRPO_TREE_RECURRENT_COUNTS as counts
+
+    groups = _groups()
+    kernel, calls = _dense_reference_kernel(groups)
+    exact_ops.setattr(pgk, "flex_shared_prefix_attention", kernel)
+    before = dict(counts)
+    with torch.no_grad():
+        _pg_logps(model, groups)
+    gdn = sum(t == "linear_attention" for t in model.config.layer_types)
+    assert counts["torch_chunk_gated_delta_rule"] - before["torch_chunk_gated_delta_rule"] == gdn
+
+
 @pytest.mark.parametrize(
     "spec",
     [

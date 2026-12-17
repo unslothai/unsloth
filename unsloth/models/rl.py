@@ -6446,6 +6446,51 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
 _ASYNC_GRPO_TREE_GDN_COUNTS = {"conv": 0, "chunk": 0}
 _TREE_GDN_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 
+# Every tree wrapper put into a module namespace: [namespace, name, replaced value, wrapper]. The wrappers do not
+# carry the replaced function's source, so a later compile that reads a patched transformers module would copy
+# the wrapper body in place of the kernel and break every model of that family in the process. Unsloth's compile
+# releases them first (release_tree_namespace_patches) and bumps the epoch, so the next tree run reinstalls them.
+_TREE_NAMESPACE_PATCHES = []
+_TREE_NAMESPACE_EPOCH = [0]
+
+
+def record_tree_namespace_patch(space, name, replaced, wrapper):
+    if replaced is not wrapper:
+        _TREE_NAMESPACE_PATCHES.append([space, name, replaced, wrapper])
+
+
+def release_tree_namespace_patches():
+    """Put back every function a tree wrapper replaced; returns how many namespace entries were restored."""
+    restored = 0
+    # Newest first, so a wrapper of a wrapper unwinds to the first function.
+    for space, name, replaced, wrapper in reversed(_TREE_NAMESPACE_PATCHES):
+        if space.get(name) is wrapper:
+            space[name] = replaced
+            restored += 1
+    if _TREE_NAMESPACE_PATCHES:
+        _TREE_NAMESPACE_PATCHES.clear()
+        _TREE_NAMESPACE_EPOCH[0] += 1
+    return restored
+
+
+def _stock_patch_tree(original, model, *args):
+    # TRL's own patch_tree_* writes into sys.modules[type(model).forward.__module__], which for an Unsloth-compiled
+    # model is transformers' modeling module: record what it replaced, so the next compile reads the real source.
+    module = sys.modules.get(
+        getattr(getattr(type(model), "forward", None), "__module__", None) or ""
+    )
+    space = getattr(module, "__dict__", None)
+    before = dict(space) if isinstance(space, dict) else None
+    try:
+        return bool(original(model, *args))
+    except Exception:
+        return False
+    finally:
+        if before is not None:
+            for name, value in list(space.items()):
+                if name in before and before[name] is not value and callable(before[name]):
+                    record_tree_namespace_patch(space, name, before[name], value)
+
 
 def _tree_gdn_callers(
     model,
@@ -6571,8 +6616,8 @@ def _patch_tree_gdn_namespace(space, tree_conv, tree_chunk):
 
     for fn in (causal_conv1d_fn, torch_chunk_gated_delta_rule):
         fn._unsloth_tree_gdn = True
-    space["causal_conv1d_fn"] = causal_conv1d_fn
-    space["torch_chunk_gated_delta_rule"] = torch_chunk_gated_delta_rule
+        record_tree_namespace_patch(space, fn.__name__, space[fn.__name__], fn)
+        space[fn.__name__] = fn
     return True
 
 
@@ -6583,10 +6628,7 @@ def _unsloth_patch_tree_gdn(original):
     # Patch the namespace each layer actually reads instead.
     def patch_tree_gdn(model):
         target = model.get_base_model() if hasattr(model, "get_base_model") else model
-        try:
-            stock = bool(original(target))
-        except Exception:
-            stock = False
+        stock = _stock_patch_tree(original, target)
         plan = _tree_gdn_plan(target, (_TREE_GDN_NAMES,))
         if plan is None:
             # A mixer with the conv but another scan (Mamba2, KDA) would still run across samples.
@@ -6664,7 +6706,9 @@ def _patch_tree_recurrent_namespace(space, tree_ops):
 
     for name, tree_op in tree_ops.items():
         if not getattr(space[name], "_unsloth_tree_recurrent", False):
-            space[name] = follow_tree(name, space[name], tree_op)
+            wrapper = follow_tree(name, space[name], tree_op)
+            record_tree_namespace_patch(space, name, space[name], wrapper)
+            space[name] = wrapper
     return True
 
 
@@ -6675,10 +6719,7 @@ def _unsloth_patch_tree_recurrent(original):
     # namespace each layer actually reads, as for patch_tree_gdn.
     def patch_tree_recurrent(model, layer_type):
         target = model.get_base_model() if hasattr(model, "get_base_model") else model
-        try:
-            stock = bool(original(target, layer_type))
-        except Exception:
-            stock = False
+        stock = _stock_patch_tree(original, target, layer_type)
         families = _TREE_RECURRENT_FAMILIES.get(layer_type)
         if families is None:
             return stock

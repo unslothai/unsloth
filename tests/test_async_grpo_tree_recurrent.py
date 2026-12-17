@@ -67,6 +67,8 @@ RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_stock_patch_tree",
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
 )
@@ -112,7 +114,7 @@ def _new_api_module():
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"types": types, "torch": torch, "importlib": importlib, "logger": _Logger()}
+    ns = {"types": types, "torch": torch, "importlib": importlib, "sys": sys, "logger": _Logger()}
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id.startswith(("_TREE_", "_ASYNC_GRPO_TREE_"))
