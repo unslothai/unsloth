@@ -25486,6 +25486,7 @@ async def get_sampling_defaults(
     """
     if recommended:
         from utils.inference.inference_config import _recommended_sampling
+
         # The quant matters: a low-bit Qwen4 GGUF gets loop-guard sampling.
         if variant:
             return await asyncio.to_thread(_recommended_sampling, model, variant)
