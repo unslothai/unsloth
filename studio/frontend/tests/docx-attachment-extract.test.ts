@@ -300,6 +300,8 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
     `<w:document ${W}><w:body>` +
     `<w:p>${run("Launch date: ")}${hidden("April 2")}${hidden("June 9", "0")}${run(".")}</w:p>` +
     `<w:p>${run("Owner: ")}<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText> MERGEFIELD Name </w:instrText></w:r>` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>${hidden("Bob", "on")}` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>${run("Ada")}</w:p>` +

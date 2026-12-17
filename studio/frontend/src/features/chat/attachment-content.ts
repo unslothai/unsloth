@@ -1056,6 +1056,10 @@ function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> 
         if (DOCX_HIDDEN_RUN_TEXT.has(el.localName)) {
           run.removeChild(child);
           hidden++;
+        } else if (el.localName === "fldChar") {
+          // A checkbox here would get its glyph written later.
+          for (const data of childElements(el, w, "ffData")) el.removeChild(data);
+          hidden++;
         } else if (el.localName === "footnoteReference" || el.localName === "endnoteReference") {
           // Inside w:del, mammoth drops the note marker, so the note goes as one cited only from deleted text.
           const del = doc.createElementNS(w, el.tagName.replace(/[^:]+$/, "del"));
