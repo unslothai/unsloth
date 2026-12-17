@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import functools
+
 import pytest
 import torch
 
@@ -25,6 +27,21 @@ def test_a_block_entering_cuda_stream_is_detected():
 
 def test_a_plain_block_is_not():
     assert not _enters_cuda_stream(_PlainBlock())
+
+
+def _checkpointing_wrapper(forward):
+    # GradientCheckpointingLayer.__init_subclass__ on transformers >= 5.23 replaces the class forward with this.
+    @functools.wraps(forward)
+    def forward_with_checkpointing(self, *args, **kwargs):
+        return forward(self, *args, **kwargs)
+
+    return forward_with_checkpointing
+
+
+@pytest.mark.parametrize("cls", [_StreamBlock, _PlainBlock])
+def test_detection_sees_through_the_transformers_checkpointing_wrapper(cls):
+    wrapped = type(cls.__name__, (cls,), {"forward": _checkpointing_wrapper(cls.forward)})
+    assert _enters_cuda_stream(wrapped()) is (cls is _StreamBlock)
 
 
 def _stream_decoder_layer():

@@ -2638,9 +2638,17 @@ _SKIP_UNLESS_FORCED = set()
 
 
 def _enters_cuda_stream(layer):
-    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
-    code = getattr(getattr(type(layer), "forward", None), "__code__", None)
-    return code is not None and {"cuda", "stream"} <= set(code.co_names)
+    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm.
+    Follows __wrapped__: transformers >= 5.23 replaces a GradientCheckpointingLayer's forward with its wrapper."""
+    fn = getattr(type(layer), "forward", None)
+    for _ in range(16):
+        code = getattr(fn, "__code__", None)
+        if code is not None and {"cuda", "stream"} <= set(code.co_names):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
 
 
 def _enabled():
