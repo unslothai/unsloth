@@ -12,6 +12,7 @@ let nextId = 1;
 const frames = new Map<number, (t: number) => void>();
 const timers = new Map<number, { due: number; fn: () => void }>();
 let rafRequests = 0;
+let slack = 0;
 const reported: unknown[] = [];
 g.performance = { now: () => now };
 g.requestAnimationFrame = (fn: (t: number) => void) => {
@@ -21,7 +22,7 @@ g.requestAnimationFrame = (fn: (t: number) => void) => {
 };
 g.cancelAnimationFrame = (id: number) => frames.delete(id);
 g.setTimeout = (fn: () => void, ms = 0) => {
-  timers.set(nextId, { due: now + ms, fn });
+  timers.set(nextId, { due: now + ms + slack, fn });
   return nextId++;
 };
 g.clearTimeout = (id: number | undefined) =>
@@ -106,6 +107,20 @@ test("the holiday clock draws about 30 times a second and wakes the main thread 
       `${hz} Hz: clock still scheduled after the last unsubscribe`,
     );
   }
+});
+
+test("a move to a slower display recalibrates the wake-up", () => {
+  const draws: number[] = [];
+  const stop = onHolidayFrame((t) => draws.push(t));
+  vsync = 1000 / 144;
+  run(1000);
+  vsync = 1000 / 60;
+  slack = 2;
+  draws.length = 0;
+  run(2000);
+  slack = 0;
+  stop();
+  assert.ok(draws.length >= 56, `${draws.length} draws in 2 s at 60 Hz`);
 });
 
 test("a subscriber that throws does not stop the clock for the others", () => {

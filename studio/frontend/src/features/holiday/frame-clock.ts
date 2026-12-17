@@ -14,7 +14,8 @@ const FRAME_MS = 1000 / FPS;
 // every-frame loop drew on. Starts at half a 60 Hz vsync; a wake-up that still came a vsync early
 // measures the real one (a flat 10 ms woke every 120 Hz draw twice).
 const MAX_VSYNC_MS = 20;
-let early = 8;
+const START_EARLY_MS = 8;
+let early = START_EARLY_MS;
 let prevTick = 0;
 let wokeEarly = false;
 
@@ -52,6 +53,9 @@ function tick(now: number): void {
     if (chained && vsync < MAX_VSYNC_MS) {
       // Next time wake half a vsync before this draw's vsync, wherever it fell past the due time.
       early = Math.max(0, FRAME_MS - 1 - (now - last) + vsync / 2);
+    } else if (now - last > FRAME_MS * 1.5) {
+      // A missed draw (timer slack, a slower display, a resumed tab): calibrate again.
+      early = START_EARLY_MS;
     }
     last = now;
     for (const frame of [...subscribers]) {
@@ -64,11 +68,9 @@ function tick(now: number): void {
         });
       }
     }
-    // The draws' own time comes off the sleep.
-    schedule(performance.now());
-    return;
   }
-  schedule(now);
+  // From the clock, not the vsync: the draws and the dispatch delay come off the sleep.
+  schedule(performance.now());
 }
 
 /** Calls `frame` with the rAF timestamp about 30 times a second; returns the unsubscribe. */
@@ -79,6 +81,7 @@ export function onHolidayFrame(frame: Frame): () => void {
     subscribers.delete(frame);
     if (subscribers.size === 0) {
       wokeEarly = false;
+      early = START_EARLY_MS;
       cancelAnimationFrame(raf);
       raf = 0;
       clearTimeout(timer);
