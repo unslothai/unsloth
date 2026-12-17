@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unlisted archs (sm86 RTX 30, sm90, sm121): the probe warm-up covers the rotq_h16 / SwiGLU / producer probes that
-unlisted_device_ok and _arm_producer run on the load thread. CPU only (kernels faked)."""
-
 from __future__ import annotations
 
 import threading
@@ -104,7 +101,6 @@ def _record_launches(monkeypatch):
 
 
 def _unlisted_expected(cap, producer):
-    """What unlisted_device_ok (_h16_probe, _swiglu_probe) and _arm_producer (_producer_probe) launch: no dense rotq."""
     tf32x3 = tuple(cap) in cq._H16_TF32X3_ARCHS
     out = {("h16", s, kind, tf32x3) for s in cq._H16_PROBE_SHAPES for kind in ("v1", "v2")}
     out |= {("swiglu", s, kind, tf32x3) for s in cq._SWIGLU_PROBE_SHAPES for kind in ("v1", "v2")}
@@ -130,7 +126,6 @@ def test_unlisted_warm_jobs_cover_the_unlisted_probes(monkeypatch, cap, producer
 
 @pytest.mark.parametrize("cap", [(8, 6), (12, 1)])
 def test_unlisted_warm_uses_the_mode_the_probe_tries(monkeypatch, cap):
-    # sm86 / sm121 are not tf32x3 archs: _h16_probe tries "ieee" only, so every warm launch is the ieee variant
     _fake_card(monkeypatch, cap)
     seen = _record_launches(monkeypatch)
     cq.prewarm_probe_kernels(0, rotq = True, producer = True)
@@ -156,7 +151,6 @@ def test_switches_leave_unlisted_cards_unwarmed(monkeypatch, env):
 
 @pytest.mark.parametrize("cap", [(10, 0), (10, 3), (7, 5)])
 def test_sm100_and_turing_warm_nothing(monkeypatch, cap):
-    # sm_100 / sm_103 take sm100_arm's kernels; Turing has no rotq_h16 at all
     _fake_card(monkeypatch, cap)
     seen = _record_launches(monkeypatch)
     assert cq.prewarm_probe_kernels(0, rotq = True, producer = True) == 0

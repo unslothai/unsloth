@@ -2119,8 +2119,6 @@ def _arm_producer(index: int) -> bool:
 # Cold probes compile ~60 Triton kernels serially (48 s of a 97 s L4 load); compiles release the GIL, so warm them
 # on a thread pool first. Probe order and verdicts are unchanged; warm outputs are discarded.
 PROBE_PREWARM_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM"
-# Unlisted archs (no dense tile: sm86, sm87, sm90, sm121) probe rotq_h16, its SwiGLU prologue and the producer in
-# unlisted_device_ok / _arm_producer; warm those too. ``0`` leaves them to compile serially on the load thread.
 PROBE_PREWARM_UNLISTED_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM_UNLISTED"
 _PREWARM_MAX_WORKERS = 8
 PREWARM_COUNTS: dict = {}
@@ -2193,8 +2191,7 @@ def _warm_gelu_exhaustive(dev: Any) -> None:
 
 
 def _unlisted_warm_wanted(cap: tuple) -> bool:
-    """``unlisted_device_ok`` would probe ``rotq_h16`` on this arch. sm_100 / sm_103 are left out: their own route
-    (``sm100_arm``) runs other kernels there, and a warm-up the load joins must not compile kernels it never probes."""
+    """Unlisted-arch warm-up, minus sm_10x: sm100_arm runs other kernels there, so warming rotq_h16 would be wasted."""
     if _env_mode(PROBE_PREWARM_UNLISTED_ENV) == "off" or int(cap[0]) == 10:
         return False
     return rotquant_config(cap) is None and unlisted_wanted(cap)
