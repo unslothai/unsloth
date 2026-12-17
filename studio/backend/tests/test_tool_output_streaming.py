@@ -52,11 +52,22 @@ from test_llama_cpp_tool_loop import _done, _make_backend, _sse
 _GATE_POLL_S = 0.02
 # Leak window is two orders of magnitude over the gate poll; a leak shows up in ~20ms.
 _LEAK_WINDOW_S = 1.0
+# A grandchild the kill missed, in a test that failed before opening its gate, would otherwise poll forever once
+# pytest prunes its tmp_path (about 50 sleeps a second each). It gives up after this long, far past any test's
+# 1 s tool timeout plus the leak window, so a passing test still sees a surviving grandchild.
+_GATE_MAX_S = 60
+_GATE_MAX_POLLS = int(_GATE_MAX_S / _GATE_POLL_S)
 
 
 def _gated_grandchild_sh(gate: Path, sentinel: Path) -> str:
-    """Shell for a grandchild that holds stdout and writes *sentinel* once *gate* exists."""
-    return f"while [ ! -f '{gate}' ]; do sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    """Shell for a grandchild that holds stdout and writes *sentinel* once *gate* exists.
+
+    It exits without the sentinel after _GATE_MAX_S, so a leaked one cannot outlive a failed run.
+    """
+    return (
+        f"n=0; while [ ! -f '{gate}' ]; do [ $n -ge {_GATE_MAX_POLLS} ] && exit 0; "
+        f"n=$((n+1)); sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    )
 
 
 def _os_isolated_tools() -> bool:
