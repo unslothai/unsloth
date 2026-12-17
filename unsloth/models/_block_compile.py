@@ -1570,6 +1570,23 @@ def _drop_param_grad_hooks(layer):
             handle.remove()
 
 
+def _graphed_backward_pending():
+    """True while any cudagraph tree may still replay a backward (unknown counts as pending)."""
+    try:
+        from torch._inductor import cudagraph_trees
+        containers = cudagraph_trees.get_obj(cudagraph_trees.local, "tree_manager_containers")
+        for c in list(containers.values()):
+            m = c.tree_manager
+            if m is not None and (
+                m.running_forwards_with_pending_backwards
+                or m.live_cudagraph_pool_storages_in_curr_execution()
+            ):
+                return True
+    except Exception:
+        return True
+    return False
+
+
 def _after_graphs_off(layer):
     """Graphs off: free the pool once no graphed backward is pending, then drop this layer's grad copy hooks."""
     if _CUDAGRAPH_STATE["off"] is None:
@@ -1577,8 +1594,13 @@ def _after_graphs_off(layer):
     if _CUDAGRAPH_STATE["release"] is None:
         _release_graph_pool()
     session = _CUDAGRAPH_STATE["auto"]["ddp"]
-    if session and session.get("kept") and _CUDAGRAPH_STATE["release"] is not None:
-        # No graphed backward is pending: gathered weights are freed at reshard again.
+    release = _CUDAGRAPH_STATE["release"]
+    if (
+        session
+        and session.get("kept")
+        and (release == "done" or (release == "kept" and not _graphed_backward_pending()))
+    ):
+        # "kept" skips the pending check in _pool_release_verdict: a pending backward still reads these addresses.
         session["kept"] = False
         session["keep"](False)
     if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:

@@ -429,3 +429,24 @@ def test_late_veto_on_one_rank_turns_fsdp2_graphs_off_and_frees_held_weights(nam
         assert all("graphs" not in step for step in s["steps"][-3:]), s
         assert s["releases"] >= 1, s
         assert s["keeps"] == [True, False], s
+
+
+@pytest.mark.parametrize(
+    "release, pending, freed",
+    [("done", True, True), ("kept", True, False), ("kept", False, True), (None, False, False)],
+)
+def test_held_weights_stay_while_a_graphed_backward_is_pending(
+    release, pending, freed, monkeypatch
+):
+    # A foreign region in the tree leaves release "kept" without checking pending backwards.
+    bc = _load("_ublock_compile_cg_auto_fsdp2_pending")
+    calls = []
+    session = {"kept": True, "keep": calls.append}
+    bc._CUDAGRAPH_STATE["auto"]["ddp"] = session
+    bc._CUDAGRAPH_STATE["off"] = "ddp"
+    bc._CUDAGRAPH_STATE["release"] = release
+    monkeypatch.setattr(bc, "_release_graph_pool", lambda: None)
+    monkeypatch.setattr(bc, "_graphed_backward_pending", lambda: pending, raising = False)
+    bc._after_graphs_off(torch.nn.Linear(1, 1))
+    assert calls == ([False] if freed else []), calls
+    assert session["kept"] is (not freed)
