@@ -271,6 +271,12 @@ def _run(job: _Job) -> None:
                                 )
                                 if pending(d, identity) and d["id"] not in queued_ids
                             ]
+                            if job.identity is not None and not _upgraded_from_llama(
+                                added, job.identity
+                            ):
+                                # An automatic upgrade must reject a mixed batch before
+                                # writing even its first eligible document.
+                                raise _Stopped
                             last_rowid, last_top_id = through_rowid, top_id
                             if added:
                                 queued_ids.update(d["id"] for d in added)

@@ -247,6 +247,46 @@ def test_an_automatic_job_leaves_a_document_another_model_finished_meanwhile(
     assert _row(late[0])[0] == embeddings.embedding_identity(other)
 
 
+def test_an_automatic_job_checks_every_new_document_before_embedding_any(
+    models, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 0.0)
+    other = "org/other-embedder"
+    monkeypatch.setitem(WIDTHS, other, WIDTHS[OLD])
+    scope = store.kb_scope("K17b")
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
+    waiting = _ingest(tmp_path, scope, "a.txt", "alpha bravo")
+    _ingest(tmp_path, scope, "b.txt", "charlie delta")
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: False)
+    encode = embeddings.encode
+    late = {}
+
+    def add_mixed_batch_while_b_encodes(texts, model_name, **kw):
+        if texts == ["charlie delta"] and not late:
+            (tmp_path / "bad.txt").write_text("different model", encoding = "utf-8")
+            late["bad"] = ingestion.start_ingestion(
+                scope, None, None, "bad.txt", str(tmp_path / "bad.txt"),
+                model_name = other, background = False,
+            )[0]
+            monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
+            late["good"] = _ingest(tmp_path, scope, "good.txt", "same model")
+            monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: False)
+        return encode(texts, model_name, **kw)
+
+    monkeypatch.setattr(embeddings, "encode", add_mixed_batch_while_b_encodes)
+    with _connect() as c:
+        retrieval.retrieve_dense(c, scope, "charlie", k = 1, model_name = OLD)
+    reembed._jobs["reembed"].thread.join(timeout = 10)
+
+    assert (reembed.status()["status"], reembed.status()["done"]) == ("cancelled", 1)
+    assert _row(waiting)[0].startswith("llama-server:")
+    assert _row(late["good"])[0].startswith("llama-server:")
+    assert _row(late["bad"])[0] == embeddings.embedding_identity(other)
+    assert sum(
+        texts == ["same model"] for model, texts in models["encoded"] if model == OLD
+    ) == 1
+
+
 def test_failures_keep_the_old_index_and_only_a_streak_ends_the_job(models, tmp_path, monkeypatch):
     monkeypatch.setattr(reembed, "_MAX_CONSECUTIVE_FAILURES", 2)
     scope = store.kb_scope("K1")
