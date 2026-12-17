@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Manual mode + Auto layers leaves sizing to llama.cpp --fit. The discussion-213 load (DeepSeek-V4.1-Flash
-UD-IQ1_S 217 GB, DSpark, mmproj F16, ~1M context pinned by --fit-ctx, one 24 GB RTX 3090) fitted 0 layers with
-788 MiB free (target 1803 MiB: the 1M-context compute buffer alone is 15 GB), the drafter took 7.6 GB and the
-projector's cudaMalloc aborted the server (GGML_ASSERT(buffer)); only the --no-mmproj-offload crash retry
-recovered it."""
+"""Manual mode + Auto layers: the GPU vision projector must not abort the fitted load (discussion 213)."""
 
 from __future__ import annotations
 
@@ -15,11 +11,9 @@ from core.inference import llama_cpp as lc
 
 from . import _sidecar_fit_helpers as h
 
-# The b_vast replay: free/total MiB of the RTX 3090, the GGUF and projector sizes, the user's settings.
 RTX3090 = ((0, 24_142, 24_576),)
 GGUF_217GB = 217 * h.GIB
 MMPROJ_F16 = 926 * h.MIB
-# The child's abort when the projector's buffer does not fit (b_vast spawn 1).
 PROJECTOR_OOM = (
     "E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 926.00 MiB on device 0: cudaMalloc failed: out of memory",
     "E alloc_tensor_range: failed to allocate CUDA0 buffer of size 970985472",
@@ -60,8 +54,6 @@ def _load(
     extra_args = None,
     **kw,
 ):
-    """Spawns of a load whose child aborts like b_vast's while the projector is on the GPU."""
-
     def crash(_i, cmd):
         return -6 if "--mmproj" in cmd and "--no-mmproj-offload" not in cmd else None
 
@@ -146,7 +138,6 @@ def test_a_server_that_prices_the_projector_gets_no_double_reserve(tmp_path, mon
             dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142], can_pin = False),
             ("reserve", 926 + 256),
         ),
-        # 280 GB on three 48 GB cards (discussion 213's host class) spills too.
         (dict(weights_bytes = 280 * h.GIB, gpu_free_mib = [48_000] * 3), ("pin", 0)),
         (
             dict(weights_bytes = 4 * h.GIB, gpu_free_mib = [24_142], fitter_prices_mmproj = True),
@@ -156,7 +147,6 @@ def test_a_server_that_prices_the_projector_gets_no_double_reserve(tmp_path, mon
             dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142], fitter_prices_mmproj = True),
             ("pin", 0),
         ),
-        # A server whose fit spills the projector itself (LLAMA_FIT_SIDECAR_SPILL) decides.
         (
             dict(
                 weights_bytes = GGUF_217GB,
@@ -187,7 +177,6 @@ def test_projector_plan(kw, want):
 
 @pytest.mark.parametrize("mode", ["auto", "manual"])
 def test_an_explicit_1m_context_is_sized_never_shrunk(tmp_path, mode):
-    # The user chose 1M on a 24 GB card: keep it (and --parallel 4), move the projector instead.
     backend, gguf = _backend(tmp_path)
     kw = dict(h.MANUAL_AUTO) if mode == "manual" else {}
     cmds = h.spawns(

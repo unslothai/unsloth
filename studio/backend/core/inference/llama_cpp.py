@@ -8839,13 +8839,9 @@ def _fit_margins_by_device(
     return margins
 
 
-# Compute buffer a GPU vision projector allocates beside its weights when it encodes an image.
 _MMPROJ_FIT_COMPUTE_MIB = 256
-# llama-server builds that add the projector's estimated usage to --fit-target themselves
-# (tools/server/server-context.cpp "optionally fit mmproj memory usage").
+# Builds pricing the mmproj in --fit-target (tools/server/server-context.cpp, "optionally fit mmproj memory usage").
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
-# llama-server builds whose fit moves the projector (then the drafter) to the CPU itself when the
-# device stays short, measured rather than estimated; Studio then leaves the projector to it.
 _FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
 
 
@@ -8874,16 +8870,8 @@ def _manual_fit_projector_plan(
     fitter_prices_mmproj: bool = False,
     fitter_spills_sidecars: bool = False,
 ) -> tuple[str, int]:
-    """What a load that leaves sizing to llama.cpp's --fit does with its GPU vision projector.
-
-    mtmd loads the projector after the fit, on the first GPU, into whatever the fit left; older
-    servers never price it, so a load that spills fills the card and the projector's cudaMalloc
-    aborts the server (discussion 213). Newer servers add the
-    projector to the fitter's margin, but a load whose context the user pinned (--fit-ctx) can
-    still leave no room: with 0 layers left on the GPU the fitter accepts the deficit. Returns
-    ``("pin", 0)`` to run the projector on the CPU when the load cannot fit in VRAM anyway, else
-    ``("reserve", MiB)`` for the --fit-target headroom that keeps it free (0 when the server
-    prices it itself). An explicit --mmproj-offload keeps the projector on the GPU."""
+    """Where a --fit load's GPU vision projector goes: ("pin", 0) runs it on CPU when the load cannot fit
+    in VRAM, else ("reserve", MiB) keeps that much --fit-target headroom free (discussion 213)."""
     mib = 1024 * 1024
     reserve = (
         0
@@ -37627,9 +37615,7 @@ class LlamaCppBackend:
                         _tp_required_mib = (
                             model_size - _host_input_embd + _tp_mtp_floor + _soft_overhead
                         ) / (1024 * 1024)
-                        # Tensor mode runs --fit off and caps the context to its pool; a context
-                        # the user chose is kept instead, so a pool that cannot hold it at that
-                        # length goes to layer split, where --fit spills layers, not context.
+                        # Tensor mode caps context to its pool; a user-chosen context is kept, not capped.
                         _tp_explicit_ctx_short = bool(
                             explicit_ctx
                             and effective_ctx > 0
@@ -41282,9 +41268,6 @@ class LlamaCppBackend:
                         )
 
                     kv_cache_bytes = _kv_bytes(effective_ctx)
-                    # Manual + Auto layers leaves sizing to llama.cpp --fit; the projector loads
-                    # after the fit, on the first GPU, and a pinned 1M context can leave it no
-                    # room: pin it to the CPU when the load spills anyway, else keep it free.
                     if (
                         gpu_memory_mode == "manual"
                         and gpu_layers < 0
@@ -41313,8 +41296,7 @@ class LlamaCppBackend:
                         if _mm_plan == "pin":
                             _apply_mmproj_cpu_pin(effective_ctx)
                         elif _mm_reserve_mib and server_caps.get("supports_fit_target"):
-                            # The projector lands on llama.cpp's first GPU; a provable child
-                            # order spells it on that card alone, else every card keeps it.
+                            # llama.cpp loads the projector on its lowest-index GPU; reserve only that card.
                             _fit_target_delta_mib += _mm_reserve_mib
                             if len(_detected_gpus) > 1:
                                 _first_gpu = min(_idx for _idx, _free in _detected_gpus)
