@@ -1149,6 +1149,55 @@ def test_discord_detects_message_content_intent(provider_api, flags, enabled):
     assert tools.discord_app["message_content"] is enabled
 
 
+@pytest.mark.parametrize("connector_id", ["github", "discord"])
+def test_editing_a_connector_keeps_its_masked_token(studio, connector_id):
+    entry = mcp_connectors.get_connector(connector_id)
+    original = {"Authorization": entry.token_prefix + "original"}
+    row = _add(display_name = entry.name, url = entry.url, connector_id = entry.id, headers = original)
+    # Manage MCP servers submits the displayed header even for a rename.
+    edited = _update(
+        row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = row.headers
+    )
+    assert edited.headers == {"Authorization": ""}
+    assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == original
+    replacement = {"Authorization": entry.token_prefix + "replacement"}
+    _update(row.id, headers = replacement)
+    assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == replacement
+    _update(row.id, headers = None)
+    assert not mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id))
+
+
+@pytest.mark.parametrize("edit", [{"url": "https://example.org/mcp"}, {"use_oauth": True}])
+def test_masked_token_does_not_follow_a_changed_connection(studio, edit):
+    row = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    )
+    edited = _update(row.id, headers = row.headers, **edit)
+    assert edited.connector_id is None
+    assert not (mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) or {}).get(
+        "Authorization"
+    )
+
+
+def test_discord_probe_with_masked_token(provider_api):
+    row = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    )
+    result = asyncio.run(
+        routes.test_mcp_server(
+            routes.McpServerTestRequest(server_id = row.id, url = row.url, headers = row.headers),
+            current_subject = "u",
+        )
+    )
+    assert result.ok and result.tool_count == 4
+
+
 def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):

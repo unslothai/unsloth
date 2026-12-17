@@ -12,6 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
 import { ConnectionStatusLine } from "@/features/chat";
 import type { McpServerConfig } from "@/features/chat";
+import { useNativeFileDrop } from "@/features/native-intents";
 import { SettingsSection } from "@/features/settings";
 import { useRef, useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
@@ -88,6 +89,13 @@ export function GoogleWorkspace({
     }
   }
 
+  const { ref: dropRef, dragging, dragHandlers } = useNativeFileDrop({
+    accept: ".json",
+    multiple: false,
+    disabled: busy || reading,
+    onFiles: ([file]) => importGoogle(file),
+  });
+
   const ready =
     !needsClient ||
     (!reading &&
@@ -118,13 +126,9 @@ export function GoogleWorkspace({
         {needsClient && (
           editing ? (
             <section
-              className="rounded-xl border border-border/80 px-5 @max-[420px]:px-3.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                const file = event.dataTransfer.files[0];
-                if (file) void importGoogle(file);
-              }}
+              ref={dropRef}
+              {...dragHandlers}
+              className={`rounded-xl border px-5 @max-[420px]:px-3.5 ${dragging ? "border-primary bg-primary/5" : "border-border/80 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"}`}
               onPaste={(event) => {
                 const text = event.clipboardData.getData("text").trim();
                 if (!text.startsWith("{")) return;
