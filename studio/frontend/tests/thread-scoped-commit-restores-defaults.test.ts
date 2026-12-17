@@ -146,3 +146,18 @@ test("a commit made with the chat still open leaves the edit on screen", async (
     "the retry commit put the defaults back over an edit the user is looking at",
   );
 });
+
+test("leaving a chat for a fresh draft saves its pending Fast choice before clearing it", async () => {
+  const { useChatRuntimeStore } = await bootStore("draft-fast-reset-flushes");
+  const state = () => useChatRuntimeStore.getState();
+  const CHAT = "chat-with-pending-fast";
+  state().setActiveThreadId(CHAT as never);
+  state().applyThreadScopedSettings(CHAT as never, {} as never);
+  await settle();
+  state().setCodexFastMode(true as never);
+  state().resetDraftCodexFastMode();
+  assert.equal(state().codexFastMode, false);
+  await settle();
+  const writes = threadRows.writesFor(CHAT).map((write) => write.settingsPatch);
+  assert.equal(writes.at(-1)?.codexFastMode, true, JSON.stringify(writes));
+});

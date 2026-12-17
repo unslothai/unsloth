@@ -364,6 +364,6 @@ test("a fresh new-chat draft starts with Codex Fast mode off", () => {
   const switchSource = componentSource(provider, "function ThreadNewChatSwitch({");
   assert.match(
     switchSource,
-    /if \(!returningToOwnChat\) \{[\s\S]*?useChatRuntimeStore\.setState\(\{ codexFastMode: false \}\)/,
+    /if \(!returningToOwnChat\) \{[\s\S]*?useChatRuntimeStore\.getState\(\)\.resetDraftCodexFastMode\(\)/,
   );
 });

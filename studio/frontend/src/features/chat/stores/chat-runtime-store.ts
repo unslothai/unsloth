@@ -3107,6 +3107,7 @@ type ChatRuntimeStore = {
   reasoningAlwaysOn: boolean;
   codexFastMode: boolean;
   setCodexFastMode: (enabled: boolean) => void;
+  resetDraftCodexFastMode: () => void;
   reasoningEnabled: boolean;
   lastOpenRouterChosenModel: string | null;
   reasoningStyle: ReasoningStyle;
@@ -5307,6 +5308,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setCodexFastMode: (codexFastMode) => {
     captureThreadScopedEdit("codexFastMode", null, codexFastMode);
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
+  },
+  resetDraftCodexFastMode: () => {
+    // A pending write for the chat being left reads the live value, so send it first.
+    flushThreadScopedSettingsWrite();
+    set({ codexFastMode: false });
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   // mirrors permissionMode so both controls agree on load.
