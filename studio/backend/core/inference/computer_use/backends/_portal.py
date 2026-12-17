@@ -120,7 +120,7 @@ def _desktop_name() -> str:
 
 @contextlib.contextmanager
 def _identifiable():
-    """Lift PR_SET_DUMPABLE (tools.py clears it) so the portal can read /proc/<pid>/root on first call."""
+    """Lift PR_SET_DUMPABLE (tools.py clears it) so the portal can read /proc/<pid>/root; it caches that per connection."""
     with _dumpable_lock:
         try:
             prctl = ctypes.CDLL(None).prctl if sys.platform == "linux" else None
