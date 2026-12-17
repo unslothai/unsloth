@@ -201,7 +201,7 @@ def _cached_fraction(path, offset, length):
         try:
             vector = (ctypes.c_ubyte * ((hi - lo) // page))()
             if _mincore()(ctypes.addressof(anchor), ctypes.c_size_t(hi - lo), vector) != 0:
-                pytest.skip("mincore unavailable")
+                pytest.skip("mincore(2) is not callable here, so page residency cannot be read")
             bits = [b & 1 for b in vector]
         finally:
             del anchor
@@ -218,12 +218,14 @@ def test_tail_pages_leave_the_page_cache_head_stays(tmp_path):
         fh.read()
     size = os.path.getsize(control_path)
     if _cached_fraction(control_path, 0, size) < 1.0:
-        pytest.skip("this filesystem does not keep the file cached")
+        pytest.skip(
+            "tmp_path filesystem (e.g. tmpfs quirks, FUSE) does not keep a read file in the page cache"
+        )
     fd = os.open(control_path, os.O_RDONLY)
     os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
     os.close(fd)
     if _cached_fraction(control_path, 0, size) > 0.0:
-        pytest.skip("this filesystem ignores POSIX_FADV_DONTNEED")
+        pytest.skip("tmp_path filesystem ignores POSIX_FADV_DONTNEED, so no drop can be observed")
     encoder, path = _mapped_encoder(tmp_path)
     with open(path, "rb") as fh:
         fh.read()  # every page cached, as after a prompt
