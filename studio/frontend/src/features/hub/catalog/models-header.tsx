@@ -3,7 +3,7 @@
 
 import { useSettingsDialogStore } from "@/features/settings";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { useId, useState } from "react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
@@ -87,8 +87,8 @@ export function ModelsHeader({
           <HugeiconsIcon icon={CpuIcon} className="size-4" />
           Device
           <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            className={cn("size-3.5", deviceOpen && "rotate-180")}
+            icon={ChevronRightStandardIcon}
+            className={cn("size-3.5 transition-transform", deviceOpen && "rotate-90")}
           />
         </button>
       )}
