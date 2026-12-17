@@ -56,7 +56,6 @@ def trainer(monkeypatch):
     return t
 
 
-# (warmup_steps, warmup_ratio) -> expected (warmup_steps, warmup_ratio) in the config
 CASES = [
     (None, 0.1, None, 0.1),
     (10, 0.1, 10, None),
@@ -81,7 +80,7 @@ def test_audio_warmup_ratio_without_warmup_ratio_field(trainer, tmp_path, monkey
     import transformers
 
     @dataclasses.dataclass
-    class _NoRatioArgs:  # transformers 5.2+ shape
+    class _NoRatioArgs:
         warmup_steps: float = 0
 
     monkeypatch.setattr(transformers, "TrainingArguments", _NoRatioArgs)

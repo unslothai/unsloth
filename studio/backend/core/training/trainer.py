@@ -1531,7 +1531,7 @@ class UnslothTrainer:
                 resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
             )
 
-        # Explicit warmup_steps wins; transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio.
+        # transformers 5.2+ has no warmup_ratio; there warmup_steps < 1 is read as a ratio.
         if warmup_steps_val is None and warmup_ratio_val is not None:
             from transformers import TrainingArguments
             has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
