@@ -390,6 +390,13 @@ def _endpoint(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/").lower()
 
 
+def _transport_key(url: str) -> str:
+    # Path case and query pick the server, so two connectors on one host stay apart.
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
+
+
 async def note_probe_answer(response) -> None:
     seen = _PROBE_ANSWER.get()
     # OAuth discovery and registration share this client; only the MCP endpoint's own answer counts.
@@ -1573,7 +1580,7 @@ def _client(
 
     sse = (
         infer_transport_type_from_url(url) == "sse"
-        or _endpoint(url) in _SSE_ENDPOINTS
+        or _transport_key(url) in _SSE_ENDPOINTS
         or _TRY_SSE.get()
     )
     transport_cls = SSETransport if sse else StreamableHttpTransport
@@ -2616,7 +2623,7 @@ async def list_tools_async(
         try:
             return await _fetch()
         except Exception as first:
-            endpoint = _endpoint(url)
+            endpoint = _transport_key(url)
             if (
                 refused
                 or answer["status"] not in _SSE_FALLBACK_STATUSES

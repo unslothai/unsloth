@@ -472,11 +472,11 @@ def test_a_legacy_sse_server_connects_without_an_sse_address(studio):
             pytest.skip("SSE fixture server did not start")
         tools = asyncio.run(mcp_client.list_tools_async(url, None, timeout = 20))
         assert [tool["name"] for tool in tools] == ["ping"]
-        assert mcp_client._endpoint(url) in mcp_client._SSE_ENDPOINTS
+        assert mcp_client._transport_key(url) in mcp_client._SSE_ENDPOINTS
         assert "pong" in mcp_client.call_tool_sync(url, None, "ping", {}, timeout = 20, scope = "chat")
     finally:
         mcp_client.close_mcp_sessions(url)
-        mcp_client._SSE_ENDPOINTS.discard(mcp_client._endpoint(url))
+        mcp_client._SSE_ENDPOINTS.discard(mcp_client._transport_key(url))
         proc.kill()
         proc.wait(timeout = 10)
 
@@ -485,7 +485,7 @@ def test_a_wrong_address_is_not_remembered_as_an_sse_server(studio, oauth_server
     url = f"{oauth_server}/nothing-here"
     with pytest.raises(Exception) as caught:
         asyncio.run(mcp_client.list_tools_async(url, None, timeout = 10))
-    assert mcp_client._endpoint(url) not in mcp_client._SSE_ENDPOINTS
+    assert mcp_client._transport_key(url) not in mcp_client._SSE_ENDPOINTS
     assert "(HTTP 404)" in mcp_client.connection_error_detail(caught.value, url)
 
 
@@ -1929,3 +1929,12 @@ def test_discovery_after_scoped_consent_uses_the_probe_timeout(studio, monkeypat
     asyncio.run(mcp_connectors._list_signed_in(row, flow, {}))
     assert seen["timeout"] == mcp_client.probe_timeout(row["url"], True, "web")
     assert seen["timeout"] < mcp_connectors.SIGN_IN_WINDOW_SECONDS
+
+
+def test_the_sse_transport_cache_keeps_path_case_and_query_apart():
+    key = mcp_client._transport_key
+    assert key("HTTPS://Example.com/mcp/") == key("https://example.com/mcp")
+    assert key("https://example.com/mcp?server=legacy") != key(
+        "https://example.com/mcp?server=modern"
+    )
+    assert key("https://example.com/Legacy") != key("https://example.com/legacy")
