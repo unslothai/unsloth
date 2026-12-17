@@ -25032,12 +25032,45 @@ def _is_outside_workdir(abs_path: str, workdir: str | None = None) -> bool:
     return rp != root and not rp.startswith(root + os.sep)
 
 
-def _missing_path_hint(output: str, workdir: str | None = None) -> str:
+_MANGLED_DRIVE_PATH_RE = re.compile(r"(?<![\w:/\\])([A-Za-z]:(?![\\/])[^\s'\":\\/]+)")
+
+
+def _full_access_missing_path_hint(
+    error_lines: list[str], abs_path: str | None, workdir: str | None
+) -> str:
+    """Full access runs on the host, so never call it a sandbox: models then refuse the user's files."""
+    for line in error_lines if sys.platform == "win32" else ():
+        mangled = _MANGLED_DRIVE_PATH_RE.search(line)
+        if mangled:
+            drive = mangled.group(1)[0].upper()
+            return (
+                "\nHint: Full access is on, so paths outside the working directory are "
+                "reachable. The Terminal shell is bash, which drops unquoted backslashes, "
+                f"so a Windows path arrived as '{mangled.group(1)}'. Quote Windows paths or "
+                f"use forward slashes (for example '{drive}:/folder'); a cmd command such "
+                'as dir /s runs as cmd //c "dir /s ...".'
+            )
+    if abs_path is None or not _is_outside_workdir(abs_path, workdir):
+        return ""
+    return (
+        f"\nHint: '{abs_path}' does not exist on this machine. Full access is on, "
+        "so this is the real filesystem, not a sandbox: check the path, for example by "
+        f"listing '{os.path.dirname(abs_path) or '/'}'."
+    )
+
+
+def _missing_path_hint(
+    output: str,
+    workdir: str | None = None,
+    full_access: bool = False,
+) -> str:
     """Detected on the full output before truncation; echoes the missing path so the model retries."""
     error_lines = _missing_error_lines(output)
     if not error_lines:
         return ""
     abs_path = _extract_missing_abs_path(output)
+    if full_access:
+        return _full_access_missing_path_hint(error_lines, abs_path, workdir)
     # Only on the failing-path error lines, and only when the exact path was not isolated.
     convention = any(prefix in line for line in error_lines for prefix in _MISSING_PATH_PREFIXES)
     if abs_path is not None:
@@ -25988,7 +26021,7 @@ def _python_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Detect on full output (truncation may hide it), append after truncation; use the real workdir.
-        hint = _missing_path_hint(result, workdir)
+        hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -26324,7 +26357,7 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Same missing-path healing as _python_exec.
-        hint = _missing_path_hint(result, workdir)
+        hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
             _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
