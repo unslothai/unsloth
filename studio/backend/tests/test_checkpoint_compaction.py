@@ -3400,9 +3400,10 @@ def test_independent_constraints_in_the_same_sentence_pattern_survive(old, new):
         [f"Exclude invoices dated {month}." for month in ("January", "February", "March")],
         [f"Do not include invoice {n}." for n in range(1, 4)],
         [f"Always redact account {n}." for n in range(1, 4)],
+        [f"Invoice {n} cannot be used." for n in range(1, 4)],
         *(
             [f"Invoice {n} is {form}." for n in range(1, 4)]
-            for form in ("excluded", "required", "forbidden")
+            for form in ("excluded", "required", "forbidden", "removed", "restricted")
         ),
     ],
 )
