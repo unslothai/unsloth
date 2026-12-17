@@ -106,3 +106,31 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
     )
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
     assert "CPU_TRL_RL_IMPORT_OK" in proc.stdout
+
+
+def test_fix_vllm_guided_decoding_params_aliases_structured_outputs(tmp_path):
+    # Runs on every TRL version, so the patch keeps CI coverage where the trainer test skips the fake.
+    repo_root = Path(__file__).resolve().parent.parent
+    fake_root = tmp_path / "fake_vllm"
+    _write_fake_vllm(fake_root)
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('_uif', {str(repo_root / 'unsloth' / 'import_fixes.py')!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "mod.fix_vllm_guided_decoding_params()\n"
+        "from vllm.sampling_params import GuidedDecodingParams, StructuredOutputsParams\n"
+        "assert GuidedDecodingParams is StructuredOutputsParams\n"
+        "print('GUIDED_ALIAS_OK')\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(fake_root)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 120,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "GUIDED_ALIAS_OK" in proc.stdout
