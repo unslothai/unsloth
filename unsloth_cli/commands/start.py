@@ -7268,6 +7268,39 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
     )
 
 
+def _rename_hermes_entry(src: Path, dst: Path) -> None:
+    # POSIX rename can silently replace a newly created empty directory.
+    # Require an exclusive rename so even a concurrent mkdir wins.
+    if os.name == "nt":
+        src.rename(dst)
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno = True)
+    source, target = os.fsencode(src), os.fsencode(dst)
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        result = libc.renamex_np(source, target, 4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        at_fdcwd = -100
+        result = libc.renameat2(at_fdcwd, source, at_fdcwd, target, 1)  # RENAME_NOREPLACE
+    else:
+        raise OSError(errno.ENOTSUP, "exclusive rename unavailable", str(dst))
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(dst))
+
+
+def _publish_hermes_copy(pending: Path, destination: Path) -> None:
+    if pending.is_file():
+        try:
+            os.link(pending, destination)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM, errno.EINVAL):
+                raise
+    _rename_hermes_entry(pending, destination)
+
+
 def _copy_missing_hermes_entries(target: Path, entry: Path) -> None:
     # Stage the whole batch before publishing. Never undo a published file:
     # another session may already have edited or replaced it.
@@ -7298,10 +7331,7 @@ def _copy_missing_hermes_entries(target: Path, entry: Path) -> None:
         for index, (_, destination) in enumerate(missing):
             pending = Path(stage) / str(index)
             with contextlib.suppress(FileExistsError):
-                if pending.is_dir():
-                    pending.rename(destination)
-                else:
-                    os.link(pending, destination)
+                _publish_hermes_copy(pending, destination)
 
 
 def _backup_hermes_entry(
@@ -7317,7 +7347,7 @@ def _backup_hermes_entry(
         n += 1
     if adopt and (not os.path.lexists(entry) or (target.is_dir() and entry.is_dir())):
         _copy_missing_hermes_entries(target, entry)
-    target.rename(backup)
+    _rename_hermes_entry(target, backup)
     # Compare only after taking the public name out of circulation. A new
     # file at that name must never be deleted by the cleanup.
     if baseline is not None:
@@ -7357,7 +7387,7 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
                 raise
         if os.path.lexists(target):
             _backup_hermes_entry(target, entry, adopt = True)
-        link.rename(target)
+        _rename_hermes_entry(link, target)
 
 
 def _hermes_has_session(home: Path, target: str) -> bool:
@@ -7384,7 +7414,12 @@ def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: s
     # Pre-profile sessions have an origin but no record of the active profile.
     if selected == home or (home / _HERMES_USER_FILES_MANIFEST).exists():
         return False
-    if not (home / "state.db").is_file() or _hermes_mcp_manifest(home)[0] != configured:
+    origin = _hermes_mcp_manifest(home)[0]
+    if origin is None or not (home / "state.db").is_file():
+        return False
+    previous = _hermes_user_home(origin, follow_profile = False)
+    current = _hermes_user_home(configured, follow_profile = False)
+    if previous.resolve(strict = False) != current.resolve(strict = False):
         return False
     if not (selected / "state.db").is_file():
         return True
@@ -7456,17 +7491,7 @@ def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
         else:
             shutil.copy2(entry, pending)
         digest = _hermes_copy_digest(pending)
-        if directory:
-            pending.rename(target)
-        else:
-            try:
-                os.link(pending, target)
-            except FileExistsError:
-                raise
-            except OSError:
-                # Removable drives may support neither symlinks nor hard links.
-                with pending.open("rb") as src, target.open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
+        _publish_hermes_copy(pending, target)
         return digest
 
 

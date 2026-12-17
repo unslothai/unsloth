@@ -8854,8 +8854,9 @@ def _record_hermes_homes(monkeypatch):
         ["hermes", "--persist", "--continue"],
     ],
 )
+@pytest.mark.parametrize("implicit_origin", [True, False])
 def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
-    fake_studio, tmp_path, monkeypatch, first_args
+    fake_studio, tmp_path, monkeypatch, first_args, implicit_origin
 ):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -8866,7 +8867,8 @@ def test_hermes_continue_reopens_legacy_database_with_an_active_profile(
     (saved / "state.db").write_bytes(b"saved session")
     (saved / "memories" / "USER.md").write_text("legacy memory")
     start._write_private_json(
-        saved / start._HERMES_MCP_MANIFEST, {"origin": str(root), "servers": []}
+        saved / start._HERMES_MCP_MANIFEST,
+        {"origin": "" if implicit_origin else str(root), "servers": []},
     )
     start._write_private_json(
         start._last_start_path(),
@@ -8956,6 +8958,53 @@ def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeyp
         assert result.exit_code == 0, result.output
     assert homes[0] != homes[1] == homes[2]
     assert (homes[2] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
+
+
+def test_hermes_keeps_a_skill_directory_created_during_staging(tmp_path, monkeypatch):
+    saved = tmp_path / "saved" / "skills"
+    skill = saved / "new"
+    skill.mkdir(parents = True)
+    (skill / "SKILL.md").write_text("saved")
+    (skill / "helper.txt").write_text("saved helper")
+    native = tmp_path / "native"
+    native.mkdir()
+    live = native / "new"
+    copytree = shutil.copytree
+
+    def create_during_copy(src, dst, **kwargs):
+        copytree(src, dst, **kwargs)
+        live.mkdir()
+
+    monkeypatch.setattr(shutil, "copytree", create_during_copy)
+    start._backup_hermes_entry(saved, native, adopt = True)
+    (live / "SKILL.md").write_text("live")
+    assert not (live / "helper.txt").exists()
+    assert (saved.parent / "skills.unsloth-old" / "new" / "helper.txt").is_file()
+
+
+def test_hermes_never_publishes_a_partial_soul_on_linkless_drives(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes" / "SOUL.md"
+    copy = shutil.copyfileobj
+
+    def denied(src, dst):
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    def fail_live_copy(src, dst, *args, **kwargs):
+        if dst.name == str(saved):
+            dst.write(b"partial")
+            raise OSError(errno.ENOSPC, "disk full")
+        return copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", denied)
+    monkeypatch.setattr(shutil, "copyfileobj", fail_live_copy)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert saved.read_bytes() == (user / "SOUL.md").read_bytes()
 
 
 def test_hermes_concurrent_native_write_wins_during_migration(fake_studio, tmp_path, monkeypatch):
