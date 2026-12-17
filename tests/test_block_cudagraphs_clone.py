@@ -884,6 +884,8 @@ def test_moe_layers_run_without_graphs(monkeypatch, moe, enabled):
     layers with 16-bit experts take graphs only on grad-mode calls outside backward; UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0
     keeps them plain."""
     monkeypatch.setattr(bc, "_MOE_GRAPHS", enabled)
+    # The GPU / kernel check (CUDA only) passes, as on a measured GPU.
+    monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     seen = []
 
     def fake_compile(fn, **kwargs):

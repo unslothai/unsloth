@@ -58,6 +58,9 @@ class _Block(torch.nn.Module):
 @pytest.fixture(autouse = True)
 def _moe_on(monkeypatch):
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
+    # The GPU / kernel check passes, as on a measured GPU; its own tests below undo this.
+    monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     bc._CUDAGRAPH_STATE["notes"].clear()
 
 
@@ -155,6 +158,110 @@ def test_auto_call_reason_vetoes_only_static_refusals(monkeypatch):
 
 
 def test_environment_switch(monkeypatch):
-    for value, want in (("0", False), ("off", False), ("1", True), ("", True)):
+    for value, on, force in (
+        ("0", False, False),
+        ("off", False, False),
+        ("1", True, True),
+        ("", True, False),
+        ("auto", True, False),
+    ):
         monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", value)
-        assert _load()._MOE_GRAPHS is want
+        mod = _load()
+        assert mod._MOE_GRAPHS is on and mod._MOE_GRAPHS_FORCE is force
+
+
+class _FakeMoeUtils:
+    def __init__(
+        self,
+        backend = "grouped_mm",
+        rows = None,
+    ):
+        self.backend, self.rows = backend, rows or {}
+
+    def select_moe_backend(self):
+        return self.backend
+
+    def _triton_grouped_mm_max_rows(self, index, kind):
+        return self.rows.get(kind, -1)
+
+
+@pytest.fixture
+def gemm_check(monkeypatch):
+    """The real GPU / kernel check on a fake CUDA expert device with capability `cap` and a fake unsloth_zoo."""
+    monkeypatch.undo()
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
+    monkeypatch.setattr(bc, "_moe_expert_device", lambda layer: torch.device("cuda", 0))
+    monkeypatch.setattr(bc.torch.version, "hip", None)
+    state = {"cap": (12, 0), "zoo": _FakeMoeUtils()}
+    monkeypatch.setattr(bc.torch.cuda, "get_device_capability", lambda index = None: state["cap"])
+    pkg = type(sys)("unsloth_zoo")
+    sub = type(sys)("unsloth_zoo.temporary_patches")
+    pkg.temporary_patches = sub
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", pkg)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.temporary_patches", sub)
+
+    def reason(
+        cap = (12, 0),
+        zoo = None,
+        experts = None,
+    ):
+        state["cap"], state["zoo"] = cap, zoo or _FakeMoeUtils()
+        sub.moe_utils = state["zoo"]
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.temporary_patches.moe_utils", state["zoo"])
+        return bc._moe_graphs_static_reason(_Block(experts or FakeQwenMoeExperts()))
+
+    return reason
+
+
+def test_measured_gpu_with_triton_grouped_gemm_takes_graphs(gemm_check):
+    assert gemm_check((12, 0)) is None
+
+
+@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5), (8, 6)])
+def test_unmeasured_gpu_stays_plain(gemm_check, cap):
+    assert gemm_check(cap) == f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
+
+
+@pytest.mark.parametrize("kind", ["lora", "many", "mid", "few"])
+def test_any_gemm_class_on_torch_grouped_mm_stays_plain(gemm_check, kind):
+    """torch._grouped_mm's per-expert fallback copies offsets to the host: one such class keeps the layer plain."""
+    assert gemm_check(zoo = _FakeMoeUtils(rows = {kind: 0})) == "MoE layer (torch grouped GEMM)"
+
+
+@pytest.mark.parametrize("backend", ["unsloth_triton", "native_torch", "sonic_moe"])
+def test_other_moe_backends_stay_plain(gemm_check, backend):
+    assert gemm_check(zoo = _FakeMoeUtils(backend = backend)) == "MoE layer (MoE backend)"
+
+
+def test_trainable_expert_weights_stay_plain(gemm_check):
+    experts = FakeQwenMoeExperts()
+    experts.down_proj.requires_grad_(True)
+    assert gemm_check(experts = experts) == "MoE layer (trainable experts)"
+
+
+def test_expert_lora_weights_do_not_count_as_trainable_experts(gemm_check):
+    experts = FakeQwenMoeExperts()
+    experts.lora_A = torch.nn.Parameter(torch.zeros(4, 8, 2, dtype = torch.bfloat16))
+    assert gemm_check(experts = experts) is None
+
+
+def test_old_unsloth_zoo_without_the_helpers_stays_plain(gemm_check):
+    class Old:
+        pass
+
+    assert gemm_check(zoo = Old()) == "MoE layer"
+
+
+def test_cpu_experts_stay_plain(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
+    assert bc._moe_graphs_static_reason(_Block(FakeQwenMoeExperts())) == "MoE layer"
+
+
+def test_force_skips_the_gpu_check(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", True)
+    assert bc._moe_graphs_static_reason(_Block(FakeQwenMoeExperts())) is None

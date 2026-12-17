@@ -1404,18 +1404,23 @@ def _in_nonreentrant_checkpoint():
 
 # MoE layers with 16-bit expert stacks take graphs on grad-mode calls (forward, and a checkpoint's recompute in
 # backward): routing is all device work there (token counts, sort, grouped GEMMs on device offsets), and the
-# routing-replay op runs eagerly between graph partitions. Measured on L4 (torch 2.14, Qwen3-MoE / OLMoE): same
-# losses and grads, about 2x faster blocks. No-grad calls (a checkpoint's first pass, evaluation) stay plain: there the
-# grouped_mm backend runs some GEMMs through an opaque per-expert loop op (cudagraph_unsafe), and graphed around it the
-# block returned NaN. Quantized experts (bnb 4-bit, fp8, MXFP4) read group bounds on the host and stay plain.
-# UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keeps every MoE layer plain.
-_MOE_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "1").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
-)
+# routing-replay op runs eagerly between graph partitions. No-grad calls (a checkpoint's first pass, evaluation) stay
+# plain: there the grouped_mm backend runs some GEMMs through an opaque per-expert loop op (cudagraph_unsafe), and
+# graphed around it the block returned NaN. Quantized experts (bnb 4-bit, fp8, MXFP4) read group bounds on the host
+# and stay plain.
+# Capture is only safe when every expert GEMM runs on a kernel that reads the group offsets on device. On these GPUs
+# torch._grouped_mm itself takes ATen's per-expert fallback, which copies the offsets to the host (a capture error, or
+# stale bounds if a copy were ever recorded), so auto mode needs unsloth_zoo's Triton grouped GEMM to serve every
+# expert GEMM class, and only on the GPU generations measured (same losses and grads as plain, step after step with
+# changing routing). UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keeps every MoE layer plain; =1 skips the GPU / kernel check.
+_MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
+_MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
+_MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
 _MOE_GRAPHS_MIN_TORCH = "2.13"
+# (major, minor) CUDA capabilities where graphed MoE blocks were measured to match plain ones.
+_MOE_GRAPHS_PROVEN_CAPS = ((12, 0),)
+# Expert GEMM classes of unsloth_zoo's Triton grouped GEMM (LoRA-rank, and base GEMMs by expert count / size).
+_MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
 def _moe_layer(layer):
@@ -1467,6 +1472,59 @@ def _moe_graphs_static_reason(layer):
         return "MoE layer"
     if not _moe_16bit_experts(layer):
         return "quantized MoE experts"
+    if not _MOE_GRAPHS_FORCE:
+        return _moe_gemm_reason(layer)
+    return None
+
+
+def _moe_expert_device(layer):
+    for module in layer.modules():
+        if _experts_of(module) is None and module._modules.get("experts") is None:
+            continue
+        for tensor in (*module.parameters(), *module.buffers()):
+            return tensor.device
+    return None
+
+
+def _moe_gemm_reason(layer):
+    """None when every expert GEMM of this layer runs on a kernel that reads group offsets on device, on a GPU where
+    graphed MoE blocks were measured; else why the layer stays plain. Cached per layer."""
+    why = layer.__dict__.get("_unsloth_block_graphs_moe_gemm", False)
+    if why is False:
+        why = _moe_gemm_reason_uncached(layer)
+        layer.__dict__["_unsloth_block_graphs_moe_gemm"] = why
+    return why
+
+
+def _moe_gemm_reason_uncached(layer):
+    device = _moe_expert_device(layer)
+    if device is None or device.type != "cuda" or torch.version.hip:
+        return "MoE layer"
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if cap not in _MOE_GRAPHS_PROVEN_CAPS:
+        return f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
+    try:
+        from unsloth_zoo.temporary_patches import moe_utils
+    except Exception:
+        return "MoE layer"
+    rows = getattr(moe_utils, "_triton_grouped_mm_max_rows", None)
+    backend = getattr(moe_utils, "select_moe_backend", None)
+    if rows is None or backend is None:
+        return "MoE layer"
+    try:
+        if backend() != "grouped_mm":
+            return "MoE layer (MoE backend)"
+        if any(rows(index, kind) == 0 for kind in _MOE_TRITON_KINDS):
+            return "MoE layer (torch grouped GEMM)"
+    except Exception:
+        return "MoE layer"
+    for module in layer.modules():
+        if _experts_of(module) is None and module._modules.get("experts") is None:
+            continue
+        for name, param in module.named_parameters():
+            if param.requires_grad and "lora_" not in name:
+                return "MoE layer (trainable experts)"
     return None
 
 
