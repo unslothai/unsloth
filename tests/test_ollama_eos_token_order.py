@@ -153,7 +153,6 @@ def test_ollama_eos_tokens_skip_non_special_html_tags():
 
 
 def test_ollama_eos_tokens_skip_non_special_plain_words():
-    # LFM2 adds `python` and `Mathias` as non-special tokens: as stops, Ollama cuts every answer at "python".
     tokens = [
         ["<|pad|>", True],
         ["python", False],

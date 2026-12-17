@@ -3165,8 +3165,7 @@ def to_sharegpt(
 
 
 def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
-    # A non-special added token is answer text unless it is markup-shaped (`</s>`, `<think>`, `[INST]`):
-    # Gemma's HTML tags (`<b>`, `<table>`) and LFM2's plain words (`python`, `Mathias`) never end a turn.
+    # Non-special added tokens stop only if markup-shaped (`<think>`, `[INST]`); LFM2's `python`, Gemma's `<b>` are answer text.
     html_tags = {
         "a", "abbr", "article", "b", "blockquote", "body", "br", "button", "caption", "cite",
         "code", "dd", "del", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "form",
