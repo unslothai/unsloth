@@ -4088,7 +4088,7 @@ export const vi = {
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone chạy nền thẻ đóng tiếp tục dừng hủy nghiên cứu chuyên sâu tìm kiếm kết nối lại thiết bị điện thoại",
       firstTokenLabel: "Giới hạn chờ token đầu tiên",
       firstTokenDescription:
-        "Thời gian tối đa các mô hình GGUF cục bộ được chờ mà không có tiến triển xử lý lời nhắc trước khi có token đầu tiên. Áp dụng cho các lần chờ mới của mọi tài khoản. Không giới hạn sẽ tiếp tục chờ cho đến khi bạn dừng.",
+        "Thời gian tối đa một mô hình GGUF cục bộ hoặc một kết nối được chờ mà không có tiến triển xử lý lời nhắc trước khi có token đầu tiên. Kết nối luôn được phép chờ ít nhất 5 phút. Áp dụng cho các lần chờ mới của mọi tài khoản. Không giới hạn sẽ tiếp tục chờ cho đến khi bạn dừng.",
       firstTokenDefault: "20 phút (mặc định)",
       firstTokenCustom: "Tùy chỉnh",
       firstTokenUnlimited: "Không giới hạn",

@@ -4137,7 +4137,7 @@ export const es419 = {
         "segundo plano pestaña cerrar cerrada salir seguir ejecutando continuar detener cancelar investigación búsqueda web reanudar reconectar dispositivo celular teléfono background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "Límite de espera del primer token",
       firstTokenDescription:
-        "Cuánto pueden esperar los modelos GGUF locales sin avance en el procesamiento del prompt antes del primer token. Se aplica a las nuevas esperas de todas las cuentas. Con “Sin límite” se sigue esperando hasta que lo detengas.",
+        "Cuánto puede esperar un modelo GGUF local o una conexión sin avance en el procesamiento del prompt antes del primer token. Las conexiones siempre tienen al menos 5 minutos. Se aplica a las nuevas esperas de todas las cuentas. Con “Sin límite” se sigue esperando hasta que lo detengas.",
       firstTokenDefault: "20 min (predeterminado)",
       firstTokenCustom: "Personalizado",
       firstTokenUnlimited: "Sin límite",

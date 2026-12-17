@@ -4128,7 +4128,7 @@ export const pl = {
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone tło karta zamknij kontynuuj zatrzymaj anuluj wznów urządzenie telefon",
       firstTokenLabel: "Limit oczekiwania na pierwszy token",
       firstTokenDescription:
-        "Jak długo lokalne modele GGUF mogą czekać bez postępu przetwarzania promptu przed pierwszym tokenem. Dotyczy nowych oczekiwań dla wszystkich kont. Bez limitu czeka, dopóki nie zatrzymasz.",
+        "Jak długo lokalny model GGUF lub połączenie może czekać bez postępu przetwarzania promptu przed pierwszym tokenem. Połączenia zawsze mają co najmniej 5 minut. Dotyczy nowych oczekiwań dla wszystkich kont. Bez limitu czeka, dopóki nie zatrzymasz.",
       firstTokenDefault: "20 min (domyślnie)",
       firstTokenCustom: "Niestandardowy",
       firstTokenUnlimited: "Bez limitu",

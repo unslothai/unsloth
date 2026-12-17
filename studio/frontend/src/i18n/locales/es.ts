@@ -3878,7 +3878,7 @@ export const es = {
       keepRunningWhenTabClosedKeywords:
         "segundo plano pestaña cerrar cerrada salir seguir ejecutando continuar detener cancelar búsqueda web dispositivo teléfono background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Límite de espera del primer token",
-      firstTokenDescription: "Cuánto pueden esperar los modelos GGUF locales sin avance en el procesamiento del prompt antes del primer token. Se aplica a las nuevas esperas de todas las cuentas. Con «Sin límite» se espera hasta que lo detengas.",
+      firstTokenDescription: "Cuánto puede esperar un modelo GGUF local o una conexión sin avance en el procesamiento del prompt antes del primer token. Las conexiones siempre tienen al menos 5 minutos. Se aplica a las nuevas esperas de todas las cuentas. Con «Sin límite» se espera hasta que lo detengas.",
       firstTokenDefault: "20 min (predeterminado)",
       firstTokenCustom: "Personalizado",
       firstTokenUnlimited: "Sin límite",

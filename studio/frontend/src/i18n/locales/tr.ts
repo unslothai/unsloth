@@ -4089,7 +4089,7 @@ export const tr = {
         "arka plan sekme kapat kapandı ayrıl çalışmaya devam et sürdür durdur iptal derin araştırma web araması devam ettir yeniden bağlan cihaz telefon background",
       firstTokenLabel: "İlk token bekleme sınırı",
       firstTokenDescription:
-        "Yerel GGUF modellerinin ilk tokendan önce istem işleme ilerlemesi olmadan ne kadar bekleyebileceği. Tüm hesaplar için yeni beklemelere uygulanır. Sınırsız, siz durdurana kadar beklemeye devam eder.",
+        "Yerel bir GGUF modelinin veya bir bağlantının ilk tokendan önce istem işleme ilerlemesi olmadan ne kadar bekleyebileceği. Bağlantılara her zaman en az 5 dakika tanınır. Tüm hesaplar için yeni beklemelere uygulanır. Sınırsız, siz durdurana kadar beklemeye devam eder.",
       firstTokenDefault: "20 dk (varsayılan)",
       firstTokenCustom: "Özel",
       firstTokenUnlimited: "Sınırsız",

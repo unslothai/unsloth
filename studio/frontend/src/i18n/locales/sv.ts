@@ -4005,7 +4005,7 @@ export const sv = {
       keepRunningWhenTabClosedKeywords:
         "bakgrund flik stäng stängd lämna fortsätt köra stoppa avbryt webbsökning enhet telefon background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Väntegräns för första token",
-      firstTokenDescription: "Hur länge lokala GGUF-modeller får vänta på första token utan framsteg i promptbearbetningen. Gäller nya väntetider för alla konton. Med Obegränsad fortsätter väntan tills du stoppar.",
+      firstTokenDescription: "Hur länge en lokal GGUF-modell eller en anslutning får vänta på första token utan framsteg i promptbearbetningen. Anslutningar får alltid minst 5 minuter. Gäller nya väntetider för alla konton. Med Obegränsad fortsätter väntan tills du stoppar.",
       firstTokenDefault: "20 min (standard)",
       firstTokenCustom: "Anpassad",
       firstTokenUnlimited: "Obegränsad",

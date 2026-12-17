@@ -3919,7 +3919,7 @@ export const zhTW = {
         "背景 分頁 關閉 離開 繼續執行 繼續 停止 取消 深度研究 網頁搜尋 接續 重新連線 裝置 手機 background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "首個 token 等待上限",
       firstTokenDescription:
-        "本機 GGUF 模型在提示詞處理沒有進度的情況下，等待首個 token 的最長時間。適用於所有帳號的新等待。「無限制」會持續等待，直到您停止為止。",
+        "本機 GGUF 模型或連線在提示詞處理沒有進度的情況下，等待首個 token 的最長時間。連線一律至少可以等待 5 分鐘。適用於所有帳號的新等待。「無限制」會持續等待，直到您停止為止。",
       firstTokenDefault: "20 分鐘（預設）",
       firstTokenCustom: "自訂",
       firstTokenUnlimited: "無限制",

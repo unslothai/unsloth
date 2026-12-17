@@ -4106,7 +4106,7 @@ export const cs = {
         "pozadí karta zavřít zavřená opustit pokračovat zastavit zrušit hloubkový výzkum vyhledávání na webu obnovit znovu připojit zařízení telefon background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "Limit čekání na první token",
       firstTokenDescription:
-        "Jak dlouho mohou místní modely GGUF čekat bez postupu ve zpracování promptu, než vygenerují první token. Platí pro nová čekání u všech účtů. Možnost Neomezeně čeká, dokud ji nezastavíte.",
+        "Jak dlouho může místní model GGUF nebo připojení čekat bez postupu ve zpracování promptu, než vznikne první token. Připojení mají vždy alespoň 5 minut. Platí pro nová čekání u všech účtů. Možnost Neomezeně čeká, dokud ji nezastavíte.",
       firstTokenDefault: "20 min (výchozí)",
       firstTokenCustom: "Vlastní",
       firstTokenUnlimited: "Neomezeně",

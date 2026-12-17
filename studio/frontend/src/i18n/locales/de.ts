@@ -3889,7 +3889,7 @@ export const de = {
       keepRunningWhenTabClosedKeywords:
         "Hintergrund Tab schließen geschlossen verlassen weiterlaufen fortsetzen stoppen abbrechen Websuche Gerät Handy background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Wartelimit für das erste Token",
-      firstTokenDescription: "Wie lange lokale GGUF-Modelle ohne Fortschritt bei der Prompt-Verarbeitung auf das erste Token warten dürfen. Gilt für neue Wartezeiten aller Konten. Bei „Unbegrenzt“ wird gewartet, bis du stoppst.",
+      firstTokenDescription: "Wie lange ein lokales GGUF-Modell oder eine Verbindung ohne Fortschritt bei der Prompt-Verarbeitung auf das erste Token warten darf. Verbindungen erhalten immer mindestens 5 Minuten. Gilt für neue Wartezeiten aller Konten. Bei „Unbegrenzt“ wird gewartet, bis du stoppst.",
       firstTokenDefault: "20 Min. (Standard)",
       firstTokenCustom: "Benutzerdefiniert",
       firstTokenUnlimited: "Unbegrenzt",

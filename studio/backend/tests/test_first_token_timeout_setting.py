@@ -2,9 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import contextlib
 import math
+import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -12,11 +16,16 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from core.inference import external_provider as ep_mod
+from core.inference.external_provider import ExternalProviderClient
 from core.inference.llama_cpp import LlamaCppBackend
 from routes import inference, settings
 from storage import studio_db
 from utils import first_token_timeout as limit
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
 
 
 @pytest.fixture(autouse = True)
@@ -203,3 +212,122 @@ async def test_async_pump_arms_saved_limit_until_output_and_stays_cancellable():
         cancelled.set()
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(anext(pump), 1)
+
+
+def _lines(*items, closed = None):
+    async def gen():
+        try:
+            for item in items:
+                yield item
+            await asyncio.Future()
+        finally:
+            closed is not None and closed.append(True)
+
+    return gen()
+
+
+@contextlib.asynccontextmanager
+async def _ok(status = 200):
+    yield SimpleNamespace(
+        status_code = status, request = SimpleNamespace(extensions = {"timeout": {"read": None}})
+    )
+
+
+async def _next(reader):
+    return await asyncio.wait_for(anext(reader), 5)  # A broken bound fails, not hangs.
+
+
+_PROGRESS = 'data: {"choices": [{"index": 0, "delta": {"role": "assistant", "content": null}}], "prompt_progress": {"processed": %d}}'
+
+
+@pytest.mark.parametrize(
+    "event, output",
+    [
+        ({"choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}]}, False),
+        ({"choices": [{"index": 0, "delta": {"content": "hi"}}]}, True),
+        ({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}, True),
+        ({"type": ["chunk"], "choices": [{"index": 0, "delta": {"content": "hi"}}]}, True),
+        ({"type": "response.created"}, False),
+        ({"type": "response.output_item.added", "item": {"type": "message"}}, False),
+        ({"type": "response.output_item.added", "item": {"type": "image_generation_call"}}, True),
+        ({"type": "response.output_text.delta", "delta": "hi"}, True),
+    ],
+)
+def test_first_output_is_told_apart_from_envelopes(event, output):
+    assert ep_mod._starts_output(event) is output
+
+
+def test_connections_use_saved_limit_with_stall_floor():
+    client = ExternalProviderClient("openai", "https://api.openai.com/v1", "k")
+    for minutes, wait_s, read in [(60, 3600.0, 3600.0), (1, 300.0, 300.0), (0, math.inf, None)]:
+        limit.set_minutes(minutes)
+        bounds = client._stream_bounds()
+        assert (bounds.wait_s, bounds.stall_s, bounds.timeout.read) == (wait_s, 300.0, read)
+    bounds = client._stream_bounds(900.0)  # Compaction keeps its own timers.
+    assert (bounds.wait_s, bounds.stall_s, bounds.timeout.read) == (None, 900.0, 900.0)
+
+
+class _Upstream(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    log_message = lambda *args: None  # noqa: E731
+
+    def do_POST(self):  # noqa: N802
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        # Each 0.4s gap outlasts the stall bound; the envelope and rising progress keep the 1s wait.
+        for frame in ('event: message_start\ndata: {"type": null}', _PROGRESS % 8, _PROGRESS % 16):
+            self.wfile.write(f"{frame}\n\n".encode())
+            self.wfile.flush()
+            time.sleep(0.4)
+        self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {"content": "late"}}]}\n\n')
+        self.wfile.flush()
+        time.sleep(0.4)  # Mid-reply, inside the renewed wait: only the stall bound ends it.
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def test_a_connection_waits_for_its_first_token_but_not_mid_reply(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_STREAM_STALL_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(ep_mod, "first_token_timeout_s", lambda: 1.0)
+    out = []
+    with _Server(_Upstream) as server:
+        client = ExternalProviderClient("llama_cpp", server.base_url, "")
+
+        async def go():
+            with limit.track_first_token_wait() as wait:
+                async for line in client.stream_chat_completion(
+                    messages = [{"role": "user", "content": "hi"}], model = "m"
+                ):
+                    out.append((line, wait.active()))
+
+        _run(go)
+    assert any("late" in line and not waiting for line, waiting in out), out
+    assert any("Timeout waiting for llama_cpp response" in line for line, _ in out), out
+
+
+def test_silence_refusal_and_stop_each_release_the_wait():
+    closed, stopped = [], []
+    bounds = ep_mod._StreamBounds(httpx.Timeout(10.0), 0.05, 10.0)
+
+    async def go():
+        with limit.track_first_token_wait() as wait:
+            with pytest.raises(ep_mod._FirstTokenTimeout) as raised:
+                async with bounds.opened(_ok()):
+                    reader = bounds.lines(_lines(_PROGRESS % 0, closed = closed))
+                    await _next(reader)
+                    await _next(reader)
+            assert not wait.active() and closed
+            async with bounds.opened(_ok(429)) as refused:  # Its error body gets the stall bound.
+                assert not wait.active() and refused.request.extensions["timeout"]["read"] == 10.0
+            async with (
+                unlimited := ep_mod._StreamBounds(httpx.Timeout(10.0), math.inf, 10.0)
+            ).opened(_ok()):
+                pending = asyncio.ensure_future(_next(unlimited.lines(_lines(closed = stopped))))
+                await asyncio.sleep(0.1)
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions = True)
+                assert not wait.active() and stopped
+        assert "First-token waiting limit" in ep_mod._read_timeout_message("x", raised.value)
+
+    asyncio.run(go())
