@@ -453,7 +453,6 @@ def test_a_legacy_sse_server_connects_without_an_sse_address(studio, monkeypatch
         async def stalled(*_args, **_kwargs):
             await asyncio.sleep(60)
 
-        # A resources/list timeout still returns the tools; the SSE choice must stick.
         monkeypatch.setattr(mcp_client, "_list_resources", stalled)
     port = _free_port()
     script = (
@@ -1755,7 +1754,6 @@ def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_tok
     assert "turned off" in _chat(row.id, "send_message", chat_id = "77", text = "again")
     assert len(provider_api.telegram_sent) == 1
 
-    # More than one page waiting: reading must not confirm (and so delete) any of them.
     provider_api.telegram_backlog = 150
     full = _chat(row.id, "read_messages")
     assert "oldest 100" in full and "backlog" in full

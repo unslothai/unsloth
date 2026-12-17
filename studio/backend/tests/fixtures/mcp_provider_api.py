@@ -88,7 +88,6 @@ class ProviderAPI:
             ]
             updates = backlog + updates
             if method == "getUpdates":
-                # Bot API: no offset = oldest unconfirmed first; a negative offset counts from the end.
                 params = json.loads(request.content or b"{}")
                 offset, limit = params.get("offset"), params.get("limit", 100)
                 updates = updates[offset:] if isinstance(offset, int) and offset < 0 else updates

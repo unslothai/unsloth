@@ -236,7 +236,6 @@ def test_parse_rejects_unrepresentable_imports(server):
 
 
 def test_an_sse_server_without_an_sse_address_is_imported():
-    # The first connection falls back to SSE when the address refuses streamable HTTP.
     server = {"type": "sse", "url": "https://example.com/custom"}
     entries, errors = parse_mcp_config({"servers": {"legacy": server}})
     assert [entry.url for entry in entries] == ["https://example.com/custom"] and not errors

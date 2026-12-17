@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MCP servers already set up in other apps on this computer, read from their own config files."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ def _app_data(name: str) -> Path:
 
 
 def _codex_servers(config: dict) -> dict:
-    """Codex's [mcp_servers.<name>] tables in the mcpServers shape the importer reads."""
     servers = {}
     tables = config.get("mcp_servers")
     for name, table in (tables if isinstance(tables, dict) else {}).items():
@@ -58,7 +55,6 @@ def _sources() -> dict[str, tuple[str, Path]]:
 
 
 def load(source: str) -> Optional[dict]:
-    """One app's servers as an mcpServers config, or None when the app has no readable config."""
     found = _sources().get(source)
     if found is None:
         return None
@@ -89,7 +85,6 @@ def _target(entry: ParsedMcpEntry) -> str:
 
 
 def discover(env) -> list[tuple[str, str, ParsedMcpEntry]]:
-    """(source id, app name, entry) for every importable server found."""
     found = []
     for source, (app, _) in _sources().items():
         config = load(source)

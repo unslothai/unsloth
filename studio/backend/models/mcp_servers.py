@@ -218,8 +218,6 @@ class McpServerImportResult(BaseModel):
 
 
 class McpLocalServer(BaseModel):
-    """A server found in another app's config; never its address, arguments or credentials."""
-
     source: str
     app: str
     name: str

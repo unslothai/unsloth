@@ -898,7 +898,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         **oauth,
     )
     if await oauth_sign_in_state(url, **oauth) != "signed_in":
-        # A custom server that needs no sign-in still connects; an existing sign-in is never traded for that.
+        # Custom servers without sign-in still connect; an existing sign-in is never traded for that.
         if (
             server.get("connector_id")
             or await oauth_sign_in_state(url, **oauth_client_kwargs(server)) == "signed_in"

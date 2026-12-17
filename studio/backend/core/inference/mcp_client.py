@@ -379,7 +379,6 @@ async def note_refusal(response) -> None:
         seen[:] = [response.status_code]
 
 
-# What the probed endpoint itself last answered, so a failed check can say more than the SDK's generic error.
 _PROBE_ANSWER: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "mcp_probe_answer", default = None
 )
@@ -391,7 +390,7 @@ def _endpoint(url: str) -> str:
 
 
 def _transport_key(url: str) -> str:
-    # Path case and query pick the server, so two connectors on one host stay apart.
+    # Path case and query pick the server; only scheme and host are lowercased.
     parts = urlsplit(url)
     path = parts.path.rstrip("/")
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
@@ -690,7 +689,6 @@ def _error_chain(error: BaseException) -> list[BaseException]:
 
 
 def _registration_status(error: BaseException) -> Optional[int]:
-    """HTTP status of a refused dynamic client registration; 0 when the SDK gave none."""
     for item in _error_chain(error):
         found = re.search(r"Registration failed: (\d{3})\b", str(item))
         if found:
@@ -701,9 +699,7 @@ def _registration_status(error: BaseException) -> Optional[int]:
 
 
 def registration_refused(error: BaseException) -> bool:
-    """The authorization server has no dynamic client registration, so sign-in needs a client the user created."""
     status = _registration_status(error)
-    # A rate limit or an outage says nothing about whether registration exists.
     return status is not None and status != 429 and status < 500
 
 
@@ -724,7 +720,6 @@ def connection_error_detail(
     url: str,
     fallback: str = "Could not connect. Try again.",
 ) -> str:
-    """One readable sentence for a failed connection instead of the HTTP client's raw text."""
     from fastapi import HTTPException
     from utils.utils import safe_curated_detail
 
@@ -1111,8 +1106,7 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
                 # A scope denial is not a revoked login: never erase the token.
                 if response.status_code == 403:
                     return
-                # Nor is a token endpoint that is rate limited or down. The SDK would go on to a full
-                # sign-in, which here deletes the saved login; the next call can still refresh it.
+                # Likewise a rate-limited or failing token endpoint: a full sign-in would delete the saved login.
                 if _is_token_refresh(sent) and (
                     response.status_code == 429 or response.status_code >= 500
                 ):
@@ -1127,7 +1121,7 @@ def _refuse_interactive_sign_in(auth, server_id: Optional[str], session: Optiona
 def _is_token_refresh(request) -> bool:
     try:
         return request.method == "POST" and b"grant_type=refresh_token" in request.content
-    except Exception:  # noqa: BLE001 - a streamed body is not a token request
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -1344,7 +1338,7 @@ def token_account_label(access_token: Optional[str]) -> Optional[str]:
 async def oauth_account_label(url: str, **oauth) -> Optional[str]:
     try:
         tokens = await _oauth(url, **oauth).token_storage_adapter.get_tokens()
-    except Exception:  # noqa: BLE001 - the label is optional
+    except Exception:  # noqa: BLE001
         return None
     return token_account_label(tokens.access_token) if tokens else None
 
@@ -1596,11 +1590,9 @@ def _client(
     )
 
 
-# Servers from before streamable HTTP answer its POST with one of these and only speak SSE
-# (MCP 2025-03-26, backwards compatibility). Learned per endpoint by list_tools_async.
+# Servers from before streamable HTTP answer its POST with one of these and only speak SSE (MCP 2025-03-26).
 _SSE_ENDPOINTS: set[str] = set()
 _SSE_FALLBACK_STATUSES = frozenset({400, 404, 405, 406, 411, 415})
-# The SSE retry of one probe; the endpoint joins _SSE_ENDPOINTS only once that retry lists tools.
 _TRY_SSE: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_try_sse", default = False)
 
 
@@ -1843,8 +1835,7 @@ def _abort_future(future) -> None:
 
 
 def _poolable_oauth(oauth: Optional[dict]) -> bool:
-    """A web sign-in never opens a browser mid-call, so its session can be kept like a header-auth one.
-    Scoped connectors (Slack, Google) check their grant and ask for approval per call, so they reconnect."""
+    """A web sign-in never opens a browser mid-call, so it pools like a header-auth session; scoped connectors reconnect per call."""
     oauth = oauth or {}
     return bool(
         oauth.get("oauth_flow") == OAUTH_FLOW_WEB
@@ -1871,7 +1862,6 @@ class _McpSession:
         use_oauth: bool = False,
         oauth: Optional[dict] = None,
     ):
-        # A cached session without its sign-in would talk to an OAuth server unauthenticated: fail loudly.
         self.oauth = dict(oauth or {}) if use_oauth and not is_stdio(url) else {}
         if use_oauth and not is_stdio(url) and not _poolable_oauth(self.oauth):
             raise ValueError("OAuth MCP servers cannot use a shared session")
@@ -2611,7 +2601,6 @@ async def list_tools_async(
             tools.oauth_session = oauth.get("oauth_session")
             listed.append(tools)
             if _TRY_SSE.get():
-                # Before resources/list, whose timeout still returns these tools.
                 _SSE_ENDPOINTS.add(_transport_key(url))
             await _list_resources(client, tools)
         return tools
@@ -2638,7 +2627,6 @@ async def list_tools_async(
             try:
                 tools = await _fetch()
             except Exception:
-                # Not an SSE server either: report what the address itself answered.
                 answer.update(said)
                 raise first
             finally:
@@ -2662,7 +2650,7 @@ async def list_tools_async(
             raise McpAccessRefused(refused[0]) from exc
         try:
             exc.mcp_probe_answer = answer
-        except Exception:  # noqa: BLE001 - an exception without a __dict__ keeps its own text
+        except Exception:  # noqa: BLE001
             pass
         raise
     finally:
@@ -2674,7 +2662,6 @@ async def list_tools_async(
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.
 _tool_cache: dict[str | tuple[str, str], list[dict]] = {}
 _tool_cache_lock = threading.Lock()
-# When each list was fetched, so a remote server's list is re-read in the background once it is old.
 _tool_cached_at: dict[str | tuple[str, str], float] = {}
 TOOL_REFRESH_SECONDS = 600.0
 
@@ -3492,8 +3479,6 @@ def call_tool_sync(
     google_approval = None,
     **oauth,
 ) -> str:
-    """Never raises: failures return as Error strings; scope-less HTTP and sign-ins that cannot be pooled connect once per call."""
-
     if is_studio_tools(url):
         if config_check is not None and not config_check():
             return f"Error: MCP tool '{name}' failed: MCP server was updated or removed"

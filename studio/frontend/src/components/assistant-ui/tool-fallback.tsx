@@ -424,7 +424,6 @@ function ToolFallbackMcpApp({
   );
 }
 
-/** Outside ToolFallbackContent, like the widget: the way back in shows with the card collapsed. */
 function ToolFallbackMcpSignIn({
   serverId,
   name,

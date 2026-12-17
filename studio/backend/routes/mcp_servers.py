@@ -1072,7 +1072,6 @@ async def import_mcp_servers(
 
 
 def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
-    # Same reach as a local command, which can already read the environment and the home folder.
     return not (via_api_key or no_credential) and is_owner_context() and stdio_mcp_enabled()
 
 
@@ -1107,7 +1106,6 @@ def _import_config(
             errors.append(f"{entry.display_name}: {exc.detail}")
             continue
         use_oauth = entry.use_oauth and not is_stdio(url)
-        # A remote server copied from another app without a header signs in on first use there.
         if web_sign_in and not is_stdio(url) and not headers:
             use_oauth = True
         credential = _credential(url, headers, use_oauth)
@@ -1139,7 +1137,6 @@ def list_local_mcp_servers(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    """Servers set up in Claude, Cursor or Codex on this computer that Studio does not have yet."""
     if not _may_read_this_computer(via_api_key, no_credential):
         return []
     saved = {row["url"] for row in mcp_servers_db.list_servers()}
@@ -1594,7 +1591,6 @@ async def _on_signed_in(server: dict, tools, session: Optional[str]) -> None:
     if not _row_still_matches(server["id"], server, ignore = frozenset({"is_enabled"})):
         raise mcp_connectors.SignInError("Connector settings changed. Please sign in again.")
     if session is None:
-        # The server answered without a sign-in: keep it as a plain connector, not a signed-out one.
         changes = dict.fromkeys(
             ("oauth_flow", "oauth_session", "oauth_client_id", "oauth_client_secret"), None
         )

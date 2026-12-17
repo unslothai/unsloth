@@ -209,7 +209,6 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const [urlTouched, setUrlTouched] = useState(false);
   const [advancedToggled, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
   const set = (patch: Partial<ConnectValues>) => setValues((current) => ({ ...current, ...patch }));
-  // Open when the provider asked for the user's own OAuth app, and never hide a client that was typed in.
   const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
   const advancedHeaders = custom && Object.keys(editing?.headers ?? {}).length > 1;
