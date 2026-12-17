@@ -143,6 +143,26 @@ def _unsloth_trainer_class():
             node.body = [method]
             node.decorator_list = []
             body.append(node)
+    # Also lift top-level helpers and constants the lifted code reaches (new ones included), so a
+    # helper added beside create_optimizer is run from source instead of failing the name check.
+    top_level = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            top_level[node.name] = node
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    top_level[target.id] = node
+    while True:
+        reached = [
+            top_level[name]
+            for name in _unbound_names(body, ns)
+            if name in top_level and top_level[name] not in body
+        ]
+        if not reached:
+            break
+        body.extend(reached)
+    body.sort(key = lambda node: node.lineno)
     for node in ast.walk(ast.Module(body = body, type_ignores = [])):
         if _is_optimizer_import(node):
             _load_optimizer_module(
@@ -151,8 +171,8 @@ def _unsloth_trainer_class():
     unbound = _unbound_names(body, ns)
     assert not unbound, (
         f"unsloth/trainer.py code lifted here reads {unbound}, which this namespace does not define: "
-        "import them in trainer.py from unsloth.optimizers (bound automatically) or list the helper "
-        "or constant in _HELPERS / _CONSTANTS"
+        "import them in trainer.py from unsloth.optimizers (bound automatically); top-level "
+        "helpers and constants of trainer.py are lifted automatically"
     )
     exec(compile(ast.Module(body = body, type_ignores = []), path, "exec"), ns)
     return ns["UnslothTrainer"]
