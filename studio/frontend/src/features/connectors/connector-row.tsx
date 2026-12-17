@@ -53,14 +53,14 @@ export function ConnectorRow({
         type="button"
         onClick={onOpen}
         aria-label={`${t("shell.search.footer.open")} ${server.display_name}`}
-        className="flex min-w-0 flex-1 items-center gap-4 rounded-xl py-4 ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-4 rounded-xl py-[calc(15px*var(--ui-space-scale,1))] ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <AppIcon connectorId={connectorId} name={server.display_name} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[15px] leading-5 font-medium" title={server.display_name}>
+        <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
+          <span className="truncate text-[15px] leading-[20px] font-medium" title={server.display_name}>
             {server.display_name}
           </span>
-          <ConnectionStatusLine status={line} className="flex-wrap overflow-hidden [overflow-wrap:anywhere]" />
+          <ConnectionStatusLine status={line} className="min-h-[calc(20px*var(--ui-space-scale,1))] flex-wrap items-center overflow-hidden leading-[20px] [overflow-wrap:anywhere]" />
         </div>
       </button>
       {needsSignIn && (

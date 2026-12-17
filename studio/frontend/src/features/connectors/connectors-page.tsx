@@ -741,11 +741,11 @@ export function ConnectorsPage() {
                 <TooltipTrigger asChild={true}>
                   <Button
                     type="button" variant="ghost" size="sm"
-                    className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    className="h-[calc(22px*var(--ui-space-scale,1))] gap-1 px-1.5 text-[13px] text-muted-foreground hover:text-foreground"
                     disabled={checkingAny}
                     onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
                   >
-                    {checkingAny ? <Spinner className="size-3" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3" />}
+                    {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
                     {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
                   </Button>
                 </TooltipTrigger>

@@ -10,10 +10,8 @@ import { buildConnectorGallery, googleAppTiles, googleWorkspaceMatches } from ".
 import { GOOGLE_WORKSPACE_ID } from "./google-workspace";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 
-const GOOGLE_PREFIX = /^Google /;
-
 export const APP_ROW_CLASS =
-  "group/tile flex min-w-0 items-center gap-4 rounded-xl px-3 py-4 text-start transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
+  "group/tile flex min-w-0 items-center gap-4 rounded-xl px-3 py-[calc(15px*var(--ui-space-scale,1))] text-start transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
 
 function Tile({ id, label, description, onClick }: {
   id: string;
@@ -24,10 +22,10 @@ function Tile({ id, label, description, onClick }: {
   return (
     <button type="button" onClick={onClick} data-connector-tile={id} className={APP_ROW_CLASS}>
       <AppIcon connectorId={id} name={label} />
-      {/* Two 20px lines beside the 40px icon keep every row at 72px. */}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[15px] leading-5 font-medium text-foreground">{label}</span>
-        <span className="truncate text-sm leading-5 text-muted-foreground">{description}</span>
+      {/* Two 20px lines, a 2px gap and 15px padding make 72px rows at the default UI size. */}
+      <span className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
+        <span className="truncate text-[15px] leading-[20px] font-medium text-foreground">{label}</span>
+        <span className="truncate text-sm leading-[20px] text-muted-foreground">{description}</span>
       </span>
       <HugeiconsIcon
         icon={id === GOOGLE_WORKSPACE_ID ? ChevronRightStandardIcon : PlusSignIcon}
@@ -61,7 +59,7 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
     ? [{
         id: GOOGLE_WORKSPACE_ID,
         label: "Google Workspace",
-        description: catalog.filter((entry) => entry.category === "google").map((entry) => entry.name.replace(GOOGLE_PREFIX, "")).join(" · "),
+        description: "Gmail · Drive · Calendar · Docs",
         onClick: onGoogle,
       }]
     : [];
