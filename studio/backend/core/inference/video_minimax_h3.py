@@ -680,7 +680,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     color = {}
     if (
         name.startswith("yuv")
-        and frame.colorspace == 1
+        and frame.colorspace == 1  # AVCOL_SPC_BT709
         and os.environ.get("UNSLOTH_H3_REF_VIDEO_BT709", "1") != "0"
     ):
         # Equal matrices skip sws_setColorspaceDetails (BT.601 result); DEFAULT forces the tagged inverse for RGB.
