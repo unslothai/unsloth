@@ -4,6 +4,7 @@
 import contextlib
 import hashlib
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -288,6 +289,87 @@ def test_an_automatic_job_checks_every_new_document_before_embedding_any(
     assert _row(late["good"])[0].startswith("llama-server:")
     assert _row(late["bad"])[0] == embeddings.embedding_identity(other)
     assert sum(texts == ["same model"] for model, texts in models["encoded"] if model == OLD) == 1
+
+
+@pytest.mark.parametrize(
+    "starts_before_snapshot, first_encode_seconds, rewrites",
+    [(True, 1.25, 1), (True, 0.75, 2), (False, 1.25, 2)],
+    ids = ["pending_at_snapshot", "refresh_not_due", "pending_at_refresh"],
+)
+def test_automatic_refresh_rechecks_uploads_that_finish_at_an_existing_rowid(
+    models, tmp_path, monkeypatch, starts_before_snapshot, first_encode_seconds, rewrites
+):
+    other = "org/other-embedder"
+    monkeypatch.setitem(WIDTHS, other, WIDTHS[OLD])
+    scope = store.kb_scope("K17c")
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
+    originals = [_ingest(tmp_path, scope, f"{n}.txt", f"queued {n}") for n in range(4)]
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: False)
+    clock = SimpleNamespace(now = 0.0, monotonic = lambda: clock.now)
+    monkeypatch.setattr(reembed, "time", clock)
+    parse = ingestion.parsers.parse
+    entered, release = threading.Event(), threading.Event()
+    upload = tmp_path / "late.txt"
+    upload.write_text("different model", encoding = "utf-8")
+
+    def pause_upload(path):
+        entered.set()
+        assert release.wait(5)
+        return parse(path)
+
+    monkeypatch.setattr(ingestion.parsers, "parse", pause_upload)
+    late = None
+
+    def start_upload():
+        document_id, job_id = ingestion.start_ingestion(
+            scope, None, None, upload.name, str(upload), model_name = other, background = True
+        )
+        assert entered.wait(5)
+        with _connect() as c:
+            row = c.execute(
+                "SELECT rowid, status FROM documents WHERE id=?", (document_id,)
+            ).fetchone()
+            assert row["status"] == "pending"
+        return document_id, job_id, row["rowid"]
+
+    if starts_before_snapshot:
+        late = start_upload()
+    encode = embeddings.encode
+
+    def finish_upload_during_encode(texts, model_name, **kw):
+        nonlocal late
+        if model_name == OLD and texts == ["queued 3"]:
+            if late is None:
+                late = start_upload()
+            clock.now = first_encode_seconds
+        finish_text = "queued 3" if starts_before_snapshot else "queued 2"
+        if model_name == OLD and texts == [finish_text]:
+            document_id, job_id, original_rowid = late
+            worker = ingestion._workers[job_id]
+            release.set()
+            worker.join(timeout = 5)
+            with _connect() as c:
+                row = c.execute(
+                    "SELECT rowid, status FROM documents WHERE id=?", (document_id,)
+                ).fetchone()
+                assert (row["rowid"], row["status"]) == (original_rowid, "completed")
+        if model_name == OLD and texts == ["queued 2"]:
+            clock.now = 2.5
+        return encode(texts, model_name, **kw)
+
+    monkeypatch.setattr(embeddings, "encode", finish_upload_during_encode)
+    calls = _count_scans(monkeypatch)
+    try:
+        reembed.start(embeddings.embedding_identity(OLD))
+        reembed._jobs["reembed"].thread.join(timeout = 10)
+    finally:
+        release.set()
+
+    state = reembed.status()
+    assert (state["status"], state["done"], state["failed"]) == ("cancelled", rewrites, 0)
+    assert sum(_row(doc)[0] == embeddings.embedding_identity(OLD) for doc in originals) == rewrites
+    assert _row(late[0])[0] == embeddings.embedding_identity(other)
+    assert calls["scan"] == 2  # startup count and initial snapshot only
 
 
 def test_failures_keep_the_old_index_and_only_a_streak_ends_the_job(models, tmp_path, monkeypatch):
