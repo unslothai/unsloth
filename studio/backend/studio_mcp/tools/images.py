@@ -185,7 +185,8 @@ async def generate_image(
         Optional[int],
         Field(
             description = "Resolution every input image of an edit or reference is resized to, whatever its own size; "
-            "one of studio_status image.reference_resolutions. Lower uses less memory per image and keeps less detail."
+            "one of studio_status image.reference_resolutions. Lower uses less memory per image and keeps less detail. "
+            "An edit with no width and height also renders at this resolution: pass both to keep the output size."
         ),
     ] = None,
     strength: Optional[float] = None,

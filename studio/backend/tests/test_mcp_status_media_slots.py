@@ -3,6 +3,8 @@
 
 """studio_status image and video slots carry what an agent needs to call the generate tools right: workflows, the defaults an omitted value resolves to, the size multiple, the image cap, the prompt tip and the video controls."""
 
+import pytest
+
 from studio_mcp.outputs import ImageSlot, VideoSlot
 from studio_mcp.tools.status import BUILDERS, _media, _placed
 
@@ -74,6 +76,12 @@ def test_image_slot_drops_malformed_fields():
     assert slot.reference_resolutions == [1024]
     assert slot.workflows == ["txt2img"]
     assert slot.prompt_hint is None
+
+
+@pytest.mark.parametrize("value", [512, "512", {"512": True}, None])
+def test_image_slot_reads_a_non_list_of_reference_resolutions_as_none_offered(value):
+    payload = {**IMAGE_STATUS, "conditioning": {"reference_resolutions": value}}
+    assert _media(ImageSlot, payload).reference_resolutions == []
 
 
 def test_video_slot_reads_controls_and_size_presets():

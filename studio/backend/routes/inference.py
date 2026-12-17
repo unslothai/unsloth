@@ -57759,8 +57759,8 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
 
 
 async def _input_image_memory_remedies(request: Any, backend: Any, status: Any) -> list[str]:
-    """What lowers the memory a request's input images take. Each is resized to the reference resolution, so neither
-    smaller files nor fewer steps do."""
+    """What to try when a request with input images runs out of memory, or [] for the general text. Each image is
+    resized to the reference resolution, so neither smaller files nor fewer steps help."""
     from core.inference.diffusion_conditioning import DEFAULT_REFERENCE_RESOLUTION
 
     if request.init_image is None:
@@ -57777,6 +57777,11 @@ async def _input_image_memory_remedies(request: Any, backend: Any, status: Any) 
     used = request.reference_resolution or DEFAULT_REFERENCE_RESOLUTION
     if allowed and not redraw and min(allowed) < used:
         remedies.append("a lower reference detail (reference_resolution in the API)")
+    if not remedies:
+        return []
+    remedies.append("a smaller size")
+    if max(request.batch_size, len(request.prompts or ()), len(request.seeds or ())) > 1:
+        remedies.append("a smaller batch")
     return remedies
 
 
@@ -57791,10 +57796,9 @@ def _generate_failure_detail(message: str, memory_remedies: Sequence[str] = ()) 
     for needles, detail in _GENERATE_FAILURE_CLASSES:
         if any(_failure_text_mentions(text, n) for n in needles):
             if memory_remedies and detail == _GENERATE_OOM_DETAIL:
-                detail = (
-                    f"The device ran out of memory. Try {', '.join(memory_remedies)}, a smaller size, "
-                    "or a smaller batch."
-                )
+                *most, last = memory_remedies
+                listed = f"{', '.join(most)}{',' if len(most) > 1 else ''} or {last}"
+                detail = f"The device ran out of memory. Try {listed}."
             return f"{_GENERATE_FAILURE_FALLBACK} {detail}"
     return _GENERATE_FAILURE_FALLBACK
 

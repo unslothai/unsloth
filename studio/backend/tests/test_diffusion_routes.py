@@ -697,16 +697,33 @@ _TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "refere
 @pytest.mark.parametrize(
     "body, sizes, remedies",
     [
-        (_TWO_IMAGES, _SIZES, f"fewer input images, {_DETAIL}, a smaller size, or"),
-        ({**_TWO_IMAGES, "workflow": "edit"}, _SIZES, f"fewer input images, {_DETAIL}, a smaller"),
-        ({"init_image": "a"}, _SIZES, f"{_DETAIL}, a smaller size, or"),
+        (_TWO_IMAGES, _SIZES, f"fewer input images, {_DETAIL}, or a smaller size."),
+        (
+            {**_TWO_IMAGES, "workflow": "edit", "batch_size": 2},
+            _SIZES,
+            f"fewer input images, {_DETAIL}, a smaller size, or a smaller batch.",
+        ),
+        (
+            {**_TWO_IMAGES, "seeds": [1, 2]},
+            _SIZES,
+            f"fewer input images, {_DETAIL}, a smaller size, or a smaller batch.",
+        ),
+        ({"init_image": "a"}, _SIZES, f"{_DETAIL} or a smaller size."),
         # Already at the lowest, or an engine / family without the control: only what applies.
-        ({**_TWO_IMAGES, "reference_resolution": 512}, _SIZES, "fewer input images, a smaller"),
-        (_TWO_IMAGES, [], "fewer input images, a smaller size, or"),
+        (
+            {**_TWO_IMAGES, "reference_resolution": 512},
+            _SIZES,
+            "fewer input images or a smaller size.",
+        ),
+        (_TWO_IMAGES, [], "fewer input images or a smaller size."),
         # No remedy of their own: the general text.
-        ({}, _SIZES, "a smaller size, fewer steps, or"),
-        ({"init_image": "a"}, [], "a smaller size, fewer steps, or"),
-        ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size, fewer steps, or"),
+        ({}, _SIZES, "a smaller size, fewer steps, or a smaller batch."),
+        ({"init_image": "a"}, [], "a smaller size, fewer steps, or a smaller batch."),
+        (
+            {"init_image": "a", "mask_image": "m"},
+            _SIZES,
+            "a smaller size, fewer steps, or a smaller batch.",
+        ),
     ],
 )
 @pytest.mark.parametrize("loras", [{}, {"loras": []}])
