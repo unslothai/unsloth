@@ -315,7 +315,7 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
 
 
 def start_remote_access(app_state) -> dict:
-    """Schedule a settings-owned start. Repeated requests are idempotent."""
+    """Schedule a settings-owned start, or a retry of a failed launch tunnel. Repeated settings starts are idempotent."""
     global _start_worker, _start_worker_admission
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
