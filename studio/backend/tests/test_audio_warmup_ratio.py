@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import sys
 import types
@@ -74,3 +75,19 @@ def test_audio_warmup(trainer, tmp_path, steps, ratio, want_steps, want_ratio):
     )
     assert config.get("warmup_steps") == want_steps
     assert config.get("warmup_ratio") == want_ratio
+
+
+def test_audio_warmup_ratio_without_warmup_ratio_field(trainer, tmp_path, monkeypatch):
+    import transformers
+
+    @dataclasses.dataclass
+    class _NoRatioArgs:  # transformers 5.2+ shape
+        warmup_steps: float = 0
+
+    monkeypatch.setattr(transformers, "TrainingArguments", _NoRatioArgs)
+    config = trainer._build_audio_training_args(
+        {"warmup_steps": None, "warmup_ratio": 0.1, "max_steps": 8, "optim": "adamw_torch"},
+        str(tmp_path),
+    )
+    assert config.get("warmup_steps") == 0.1
+    assert "warmup_ratio" not in config
