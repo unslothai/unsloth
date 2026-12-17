@@ -848,8 +848,7 @@ class LlamaServerBackend:
         # even if the configured companion repo changes during startup.
         binary = self._resolve_binary()
         model_path = self._resolve_model_path(model_name)
-        repo = self._model_repo
-        self._force_cpu = repo is not None and repo in self._cpu_fallback_repos
+        self._force_cpu = self._model_repo in self._cpu_fallback_repos
         use_gpu = self._use_gpu()
         while True:
             self._on_gpu = False
@@ -869,9 +868,7 @@ class LlamaServerBackend:
                 if not use_gpu or not self._on_gpu or config.embed_device_requires_gpu():
                     raise
                 logger.warning("embed server GPU start failed; falling back to CPU")
-                if repo is not None:
-                    self._cpu_fallback_repos.add(repo)
-                self._force_cpu = True
+                self._remember_cpu_fallback()
                 use_gpu = False
             else:
                 return
@@ -1099,7 +1096,10 @@ class LlamaServerBackend:
         model_name: str | None = None,
     ) -> dict:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        # One transport retry. If the retry is this repo's first GPU crash,
+        # allow one more attempt to distinguish a reaped process from #13663.
+        crashed_repo = None
+        for attempt in range(3):
             with self._serve_lock:
                 # Held across readiness AND the request, so a swap can only land between whole requests.
                 self._ensure_ready(model_name)
@@ -1112,13 +1112,19 @@ class LlamaServerBackend:
                 except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as e:
                     last_exc = e
                     crashed = not isinstance(e, httpx.TimeoutException) and self._server_exited()
-                    if attempt == 0:
+                    if crashed and self._on_gpu and not config.embed_device_requires_gpu():
+                        if crashed_repo is not None and crashed_repo == self._model_repo:
+                            logger.warning(
+                                "embed server crashed twice on the GPU; continuing on CPU"
+                            )
+                            self._remember_cpu_fallback()
+                            self._restart(model_name)
+                            return self._post_active(path, payload, model_name)
+                        crashed_repo = self._model_repo
+                    elif attempt:
+                        break
+                    if attempt < 2:
                         self._restart(model_name)
-                        continue
-                    # A second crash is the GPU build failing on this input, not the reaper (#13663).
-                    if crashed and self._fall_back_to_cpu():
-                        self._restart(model_name)
-                        return self._post_active(path, payload, model_name)
                 except httpx.HTTPStatusError as e:
                     body = e.response.text[:500] if e.response is not None else ""
                     raise RuntimeError(
@@ -1145,14 +1151,10 @@ class LlamaServerBackend:
         )
         return True
 
-    def _fall_back_to_cpu(self) -> bool:
-        if not self._on_gpu or self._force_cpu or config.embed_device_requires_gpu():
-            return False
-        logger.warning("llama-server embedder crashed twice on the GPU; continuing on CPU")
+    def _remember_cpu_fallback(self) -> None:
         if self._model_repo is not None:
             self._cpu_fallback_repos.add(self._model_repo)
         self._force_cpu = True
-        return True
 
     def encode(
         self,
