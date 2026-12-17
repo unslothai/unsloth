@@ -73,6 +73,7 @@ import {
   RECOMMENDED_SAMPLING_KEYS,
   type PresetOwnedParams,
   getPresetOwnedParams,
+  isSamePresetConfig,
   isRecommendedSamplingKey,
   getPresetSource,
 } from "../presets/preset-policy";
@@ -945,8 +946,8 @@ function flushPreHydrationSettings(): void {
   saveSettingsPatch(patch);
 }
 
-function persistGlobalSetting(key: string, raw: string): void {
-  const changed = readStorageValue(key) !== raw;
+function persistGlobalSetting(key: string, raw: string, pillChanged = false): void {
+  const changed = pillChanged || readStorageValue(key) !== raw;
   if (!mirroredSettingsHydrated || changed) {
     mirrorSettingToBackend(key, raw);
   }
@@ -959,7 +960,10 @@ function persistGlobalSetting(key: string, raw: string): void {
 function persistSetting(key: string, raw: string): void {
   if (MODEL_PILL_STORAGE_KEYS.has(key) && !savingSideEffect) rememberModelPill(key, raw === "true");
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
-  const writeGlobal = () => persistGlobalSetting(key, raw);
+  // Model memory can restore a different choice from the cached installation default.
+  const pill = MODEL_PILL_BY_STORAGE_KEY.get(key);
+  const pillChanged = pill !== undefined && useChatRuntimeStore.getState()[pill] !== (raw === "true");
+  const writeGlobal = () => persistGlobalSetting(key, raw, pillChanged);
   if (
     mirrored &&
     captureThreadScopedEdit(
@@ -7667,15 +7671,19 @@ function adoptParamsFromAnotherWindow(
     ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key))
     : null;
   discardSupersededParams(checkpoint, received, presetKeys, samplingHolds);
-  if (live && isPlainObject(samplingHolds)) {
+  const holds = isPlainObject(samplingHolds) ? samplingHolds : undefined;
+  const changesCustomPreset = live && state.activePresetSource === "custom" &&
+    !isSamePresetConfig(state.params, { ...state.params, ...adopted });
+  if (live && (holds || changesCustomPreset)) {
     // The policy also covers keys whose value did not move. The chat's own
     // values stay in its snapshot and are restored on top of these defaults.
     const held = new Set(
       state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
     );
-    let moved = false;
+    // A selected custom preset already holds every key, even before a slider moves.
+    let moved = changesCustomPreset;
     for (const key of RECOMMENDED_SAMPLING_KEYS) {
-      const hold = samplingHolds[key];
+      const hold = holds?.[key];
       if (typeof hold !== "boolean") continue;
       if (!state.settingsHydrated) {
         if (hold) releasedBeforeHydration.delete(key);

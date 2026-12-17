@@ -532,3 +532,39 @@ test("a received preset that shares only Max Tokens leaves no model cap after sw
   state.setParams({ ...state.params, checkpoint: MODEL }, { fromModelDefaults: true });
   assert.equal(useChatRuntimeStore.getState().paramsByModel[id]?.maxTokens, undefined);
 });
+
+test("remote edits to a selected custom preset survive switching to a fresh model", () => {
+  const params = { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.4 };
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {}, customPresets: [{ name: "Mine", params }],
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+  });
+  const state = useChatRuntimeStore.getState();
+  state.setParams(params, { fromPreset: true, pinsSampling: true });
+  state.setActivePreset("Mine");
+  state.setActivePresetSource("custom");
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}',
+    samplingHolds: { temperature: true },
+  }));
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.temperature, 0.2);
+  after.setParams({ ...after.params, checkpoint: "model/fresh" }, { fromModelDefaults: true });
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+  assert.equal(after.activePresetSource, "modified");
+  assert.ok(after.presetEditedKeys.includes("temperature"));
+});
+
+test("a click overriding model memory is announced even when it matches the cached default", () => {
+  localStorageFake.set(CHAT_TOOLS_ENABLED_KEY, "false");
+  localStorageFake.delete(CROSS_WINDOW_EDIT_KEY);
+  useChatRuntimeStore.setState({ supportsTools: true, toolsEnabled: true });
+  const state = useChatRuntimeStore.getState();
+  state.setToolsEnabled(false);
+  const event = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  const edit = JSON.parse(event ?? "null");
+  assert.equal(edit?.key, CHAT_TOOLS_ENABLED_KEY);
+  assert.equal(edit?.raw, "false");
+  state.setToolsEnabled(false);
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), event);
+});
