@@ -125,6 +125,10 @@ from core.inference.lookup_tables import (
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
 from core.inference.stream_errors import (
+    DEGENERATE_OUTPUT_MESSAGE,
+    DEGENERATE_OUTPUT_MESSAGE_NO_RESET,
+    DegenerateRunDetector,
+    LlamaStreamError,
     is_tool_parse_rejection,
     stopping_word_from_chunk,
     stream_error_from_chunk,
@@ -53086,6 +53090,42 @@ class LlamaCppBackend:
             return None
         return slot
 
+    def _processing_slot(self) -> Optional[int]:
+        """The one slot GET /slots reports busy, None when it cannot tell (several busy, endpoint off)."""
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/slots",
+                headers = self._auth_headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            if resp.status_code != 200:
+                return None
+            busy = [
+                s.get("id") for s in resp.json() if isinstance(s, dict) and s.get("is_processing")
+            ]
+        except Exception:
+            return None
+        return busy[0] if len(busy) == 1 and type(busy[0]) is int else None
+
+    def _abort_degenerate_stream(self, response) -> None:
+        """Ends a stream that degenerated into one repeated character (NaN logits) and erases the slot that produced it,
+        so the next turn neither restores the poisoned state nor gets the run saved as a reply. Always raises."""
+        slot = self._processing_slot()
+        with contextlib.suppress(Exception):
+            response.close()
+        # the erase waits in llama-server until the cancelled task has left the slot
+        erased = slot is not None and self.release_idle_chat_slot(self.base_url, slot)
+        logger.warning(
+            "llama-server output degenerated into one repeated character; stream cancelled, slot %s %s",
+            slot,
+            "erased" if erased else "not erased",
+        )
+        raise LlamaStreamError(
+            DEGENERATE_OUTPUT_MESSAGE if erased else DEGENERATE_OUTPUT_MESSAGE_NO_RESET
+        )
+
     def release_idle_chat_slot(self, base_url: str, slot: int) -> bool:
         """Erases the cached slot of a round only on the decoding server (a reload renumbers slots) and needs --slot-save-path; a timeout can cost the chat its prefix."""
         if (
@@ -53412,6 +53452,7 @@ class LlamaCppBackend:
                 first_token_deadline,
             ):
                 buffer = ""
+                _degenerate = DegenerateRunDetector()
                 has_content_tokens = False
                 # Track content separately: a literal `</think>` can appear in the answer.
                 answer_text = ""
@@ -53500,6 +53541,8 @@ class LlamaCppBackend:
                                 # sends these as "reasoning_content"; wrap
                                 # in <think> tags for the frontend parser.
                                 reasoning = delta.get("reasoning_content", "")
+                                if reasoning and _degenerate.feed(reasoning):
+                                    self._abort_degenerate_stream(response)
                                 if reasoning:
                                     reasoning_text += reasoning
                                     if not in_thinking:
@@ -53525,6 +53568,8 @@ class LlamaCppBackend:
                                     yield cumulative
 
                                 token = delta.get("content", "")
+                                if token and _degenerate.feed(token):
+                                    self._abort_degenerate_stream(response)
                                 if (
                                     token
                                     and answer_stops is not None
@@ -55075,6 +55120,7 @@ class LlamaCppBackend:
                     for truncation in _respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
+                    _degenerate = DegenerateRunDetector()
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
@@ -55338,6 +55384,8 @@ class LlamaCppBackend:
                                 # ── Reasoning tokens ──
                                 # Reasoning streams live except while DRAINING: it is orthogonal to tool detection, and the route resets prev_text on tool_start so think stays a monotonic prefix.
                                 reasoning = delta.get("reasoning_content", "")
+                                if reasoning and _degenerate.feed(reasoning):
+                                    self._abort_degenerate_stream(response)
                                 if reasoning:
                                     if _reasoning_started_at is None:
                                         _reasoning_started_at = time.monotonic()
@@ -55386,6 +55434,8 @@ class LlamaCppBackend:
 
                                 # ── Content tokens ──
                                 token = delta.get("content", "")
+                                if token and _degenerate.feed(token):
+                                    self._abort_degenerate_stream(response)
                                 if (
                                     token
                                     and answer_stops is not None
@@ -57932,6 +57982,7 @@ class LlamaCppBackend:
                     for truncation in _final_respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
+                    _degenerate = DegenerateRunDetector()
                     if not stream_payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
                     chunks = self._iter_text_cancellable(
@@ -58015,6 +58066,8 @@ class LlamaCppBackend:
                                         _metadata_finish_reason = _fr
 
                                     reasoning = delta.get("reasoning_content", "")
+                                    if reasoning and _degenerate.feed(reasoning):
+                                        self._abort_degenerate_stream(response)
                                     if reasoning:
                                         if _final_reasoning_started_at is None:
                                             _final_reasoning_started_at = time.monotonic()
@@ -58042,6 +58095,8 @@ class LlamaCppBackend:
                                         yield {"type": "content", "text": cumulative}
 
                                     token = delta.get("content", "")
+                                    if token and _degenerate.feed(token):
+                                        self._abort_degenerate_stream(response)
                                     if (
                                         token
                                         and answer_stops is not None
