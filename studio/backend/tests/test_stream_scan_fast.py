@@ -508,7 +508,6 @@ _SYNOPSIS = "Usage: kt [OPTIONS] COMMAND [ARGS]...\n\nOptions:\n  --help  Show t
 
 
 def _args_may_strip(text, gate) -> bool:
-    """With UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS on, only a ``NAME[ARGS]`` whose name a strip may promote falls back."""
     if not (parser._STREAM_SCAN_FAST and parser._STREAM_NONCALL_MARKERS):
         return True
     return any(

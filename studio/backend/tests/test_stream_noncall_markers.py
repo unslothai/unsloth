@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS: keep ``<thinking>``/``[THINKING]``, non-tool DeepSeek
-``<｜...｜>`` tokens, and inactive-name ``NAME[ARGS]`` prose on the incremental streaming scan,
-while preserving byte-identical output on every prefix, split chunk boundary, rewind, and real call.
-"""
-
 import os
 import random
 import subprocess
