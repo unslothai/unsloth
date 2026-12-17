@@ -221,6 +221,13 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://huggingface.co/mcp?login",
         "https://huggingface.co/docs/hub/en/hf-mcp-server",
     ),
+    _popular(
+        "canva",
+        "Canva",
+        "Create and edit designs.",
+        "https://mcp.canva.com/mcp",
+        "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
+    ),
     _google(
         "gmail",
         "Gmail",
@@ -255,32 +262,11 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://support.atlassian.com/atlassian-rovo-mcp-server/",
     ),
     _work(
-        "canva",
-        "Canva",
-        "Create and edit designs.",
-        "https://mcp.canva.com/mcp",
-        "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
-    ),
-    _work(
         "airtable",
         "Airtable",
         "View and update records.",
         "https://mcp.airtable.com/mcp",
         "https://support.airtable.com/docs/using-the-airtable-mcp-server",
-    ),
-    _work(
-        "clickup",
-        "ClickUp",
-        "Manage tasks, docs and comments.",
-        "https://mcp.clickup.com/mcp",
-        "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
-    ),
-    _work(
-        "monday",
-        "monday.com",
-        "Work with boards and items.",
-        "https://mcp.monday.com/mcp",
-        "https://support.monday.com/hc/en-us/articles/28588158981266",
     ),
     _work(
         "intercom",
@@ -309,6 +295,20 @@ CONNECTORS: tuple[Connector, ...] = (
         "Query and manage databases.",
         "https://mcp.supabase.com/mcp",
         "https://supabase.com/docs/guides/getting-started/mcp",
+    ),
+    _work(
+        "monday",
+        "monday.com",
+        "Work with boards and items.",
+        "https://mcp.monday.com/mcp",
+        "https://support.monday.com/hc/en-us/articles/28588158981266",
+    ),
+    _work(
+        "clickup",
+        "ClickUp",
+        "Manage tasks, docs and comments.",
+        "https://mcp.clickup.com/mcp",
+        "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
     ),
 )
 

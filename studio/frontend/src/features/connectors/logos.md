@@ -1,6 +1,6 @@
 # Connector artwork
 
-Studio serves these files from `public/connector-logos`. The gallery, setup,
+Studio serves these files from `public/connector-logos` with a one-day cache, so bump `LOGO_VERSION` in `connector-layout.tsx` when replacing one. The gallery, setup,
 app rows, details and chat picker all use `ConnectorLogo` in
 `connector-layout.tsx`. Adding an app to the SVG or PNG list keeps requests
 for its artwork on the Studio origin.
@@ -9,7 +9,7 @@ for its artwork on the Studio origin.
 | --- | --- |
 | Dropbox | [Dropbox logo kit](https://brand.dropbox.com/logo), `Logos/Dropbox/Glyph/Glyph_128.svg`. The file includes transparent padding. |
 | Discord | [Discord branding](https://discord.com/branding), `Discord-Symbol-Blurple.svg`. |
-| Hugging Face | `https://huggingface.co/front/assets/huggingface_logo-noborder.svg`. |
+| Hugging Face | Reuses the model hub's `public/hub/profile/logo/hf.svg`. |
 | Stripe | stripe.com favicon (`favicon.svg` on `images.stripeassets.com`). |
 | Atlassian | Logo mark from the atlassian.com header (`#1868DB`). |
 | Airtable, Intercom, monday.com | [gilbarbara/logos](https://github.com/gilbarbara/logos): `airtable.svg`, `intercom-icon.svg`, `monday-icon.svg`. |

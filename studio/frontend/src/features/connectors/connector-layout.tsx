@@ -216,7 +216,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 }
 
 const SVG_LOGO_IDS = new Set([
-  "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
+  "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
   "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday",
 ]);
 
@@ -226,12 +226,16 @@ const PNG_LOGO_IDS = new Set([
 
 const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 
+// Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
+const LOGO_VERSION = 2;
+
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
   if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
-  if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png`;
-  return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg` : undefined;
+  if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
+  if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
+  return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
 
 export function ConnectorLogo({ connectorId, name, className }: {
@@ -259,6 +263,7 @@ export function ConnectorLogo({ connectorId, name, className }: {
       className={cn(
         "size-5 shrink-0 object-contain",
         connectorId === "dropbox" && "scale-[1.4]",
+        connectorId === "huggingface" && "scale-[1.25]",
         connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
         className,
       )}
