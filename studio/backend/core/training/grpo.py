@@ -600,11 +600,13 @@ def total_grpo_steps(
     epochs: float,
     max_steps: int,
 ) -> int:
-    """Each prompt is sampled num_generations times; one optimizer step takes batch_size * grad_accum completions."""
+    """Each prompt is sampled num_generations times; one optimizer step takes batch_size * grad_accum completions.
+    TRL's sampler drops a last batch of fewer prompts than a step needs, so the epoch length rounds down."""
     if max_steps and max_steps > 0:
         return int(max_steps)
     per_step = max(1, int(batch_size) * int(grad_accum))
-    per_epoch = math.ceil(max(0, int(num_prompts)) * max(1, int(num_generations)) / per_step)
+    prompts_per_step = max(1, per_step // max(1, int(num_generations)))
+    per_epoch = max(1, max(0, int(num_prompts)) // prompts_per_step)
     return max(1, math.ceil(per_epoch * float(epochs or 1)))
 
 

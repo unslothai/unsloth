@@ -427,6 +427,14 @@ def test_total_steps_count_every_generation():
     assert grpo.total_grpo_steps(100, 4, 2, 4, 1, 7) == 7
 
 
+def test_total_steps_drop_the_partial_last_prompt_batch_like_trl():
+    grpo = _grpo_module()
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 1, 0) == 5
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 2, 0) == 10
+    assert grpo.total_grpo_steps(7473, 4, 2, 4, 1, 0) == 3736
+    assert grpo.total_grpo_steps(1, 4, 2, 4, 1, 0) == 1
+
+
 def test_rl_metrics_from_logs():
     grpo = _grpo_module()
     assert grpo.rl_metrics_from_logs({"loss": 1.0, "learning_rate": 1e-5}) is None
