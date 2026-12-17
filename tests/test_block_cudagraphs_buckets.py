@@ -287,6 +287,9 @@ def test_collator_not_wrapped(monkeypatch, why):
 
     if why == "graphs_off":
         monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "off")
+    # Padding-free collators are wrapped only while packed rows may take graphs
+    # (test_block_cudagraphs_packed_buckets.py covers that side).
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", False)
     trainer = Trainer()
     trainer.args = Args()
     trainer.data_collator = collator = Collator()

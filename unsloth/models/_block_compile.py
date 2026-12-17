@@ -652,7 +652,29 @@ _BUCKETS_PER_OCTAVE = max(0, min(_BUCKETS_PER_OCTAVE, 64))
 _BUCKET_MAX_SHAPES = 24
 # padded: micro batches padded to a bucket; extra_tokens: padding tokens they added; skipped: training
 # micro batches left as they were (packed rows, a 4-D mask, unknown layout).
-BUCKET_STATS = {"padded": 0, "extra_tokens": 0, "kept": 0, "skipped": 0}
+BUCKET_STATS = {"padded": 0, "packed": 0, "extra_tokens": 0, "kept": 0, "skipped": 0}
+# Packed / padding-free rows ([1, total] with packed_seq_lengths) bucket too, so their attention metadata
+# has a few fixed shapes: the collator pads the total to a bucket length with one pad document (labels
+# -100, positions from 0), and the compiled block (prepare_packed_block) pads cu_seqlens to a document
+# count bucket with empty documents and passes the total as max_seqlen (an upper bound; varlen attention
+# computes each document over its own rows only). UNSLOTH_BLOCK_CUDAGRAPHS_PACKED=0 keeps packed rows
+# unbucketed and graphs off for them, as before.
+_PACKED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACKED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+# Document count buckets: powers of two from _DOC_BUCKET_MIN (cu_seqlens holds bucket + 1 offsets).
+_DOC_BUCKET_MIN = 4
+
+
+def graph_doc_bucket(count):
+    """The document count a packed row's cu_seqlens pads to (>= count)."""
+    count = int(count)
+    if count <= _DOC_BUCKET_MIN:
+        return _DOC_BUCKET_MIN
+    return 1 << (count - 1).bit_length()
 
 
 def graph_bucket_length(length):
@@ -668,12 +690,24 @@ def graph_bucket_length(length):
 
 
 def _bucketed_shape(shape):
-    """True for a [batch, seq, hidden] block input whose seq length is a bucket length."""
+    """True for a [batch, seq, hidden] block input whose seq length is a bucket length (a packed row's
+    key adds its cu_seqlens length, a document count bucket + 1)."""
     return (
         _BUCKETS_PER_OCTAVE > 0
-        and len(shape) == 3
+        and len(shape) in (3, 4)
         and shape[1] > 1
         and graph_bucket_length(shape[1]) == shape[1]
+        and (len(shape) == 3 or graph_doc_bucket(shape[3] - 1) == shape[3] - 1)
+    )
+
+
+def packed_graph_layout(total):
+    """prepare_packed_block pads a packed row of `total` tokens to the static layout: graphs may still
+    engage, and the collator padded the row to a bucket length."""
+    return (
+        _PACKED_GRAPHS
+        and graph_buckets_wanted()
+        and graph_bucket_length(total) == total
     )
 
 
@@ -709,10 +743,11 @@ def bucket_training_inputs(
     inputs,
     training = None,
 ):
-    """Right-pads a padded training micro batch ([batch, seq] input_ids + attention_mask) to its bucket
-    length while graphs may engage. Pad tokens sit after every real token, so under the causal mask no
-    real token attends to them, and labels -100 keep them out of the loss and its token count. Returns
-    `inputs` unchanged for anything else (packed rows, embeddings input, a 4-D mask, eval).
+    """Right-pads a training micro batch to its bucket length while graphs may engage: a padded batch
+    ([batch, seq] input_ids + attention_mask), whose pad tokens sit after every real token so under the
+    causal mask no real token attends to them, or a packed row ([1, total] with packed_seq_lengths), whose
+    pad tokens form one extra document of their own. Labels -100 keep them out of the loss and its token
+    count. Returns `inputs` unchanged for anything else (embeddings input, a 4-D mask, eval).
     `training=None` reads `model.training`; the train dataloader's collator passes True, since the
     Trainer fetches the batches after an evaluation before switching the model back to train mode."""
     try:
@@ -724,7 +759,21 @@ def bucket_training_inputs(
             return inputs
         ids = inputs.get("input_ids")
         mask = inputs.get("attention_mask")
-        if (
+        lengths = inputs.get("packed_seq_lengths")
+        packed = (
+            _PACKED_GRAPHS
+            and isinstance(lengths, torch.Tensor)
+            and lengths.dim() == 1
+            and lengths.numel() > 0
+            and not lengths.is_floating_point()
+            and isinstance(ids, torch.Tensor)
+            and ids.dim() == 2
+            and ids.shape[0] == 1
+            and mask is None
+            and isinstance(inputs.get("position_ids"), torch.Tensor)
+            and inputs.get("cu_seqlens") is None
+        )
+        if not packed and (
             not isinstance(ids, torch.Tensor)
             or ids.dim() != 2
             or not isinstance(mask, torch.Tensor)
@@ -765,6 +814,18 @@ def bucket_training_inputs(
             elif key == "input_ids":
                 pad = getattr(getattr(model, "config", None), "pad_token_id", None)
                 fill = pad if isinstance(pad, int) and pad >= 0 else 0
+            elif key == "seq_idx" and packed:
+                # TRL's per-token document index: the pad tokens are the next document.
+                tail = (value[:, -1:] + 1).expand(batch, extra)
+                out[key] = torch.cat([value, tail], dim = 1)
+                continue
+            elif key == "position_ids" and packed:
+                # The pad document's own positions, from 0.
+                tail = torch.arange(extra, device = value.device, dtype = value.dtype).expand(
+                    batch, extra
+                )
+                out[key] = torch.cat([value, tail], dim = 1)
+                continue
             elif key == "position_ids":
                 tail = value[:, -1:] + torch.arange(
                     1, extra + 1, device = value.device, dtype = value.dtype
@@ -774,6 +835,28 @@ def bucket_training_inputs(
             else:
                 fill = 0
             out[key] = torch.nn.functional.pad(value, (0, extra), value = fill)
+        if packed:
+            if int(lengths.sum()) != length:
+                # A tail already outside the documents (pad_to_multiple_of): keep the row as it is.
+                BUCKET_STATS["skipped"] += 1
+                return inputs
+            out["packed_seq_lengths"] = torch.cat([lengths, lengths.new_tensor([extra])])
+            # TRL's flash kwargs describe the same documents: one more boundary at the bucket end.
+            for key in ("cu_seq_lens_q", "cu_seq_lens_k"):
+                cu = inputs.get(key)
+                if isinstance(cu, torch.Tensor) and cu.dim() == 1 and cu.numel() > 0:
+                    if int(cu[-1]) != length:
+                        BUCKET_STATS["skipped"] += 1
+                        return inputs
+                    # Trailing repeats of the end (empty documents some collators round up with)
+                    # move behind the pad document's end.
+                    real = int((cu != length).sum()) + 1
+                    new = torch.cat([cu[:real], cu.new_tensor([target])])
+                    out[key] = torch.cat([new, new[-1:].expand(cu.numel() + 1 - new.numel())])
+            for key in ("max_length_q", "max_length_k"):
+                if isinstance(inputs.get(key), int):
+                    out[key] = max(inputs[key], extra)
+            BUCKET_STATS["packed"] += 1
         BUCKET_STATS["padded"] += 1
         BUCKET_STATS["extra_tokens"] += batch * extra
         return out
@@ -818,7 +901,7 @@ def install_bucket_collator(trainer):
             or _CUDAGRAPH_MODE == "off"
             or collator is None
             or getattr(collator, "_unsloth_bucket_collator", False)
-            or getattr(collator, "padding_free", False)
+            or (getattr(collator, "padding_free", False) and not _PACKED_GRAPHS)
             or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
         ):
             return False
@@ -1077,6 +1160,31 @@ def _release_graph_pool():
         "released",
         f"Unsloth: released the block CUDA graph pool ({max(freed, 0) / 2**30:.2f} GiB reserved freed).",
     )
+
+
+def _packed_graphable(kwargs):
+    """A packed row prepare_packed_block laid out statically (bucketed total as max_seqlen, cu_seqlens
+    padded to a document count bucket): its graphs are recorded once per bucket, not per step."""
+    prepared = kwargs.get(_PACKED_BLOCK_KWARG)
+    if (
+        not _PACKED_GRAPHS
+        or not isinstance(prepared, tuple)
+        or len(prepared) != 2
+        or kwargs.get("packed_seq_lengths") is not None
+        or kwargs.get("cu_seqlens") is not None
+    ):
+        return False
+    static = getattr(sys.modules.get(_DISPATCH_MODULE), "packed_row_static", None)
+    return static is not None and static(prepared[0])
+
+
+def _graph_key(hidden_states, kwargs):
+    """Graph set key of a block call: the input shape, plus the cu_seqlens length of a packed row."""
+    shape = tuple(hidden_states.shape)
+    prepared = kwargs.get(_PACKED_BLOCK_KWARG)
+    if isinstance(prepared, tuple) and len(prepared) == 2 and isinstance(prepared[0], torch.Tensor):
+        return shape + (prepared[0].shape[0],)
+    return shape
 
 
 def _packed_kwargs(kwargs):
@@ -1952,7 +2060,7 @@ def _auto_distributed_reason(layer):
 
 def _auto_call_reason(layer, hidden_states, args, kwargs):
     """Why this probed call rules graphs out (None: it does not)."""
-    if _packed_kwargs(kwargs):
+    if _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
         return "packed / padding-free rows"
     if _grad_side_inputs(args, kwargs):
         return "a side input takes a gradient"
@@ -2007,10 +2115,10 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             _auto_off(auto, why)
             return "plain"
         auto["first"] = weakref.ref(layer)
-        auto["shape"] = tuple(hidden_states.shape)
+        auto["shape"] = _graph_key(hidden_states, kwargs)
         auto["device"] = _auto_block_device(hidden_states)
     why = _auto_call_reason(layer, hidden_states, args, kwargs)
-    shape = tuple(hidden_states.shape)
+    shape = _graph_key(hidden_states, kwargs)
     if why is None and shape != auto["shape"]:
         # Bucketed lengths (bucket_training_inputs) are a few known shapes: keep probing across them.
         if not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"])):
@@ -4099,14 +4207,18 @@ def _wrap(
     }
 
     def cpp_wanted(kwargs):
-        # Packed rows never take CUDA graphs, so they need not wait for auto mode's verdict. Never inside
-        # a non-reentrant checkpoint: a switch between its forward and recompute would change what the
-        # two save.
+        # Packed rows outside the static layout never take CUDA graphs, so they need not wait for auto
+        # mode's verdict. Never inside a non-reentrant checkpoint: a switch between its forward and
+        # recompute would change what the two save.
         return (
             cpp["on"]
             and not _CPP_WRAPPER_BROKEN
             and not _in_nonreentrant_checkpoint()
-            and (not auto or _CUDAGRAPH_STATE["auto"]["phase"] == "off" or _packed_kwargs(kwargs))
+            and (
+                not auto
+                or _CUDAGRAPH_STATE["auto"]["phase"] == "off"
+                or (_packed_kwargs(kwargs) and not _packed_graphable(kwargs))
+            )
         )
 
     def cpp_in_use(self, hidden_states, args, kwargs, mode):
@@ -4304,10 +4416,10 @@ def _wrap(
                         )
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
-                    shape = tuple(hidden_states.shape)
+                    shape = _graph_key(hidden_states, kwargs)
                     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
                         _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
-                    elif _packed_kwargs(kwargs):
+                    elif _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
                         if len(graph_shapes) >= _shape_cap(shape):

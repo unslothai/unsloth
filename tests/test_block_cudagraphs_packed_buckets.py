@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""Block CUDA graphs for packed / padding-free rows: the collator pads a packed row to a bucket length
+with one pad document, the compiled block lays the row out statically (cu_seqlens padded to a document
+count bucket, the total as max_seqlen), and auto mode keeps probing across those layouts instead of
+turning graphs off at the first packed row. CPU only (timing, devices and the varlen kernel stubbed)."""
+
+import importlib.util
+import os
+import sys
+import types
+import weakref
+
+import pytest
+import torch
+
+_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "models"
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location(
+        "_ublock_compile_cg_packed_buckets", os.path.join(_DIR, "_block_compile.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bc = _load()
+
+
+class _Layer(torch.nn.Module):
+    pass
+
+
+class _Model(torch.nn.Module):
+    class config:
+        pad_token_id = 7
+
+
+@pytest.fixture(autouse = True)
+def _block_env(monkeypatch):
+    for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_BLOCK_CUDAGRAPHS"):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
+    for key in bc.BUCKET_STATS:
+        monkeypatch.setitem(bc.BUCKET_STATS, key, 0)
+    bc._WRAPPED_CLASSES.add(_Layer)
+
+
+def _packed(lengths = (60, 40), flash = False):
+    total = sum(lengths)
+    ids = torch.randint(10, 50, (1, total))
+    labels = ids.clone()
+    position_ids = torch.cat([torch.arange(n) for n in lengths]).unsqueeze(0)
+    batch = {
+        "input_ids": ids,
+        "labels": labels,
+        "position_ids": position_ids,
+        "packed_seq_lengths": torch.tensor(lengths, dtype = torch.int32),
+    }
+    if flash:
+        # TRL's flash kwargs: boundaries rounded up to a multiple of 16 with empty documents at the end.
+        cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
+        cu = torch.cat([cu, cu[-1:].expand(-cu.numel() % 16)])
+        batch.update(cu_seq_lens_q = cu, cu_seq_lens_k = cu.clone(), max_length_q = max(lengths), max_length_k = max(lengths))
+    return batch
+
+
+@pytest.mark.parametrize(
+    "count, bucket", [(1, 4), (3, 4), (4, 4), (5, 8), (8, 8), (9, 16), (33, 64), (100, 128)]
+)
+def test_doc_buckets(count, bucket):
+    assert bc.graph_doc_bucket(count) == bucket
+    assert bc.graph_doc_bucket(bucket) == bucket
+
+
+def test_packed_row_padded_with_one_pad_document():
+    batch = _packed()
+    out = bc.bucket_training_inputs(_Model().train(), batch)
+    assert out["input_ids"].shape == (1, 112)
+    assert torch.equal(out["input_ids"][:, :100], batch["input_ids"])
+    assert (out["input_ids"][:, 100:] == 7).all()
+    assert (out["labels"][:, 100:] == -100).all()
+    assert torch.equal(out["labels"][:, :100], batch["labels"])
+    # The pad tokens are a document of their own: positions from 0, one more length.
+    assert torch.equal(out["position_ids"][0, 100:], torch.arange(12))
+    assert torch.equal(out["position_ids"][:, :100], batch["position_ids"])
+    assert out["packed_seq_lengths"].tolist() == [60, 40, 12]
+    assert out["packed_seq_lengths"].dtype == torch.int32
+    assert "attention_mask" not in out
+    assert bc.BUCKET_STATS["packed"] == 1 and bc.BUCKET_STATS["extra_tokens"] == 12
+
+
+def test_packed_row_flash_kwargs_follow_the_pad_document():
+    batch = _packed(flash = True)
+    out = bc.bucket_training_inputs(_Model().train(), batch)
+    for key in ("cu_seq_lens_q", "cu_seq_lens_k"):
+        cu = out[key]
+        assert cu[:4].tolist() == [0, 60, 100, 112]
+        assert (cu[4:] == 112).all() and cu.numel() == batch[key].numel() + 1
+    assert out["max_length_q"] == out["max_length_k"] == 60
+
+
+@pytest.mark.parametrize("case", ["packed_off", "tail_outside_documents", "exact", "auto_off", "eval"])
+def test_packed_rows_left_alone(monkeypatch, case):
+    model = _Model().train()
+    batch = _packed()
+    if case == "packed_off":
+        monkeypatch.setattr(bc, "_PACKED_GRAPHS", False)
+    elif case == "tail_outside_documents":
+        batch["packed_seq_lengths"] = torch.tensor([60, 30], dtype = torch.int32)
+    elif case == "exact":
+        batch = _packed((60, 52))
+    elif case == "auto_off":
+        bc._CUDAGRAPH_STATE["auto"]["phase"] = "off"
+    elif case == "eval":
+        model.eval()
+    assert bc.bucket_training_inputs(model, batch) is batch
+
+
+def test_padding_free_collator_wrapped_only_with_packed_graphs(monkeypatch):
+    class Collator:
+        padding_free = True
+
+        def __call__(self, features):
+            return _packed()
+
+    class Args:
+        dataloader_num_workers = 0
+
+    class Trainer:
+        pass
+
+    trainer = Trainer()
+    trainer.args = Args()
+    trainer.model = _Model().train()
+    trainer.data_collator = Collator()
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", False)
+    assert not bc.install_bucket_collator(trainer)
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
+    assert bc.install_bucket_collator(trainer)
+    assert trainer.data_collator([{}])["input_ids"].shape == (1, 112)
+
+
+def test_packed_graph_layout_follows_buckets_and_graph_state(monkeypatch):
+    assert bc.packed_graph_layout(112) and not bc.packed_graph_layout(100)
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", False)
+    assert not bc.packed_graph_layout(112)
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
+    bc._CUDAGRAPH_STATE["auto"]["phase"] = "off"
+    assert not bc.packed_graph_layout(112)
+
+
+def test_bucketed_shape_accepts_packed_key():
+    assert bc._bucketed_shape((1, 112, 8, 5))  # 4 documents + 1
+    assert not bc._bucketed_shape((1, 112, 8, 6))  # 5 documents: not a count bucket
+    assert not bc._bucketed_shape((1, 100, 8, 5))
+
+
+# ---- auto mode over packed rows (block compile stubbed, as in test_block_cudagraphs_buckets) ----
+
+
+def _dispatch_stub(monkeypatch):
+    """attention_dispatch's packed_row_static: the cu_seqlens a test marked static."""
+    marked = [None]
+    stub = types.SimpleNamespace(
+        packed_row_static = lambda cu: marked[0] is not None and marked[0]() is cu
+    )
+    monkeypatch.setitem(sys.modules, bc._DISPATCH_MODULE, stub)
+    return marked
+
+
+def _harness(monkeypatch, host = 3e-3, gpu = 1e-3, forced = False):
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        tag = "graphs" if kwargs.get("options", {}).get("triton.cudagraphs") else "plain"
+
+        def run(*args, **kw):
+            calls.append(tag)
+            return fn(*args, **kw)
+
+        return run
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_auto_static_reason", lambda layer, hs: None)
+    monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), host, gpu))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (40 * 2**30, 80 * 2**30))
+
+    class PackedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states, **kwargs):
+            return self.proj(hidden_states)
+
+    options = dict(bc._COMPILE_OPTIONS)
+    if forced:
+        options["triton.cudagraphs"] = True  # UNSLOTH_BLOCK_CUDAGRAPHS=1
+    bc._wrap(PackedDecoderLayer, options)
+    layers = torch.nn.ModuleList([PackedDecoderLayer(), PackedDecoderLayer()]).train()
+    return layers, calls
+
+
+def _step(layers, calls, marked, total, docs, static = True):
+    calls.clear()
+    cu = torch.zeros(docs + 1, dtype = torch.int32)
+    marked[0] = weakref.ref(cu) if static else None
+    kwargs = {bc._PACKED_BLOCK_KWARG: (cu, torch.empty(total, dtype = torch.uint8))}
+    x = torch.randn(1, total, 8, requires_grad = True)
+    h = x
+    for layer in layers:
+        h = layer(h, **kwargs)
+    h.sum().backward()
+    return list(calls)
+
+
+def test_auto_static_packed_rows_probe_across_layouts_and_turn_on(monkeypatch):
+    marked = _dispatch_stub(monkeypatch)
+    layers, calls = _harness(monkeypatch)
+    layouts = [(128, 4), (160, 8), (128, 8), (192, 4), (128, 4), (160, 8), (128, 4), (192, 8)]
+    seen = [_step(layers, calls, marked, *layout) for layout in layouts]
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    assert auto["phase"] == "on", auto
+    assert seen[-1] == ["graphs", "graphs"]
+    assert bc._CUDAGRAPH_STATE["off"] is None
+
+
+def test_auto_unbucketed_packed_rows_still_turn_graphs_off(monkeypatch):
+    marked = _dispatch_stub(monkeypatch)
+    layers, calls = _harness(monkeypatch)
+    _step(layers, calls, marked, 128, 4, static = False)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    assert auto["phase"] == "off" and auto["why"] == "packed / padding-free rows"
+
+
+def test_forced_graphs_keep_static_packed_rows_and_drop_plain_ones(monkeypatch):
+    marked = _dispatch_stub(monkeypatch)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    layers, calls = _harness(monkeypatch, forced = True)
+    assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
+    assert bc._CUDAGRAPH_STATE["off"] is None
+    _step(layers, calls, marked, 128, 4, static = False)
+    assert bc._CUDAGRAPH_STATE["off"] == "packed"
