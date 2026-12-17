@@ -558,7 +558,9 @@ class TestConsentGate:
         assert d.block_cause is None
         assert d.fingerprint
 
-    def test_offline_mode_fails_closed_when_cached_hf_snapshot_is_incomplete(self, monkeypatch, tmp_path):
+    def test_offline_mode_fails_closed_when_cached_hf_snapshot_is_incomplete(
+        self, monkeypatch, tmp_path
+    ):
         (tmp_path / "config.json").write_text(
             json.dumps({"auto_map": {"AutoModel": "modeling_safe.M"}}),
             encoding = "utf-8",
