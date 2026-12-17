@@ -272,7 +272,9 @@ def _restore_masked_token(
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
     if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
-        return {**(parse_server_headers(row) or {}), "Authorization": ""} if include_headers else None
+        return (
+            {**(parse_server_headers(row) or {}), "Authorization": ""} if include_headers else None
+        )
     # A managed editor row's headers carry the editor's capability token, which no client needs.
     if include_headers and row.get("builtin_id") not in editors.EDITORS:
         return parse_server_headers(row) or {}
