@@ -7646,14 +7646,17 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
     # A relocation can succeed for only some entries. Keep the last published
     # target for each link so a retry never has to guess which links we own.
     links = _subdict(state, "links")
+    pending = _subdict(state, "pending_links")
     relocating = set()
     try:
         for name in _HERMES_USER_FILES:
             path = home / name
-            if (path.is_symlink() or _is_junction(path)) and links.get(name) == str(
-                _hermes_link_target(path)
-            ):
-                if links[name] != str(source / name):
+            actual = (
+                str(_hermes_link_target(path)) if path.is_symlink() or _is_junction(path) else None
+            )
+            if actual and actual in (links.get(name), pending.get(name)):
+                links[name] = actual
+                if actual != str(source / name):
                     relocating.add(name)
             else:
                 links.pop(name, None)
@@ -7663,6 +7666,14 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
         _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
         return
+    if previous != str(source):
+        # Claim this home before installing any links. If the final manifest
+        # write fails, a retry can recognize either the old or the new target.
+        state["pending_links"] = {
+            name: str(source / name) for name in _HERMES_USER_FILES if name not in keep
+        }
+        _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
+    state.pop("pending_links", None)
     for name in _HERMES_USER_FILES:
         # Link to the native name so a user can point it at another store.
         entry = source / name

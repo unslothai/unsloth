@@ -8548,6 +8548,44 @@ def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp
     ]
 
 
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_hermes_first_manifest_failure_keeps_profiles_separate(
+    fake_studio, tmp_path, monkeypatch, fail_at
+):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    work = root / "profiles" / "work"
+    work.mkdir(parents = True)
+    (work / "SOUL.md").write_text("work")
+    (root / "active_profile").write_text("work")
+    saved = tmp_path / "agents" / "hermes"
+    homes = _record_hermes_homes(monkeypatch)
+    runner = CliRunner()
+    argv = ["hermes", "--persist"]
+    replace = os.replace
+    writes = 0
+
+    def fail_write(src, dst):
+        nonlocal writes
+        if Path(dst) == saved / start._HERMES_USER_FILES_MANIFEST:
+            writes += 1
+            if writes == fail_at:
+                raise OSError(errno.ENOSPC, "disk full")
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_write)
+        assert runner.invoke(start.start_app, argv).exit_code != 0
+    assert not homes
+    for profile, source in (("work", work), ("default", root)):
+        (root / "active_profile").write_text(profile)
+        result = runner.invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+        assert (homes[-1] / "memories").samefile(source / "memories")
+        assert (homes[-1] / "SOUL.md").read_text() == (source / "SOUL.md").read_text()
+    assert homes[0] != homes[1]
+
+
 def test_hermes_failed_profile_refresh_preserves_manifest(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
