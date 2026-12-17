@@ -70,7 +70,8 @@ _HERMES_ENV_KEY = "UNSLOTH_API_KEY"
 _HERMES_PROVIDER = "unsloth-studio"
 _HERMES_LEGACY_PROVIDER = "unsloth"
 _HERMES_MCP_MANIFEST = "unsloth_mcp_servers.json"
-_HERMES_USER_FILES = ("SOUL.md", "memories", "skills")
+# Rebind the directories before checking a SOUL.md that may point into them.
+_HERMES_USER_FILES = ("memories", "skills", "SOUL.md")
 _HERMES_USER_FILES_MANIFEST = "unsloth_user_files.json"
 # Skip the installer's interactive setup wizard: `unsloth start hermes` runs this hint unattended and then writes its own session-scoped Hermes config, so the wizard's global API-key/model prompts would block the launch and point the user at a different provider than the one Unsloth just configured. Both installers expose a skip flag: `-SkipSetup` (PowerShell) and `--skip-setup` (POSIX, passed to the piped script via `bash -s --`). Pin both the fetched script and the repository checkout it performs to the same full commit so a later change to either upstream branch cannot silently replace code that Unsloth executes with the user's privileges.
 _HERMES_INSTALL_COMMIT = "f1af945f6c576eccb126fa955edc9be258b33020"
@@ -7591,10 +7592,12 @@ def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> se
     saved = {
         name
         for name in _HERMES_USER_FILES
-        if os.path.lexists(home / name) and not _same_hermes_path(home / name, source / name)
+        # A recorded link may dangle after an interrupted move. References
+        # through it depend on the repair, not on retaining the old target.
+        if name not in relocating
+        and os.path.lexists(home / name)
+        and not _same_hermes_path(home / name, source / name)
     }
-    # A generated link which already resolves to the new entry can safely
-    # change its immediate target, even when a sibling refers through it.
     if not saved:
         return set()
     # Keep custom saved layouts in place, but only block other entries

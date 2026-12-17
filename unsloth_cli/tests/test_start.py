@@ -8597,7 +8597,11 @@ def test_hermes_interrupted_fallback_setup_respects_native_deletions(
     replace = os.replace
 
     def fail_final_write(src, dst):
-        if Path(dst) == saved / start._HERMES_USER_FILES_MANIFEST and (saved / skill).exists():
+        if (
+            Path(dst) == saved / start._HERMES_USER_FILES_MANIFEST
+            and (saved / skill).exists()
+            and (saved / "SOUL.md").is_file()
+        ):
             raise OSError(errno.ENOSPC, "disk full")
         return replace(src, dst)
 
@@ -9226,7 +9230,8 @@ def test_hermes_continue_after_no_launch_relocation(fake_studio, tmp_path, monke
     assert not root.exists()
 
 
-def test_hermes_relocates_owned_sibling_references(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retry", [None, "removed", "reused"])
+def test_hermes_relocates_owned_sibling_references(tmp_path, monkeypatch, retry):
     old = _seed_hermes_user_home(monkeypatch, tmp_path)
     saved = tmp_path / "hermes"
     saved.mkdir()
@@ -9239,8 +9244,17 @@ def test_hermes_relocates_owned_sibling_references(tmp_path, monkeypatch):
         old.symlink_to(moved, target_is_directory = True)
     except OSError:
         pytest.skip("needs symlink privilege")
+    if retry:
+        with mock.patch.object(start, "_rename_hermes_entry", side_effect = PermissionError("busy")):
+            start._link_hermes_user_files(saved, moved)
+        old.unlink()
+        if retry == "reused":
+            (old / "memories").mkdir(parents = True)
+            (old / "memories" / "personality.md").write_text("different")
+            (old / "skills").mkdir()
     start._link_hermes_user_files(saved, moved)
-    old.unlink()
+    if not retry:
+        old.unlink()
     assert (moved / "SOUL.md").read_text() == "Call the user Commodore.\n"
     for name in start._HERMES_USER_FILES:
         assert (saved / name).samefile(moved / name)
