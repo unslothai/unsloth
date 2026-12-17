@@ -580,3 +580,16 @@ test("Codex speed stays with a chat across model changes and starts off for new 
   live().applyThreadScopedSettings(null, null);
   assert.equal(live().codexFastMode, false);
 });
+
+test("Codex speed chosen on an unsaved chat survives its first send", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().setActiveThreadId("codex-first-send", { draftMaterialized: true });
+  assert.equal(live().codexFastMode, true);
+  live().applyThreadScopedSettings("codex-first-send", null);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-elsewhere");
+  assert.equal(live().codexFastMode, false);
+});

@@ -180,6 +180,8 @@ export type ProviderModelCapability = {
   studio_tools?: boolean;
   thinking?: boolean;
   thinkingByBaseUrl?: Record<string, boolean>;
+  /** Only the ChatGPT plan catalog reports this. */
+  fast?: boolean;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<

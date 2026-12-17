@@ -3400,7 +3400,7 @@ type ChatRuntimeStore = {
       maxTokensCap?: number;
     },
   ) => void;
-  setActiveThreadId: (threadId: string | null) => void;
+  setActiveThreadId: (threadId: string | null, options?: { draftMaterialized?: boolean }) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
@@ -6214,7 +6214,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }
   },
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
-  setActiveThreadId: (activeThreadId) =>
+  setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
       if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
         flushThreadScopedSettingsWrite();
@@ -6226,7 +6226,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
-        ...(activeThreadId !== state.activeThreadId ? { codexFastMode: false } : {}),
+        // The draft's first send keeps the speed it was sent with.
+        ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
+          ? { codexFastMode: false }
+          : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
