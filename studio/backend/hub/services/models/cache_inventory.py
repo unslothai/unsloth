@@ -1560,7 +1560,6 @@ def _scan_cached_models(
 def _holds_root_checkpoint(repo_info) -> bool:
     try:
         from hub.utils import companion_assets
-
         return companion_assets.repo_holds_denoiser(repo_info, folders = False)
     except Exception:  # noqa: BLE001 -- unknown keeps the row the checkpoint row it was before
         return True

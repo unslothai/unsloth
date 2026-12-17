@@ -95,6 +95,8 @@ def test_artifact_mirror_root_checkpoint_detection():
     from hub.services.models.cache_inventory import _holds_root_checkpoint
 
     folders_only = _repo(TURBO_FP8, TURBO_FOLDERS)
-    with_fp8 = _repo(TURBO_FP8, TURBO_FOLDERS + [("Qwen-Image-2.1-Turbo-FP8.safetensors", 7_122_899_992)])
+    with_fp8 = _repo(
+        TURBO_FP8, TURBO_FOLDERS + [("Qwen-Image-2.1-Turbo-FP8.safetensors", 7_122_899_992)]
+    )
     assert _holds_root_checkpoint(folders_only) is False
     assert _holds_root_checkpoint(with_fp8) is True
