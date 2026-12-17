@@ -102,7 +102,6 @@ def test_packed_row_padded_with_one_pad_document():
 
 @pytest.mark.parametrize("why", ["ROCm", "torch < 2.13"])
 def test_auto_mode_never_pads_where_graphs_cannot_turn_on(monkeypatch, why):
-    """ROCm / older torch: auto mode is still probing on the first batches, but graphs never engage there."""
     monkeypatch.setattr(bc, "_auto_platform_reason", lambda: why)
     assert bc._CUDAGRAPH_STATE["auto"]["phase"] != "off"
     assert not bc.graph_buckets_wanted()
