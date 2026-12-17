@@ -729,7 +729,11 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
-    return _CUDAGRAPH_MODE == "auto" and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+    return (
+        _CUDAGRAPH_MODE == "auto"
+        and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+        and _auto_platform_reason() is None
+    )
 
 
 def _pack_padded_without_graphs():
