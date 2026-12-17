@@ -271,8 +271,15 @@ def pad_weights(
                     continue
                 # The weight is swapped only after the full copy, so a failure here leaves it untouched.
                 try:
-                    buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
-                    buf[:, :K].copy_(w.data)
+                    if dest is None:
+                        buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
+                        buf[:, :K].copy_(w.data)
+                    else:
+                        # pad on the host, then one dense host-to-device copy, as ``.to(device)`` does
+                        host = torch.empty((N, K + p), dtype = w.dtype)
+                        host[:, :K].copy_(w.data)
+                        buf = host.to(where)
+                        del host
                 except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
                     oom = exc
                     break
