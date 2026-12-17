@@ -15620,7 +15620,6 @@ class VideoBackend:
                 whole_set_sizes, free_before_placement
             )
             if whole_set_resident:
-                # ROCm gfx1151: the VAE decoder Linears go to the card already padded; pipe.to keeps them.
                 from .video_minimax_h3_vae import place_rocm_decoder_pitch
 
                 place_rocm_decoder_pitch(

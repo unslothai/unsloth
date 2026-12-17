@@ -51,8 +51,6 @@ H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
 LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
 H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
 H3_VAE_LEVER_CALLS_ATTR = "_unsloth_h3_vae_lever_calls"
-# ROCm gfx1151: the ViT decoder's 16-bit Linears (K 1024 / 2048 / 4096 / 8192) take the denoiser's K + 64 row pitch
-# (diffusion_rocm_weight_pitch), placed padded at load. "0" keeps them contiguous.
 LEVER_ROCM_WEIGHT_PITCH = "rocm_weight_pitch"
 H3_VAE_ROCM_PITCH_ENV = "UNSLOTH_H3_VAE_ROCM_PITCH"
 
@@ -1870,9 +1868,8 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
 
 
 def _rocm_pitch_decoder(vae: Any) -> Any:
-    """The ViT decoder the gfx11 row pitch applies to, or None. Not the H3-Image VAE, whose ROCm tile graphs could
-    capture the contiguous weights. Off by default on Windows, where the HIP runtime keeps ~4 GiB of host pages
-    staged for the early placement; "1" opts in there."""
+    """Only the video ViT decoder: the Image VAE's ROCm tile graphs could capture the contiguous weights. Windows is
+    opt-in: HIP stages ~4 GiB of host pages for the early placement."""
     pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
     if pitch_env in _FALSE or not _on_rocm():
         return None
@@ -1894,11 +1891,8 @@ def place_rocm_decoder_pitch(
     workflow: Optional[str] = None,
     logger: Any = None,
 ) -> int:
-    """Before the pipeline's ``.to(device)``: put the video VAE's ViT decoder 16-bit Linears on ``device`` already
-    stored with the K + 64 row pitch (``.to`` keeps a weight that is already there). The contiguous copy never
-    reaches the card, so nothing is left reserved: re-storing on the card, at the first decode or after placement,
-    left the replaced blocks reserved on gfx1151 (+0.85 GiB Linux, +2.3 GiB Windows). Never raises; returns the
-    weights placed padded."""
+    """Before ``.to(device)``, which keeps them: place the ViT decoder's 16-bit Linears on ``device`` already padded.
+    Re-storing them on the card instead left the replaced blocks reserved on gfx1151."""
     try:
         decoder = _rocm_pitch_decoder(vae)
         if decoder is None or not plan_h3_vae_levers(speed_mode, workflow = workflow):
@@ -1917,7 +1911,7 @@ def place_rocm_decoder_pitch(
 
 
 def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
-    """Reports the pitch ``place_rocm_decoder_pitch`` placed; nothing is re-stored here."""
+    """Reports whether ``place_rocm_decoder_pitch`` left padded decoder Linears; re-stores nothing."""
     decoder = _rocm_pitch_decoder(vae)
     if decoder is None:
         return False

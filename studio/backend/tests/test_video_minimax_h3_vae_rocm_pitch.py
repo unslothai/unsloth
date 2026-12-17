@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video VAE on ROCm gfx1151: the ViT decoder's 16-bit Linears are placed on the card already stored with the
-denoiser's K + 64 row pitch, before the pipeline's ``.to(device)`` (CPU tensors stand in for the card, no GPU)."""
-
 from __future__ import annotations
 
 import pytest
@@ -21,7 +18,6 @@ _PLACE = getattr(H, "place_rocm_decoder_pitch", None)
 
 
 def place(vae, speed_mode = "default"):
-    """The load's order: place the padded decoder Linears, then ``pipe.to(device)`` moves the rest."""
     n = _PLACE(vae, "cpu", speed_mode = speed_mode) if _PLACE is not None else 0
     vae.to("cpu")
     vae.to(torch.device("cpu"))
@@ -92,11 +88,10 @@ def test_load_places_the_decoder_linears_padded_on_gfx1151(gfx1151):
     weights = [lin.weight.detach().clone() for lin in _linears(vae)]
     x = torch.randn(1, 3, 1024, dtype = torch.bfloat16)
     with torch.no_grad():
-        ref = vae.decoder(x)  # before the lever: contiguous weights
+        ref = vae.decoder(x)
     vae2 = AutoencoderKLMiniMaxH3()
     vae2.load_state_dict(vae.state_dict())
     assert place(vae2) == 4
-    # placed padded and kept by the later .to(device): no contiguous copy on the card to free, no decode needed
     for block in vae2.decoder.transformer_blocks:
         assert _padded(block.to_q) and _padded(block.ff)
         assert not _padded(block.small)
@@ -111,7 +106,6 @@ def test_load_places_the_decoder_linears_padded_on_gfx1151(gfx1151):
 
 
 def test_decoder_already_on_the_card_is_not_re_stored(gfx1151):
-    # re-storing a placed weight leaves its old block reserved, so only CPU-resident weights are placed padded
     with torch.device("meta"):
         vae = AutoencoderKLMiniMaxH3()
     if _PLACE is not None:
@@ -159,7 +153,6 @@ def test_not_on_cuda_or_on_other_archs(gfx1151, monkeypatch):
 
 
 def test_windows_needs_an_explicit_opt_in(gfx1151, monkeypatch):
-    # Windows HIP keeps ~4 GiB of host pages for the early placement, so the pitch is opt-in there
     monkeypatch.setattr(H.sys, "platform", "win32")
     monkeypatch.delenv(PITCH_ENV, raising = False)
     vae = AutoencoderKLMiniMaxH3()

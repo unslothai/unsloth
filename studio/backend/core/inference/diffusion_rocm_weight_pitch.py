@@ -212,8 +212,6 @@ def pad_weights(
     family: Optional[str] = None,
     device: Any = None,
 ) -> int:
-    """Re-store on the card. With ``device``: place the CPU-resident weights on ``device`` already padded (load time,
-    before ``.to(device)``, which keeps a weight already there), so no contiguous copy ever takes card memory."""
     if module is None:
         return 0
     import torch
@@ -275,7 +273,6 @@ def pad_weights(
                         buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
                         buf[:, :K].copy_(w.data)
                     else:
-                        # pad on the host, then one dense host-to-device copy, as ``.to(device)`` does
                         host = torch.empty((N, K + p), dtype = w.dtype)
                         host[:, :K].copy_(w.data)
                         buf = host.to(where)
