@@ -28,7 +28,6 @@ export function MlxPrecisionCard({
   repoId: string;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
-  /** A row's "Edit default config", for a repo whose only runnable copies are these folders. */
   configureIntent?: number;
   runPending?: boolean;
   /** The cached copy an update writes into. */

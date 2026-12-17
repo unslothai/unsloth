@@ -346,7 +346,6 @@ export function SafetensorsDownloadCard({
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {/* Same 3-dots menu as GGUF, at repo level (no quant). Managed HF-cache repos only. */}
             {(isDownloaded ||
               ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
               !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (

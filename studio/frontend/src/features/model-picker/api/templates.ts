@@ -81,7 +81,6 @@ export async function fetchDefaultChatTemplate(
   return data.chat_template ?? null;
 }
 
-/** null when the template is unreadable. */
 export async function fetchTemplateReasoningSupport(
   modelName: string,
   hfToken?: string | null,

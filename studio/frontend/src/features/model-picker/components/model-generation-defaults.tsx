@@ -91,7 +91,6 @@ export function ModelGenerationDefaults({
   const [saved, setSaved] = useState<SavedSampling | null | undefined>();
   const [recommended, setRecommended] = useState<Sampling>(RECOMMENDED);
   const [busy, setBusy] = useState(false);
-  // Only touched fields are written.
   const [sampling, setSampling] = useState<SavedSampling>({});
   const [prompt, setPrompt] = useState<string | null>(null);
   const [variables, setVariables] = useState<string | null>(null);
@@ -390,7 +389,6 @@ export function ModelGenerationDefaults({
           max={1}
           step={0.01}
           disabled={!loaded || busy}
-          // Unset, the server picks it.
           format={customMinP ? undefined : () => "Auto"}
           onChange={(next) => {
             setMinPMode("custom");

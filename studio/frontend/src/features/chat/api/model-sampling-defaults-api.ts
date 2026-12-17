@@ -36,7 +36,6 @@ export async function readSavedSampling(
 
 export async function writeSavedSampling(
   modelId: string,
-  /** null forgets the model. */
   sampling: SavedSampling | null,
 ): Promise<void> {
   const res = await authFetch(DEFAULTS_URL, {

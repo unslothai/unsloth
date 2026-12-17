@@ -34,7 +34,6 @@ export async function readRecommendedSampling(
     status.inference as Record<string, unknown> | undefined,
     defaults,
   );
-  // Qwen3's recommendation depends on the thinking mode.
   const recommendFor = (reasoningEnabled: boolean) => {
     const qwen = status.supports_reasoning
       ? qwenThinking(

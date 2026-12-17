@@ -20,7 +20,6 @@ export function ModelDefaultsPanel({
 }: {
   request: ModelConfigHandoffRequest;
   onBack: () => void;
-  /** Only the engine picker's Use calls this. */
   onRun: () => void;
 }) {
   const target = useMemo(

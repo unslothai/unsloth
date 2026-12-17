@@ -3100,7 +3100,6 @@ interface ModelConfigPageProps {
   variant?: "page" | "sidebar";
   showHeader?: boolean;
   focusField?: ModelConfigFocus;
-  /** No Load: Save is the primary action. */
   saveOnly?: boolean;
 }
 
