@@ -8844,6 +8844,9 @@ export const hi = {
       started: "{when} शुरू हुई",
       today: "आज {time}",
       yesterday: "कल {time}",
+      delete: "बातचीत हटाएँ",
+      deleteBody: "इससे {when} शुरू हुई बातचीत और उसके संदेश हमेशा के लिए हट जाएँगे। इसे पूर्ववत नहीं किया जा सकता।",
+      deleteFailed: "बातचीत हटाई नहीं जा सकी।",
     },
     composer: {
       placeholder: "{name} को संदेश भेजें, या कमांड के लिए / टाइप करें",

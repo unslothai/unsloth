@@ -8873,6 +8873,9 @@ export const ptBR = {
       started: "Iniciada {when}",
       today: "hoje {time}",
       yesterday: "ontem {time}",
+      delete: "Excluir conversa",
+      deleteBody: "Isso exclui permanentemente a conversa iniciada {when} e as mensagens dela. Essa ação não pode ser desfeita.",
+      deleteFailed: "Não foi possível excluir a conversa.",
     },
     composer: {
       placeholder: "Mensagem para {name}, ou digite / para comandos",

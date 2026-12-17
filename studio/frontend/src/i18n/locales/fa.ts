@@ -9209,6 +9209,9 @@ export const fa = {
       started: "شروع: {when}",
       today: "امروز {time}",
       yesterday: "دیروز {time}",
+      delete: "حذف گفتگو",
+      deleteBody: "این کار گفتگویی را که {when} شروع شد و پیام‌های آن را برای همیشه حذف می‌کند. این کار برگشت‌پذیر نیست.",
+      deleteFailed: "حذف گفتگو ممکن نشد.",
     },
     composer: {
       placeholder: "پیام به {name}، یا برای فرمان‌ها / را تایپ کنید",

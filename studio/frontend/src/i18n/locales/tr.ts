@@ -9237,6 +9237,9 @@ export const tr = {
       started: "Başlangıç: {when}",
       today: "bugün {time}",
       yesterday: "dün {time}",
+      delete: "Konuşmayı sil",
+      deleteBody: "Bu işlem, {when} başlayan konuşmayı ve mesajlarını kalıcı olarak siler. Bu işlem geri alınamaz.",
+      deleteFailed: "Konuşma silinemedi.",
     },
     composer: {
       placeholder: "{name} için mesaj yazın veya komutlar için / yazın",

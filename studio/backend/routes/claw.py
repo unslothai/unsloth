@@ -378,6 +378,53 @@ async def claw_conversations(
     return await asyncio.to_thread(listing)
 
 
+@router.delete("/conversations/{thread_id}")
+async def claw_delete_conversation(
+    thread_id: str,
+    request: Request,
+    subject: str = Depends(owner),
+):
+    """Delete an earlier conversation as Chat deletes a chat. The current one is refused (every
+    channel writes into it), as is one with a message still waiting or being answered."""
+    from core.claw import conversation, store, workspace
+    from routes.chat_history import ChatDeleteRequest, delete_threads
+    from storage import studio_db
+
+    binding = _service(request).telegram_binding()
+
+    def check() -> None:
+        thread = studio_db.get_chat_thread(thread_id)
+        project_id = store.get_state(workspace.PROJECT_STATE_KEY)
+        # Only what the menu lists: a job's run (archived) or a user's chat is not one of these.
+        if (
+            thread is None
+            or not project_id
+            or thread.get("projectId") != project_id
+            or thread.get("archived")
+        ):
+            raise HTTPException(status_code = 404, detail = "No such conversation.")
+        if thread_id == store.get_state(conversation.THREAD_STATE_KEY):
+            raise HTTPException(
+                status_code = 409,
+                detail = "This is the current conversation. Start a new one before deleting it.",
+            )
+        if store.thread_busy(thread_id, binding):
+            raise HTTPException(
+                status_code = 409,
+                detail = "A message in this conversation is still being answered.",
+            )
+
+    await asyncio.to_thread(check)
+    await delete_threads(ChatDeleteRequest(ids = [thread_id]), request, subject)
+
+    def forget() -> None:
+        store.delete_state(conversation.USAGE_PREFIX + thread_id)
+        conversation.Conversation.set_pending(thread_id, None)
+
+    await asyncio.to_thread(forget)
+    return {"deleted": True}
+
+
 # Settings
 
 

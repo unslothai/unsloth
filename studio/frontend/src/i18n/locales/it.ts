@@ -8920,6 +8920,9 @@ export const it = {
       started: "Iniziata {when}",
       today: "oggi {time}",
       yesterday: "ieri {time}",
+      delete: "Elimina conversazione",
+      deleteBody: "Questa azione elimina definitivamente la conversazione iniziata {when} e i suoi messaggi. Non può essere annullata.",
+      deleteFailed: "Impossibile eliminare la conversazione.",
     },
     composer: {
       placeholder: "Scrivi a {name}, oppure digita / per i comandi",

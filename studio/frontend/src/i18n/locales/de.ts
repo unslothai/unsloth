@@ -8935,6 +8935,9 @@ export const de = {
       started: "Begonnen {when}",
       today: "heute {time}",
       yesterday: "gestern {time}",
+      delete: "Unterhaltung löschen",
+      deleteBody: "Dadurch werden die Unterhaltung (begonnen {when}) und ihre Nachrichten dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden.",
+      deleteFailed: "Die Unterhaltung konnte nicht gelöscht werden.",
     },
     composer: {
       placeholder: "Nachricht an {name}, oder / für Befehle eingeben",

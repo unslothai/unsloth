@@ -8943,6 +8943,9 @@ export const fr = {
       started: "Commencée {when}",
       today: "aujourd'hui {time}",
       yesterday: "hier {time}",
+      delete: "Supprimer la conversation",
+      deleteBody: "Cette action supprime définitivement la conversation commencée {when} et ses messages. Elle est irréversible.",
+      deleteFailed: "Impossible de supprimer la conversation.",
     },
     composer: {
       placeholder: "Écrire à {name}, ou tapez / pour les commandes",

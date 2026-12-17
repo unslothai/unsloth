@@ -8870,6 +8870,9 @@ export const ru = {
       started: "Начата {when}",
       today: "сегодня {time}",
       yesterday: "вчера {time}",
+      delete: "Удалить беседу",
+      deleteBody: "Беседа, начатая {when}, и её сообщения будут удалены безвозвратно. Это действие нельзя отменить.",
+      deleteFailed: "Не удалось удалить беседу.",
     },
     composer: {
       placeholder: "Сообщение для {name} или / для команд",

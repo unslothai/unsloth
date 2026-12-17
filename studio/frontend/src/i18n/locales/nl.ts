@@ -9313,6 +9313,9 @@ export const nl = {
       started: "Begonnen {when}",
       today: "vandaag {time}",
       yesterday: "gisteren {time}",
+      delete: "Gesprek verwijderen",
+      deleteBody: "Hiermee worden het gesprek dat {when} is begonnen en de berichten ervan definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
+      deleteFailed: "Kan het gesprek niet verwijderen.",
     },
     composer: {
       placeholder: "Bericht aan {name}, of typ / voor opdrachten",

@@ -8912,6 +8912,9 @@ export const he = {
       started: "התחילה {when}",
       today: "היום {time}",
       yesterday: "אתמול {time}",
+      delete: "מחיקת השיחה",
+      deleteBody: "פעולה זו מוחקת לצמיתות את השיחה שהתחילה {when} ואת ההודעות שלה. לא ניתן לבטל פעולה זו.",
+      deleteFailed: "לא ניתן למחוק את השיחה.",
     },
     composer: {
       placeholder: "הודעה ל-{name}, או הקלד / לפקודות",

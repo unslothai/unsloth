@@ -8740,6 +8740,9 @@ export const ja = {
       started: "{when} に開始",
       today: "今日 {time}",
       yesterday: "昨日 {time}",
+      delete: "会話を削除",
+      deleteBody: "{when} に開始した会話とそのメッセージを完全に削除します。この操作は元に戻せません。",
+      deleteFailed: "会話を削除できませんでした。",
     },
     composer: {
       placeholder: "{name} にメッセージを送信、/ でコマンド",

@@ -9286,6 +9286,9 @@ export const uk = {
       started: "Почато {when}",
       today: "сьогодні {time}",
       yesterday: "учора {time}",
+      delete: "Видалити розмову",
+      deleteBody: "Розмову, почату {when}, і її повідомлення буде видалено назавжди. Цю дію не можна скасувати.",
+      deleteFailed: "Не вдалося видалити розмову.",
     },
     composer: {
       placeholder: "Повідомлення для {name} або / для команд",

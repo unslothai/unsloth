@@ -126,6 +126,11 @@ def set_state(key: str, value: Any) -> None:
         )
 
 
+def delete_state(key: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM claw_state WHERE key = ?", (key,))
+
+
 def _inbound_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],

@@ -9342,6 +9342,9 @@ export const es419 = {
       started: "Iniciada {when}",
       today: "hoy {time}",
       yesterday: "ayer {time}",
+      delete: "Eliminar conversación",
+      deleteBody: "Esto elimina de forma permanente la conversación iniciada {when} y sus mensajes. Esta acción no se puede deshacer.",
+      deleteFailed: "No se pudo eliminar la conversación.",
     },
     composer: {
       placeholder: "Mensaje para {name}, o escribe / para ver los comandos",

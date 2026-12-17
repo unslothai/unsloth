@@ -9246,6 +9246,9 @@ export const id = {
       started: "Dimulai {when}",
       today: "hari ini {time}",
       yesterday: "kemarin {time}",
+      delete: "Hapus percakapan",
+      deleteBody: "Tindakan ini menghapus permanen percakapan yang dimulai {when} beserta pesannya. Tindakan ini tidak dapat dibatalkan.",
+      deleteFailed: "Tidak dapat menghapus percakapan.",
     },
     composer: {
       placeholder: "Kirim pesan ke {name}, atau ketik / untuk perintah",

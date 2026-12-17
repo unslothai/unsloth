@@ -55,6 +55,9 @@ export const listClawConversations = (cursor?: string | null) =>
   call<{ current: string | null; items: ClawConversation[]; next_cursor: string | null }>(
     cursor ? `/conversations?cursor=${encodeURIComponent(cursor)}` : "/conversations",
   );
+/** Deletes an earlier conversation; the current one is refused (409). */
+export const deleteClawConversation = (threadId: string) =>
+  call<{ deleted: true }>(`/conversations/${encodeURIComponent(threadId)}`, json("DELETE"));
 export const dismissClawNotice = (id: string) =>
   call<{ dismissed: boolean }>(`/notices/${encodeURIComponent(id)}`, json("DELETE"));
 

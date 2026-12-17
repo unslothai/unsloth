@@ -9299,6 +9299,9 @@ export const pl = {
       started: "Rozpoczęta {when}",
       today: "dzisiaj {time}",
       yesterday: "wczoraj {time}",
+      delete: "Usuń rozmowę",
+      deleteBody: "Spowoduje to trwałe usunięcie rozmowy rozpoczętej {when} wraz z jej wiadomościami. Tej operacji nie można cofnąć.",
+      deleteFailed: "Nie udało się usunąć rozmowy.",
     },
     composer: {
       placeholder: "Napisz do {name} lub wpisz /, aby użyć poleceń",

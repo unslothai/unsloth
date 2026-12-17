@@ -333,6 +333,70 @@ def test_conversations_come_in_capped_pages(client):
     assert client.get("/api/claw/conversations", params = {"cursor": "x"}).status_code == 400
 
 
+def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, client):
+    from core.claw import conversation, workspace
+    from storage import studio_db
+
+    script = app.state.script
+    script.reply = lambda messages, context, thread: "Hi there."
+    past = client.post("/api/claw/start", json = {}).json()["thread_id"]
+    sent = client.post("/api/claw/messages", data = {"client_id": str(uuid.uuid4()), "text": "hi"})
+    assert sent.status_code == 202
+    assert _wait(lambda: len(script.calls) == 1)
+    assert _wait(lambda: not claw_service._service.lane.turn_active)
+    current = client.post("/api/claw/new").json()["thread_id"]
+    assert studio_db.list_chat_messages(past)
+    store.set_state(conversation.USAGE_PREFIX + past, {"tokens": 10, "at": 1})
+    conversation.Conversation.set_pending(past, 1)
+
+    refused = client.delete(f"/api/claw/conversations/{current}")
+    assert refused.status_code == 409 and "current conversation" in refused.json()["detail"]
+    # Only the menu's own: not a job's run (archived) and not a user's chat.
+    run_thread, chat_thread = str(uuid.uuid4()), str(uuid.uuid4())
+    for thread_id, project_id, archived in (
+        (run_thread, store.get_state(workspace.PROJECT_STATE_KEY), True),
+        (chat_thread, None, False),
+    ):
+        studio_db.upsert_chat_thread(
+            {
+                "id": thread_id,
+                "title": "t",
+                "modelType": "base",
+                "modelId": "m",
+                "createdAt": store.now_ms(),
+                "updatedAt": store.now_ms(),
+                "projectId": project_id,
+                "archived": archived,
+            }
+        )
+        assert client.delete(f"/api/claw/conversations/{thread_id}").status_code == 404
+        assert studio_db.get_chat_thread(thread_id) is not None
+
+    # A message still waiting in it keeps it.
+    client.post("/api/claw/stop", json = {})
+    waiting = store.add_inbound("studio", "k-waiting", "later", [], sent_at = 1, thread_id = past)
+    assert client.delete(f"/api/claw/conversations/{past}").status_code == 409
+    store.mark_inbound([waiting["id"]], "done")
+
+    deleted = client.delete(f"/api/claw/conversations/{past}")
+    assert deleted.status_code == 200 and deleted.json() == {"deleted": True}
+    assert studio_db.get_chat_thread(past) is None
+    assert studio_db.list_chat_messages(past) == []
+    assert store.get_state(conversation.USAGE_PREFIX + past) is None
+    assert past not in store.get_state(conversation.PENDING_KEY, {})
+    assert client.delete(f"/api/claw/conversations/{past}").status_code == 404
+
+    # The current conversation carries on.
+    status = client.post("/api/claw/start", json = {}).json()
+    assert status["thread_id"] == current
+    listed = client.get("/api/claw/conversations").json()
+    assert [item["thread_id"] for item in listed["items"]] == [current]
+    sent = client.post("/api/claw/messages", data = {"client_id": str(uuid.uuid4()), "text": "again"})
+    assert sent.status_code == 202
+    assert _wait(lambda: any(call["thread_id"] == current for call in script.calls))
+    assert _wait(lambda: not claw_service._service.lane.turn_active)
+
+
 def test_job_routes_manage_the_claws_jobs(client):
     from core.claw import jobs
 

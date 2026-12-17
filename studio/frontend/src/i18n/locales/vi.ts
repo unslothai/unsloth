@@ -9242,6 +9242,9 @@ export const vi = {
       started: "Bắt đầu {when}",
       today: "hôm nay {time}",
       yesterday: "hôm qua {time}",
+      delete: "Xóa cuộc trò chuyện",
+      deleteBody: "Thao tác này sẽ xóa vĩnh viễn cuộc trò chuyện bắt đầu {when} và các tin nhắn của nó. Không thể hoàn tác.",
+      deleteFailed: "Không thể xóa cuộc trò chuyện.",
     },
     composer: {
       placeholder: "Nhắn cho {name}, hoặc gõ / để dùng lệnh",

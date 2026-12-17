@@ -9087,6 +9087,9 @@ export const sv = {
       started: "Startad {when}",
       today: "i dag {time}",
       yesterday: "i går {time}",
+      delete: "Ta bort konversationen",
+      deleteBody: "Detta tar bort konversationen som startades {when} och dess meddelanden permanent. Det går inte att ångra.",
+      deleteFailed: "Det gick inte att ta bort konversationen.",
     },
     composer: {
       placeholder: "Skriv till {name}, eller skriv / för kommandon",

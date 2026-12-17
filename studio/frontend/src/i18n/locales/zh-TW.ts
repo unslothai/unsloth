@@ -8852,6 +8852,9 @@ export const zhTW = {
       started: "開始於 {when}",
       today: "今天 {time}",
       yesterday: "昨天 {time}",
+      delete: "刪除對話",
+      deleteBody: "這會永久刪除開始於 {when} 的對話及其訊息。此動作無法復原。",
+      deleteFailed: "無法刪除對話。",
     },
     composer: {
       placeholder: "傳訊息給 {name}，或輸入 / 使用指令",

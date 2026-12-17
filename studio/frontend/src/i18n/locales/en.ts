@@ -8891,6 +8891,9 @@ export const en = {
       started: "Started {when}",
       today: "today {time}",
       yesterday: "yesterday {time}",
+      delete: "Delete conversation",
+      deleteBody: "This permanently deletes the conversation started {when} and its messages. This cannot be undone.",
+      deleteFailed: "Couldn't delete the conversation.",
     },
     composer: {
       placeholder: "Message {name}, or type / for commands",

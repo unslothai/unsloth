@@ -9259,6 +9259,9 @@ export const cs = {
       started: "Zahájeno {when}",
       today: "dnes {time}",
       yesterday: "včera {time}",
+      delete: "Smazat konverzaci",
+      deleteBody: "Tímto trvale smažete konverzaci zahájenou {when} a její zprávy. Tuto akci nelze vrátit zpět.",
+      deleteFailed: "Konverzaci se nepodařilo smazat.",
     },
     composer: {
       placeholder: "Zpráva pro {name}, nebo napište / pro příkazy",

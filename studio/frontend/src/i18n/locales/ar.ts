@@ -8826,6 +8826,9 @@ export const ar = {
       started: "بدأت {when}",
       today: "اليوم {time}",
       yesterday: "أمس {time}",
+      delete: "حذف المحادثة",
+      deleteBody: "سيؤدي هذا إلى حذف المحادثة التي بدأت {when} ورسائلها نهائيًا. لا يمكن التراجع عن ذلك.",
+      deleteFailed: "تعذّر حذف المحادثة.",
     },
     composer: {
       placeholder: "راسل {name}، أو اكتب / للأوامر",

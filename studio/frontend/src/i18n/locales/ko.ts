@@ -8779,6 +8779,9 @@ export const ko = {
       started: "시작: {when}",
       today: "오늘 {time}",
       yesterday: "어제 {time}",
+      delete: "대화 삭제",
+      deleteBody: "{when}에 시작된 대화와 메시지가 영구적으로 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
+      deleteFailed: "대화를 삭제하지 못했습니다.",
     },
     composer: {
       placeholder: "{name}에게 메시지를 보내거나 /를 입력해 명령 사용",

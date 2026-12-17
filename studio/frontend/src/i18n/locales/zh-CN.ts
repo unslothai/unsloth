@@ -8676,6 +8676,9 @@ export const zhCN = {
       started: "开始于 {when}",
       today: "今天 {time}",
       yesterday: "昨天 {time}",
+      delete: "删除对话",
+      deleteBody: "这会永久删除开始于 {when} 的对话及其消息。此操作无法撤销。",
+      deleteFailed: "无法删除对话。",
     },
     composer: {
       placeholder: "给 {name} 发消息，或输入 / 使用命令",
