@@ -46,9 +46,9 @@ def test_shared_by_matches_the_delete_guard(monkeypatch):
     _mikes_cache(monkeypatch)
     index = companion_cleanup.shared_by_index()
     for repo in (TURBO_FP8, FP8):
-        assert companion_cleanup.shared_by_for(index, repo) == companion_cleanup.companion_dependents(
-            repo, ignore_repo_ids = [repo]
-        )
+        assert companion_cleanup.shared_by_for(
+            index, repo
+        ) == companion_cleanup.companion_dependents(repo, ignore_repo_ids = [repo])
 
 
 def test_no_shared_by_once_the_model_is_gone(monkeypatch):

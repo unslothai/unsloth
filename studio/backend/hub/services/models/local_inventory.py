@@ -2073,13 +2073,10 @@ async def list_local_models_response(
                 )
             if any(model.companion_prefetch for model in models):
                 from hub.services.models import companion_cleanup
-
                 index = companion_cleanup.shared_by_index()
                 models = [
                     model.model_copy(
-                        update = {
-                            "shared_by": companion_cleanup.shared_by_for(index, model.model_id)
-                        }
+                        update = {"shared_by": companion_cleanup.shared_by_for(index, model.model_id)}
                     )
                     if model.companion_prefetch
                     else model
