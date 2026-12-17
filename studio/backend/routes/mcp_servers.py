@@ -254,7 +254,9 @@ def _oauth_client(
 _MASKED_TOKEN_CONNECTORS = ("discord", "github")
 
 
-def _restore_masked_token(row: dict, url: str, use_oauth: bool, headers: dict | None) -> dict | None:
+def _restore_masked_token(
+    row: dict, url: str, use_oauth: bool, headers: dict | None
+) -> dict | None:
     # The MCP editor echoes the redacted Authorization, alone or beside other headers, on Test and Save.
     if (
         row.get("connector_id") not in _MASKED_TOKEN_CONNECTORS

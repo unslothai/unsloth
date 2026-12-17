@@ -1174,7 +1174,9 @@ def test_adding_a_header_keeps_the_masked_token(studio, connector_id):
     _update(row.id, url = row.url, use_oauth = False, headers = {"Authorization": "", "X-Extra": "1"})
     expected = {**original, "X-Extra": "1"}
     assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == expected
-    edited = _update(row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = {"Authorization": ""})
+    edited = _update(
+        row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = {"Authorization": ""}
+    )
     assert edited.headers == {"Authorization": ""}
     assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == expected
 
