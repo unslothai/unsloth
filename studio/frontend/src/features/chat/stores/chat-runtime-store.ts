@@ -551,6 +551,9 @@ const SETTINGS_DEBOUNCE_MS = 400;
 let pendingPatch: SettingsPatch = {};
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 let inflightFlush: Promise<void> = Promise.resolve();
+// Flushes run serially. A newer edit may arrive while the current request
+// is pending, so prune its potential retry along with the debounced patch.
+let retryCandidate: SettingsPatch | null = null;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -633,12 +636,13 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
   if (Object.keys(pendingPatch).length === 0) return;
   const patch = pendingPatch;
   pendingPatch = {};
+  retryCandidate = { ...patch };
   try {
     await savePersistedChatSettingsPatch(patch, { keepalive });
   } catch (error) {
     // extra="forbid" refuses the whole body on one bad field; drop the fields the server named.
     const { patch: retryable, progressed } = retryablePatchAfterFailure(
-      patch,
+      retryCandidate,
       error,
     );
     const retryPatch: SettingsPatch = {};
@@ -649,6 +653,8 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
     if (progressed && !keepalive && Object.keys(pendingPatch).length > 0) {
       scheduleSettingsFlush();
     }
+  } finally {
+    retryCandidate = null;
   }
 }
 
@@ -7483,6 +7489,52 @@ function pillChange(
   };
 }
 
+function queuedSettingsPatches(): SettingsPatch[] {
+  return [pendingPatch, preHydrationPatch, retryCandidate].filter(
+    (patch): patch is SettingsPatch => patch !== null,
+  );
+}
+
+// Preserve unrelated edits in the same debounce. Copy nested maps because
+// a queued model row can also be the store's live memory entry.
+function discardSupersededParams(
+  checkpoint: string,
+  received: PersistedInferenceParams,
+  presetKeys: readonly string[] | null,
+  samplingHolds: unknown,
+): void {
+  const keys = new Set([...Object.keys(received), ...(presetKeys ?? [])]);
+  const holds = isPlainObject(samplingHolds) ? Object.keys(samplingHolds) : [];
+  for (const patch of queuedSettingsPatches()) {
+    if (patch.inferenceParams && keys.size) {
+      const remaining = { ...patch.inferenceParams };
+      for (const key of keys) delete remaining[key as PersistedInferenceParamKey];
+      if (hasKeys(remaining)) patch.inferenceParams = remaining;
+      else delete patch.inferenceParams;
+    }
+    if (checkpoint && patch.inferenceParamsByModel?.[checkpoint] && keys.size) {
+      const remaining = withoutRememberedModelKeys(patch.inferenceParamsByModel, checkpoint, keys);
+      if (hasKeys(remaining)) patch.inferenceParamsByModel = remaining;
+      else delete patch.inferenceParamsByModel;
+    }
+    if (checkpoint && patch.forgetInferenceParamsByModel?.[checkpoint] && keys.size) {
+      const remaining = { ...patch.forgetInferenceParamsByModel };
+      remaining[checkpoint] = remaining[checkpoint].filter((key) => !keys.has(key));
+      if (!remaining[checkpoint].length) delete remaining[checkpoint];
+      if (hasKeys(remaining)) patch.forgetInferenceParamsByModel = remaining;
+      else delete patch.forgetInferenceParamsByModel;
+    }
+    if (patch.presetEditedKeys && holds.length) {
+      const remaining = { ...patch.presetEditedKeys };
+      for (const key of holds) delete remaining[key as RecommendedSamplingKey];
+      if (hasKeys(remaining)) patch.presetEditedKeys = remaining;
+      else delete patch.presetEditedKeys;
+    }
+    if (presetKeys) delete patch.activePreset;
+    if (holds.length) delete patch.activePresetSource;
+  }
+}
+
 const clearChatFullAccessOnAuthChange = () => useChatRuntimeStore.getState().clearChatFullAccessGrants();
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
@@ -7512,6 +7564,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     const [, field, parse] = match;
     const state = useChatRuntimeStore.getState();
     const value = parse(edit.raw);
+    for (const patch of queuedSettingsPatches()) delete patch[field];
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
       // Navigation restores these defaults even when the visible chat pins a
       // different choice. Only apply the mode's live effects after the guards.
@@ -7519,6 +7572,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       for (const key of MODEL_PILL_KEYS) {
         if (defaults[key] === undefined) continue;
         scalarSettingMutationVersions[key] += 1;
+        for (const patch of queuedSettingsPatches()) delete patch[key];
         if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
       }
       if (globalThreadScopedDefaults) {
@@ -7577,7 +7631,6 @@ function adoptParamsFromAnotherWindow(
   const state = useChatRuntimeStore.getState();
   if (typeof checkpoint !== "string") return;
   const live = checkpoint === state.params.checkpoint;
-  if (!live && !state.rememberParamsPerModel) return;
   const received: PersistedInferenceParams = {};
   const adopted: PersistedInferenceParams = {};
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
@@ -7613,6 +7666,7 @@ function adoptParamsFromAnotherWindow(
   const presetKeys = Array.isArray(forgetKeys)
     ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key))
     : null;
+  discardSupersededParams(checkpoint, received, presetKeys, samplingHolds);
   if (live && isPlainObject(samplingHolds)) {
     // The policy also covers keys whose value did not move. The chat's own
     // values stay in its snapshot and are restored on top of these defaults.
@@ -7643,7 +7697,7 @@ function adoptParamsFromAnotherWindow(
   }
   if (modelId && state.rememberParamsPerModel && presetKeys) {
     const keys = new Set(presetKeys);
-    if (presetKeys.some(isThreadScopedParamKey)) modelsShowingPresetPick.add(modelId);
+    if (presetKeys.length) modelsShowingPresetPick.add(modelId);
     if (!state.settingsHydrated) {
       const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
       const edits = modelParamEditsBeforeHydration.get(modelId);

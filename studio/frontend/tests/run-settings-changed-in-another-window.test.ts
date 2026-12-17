@@ -489,3 +489,46 @@ test("a custom preset's numeric limit stays fixed at the sender's context size",
   });
   assert.equal(replay.maxTokens, 8192);
 });
+
+test("a later remote slider value displaces queued writes but keeps unrelated edits", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6, topP: 0.9 },
+  });
+  const state = useChatRuntimeStore.getState();
+  state.setParams({ ...state.params, temperature: 0.8 });
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}' }));
+  const after = useChatRuntimeStore.getState();
+  after.setParams({ ...after.params, topP: 0.7 });
+  await flushPendingChatSettings();
+  assert.ok(settingsHttp.puts.length);
+  for (const put of settingsHttp.puts) {
+    const global = put.inferenceParams as Record<string, unknown> | undefined;
+    const memory = put.inferenceParamsByModel as Record<string, Record<string, unknown>> | undefined;
+    assert.equal(global?.temperature, undefined);
+    assert.equal(memory?.[MODEL]?.temperature, undefined);
+  }
+  assert.equal((settingsHttp.puts.at(-1)?.inferenceParams as Record<string, unknown>).topP, 0.7);
+  assert.equal(useChatRuntimeStore.getState().paramsByModel[MODEL]?.temperature, 0.2);
+});
+
+test("a received preset that shares only Max Tokens leaves no model cap after switching", () => {
+  const id = "unsloth/only-max";
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: id, maxTokens: 8192 },
+  });
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: id, raw: '{"maxTokens":2048}',
+    forgetKeys: ["maxTokens"], samplingHolds: { maxTokens: true }, rememberedMaxTokens: 2048,
+  }));
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.maxTokens, 2048);
+  state.setParams({ ...state.params, checkpoint: MODEL }, { fromModelDefaults: true });
+  assert.equal(useChatRuntimeStore.getState().paramsByModel[id]?.maxTokens, undefined);
+});
