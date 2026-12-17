@@ -6561,6 +6561,9 @@ def write_gguf_dense_base(
     config = base.config.to_dict()
     config.pop("quantization_config", None)
     config.pop("unsloth_gguf_packed", None)
+    if not config.get("architectures"):
+        # A config read from GGUF metadata names no class; the converter and vLLM pick the model by it.
+        config["architectures"] = [type(base).__name__]
     config["torch_dtype"] = config["dtype"] = str(dtype).replace("torch.", "")
     if ngram_written is not None:
         _set_ngram_parts(config, ngram_written)
