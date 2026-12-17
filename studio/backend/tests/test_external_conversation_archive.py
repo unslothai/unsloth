@@ -142,7 +142,6 @@ def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
     for before, after in kept:
         assert "<recalled_conversation>" in json.dumps(before)
         assert after[: len(before)] == before
-    # Out of room, the boundary moves rather than a block being dropped.
     assert len(kept) < len(pairs)
 
 

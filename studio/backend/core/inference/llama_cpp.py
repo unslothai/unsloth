@@ -1815,7 +1815,7 @@ def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> lis
                     resent = list(conversation)
                 resent[index] = _prefix_user_text(resent[index], blocks[key]["prefix"])
         return resent
-    except Exception:  # noqa: BLE001 -- unreadable blocks count as none
+    except Exception:  # noqa: BLE001
         return conversation
 
 
@@ -2492,7 +2492,6 @@ def _archive_and_recall(
                 if index != newest and index not in pinned and keys[index] in blocks
             ]
             if keep_sent:
-                # Only replayed blocks must fit under the retention cap.
                 retained_room -= sum(blocks[keys[i]]["cost"] for i in pinned)
                 room = min(budget, retained_room - sum(blocks[keys[i]]["cost"] for i in earlier))
             found = None

@@ -32749,15 +32749,12 @@ def _clip_turn_tool_results(
 
 
 def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
-    """0 when no sent recall block applies."""
     from core.inference.llama_cpp import _with_sent_recall
-
     resent = _with_sent_recall(conversation, thread_id)
     return count(resent) if resent is not conversation else 0
 
 
 def _fresh_recall_floor() -> int:
-    """One passage plus its wrapper for a turn without search_conversation."""
     from core.rag import config as rag_config
     return max(
         0, min(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS, rag_config.CHUNK_TOKENS * 3 // 2)
@@ -32928,7 +32925,7 @@ def _fit_external_context(
             return 0
         return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
 
-    # Never drop a sent block: the provider re-reads everything after it, at the ceiling every turn.
+    # Keep sent blocks while they fit: dropping one makes the provider re-read everything after it.
     target = prompt_budget(context_length, max_tokens)
     fitted, truncation = fit(sticky)
     sent_tokens = resent_tokens(fitted, truncation)
@@ -32939,7 +32936,6 @@ def _fit_external_context(
             sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
         )
     ):
-        # Out of room: start the next epoch, as the plain prompt outgrowing the boundary would.
         fitted, truncation = fit(0)
         sent_tokens = resent_tokens(fitted, truncation)
         if sent_tokens and not sticky_is_checkpoint:
@@ -33286,7 +33282,6 @@ async def _finish_external_compaction(
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         sent_tokens = _sent_recall_tokens(current, thread_id, count)
-        # The plan priced the sent blocks, so they go out again while they fit.
         keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,
