@@ -4,10 +4,9 @@
 import "@/i18n/en/surfaces";
 import { Alert02Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { type ComponentProps, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { type McpServerConfig, listMcpServers, useMcpServersDialogStore } from "@/features/chat";
@@ -18,62 +17,17 @@ import { ClawModelRow, ClawZonePicker } from "../pickers";
 import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
 import { ClawAccessChoice } from "./access-select";
+import { NumberInput } from "./fields";
 import { BARE_SELECT, ChoiceRow, SettingsRow, SettingsSection } from "./settings-ui";
 import { TelegramSection } from "./telegram-section";
 import { type SaveState, useClawSettings } from "./use-claw-settings";
 
 type Save = (patch: DeepPartial<ClawSettings>) => Promise<boolean>;
 
-/** A number saved when it is left or entered, kept within its range. */
-function NumberField({
-  value,
-  min,
-  max,
-  onSave,
-  label,
-  suffix,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  onSave: (value: number) => void;
-  label: string;
-  suffix?: string;
-}): ReactElement {
-  const [draft, setDraft] = useState(String(value));
-  // A saved value (here or from another tab) replaces the draft.
-  const [shown, setShown] = useState(value);
-  if (shown !== value) {
-    setShown(value);
-    setDraft(String(value));
-  }
-  const commit = () => {
-    const parsed = Math.round(Number(draft));
-    if (!Number.isFinite(parsed)) {
-      setDraft(String(value));
-      return;
-    }
-    const clamped = Math.min(max, Math.max(min, parsed));
-    setDraft(String(clamped));
-    if (clamped !== value) onSave(clamped);
-  };
+function NumberField(props: ComponentProps<typeof NumberInput>): ReactElement {
   return (
     <span className="flex items-center gap-2 text-ui-15 text-muted-foreground">
-      <Input
-        type="number"
-        inputMode="numeric"
-        min={min}
-        max={max}
-        value={draft}
-        aria-label={label}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") (event.target as HTMLInputElement).blur();
-        }}
-        className="h-9 w-20 rounded-full text-center tabular-nums"
-      />
-      {suffix}
+      <NumberInput {...props} />
     </span>
   );
 }

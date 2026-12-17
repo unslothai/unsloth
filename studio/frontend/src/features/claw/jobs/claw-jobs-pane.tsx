@@ -46,7 +46,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { type TranslationKey, useT } from "@/i18n";
 import { browserTimeZone } from "@/lib/time-format";
@@ -61,6 +60,7 @@ import {
 } from "../api";
 import { elapsedLabel } from "../chat/claw-state";
 import { useClawView } from "../chat/use-claw-view";
+import { NumberInput } from "../settings/fields";
 import { onClawEffect, useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
@@ -189,54 +189,6 @@ export function ClawJobsPane(): ReactElement {
   );
 }
 
-/** A number saved when it is left or entered, kept within its range. */
-function MinutesField({
-  value,
-  min,
-  max,
-  label,
-  onSave,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  label: string;
-  onSave: (value: number) => void;
-}): ReactElement {
-  const [draft, setDraft] = useState(String(value));
-  const [shown, setShown] = useState(value);
-  if (shown !== value) {
-    setShown(value);
-    setDraft(String(value));
-  }
-  const commit = () => {
-    const parsed = Math.round(Number(draft));
-    if (!Number.isFinite(parsed)) {
-      setDraft(String(value));
-      return;
-    }
-    const clamped = Math.min(max, Math.max(min, parsed));
-    setDraft(String(clamped));
-    if (clamped !== value) onSave(clamped);
-  };
-  return (
-    <Input
-      type="number"
-      inputMode="numeric"
-      min={min}
-      max={max}
-      value={draft}
-      aria-label={label}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") (event.target as HTMLInputElement).blur();
-      }}
-      className="h-8 w-20 rounded-full text-center tabular-nums"
-    />
-  );
-}
-
 /** The heartbeat: what it is, whether it runs, how often, and its checklist. */
 function HeartbeatCard({
   data,
@@ -295,7 +247,8 @@ function HeartbeatCard({
       <div className="flex flex-wrap items-center justify-between gap-3 pl-8">
         <label className="flex items-center gap-2 text-ui-13 text-muted-foreground">
           {t("claw.jobs.every")}
-          <MinutesField
+          <NumberInput
+            compact={true}
             value={minutes}
             min={5}
             max={1440}
