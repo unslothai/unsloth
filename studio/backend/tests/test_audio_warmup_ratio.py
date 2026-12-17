@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import math
 import sys
 import types
 from pathlib import Path
@@ -56,6 +57,18 @@ def trainer(monkeypatch):
     return t
 
 
+@dataclasses.dataclass
+class _V4Args:
+    warmup_steps: int = 0
+    warmup_ratio: float = 0.0
+
+
+@dataclasses.dataclass
+class _V5Args:  # transformers 5.2+ dropped warmup_ratio
+    warmup_steps: float = 0
+
+
+# (warmup_steps, warmup_ratio) -> expected warmup_steps, and the ratio under whichever key the layout takes
 CASES = [
     (None, 0.1, None, 0.1),
     (10, 0.1, 10, None),
@@ -63,30 +76,23 @@ CASES = [
     (0, None, 0, None),
     (0, 0.1, 0, None),
     (None, 0.0, None, 0.0),
+    (None, 1.0, None, math.nextafter(1.0, 0.0)),
 ]
 
 
+@pytest.mark.parametrize("args_cls", [_V4Args, _V5Args])
 @pytest.mark.parametrize("steps,ratio,want_steps,want_ratio", CASES)
-def test_audio_warmup(trainer, tmp_path, steps, ratio, want_steps, want_ratio):
+def test_audio_warmup(
+    trainer, tmp_path, monkeypatch, args_cls, steps, ratio, want_steps, want_ratio
+):
+    import transformers
+
+    monkeypatch.setattr(transformers, "TrainingArguments", args_cls)
     config = trainer._build_audio_training_args(
         {"warmup_steps": steps, "warmup_ratio": ratio, "max_steps": 8, "optim": "adamw_torch"},
         str(tmp_path),
     )
+    if want_ratio is not None and args_cls is _V5Args:
+        want_steps, want_ratio = want_ratio, None
     assert config.get("warmup_steps") == want_steps
     assert config.get("warmup_ratio") == want_ratio
-
-
-def test_audio_warmup_ratio_without_warmup_ratio_field(trainer, tmp_path, monkeypatch):
-    import transformers
-
-    @dataclasses.dataclass
-    class _NoRatioArgs:
-        warmup_steps: float = 0
-
-    monkeypatch.setattr(transformers, "TrainingArguments", _NoRatioArgs)
-    config = trainer._build_audio_training_args(
-        {"warmup_steps": None, "warmup_ratio": 0.1, "max_steps": 8, "optim": "adamw_torch"},
-        str(tmp_path),
-    )
-    assert config.get("warmup_steps") == 0.1
-    assert "warmup_ratio" not in config
