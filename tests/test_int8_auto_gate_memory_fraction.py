@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""load_in_8bit's automatic int8 base loads the 16-bit model first: the fit check must see the
-torch.cuda.set_per_process_memory_fraction budget (Studio's VRAM budget), not card-wide free memory."""
+"""The int8 auto gate's 16-bit fit check must respect set_per_process_memory_fraction."""
 
 import pytest
 import torch
@@ -24,7 +23,7 @@ def test_16bit_first_load_respects_the_process_memory_fraction(monkeypatch):
     monkeypatch.setattr(
         onthefly_quant, "_checkpoint_16bit_bytes", lambda arguments, extra: 12 * GiB
     )
-    # 24 GiB card, 20 GiB free card-wide, but this process may only use 10 GiB (1 GiB already allocated).
+    # 20 of 24 GiB free card-wide, but the process may use 10 GiB and holds 1 GiB.
     _cuda(monkeypatch, free = 20 * GiB, total = 24 * GiB, allocated = 1 * GiB, fraction = 10 / 24)
     reason = onthefly_quant._int8_auto_memory_reason({}, {}, device = 0)
     assert reason is not None and "(9.0 GB)" in reason, reason

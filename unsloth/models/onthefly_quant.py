@@ -489,7 +489,7 @@ def _int8_auto_memory_reason(
     try:
         from ._utils import capped_cuda_free_bytes
 
-        # Capped by torch.cuda.set_per_process_memory_fraction (Studio's VRAM budget), not just card-wide free.
+        # Card-wide free ignores set_per_process_memory_fraction; the allocator OOMs at the cap.
         free = capped_cuda_free_bytes(device)
     except Exception:
         return "free GPU memory is unknown"
