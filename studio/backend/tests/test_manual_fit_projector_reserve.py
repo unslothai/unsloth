@@ -193,3 +193,49 @@ def test_an_explicit_1m_context_is_sized_never_shrunk(tmp_path, mode):
     for flag, want in (("-c", "1040768"), ("--fit-ctx", "1040768"), ("--parallel", "4")):
         assert h.last(cmds[0], flag) == want
     assert "--mmproj" in cmds[0] and "--no-mmproj-offload" in cmds[0]
+
+
+@pytest.mark.parametrize(
+    "gib, ctx, memory",
+    [
+        (20, 262144, RTX3090),
+        (20, 262144, ((0, 24_142, 24_576), (1, 24_142, 24_576))),
+        (60, 524288, RTX3090),
+        (217, 1040768, RTX3090),
+    ],
+    ids = ["20g-256k-1gpu", "20g-256k-2gpu", "60g-512k-1gpu", "217g-1m-1gpu"],
+)
+def test_auto_mode_keeps_an_explicit_context_and_kv_type(tmp_path, gib, ctx, memory):
+    backend, gguf = _backend(tmp_path, gguf_bytes = gib * h.GIB, memory = memory)
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **kw: n_ctx * 64 * 1024
+    backend._context_length = 1048576
+    cmds = h.spawns(
+        backend, gguf, healthy = lambda i, cmd: True, n_ctx = ctx, n_parallel = 4, is_vision = True
+    )
+    assert h.last(cmds[-1], "-c") == str(ctx)
+    assert h.last(cmds[-1], "--parallel") == "4"
+    assert "--cache-type-k" not in cmds[-1] and "--cache-type-v" not in cmds[-1]
+
+
+@pytest.mark.parametrize(
+    "keep, want_ctx_kept", [("1", True), ("0", False)], ids = ["default", "kill-switch"]
+)
+def test_tensor_parallel_keeps_an_explicit_context_via_layer_split(
+    tmp_path, monkeypatch, keep, want_ctx_kept
+):
+    monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", keep)
+    two = ((0, 24_142, 24_576), (1, 24_142, 24_576))
+    backend, gguf = _backend(tmp_path, gguf_bytes = 20 * h.GIB, memory = two)
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **kw: n_ctx * 64 * 1024
+    backend._context_length = 1048576
+    cmds = h.spawns(
+        backend, gguf, healthy = lambda i, cmd: True, n_ctx = 262144, n_parallel = 4, tensor_parallel = True
+    )
+    if want_ctx_kept:
+        assert h.last(cmds[-1], "-c") == "262144"
+        assert h.last(cmds[-1], "--split-mode") != "tensor"
+    else:
+        assert int(h.last(cmds[-1], "-c")) < 262144
+        assert h.last(cmds[-1], "--split-mode") == "tensor"

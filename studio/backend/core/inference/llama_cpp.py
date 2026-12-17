@@ -8846,6 +8846,14 @@ _MMPROJ_FIT_COMPUTE_MIB = 256
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
 
 
+_TP_KEEP_EXPLICIT_CTX_ENV = "UNSLOTH_TP_KEEP_EXPLICIT_CTX"
+
+
+def _tp_keep_explicit_ctx_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_TP_KEEP_EXPLICIT_CTX_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _fit_reserve_sidecars_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get("UNSLOTH_FIT_RESERVE_SIDECARS", "1"))
     return raw.strip().lower() not in ("0", "false", "no", "off")
@@ -37612,12 +37620,39 @@ class LlamaCppBackend:
                         _tp_required_mib = (
                             model_size - _host_input_embd + _tp_mtp_floor + _soft_overhead
                         ) / (1024 * 1024)
-                        if _tp_weight_budget_mib <= _tp_required_mib:
-                            logger.info(
-                                "Tensor parallelism requested but the pooled VRAM "
-                                "budget cannot hold the weights, MTP reserve, and "
-                                "per-device compute buffers; falling back to layer split."
+                        # Tensor mode runs --fit off and caps the context to its pool; a context
+                        # the user chose is kept instead, so a pool that cannot hold it at that
+                        # length goes to layer split, where --fit spills layers, not context.
+                        _tp_explicit_ctx_short = bool(
+                            explicit_ctx
+                            and effective_ctx > 0
+                            and self._can_estimate_kv()
+                            and _tp_keep_explicit_ctx_enabled()
+                            and _tp_weight_budget_mib > _tp_required_mib
+                            and _tp_weight_budget_mib
+                            <= _tp_required_mib
+                            + (
+                                _kv_bytes(effective_ctx)
+                                + _cc_bytes(effective_ctx, len(tp_gpus))
+                                + max(0, _mtp_bytes(effective_ctx) - _tp_mtp_floor)
                             )
+                            / (1024 * 1024)
+                        )
+                        if _tp_explicit_ctx_short:
+                            logger.info(
+                                "Tensor parallelism cannot hold the requested %d-token context "
+                                "in VRAM; keeping the context and falling back to layer split "
+                                "(%s=0 caps the context instead).",
+                                effective_ctx,
+                                _TP_KEEP_EXPLICIT_CTX_ENV,
+                            )
+                        if _tp_weight_budget_mib <= _tp_required_mib or _tp_explicit_ctx_short:
+                            if not _tp_explicit_ctx_short:
+                                logger.info(
+                                    "Tensor parallelism requested but the pooled VRAM "
+                                    "budget cannot hold the weights, MTP reserve, and "
+                                    "per-device compute buffers; falling back to layer split."
+                                )
                             tensor_parallel = False
                             # Weights need >1 card; keep multi-GPU across usable tensor GPUs.
                             if len(tp_gpus) >= 2:
