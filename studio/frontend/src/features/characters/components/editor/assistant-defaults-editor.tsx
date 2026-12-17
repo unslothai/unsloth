@@ -39,10 +39,10 @@ import {
 /** "settings": each control as a standard Settings row. */
 export const AssistantSettingsLayout = createContext<"editor" | "settings">("editor");
 
-const ROW_ICON = "size-[calc(18px*var(--ui-space-scale,1))]";
+export const ASSISTANT_ROW_ICON = "mr-[calc(6px*var(--ui-space-scale,1))] size-[calc(18px*var(--ui-space-scale,1))]";
 
 function rowIcon(icon: IconSvgElement): ReactNode {
-  return <HugeiconsIcon icon={icon} strokeWidth={2} className={ROW_ICON} />;
+  return <HugeiconsIcon icon={icon} strokeWidth={2} className={ASSISTANT_ROW_ICON} />;
 }
 
 const NO_KNOWLEDGE = "__none__";
@@ -255,7 +255,7 @@ export function ThinkingPicker({
   const note = <ThinkingNote thinking={loaded} model={loaded?.model ?? ""} className={settings ? undefined : "-mt-0.5 text-ui-13 text-muted-foreground"} />;
   if (settings) {
     return (
-      <SettingsRow icon={<BulbIcon className={ROW_ICON} />} label={t("characters.assistants.thinking")} description={note}>
+      <SettingsRow icon={<BulbIcon className={ASSISTANT_ROW_ICON} />} label={t("characters.assistants.thinking")} description={t("characters.assistants.thinkingShortHint")} hint={loaded?.thinks ? undefined : t("characters.assistants.thinkingLevelsHint")}>
         {select}
       </SettingsRow>
     );

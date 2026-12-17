@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getCharacter, isNotFound, updateCharacter } from "../api";
 import {
   AssistantContextSettings,
+  ASSISTANT_ROW_ICON,
   AssistantSamplingSettings,
   AssistantSettingsLayout,
   AssistantToolSettings,
@@ -149,7 +150,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
 
           <SettingsSection title={t("characters.assistants.settingsModel")}>
             <SettingsRow
-              icon={<HugeiconsIcon icon={AiBrain01Icon} strokeWidth={2} className="size-[calc(18px*var(--ui-space-scale,1))]" />}
+              icon={<HugeiconsIcon icon={AiBrain01Icon} strokeWidth={2} className={ASSISTANT_ROW_ICON} />}
               label={t("characters.assistants.preferredModel")}
               description={t("characters.assistants.preferredModelHint")}
             >

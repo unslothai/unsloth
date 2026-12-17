@@ -174,9 +174,12 @@ test("Settings has an Assistants page: chat chips, new-assistant defaults and a 
   assert.match(dialog, /assistants: \(\) =>\s*import\("\.\/tabs\/assistants-tab"\)/);
   assert.match(dialog, /"characters",\s*"assistants",\s*"keyboard-shortcuts",/);
   const tab = read("features/settings/tabs/assistants-tab.tsx");
-  for (const piece of ["AssistantToolSettings", "ThinkingPicker", "AssistantSamplingSettings"]) {
+  for (const piece of ["AssistantToolSettings", "ThinkingPicker"]) {
     assert.match(tab, new RegExp(`<${piece}\\b`), piece);
   }
+  // Sampling depends on the model, so new assistants never get a global sampling default.
+  assert.doesNotMatch(tab, /<AssistantSamplingSettings\b/);
+  assert.match(read("features/characters/assistant-preferences-store.ts"), /const NEW_DEFAULT_KEYS = \["webSearch", "webFetch", "deepResearch", "codeTools", "mcpTools", "thinking", "thinkingEffort"\] as const;/);
   assert.match(tab, /navigate\(\{ to: "\/characters\/\$characterId\/settings", params: \{ characterId \} \}\)/);
   const bar = read("features/characters/chat/speaker-bar.tsx");
   assert.match(bar, /const starters = showStarters \? \(settings\?\.starters \?\? \[\]\) : \[\];/);
