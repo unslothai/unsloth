@@ -872,7 +872,7 @@ class MfluxRuntime:
             try:
                 mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
                 os.replace(tmp, path)
-            except Exception as exc:  # noqa: BLE001 -- e.g. a full disk: keep the encoder, never fail the render
+            except Exception as exc:  # noqa: BLE001 -- keep the encoder, never fail the render
                 tmp.unlink(missing_ok = True)
                 model._unsloth_te_snapshot = None
                 logger.warning(
