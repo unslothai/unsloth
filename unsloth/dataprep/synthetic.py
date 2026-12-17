@@ -202,7 +202,6 @@ def _bind_host(host):
 
 def _client_host(host):
     """Host the kit itself connects to: localhost for IPv4 loopback and wildcard binds, else the bind address."""
-    host = _bind_host(host)
     if host in ("0.0.0.0", "127.0.0.1", "localhost"):
         return "localhost"
     if host in ("::", "::1"):
