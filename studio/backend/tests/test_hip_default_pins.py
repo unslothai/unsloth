@@ -7,6 +7,7 @@ and #680 (Gemma-4 MoE scale reduce)."""
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from pathlib import Path
 
@@ -138,8 +139,9 @@ def test_env_passthrough(tmp_path):
 
 
 def test_launch_path_calls_it():
-    src = inspect.getsource(lc)
-    assert "else _hip_pin_env(" in src
+    # whitespace-free: the formatter splits the lambda over several lines
+    src = re.sub(r"\s+", "", inspect.getsource(lc))
+    assert "else_hip_pin_env(" in src
     # one GPU only, and the arch probe is deferred to a callable
-    assert "len(_pin_gpu_ids) != 1" in src
-    assert "arch = lambda _i = _pin_gpu_ids[0]: self._rocm_arch_by_physical_id().get(_i)" in src
+    assert "len(_pin_gpu_ids)!=1" in src
+    assert "arch=lambda_i=_pin_gpu_ids[0]:self._rocm_arch_by_physical_id().get(_i)" in src
