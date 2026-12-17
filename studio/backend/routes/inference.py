@@ -12314,6 +12314,108 @@ def _blob_identity(identity: Optional[tuple]) -> Optional[tuple]:
     return tuple(part[-4:] for part in identity) if identity else None
 
 
+def _local_gguf_load_identity(
+    load_path: str,
+    variant: Optional[str],
+    companion_roots: tuple[str, ...],
+    alias_id: Optional[str],
+    resident: tuple[str, Optional[str], Optional[str], Optional[str], Any],
+    chat_template: Optional[str],
+) -> Optional[tuple]:
+    """What a load of this local GGUF would hand llama-server, as the resident records it:
+    the same weights, adapter and generation settings. Capacity and placement may differ."""
+    from core.inference.llama_cpp import (
+        _canonicalize_spec_mode,
+        _default_thinking_for_identifier,
+        _lora_file_identity,
+        detect_reasoning_flags,
+    )
+    from utils.inference.inference_config import resolve_effective_sampling
+    from utils.models import ModelConfig
+    from utils.models.model_config import _local_gguf_companion_search_root
+    from utils.openai_auto_switch_settings import (
+        model_override_load_kwargs,
+        resolve_override_for_load,
+    )
+
+    resident_id, resident_file, resident_variant, resident_alias, resident_intent = resident
+    if not _looks_like_local_path(load_path) or not os.path.exists(os.path.expanduser(load_path)):
+        return None
+    if resident_intent is None:
+        return None
+    try:
+        # As on the load route, a local path needs no Hub guard.
+        config = ModelConfig.from_identifier(
+            model_id = load_path,
+            hf_token = account_access.ambient_hf_token(),
+            gguf_variant = variant,
+            gguf_companion_roots = companion_roots or None,
+        )
+        if config is None or not config.is_gguf or not config.gguf_file or not resident_file:
+            return None
+        if _local_gguf_companion_search_root(
+            load_path, config.gguf_file
+        ) != _local_gguf_companion_search_root(resident_id, resident_file):
+            return None
+
+        def _drafter(path: Optional[str]):
+            # Every shard by inode, as for the weights: a split set can share only its first file.
+            return path and (LlamaCppBackend._gguf_load_source_identity(path) or path)
+
+        drafters = (config.gguf_mtp_file, config.gguf_dspark_file, config.gguf_dflash_file)
+        resident_drafters = (
+            resident_intent.mtp_draft_path,
+            resident_intent.dspark_draft_path,
+            resident_intent.dflash_draft_path,
+        )
+        if tuple(map(_drafter, drafters)) != tuple(map(_drafter, resident_drafters)):
+            return None
+        # A separate settings row always requires a fresh load, even for the same files.
+        key, override = resolve_override_for_load(load_path, alias_id, variant)
+        if key != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]:
+            return None
+        # The same template can launch with different reasoning defaults when only the
+        # picked filename names the model family or size.
+        if _default_thinking_for_identifier(load_path) != _default_thinking_for_identifier(
+            resident_id
+        ):
+            return None
+        if chat_template and detect_reasoning_flags(
+            chat_template, load_path, log_level = "debug"
+        ) != detect_reasoning_flags(chat_template, resident_id, log_level = "debug"):
+            return None
+        # Chat and completions fill omitted fields using the resident identifier. A folder
+        # can have its own sampling defaults even when it shares the file's launch settings.
+        for thinking in (None, False, True):
+            if resolve_effective_sampling(
+                load_path,
+                {},
+                fill_defaults = False,
+                thinking = thinking,
+                variant = variant or resident_variant,
+            ) != resolve_effective_sampling(
+                resident_id, {}, fill_defaults = False, thinking = thinking, variant = resident_variant
+            ):
+                return None
+        # A one-off Chat load may have cleared settings that the folder would restore.
+        launch = model_override_load_kwargs(override, is_gguf = True)
+        if any(
+            launch.get(k)
+            for k in ("engine", "llama_extra_args", "disable_vision", "chat_template_override")
+        ):
+            return None
+    except Exception:
+        return None
+    return (
+        LlamaCppBackend._gguf_load_source_identity(config.gguf_file, config.gguf_mmproj_file),
+        _lora_file_identity(config.gguf_lora_file),
+        (launch.get("engram_precision") or "").upper(),
+        launch.get("reasoning_budget", -1),
+        launch.get("reasoning_budget_message", ""),
+        _canonicalize_spec_mode(launch.get("speculative_type")) or "auto",
+    )
+
+
 def _ollama_public_id(ref: str) -> Optional[str]:
     try:
         return ollama_model_ref_public_id(ref)
@@ -13494,6 +13596,41 @@ async def _maybe_auto_switch_model(
             if ollama_target
             else True
         )
+        # Only the owner's resident, loaded and advertised under other names, needs the source
+        # comparison; a managed account keeps the reload and its access checks. A resident launched
+        # with more than its files (extra args, vision off, a template) is not what the folder loads.
+        probed_intent = getattr(backend, "last_load_intent", None)
+        probed_alias = getattr(backend, "_openai_advertised_id", None)
+        target_sources = (
+            await asyncio.to_thread(
+                _local_gguf_load_identity,
+                target_id,
+                variant,
+                gguf_companion_roots,
+                override_id,
+                (
+                    backend.model_identifier,
+                    getattr(backend, "_gguf_path", None),
+                    getattr(backend, "hf_variant", None),
+                    probed_alias,
+                    probed_intent,
+                ),
+                getattr(backend, "chat_template", None),
+            )
+            if target_is_gguf
+            and not ollama_target
+            and not account_access.managed_account()
+            and backend.is_loaded
+            and backend.model_identifier
+            and not getattr(backend, "requested_extra_args", None)
+            and not getattr(backend, "_disable_vision", False)
+            and not getattr(backend, "_chat_template_override", None)
+            and {
+                backend.model_identifier.lower(),
+                (probed_alias or "").lower(),
+            }.isdisjoint({target_id.lower(), override_id.lower()})
+            else None
+        )
 
         def _managed_engine_serves_target() -> bool:
             if (
@@ -13572,7 +13709,27 @@ async def _maybe_auto_switch_model(
                 if not ollama_same_system:
                     return False
             elif loaded_keys.isdisjoint({target_id.lower(), override_id.lower()}):
-                return False
+                # A picked .gguf and the folder another scan root lists are one model when the
+                # folder's load would hand llama-server the same files.
+                resident = (
+                    getattr(backend, "_gguf_load_identity", None),
+                    getattr(backend, "_gguf_lora_identity", None),
+                    # A one-off Engram swap changes the weights without changing any GGUF shard.
+                    (getattr(backend, "_engram_precision", None) or "").upper(),
+                    getattr(backend, "_requested_reasoning_budget", -1),
+                    getattr(backend, "_requested_reasoning_budget_message", ""),
+                    getattr(backend, "_requested_spec_mode", None) or "auto",
+                )
+                if (
+                    not target_sources
+                    or not target_sources[0]
+                    # A load can finish during the probe or while waiting for the swap gates.
+                    or backend.last_load_intent is not probed_intent
+                    or advertised != probed_alias
+                    or not _looks_like_local_path(backend.model_identifier)
+                    or resident != target_sources
+                ):
+                    return False
             loaded_companion_roots = tuple(
                 getattr(backend, "_openai_gguf_companion_roots", ()) or ()
             )
@@ -13592,6 +13749,10 @@ async def _maybe_auto_switch_model(
             if resolved is None or not override_id:
                 return
             serving = _serving_backend()
+            if target_sources and serving is backend and backend.last_load_intent is probed_intent:
+                # A later edit to the folder's sampling defaults must reach this alias even
+                # when the next request can skip the filesystem resolver.
+                serving._openai_reused_gguf = (probed_intent, override_id, target_id)
             if getattr(serving, "_openai_advertised_id", None) != override_id:
                 serving._openai_advertised_id = override_id
 
@@ -25700,7 +25861,7 @@ def _sampling_defaults_for(model: str) -> dict:
         identifier = getattr(llama_backend, "model_identifier", None)
         names = {n for n in (identifier, _llama_public_model_id(llama_backend)) if n}
         if model in names or model.rsplit(":", 1)[0] in names:
-            model_id = identifier or model
+            model_id = _gguf_sampling_identifier(llama_backend, model) or model
             thinking = _sampling_thinking_mode(
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
@@ -26900,7 +27061,7 @@ async def _generate_tts_wav(
         model_name = _llama_public_model_id(llama_backend)
         audio_type = getattr(llama_backend, "_audio_type", None)
         supported_audio_types = _GGUF_TTS_AUDIO_TYPES
-        _audio_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+        _audio_model_id = _gguf_sampling_identifier(llama_backend, requested_model) or model_name
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
@@ -36260,6 +36421,25 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _gguf_sampling_identifier(backend, requested: object) -> Optional[str]:
+    """Use the requested alias's sampling row only for the load that adopted it."""
+    identifier = getattr(backend, "model_identifier", None)
+    reused = getattr(backend, "_openai_reused_gguf", None)
+    # Raw /v1/completions treats a non-string model as omitted, just like auto-switch.
+    if not isinstance(requested, str) or not requested or not isinstance(reused, tuple):
+        return identifier
+    intent, alias, path = reused
+    if (
+        getattr(backend, "last_load_intent", None) is intent
+        and getattr(backend, "_openai_advertised_id", None) == alias
+    ):
+        from core.inference.openai_auto_download import split_model_ref
+        base, _ = split_model_ref(requested)
+        if _matches_any(base, (alias, path)):
+            return path
+    return identifier
+
+
 def _loaded_extra_args_sampling(model_id) -> dict:
     """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
     from utils.inference.inference_config import sampling_from_extra_args
@@ -38014,7 +38194,7 @@ async def produce_openai_chat_completions(
     # Fill omitted fields from per-model recommended sampling and UNSLOTH_SAMPLING_* pins.
     # Placed after external-provider routing so only local backends are touched.
     _reco_model_id = (
-        getattr(llama_backend, "model_identifier", None)
+        _gguf_sampling_identifier(llama_backend, payload.model)
         if using_gguf
         else getattr(backend, "active_model_name", None)
     ) or model_name
@@ -44728,7 +44908,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
     # Apply recommended sampling and any UNSLOTH_SAMPLING_* operator pin so /v1/completions honors the same pins as chat; otherwise it is a verbatim proxy
     _fill_recommended_sampling_completions(
         body,
-        getattr(llama_backend, "model_identifier", None),
+        _gguf_sampling_identifier(llama_backend, body.get("model")),
         getattr(llama_backend, "hf_variant", None),
     )
     is_stream = body.get("stream", False)
@@ -48029,7 +48209,7 @@ async def _responses_stream(
         # openai_chat_completions), so apply recommended sampling here too.
         _fill_recommended_sampling_openai(
             chat_req,
-            getattr(llama_backend, "model_identifier", None),
+            _gguf_sampling_identifier(llama_backend, chat_req.model),
             thinking = _sampling_thinking_mode(llama_backend, chat_req),
             variant = getattr(llama_backend, "hf_variant", None),
         )
@@ -51889,7 +52069,7 @@ async def anthropic_messages(
     # Omitted (None) fields get model recommendations; UNSLOTH_SAMPLING_* pins win over client values.
     from utils.inference.inference_config import resolve_effective_sampling
 
-    _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_model_id = _gguf_sampling_identifier(llama_backend, payload.model) or model_name
     _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,

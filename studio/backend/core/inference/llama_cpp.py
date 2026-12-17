@@ -3996,6 +3996,22 @@ def _note_gguf_metadata_read(gguf_path: str) -> bool:
         return True
 
 
+def _default_thinking_for_identifier(model_identifier: Optional[str]) -> bool:
+    """Qwen3.5 and 3.6 models up to 9B default to thinking off before launch overrides."""
+    mid = (model_identifier or "").lower()
+    if "qwen3.5" not in mid and "qwen3.6" not in mid:
+        return True
+    # Prefer the leaf's size to a parent directory and total parameters to active ones (35B-A3B).
+    for segment in reversed(mid.replace("\\", "/").split("/")):
+        match = re.search(r"(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])", segment)
+        if match:
+            size_b = float(match.group(1))
+            if match.group(2) == "m":
+                size_b /= 1000.0
+            return size_b > 9
+    return True
+
+
 def detect_reasoning_flags(
     chat_template: Optional[str],
     model_identifier: Optional[str] = None,
@@ -15075,10 +15091,28 @@ class LlamaCppBackend:
             self._requested_gpu_ids = full if moved else (full[:1] if full else None)
         else:
             self._requested_gpu_ids = [int(x) for x in gpu_ids] if gpu_ids else None
-        if self._last_load_intent is not None:
+        previous = self._last_load_intent
+        if previous is not None:
             self._last_load_intent = replace(
-                self._last_load_intent,
+                previous,
                 gpu_ids = tuple(self._requested_gpu_ids) if self._requested_gpu_ids else None,
+            )
+            self._refresh_reused_gguf(previous, matching = True)
+
+    def _refresh_reused_gguf(
+        self,
+        previous: Optional[GgufLoadIntent],
+        *,
+        matching: bool = False,
+    ) -> None:
+        """Only matching requests and automatic recovery continue the same advertised model."""
+        reused = getattr(self, "_openai_reused_gguf", None)
+        if reused is not None:
+            same_load = matching or getattr(_AUTO_RECOVERY_LOAD, "active", False)
+            self._openai_reused_gguf = (
+                (self._last_load_intent, *reused[1:])
+                if same_load and reused[0] is previous
+                else None
             )
 
     @property
@@ -43624,23 +43658,7 @@ class LlamaCppBackend:
 
                 # Qwen3.5 Small tier (<=9B) defaults reasoning off, and the templates match so it is a launch flag; always-on templates ignore the kwarg, so skip them
                 if self._supports_reasoning and not self._reasoning_always_on:
-                    thinking_default = True
-                    mid = (model_identifier or "").lower()
-                    if "qwen3.5" in mid or "qwen3.6" in mid:
-                        # Match total params (35B-A3B is 35B), not the active count; scan segments right to left so the leaf size beats a size-like parent dir
-                        size_re = r"(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])"
-                        size_match = None
-                        for seg in reversed(mid.replace("\\", "/").split("/")):
-                            size_match = re.search(size_re, seg)
-                            if size_match:
-                                break
-                        if size_match:
-                            size_b = float(size_match.group(1))
-                            if size_match.group(2) == "m":
-                                size_b /= 1000.0
-                            # <= 9, not < 9: 9B is the top of the Small tier, so it is off too.
-                            if size_b <= 9:
-                                thinking_default = False
+                    thinking_default = _default_thinking_for_identifier(model_identifier)
                     # argv beats the env `unsloth start` pins these through, so repeat it.
                     _env_reasoning = _reasoning_from_env(env)
                     if _env_reasoning is not None:
@@ -48558,7 +48576,9 @@ class LlamaCppBackend:
                 self._requested_cache_ram = intent.cache_ram
                 # Commit the known-good snapshot and MTP liveness; the verified-cache hint is
                 # dropped since a respawn replays the snapshot later and must re-resolve the file.
+                previous_intent = self._last_load_intent
                 self._last_load_intent = replace(intent, verified_gguf = None)
+                self._refresh_reused_gguf(previous_intent)
                 self._crash_pinned_ask_n_ctx = None
                 if not getattr(_AUTO_RECOVERY_LOAD, "active", False):
                     self._metal_oom_strikes = None
@@ -49632,6 +49652,7 @@ class LlamaCppBackend:
             self._launch_binary_revision = ()
             self._cpu_fallback_reason = None
             self._last_load_intent = None
+            self._openai_reused_gguf = None
             self._mtp_runtime_fallback_active = False
             self._metal_oom_strikes = None
             self._metal_oom_terminal_key = None
