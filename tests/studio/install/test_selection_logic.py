@@ -5073,7 +5073,10 @@ class TestForkOnlyPrebuilts:
 
 
 class TestLinuxUncoveredRocmGpuTakesVulkan:
-    """Linux gfx1153 (no ROCm bundle): Vulkan without hipcc, the HIP source build with it."""
+    """Linux gfx1035 / gfx1036 (no ROCm bundle): Vulkan without hipcc, the HIP source build with it.
+
+    Not gfx1152 / gfx1153: since #21611 those Krackan Point APUs prefer Vulkan whatever hipcc says.
+    """
 
     TAG = "b11798-mix-f8a7950"
     ROCM = f"app-{TAG}-linux-x64-rocm-gfx110X.tar.gz"
@@ -5155,21 +5158,21 @@ class TestLinuxUncoveredRocmGpuTakesVulkan:
             lambda repo, tag: pytest.fail("listed an upstream release"),
         )
 
-    @pytest.mark.parametrize("gfx", ["gfx1153", "gfx1152"])
+    @pytest.mark.parametrize("gfx", ["gfx1035", "gfx1036"])
     def test_an_uncovered_gpu_without_hipcc_takes_the_vulkan_bundle(self, gfx):
         assert [c.name for c in self._resolve(gfx)] == [self.VULKAN]
 
     def test_with_hipcc_the_source_build_stays(self, monkeypatch):
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "_hipcc_available", lambda: True)
         with pytest.raises(PrebuiltFallback):
-            self._resolve("gfx1153")
+            self._resolve("gfx1035")
 
     def test_a_covered_gpu_keeps_its_rocm_bundle(self):
         assert [c.name for c in self._resolve("gfx1100")] == [self.ROCM]
 
     def test_an_explicit_hip_backend_is_not_rerouted(self):
         with pytest.raises(PrebuiltFallback):
-            self._resolve("gfx1153", backend = "rocm")
+            self._resolve("gfx1035", backend = "rocm")
 
     @pytest.mark.parametrize(
         "mask_env", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES"]
@@ -5178,13 +5181,13 @@ class TestLinuxUncoveredRocmGpuTakesVulkan:
         # Vulkan ignores the HIP masks, and a Vulkan mask's ordinals are unknowable here.
         monkeypatch.setenv(mask_env, "0")
         with pytest.raises(PrebuiltFallback):
-            self._resolve("gfx1153")
+            self._resolve("gfx1035")
 
     def test_rocm_torch_beside_an_nvidia_card_keeps_the_source_build(self, monkeypatch):
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "_rocm_torch_preferred", lambda: True)
         with pytest.raises(PrebuiltFallback):
             self._resolve(
-                "gfx1152",
+                "gfx1036",
                 nvidia_smi = "/usr/bin/nvidia-smi",
                 driver_cuda_version = (12, 8),
                 compute_caps = ["89"],
@@ -5196,4 +5199,4 @@ class TestLinuxUncoveredRocmGpuTakesVulkan:
     def test_beside_an_nvidia_card_the_source_build_stays(self):
         # Vulkan would reach the NVIDIA card too; the masked-NVIDIA rules stay as they are.
         with pytest.raises(PrebuiltFallback):
-            self._resolve("gfx1153", has_physical_nvidia = True)
+            self._resolve("gfx1035", has_physical_nvidia = True)
