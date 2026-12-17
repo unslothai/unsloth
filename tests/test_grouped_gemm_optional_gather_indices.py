@@ -7,6 +7,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_accelerator import (
+    has_real_cuda,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -21,8 +25,12 @@ except Exception as exc:  # pragma: no cover - depends on the installed stack
     pytest.skip(f"grouped_gemm is unimportable here: {exc}", allow_module_level = True)
 
 
-CUDA = torch.cuda.is_available()
-requires_cuda = pytest.mark.skipif(not CUDA, reason = "grouped GEMM needs a real CUDA device")
+DEVICE = unsloth_device_type()
+# The grouped GEMM asserts CUDA tensors, so it stays on CUDA.
+CUDA = has_real_cuda()
+requires_cuda = pytest.mark.skipif(
+    not CUDA, reason = "the grouped GEMM asserts torch.cuda tensors (CUDA / ROCm)"
+)
 
 NUM_EXPERTS = 2
 TOKENS_PER_EXPERT = 4
@@ -74,8 +82,8 @@ def test_permuting_without_indices_still_fails_with_the_explicit_message(permute
 def test_forward_matches_the_dummy_index_workaround():
     """`torch.arange(total_tokens)` is what callers pass today to get past the
     crash, and the kernel never reads it, so both paths must agree exactly."""
-    X, W, m_sizes = _operands("cuda")
-    dummy = torch.arange(TOTAL_TOKENS, device = "cuda", dtype = torch.int32)
+    X, W, m_sizes = _operands(DEVICE)
+    dummy = torch.arange(TOTAL_TOKENS, device = DEVICE, dtype = torch.int32)
 
     without = grouped_gemm(
         X = X,
@@ -122,10 +130,10 @@ def test_backward_matches_the_dummy_index_workaround(topk):
     grads = {}
     for name, gather_indices in (
         ("none", None),
-        ("dummy", torch.arange(TOTAL_TOKENS, device = "cuda", dtype = torch.int32)),
+        ("dummy", torch.arange(TOTAL_TOKENS, device = DEVICE, dtype = torch.int32)),
     ):
         torch.manual_seed(0)
-        X, W, m_sizes = _operands("cuda", requires_grad = True)
+        X, W, m_sizes = _operands(DEVICE, requires_grad = True)
         grouped_gemm(
             X = X,
             W = W,

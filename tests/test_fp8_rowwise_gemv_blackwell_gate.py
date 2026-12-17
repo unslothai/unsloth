@@ -8,13 +8,19 @@ import sys
 from pathlib import Path
 
 import pytest
-from real_accelerator import has_real_cuda
+from real_accelerator import (
+    has_real_cuda,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
+
+DEVICE = unsloth_device_type()
 
 
 @pytest.fixture(scope = "module")
@@ -48,17 +54,18 @@ def test_gate(F, monkeypatch, capability, version, hip, expected):
         F._fp8_gemv_miscompiles.cache_clear()
 
 
+# can_use_fp8_rowwise_gemv only accepts CUDA tensors, so this stays on CUDA.
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
 @pytest.mark.parametrize(
     "N, K", [(5000, 1536), (40000, 1024), (4096, 4096), (256, 16384), (2, 4096)]
 )
 def test_chosen_gemv_is_exact(F, N, K):
-    if F._fp8_kernel_unsupported(torch.empty(1, device = "cuda", dtype = torch.float8_e4m3fn)):
+    if F._fp8_kernel_unsupported(torch.empty(1, device = DEVICE, dtype = torch.float8_e4m3fn)):
         pytest.skip("no fp8e4nv Triton kernel on this device")
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    X = torch.randn(1, K, device = "cuda", dtype = torch.bfloat16, generator = g)
-    W = (torch.randn(N, K, device = "cuda", generator = g) * 0.5).to(torch.float8_e4m3fn)
-    S = torch.rand(N, 1, device = "cuda", generator = g) + 0.5
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    X = torch.randn(1, K, device = DEVICE, dtype = torch.bfloat16, generator = g)
+    W = (torch.randn(N, K, device = DEVICE, generator = g) * 0.5).to(torch.float8_e4m3fn)
+    S = torch.rand(N, 1, device = DEVICE, generator = g) + 0.5
     if not F.can_use_fp8_rowwise_gemv(X, W, S):
         assert F._fp8_gemv_miscompiles(W.device)
         return
@@ -97,7 +104,7 @@ def test_gate_traces_without_graph_break(F, monkeypatch, version):
         F._fp8_gemv_miscompiles.cache_clear()
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "mocks the torch.cuda compute capability")
 @pytest.mark.parametrize(
     "capability, version, N, K, expected",
     [
@@ -124,9 +131,9 @@ def test_gate_boundary(F, monkeypatch, capability, version, N, K, expected):
     for cache in caches:
         cache.cache_clear()
     try:
-        X = torch.zeros(1, K, device = "cuda", dtype = torch.bfloat16)
-        W = torch.zeros(N, K, device = "cuda", dtype = torch.float8_e4m3fn)
-        S = torch.ones(N, 1, device = "cuda")
+        X = torch.zeros(1, K, device = DEVICE, dtype = torch.bfloat16)
+        W = torch.zeros(N, K, device = DEVICE, dtype = torch.float8_e4m3fn)
+        S = torch.ones(N, 1, device = DEVICE)
         with torch.no_grad():
             assert F.can_use_fp8_rowwise_gemv(X, W, S) is expected
     finally:
@@ -134,14 +141,14 @@ def test_gate_boundary(F, monkeypatch, capability, version, N, K, expected):
             cache.cache_clear()
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
+@pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator")
 @pytest.mark.parametrize("N, K", [(1024, 512), (2, 65536)])
 def test_gemv_route_compiles_fullgraph(F, N, K):
-    if F._fp8_kernel_unsupported(torch.empty(1, device = "cuda", dtype = torch.float8_e4m3fn)):
+    if F._fp8_kernel_unsupported(torch.empty(1, device = DEVICE, dtype = torch.float8_e4m3fn)):
         pytest.skip("no fp8e4nv Triton kernel on this device")
-    X = torch.randn(1, 1, K, device = "cuda", dtype = torch.bfloat16)
-    W = (torch.randn(N, K, device = "cuda") * 0.1).to(torch.float8_e4m3fn)
-    S = torch.rand(N, 1, device = "cuda") * 0.01 + 0.001
+    X = torch.randn(1, 1, K, device = DEVICE, dtype = torch.bfloat16)
+    W = (torch.randn(N, K, device = DEVICE) * 0.1).to(torch.float8_e4m3fn)
+    S = torch.rand(N, 1, device = DEVICE) * 0.01 + 0.001
 
     def fn(X):
         return X.sum() * 2 if F.can_use_fp8_rowwise_gemv(X, W, S) else X.sum() * 3

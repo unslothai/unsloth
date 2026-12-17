@@ -15,8 +15,10 @@ import sys
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, unsloth_device_type
 from torch_version_tag import drop_rocm_tag  # noqa: E402
+
+DEVICE = unsloth_device_type()
 
 pytest.importorskip("triton")
 
@@ -33,6 +35,7 @@ def _load():
 
 
 LH = _load()
+# The kernel path enters torch.cuda.device(q.device), so its tests stay on CUDA.
 _SM80 = (
     has_real_cuda() and not LH._is_rocm_torch(torch) and torch.cuda.get_device_capability()[0] >= 8
 )
@@ -203,13 +206,13 @@ def test_kernel_matches_reference(S, heads, kind):
             "packed": _packed(S, [1, S // 3, S // 3 + 2]),
             "right_pad": _causal(S) & (torch.arange(S)[None, :] < S - 5),
         }[kind]
-        .cuda()[None, None]
+        .to(DEVICE)[None, None]
         .expand(B, 1, S, S)
     )
-    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    q = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype)
     lo, hi = LH.intervals_from_mask(allowed, B, S)
 
     ours_in = [x.detach().clone().requires_grad_() for x in (q, k, v)]
@@ -231,13 +234,13 @@ def test_router_engages_on_gemma4_global_call():
     calls, original = _sentinel()
     router = LH._make_router(original)
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
-    q = torch.randn(1, 8, 40, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 1, 40, 512, device = "cuda", dtype = dtype)
+    q = torch.randn(1, 8, 40, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 1, 40, 512, device = DEVICE, dtype = dtype)
     before = LH.LARGE_HEAD_ENGAGED["calls"]
     out, weights = router(_Module(), q, kv, kv, None, dropout = 0.0, scaling = 1.0, sliding_window = None)
     assert weights is None and out.shape == (1, 40, 8, 512) and out.is_contiguous()
     assert LH.LARGE_HEAD_ENGAGED["calls"] == before + 1 and not calls
-    left_pad = _causal(40).cuda() & (torch.arange(40, device = "cuda")[None, :] >= 3)
+    left_pad = _causal(40).to(DEVICE) & (torch.arange(40, device = DEVICE)[None, :] >= 3)
     assert router(_Module(), q, kv, kv, left_pad[None, None])[0] == "original"
 
 
@@ -246,10 +249,10 @@ def test_router_defers_trainable_additive_mask():
     calls, original = _sentinel()
     router = LH._make_router(original)
     dtype = _cuda_dtype()
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
-    additive = torch.zeros(1, 1, 24, 24, device = "cuda", dtype = dtype)
-    additive[~_causal(24).cuda()[None, None]] = torch.finfo(dtype).min
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
+    additive = torch.zeros(1, 1, 24, 24, device = DEVICE, dtype = dtype)
+    additive[~_causal(24).to(DEVICE)[None, None]] = torch.finfo(dtype).min
     before = LH.LARGE_HEAD_ENGAGED["calls"]
     assert router(_Module(), q, kv, kv, additive)[0] != "original"
     assert LH.LARGE_HEAD_ENGAGED["calls"] == before + 1
@@ -363,8 +366,8 @@ def test_patch_self_checks_so_compiled_graphs_use_the_kernel(monkeypatch):
 def test_router_defers_autocast_dtype_change():
     calls, original = _sentinel()
     router = LH._make_router(original)
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = torch.float16)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = torch.float16)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = torch.float16)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = torch.float16)
     before = LH.LARGE_HEAD_ENGAGED["calls"]
     with torch.autocast("cuda", dtype = torch.float16):
         assert router(_Module(), q, kv, kv, None)[0] != "original"
@@ -381,8 +384,8 @@ def test_router_honours_math_sdpa_selection():
     calls, original = _sentinel()
     router = LH._make_router(original)
     dtype = _cuda_dtype()
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
     before = LH.LARGE_HEAD_ENGAGED["calls"]
     with sdpa_kernel([SDPBackend.MATH]):
         assert router(_Module(), q, kv, kv, None)[0] == "original"
@@ -499,9 +502,9 @@ def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
 def test_autotune_of_a_new_shape_adds_no_flush_buffer():
     dtype = _cuda_dtype()
     # G = 3 is not used elsewhere in this file, so this call autotunes fwd and bwd from scratch.
-    q = torch.randn(1, 6, 40, 512, device = "cuda", dtype = dtype, requires_grad = True)
-    k = torch.randn(1, 2, 40, 512, device = "cuda", dtype = dtype, requires_grad = True)
-    v = torch.randn(1, 2, 40, 512, device = "cuda", dtype = dtype, requires_grad = True)
+    q = torch.randn(1, 6, 40, 512, device = DEVICE, dtype = dtype, requires_grad = True)
+    k = torch.randn(1, 2, 40, 512, device = DEVICE, dtype = dtype, requires_grad = True)
+    v = torch.randn(1, 2, 40, 512, device = DEVICE, dtype = dtype, requires_grad = True)
     lo, hi = LH._dense_intervals(1, 40, True, q.device)
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
@@ -522,8 +525,8 @@ def test_router_falls_back_to_sdpa_on_kernel_oom(monkeypatch):
         raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
 
     monkeypatch.setattr(LH, "_attention", oom)
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
     before = LH.LARGE_HEAD_ENGAGED["fallback"]
     assert router(_Module(), q, kv, kv, None)[0] == "original"
     assert LH.LARGE_HEAD_ENGAGED["fallback"] == before + 1 and len(calls) == 1
@@ -540,10 +543,10 @@ def test_router_skips_the_mask_scan_when_it_cannot_use_the_result(monkeypatch):
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     assert LH._self_check(device, dtype) is True
     monkeypatch.setattr(LH, "intervals_from_mask", scan)
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
     monkeypatch.setitem(LH._SELF_CHECK, (str(device), dtype), False)
-    assert router(_Module(), q, kv, kv, _causal(24).cuda()[None, None])[0] == "original"
+    assert router(_Module(), q, kv, kv, _causal(24).to(DEVICE)[None, None])[0] == "original"
     assert len(calls) == 1
 
 
@@ -552,13 +555,13 @@ def test_router_leaves_an_explicit_is_causal_beside_a_mask_to_sdpa():
     calls, original = _sentinel()
     router = LH._make_router(original)
     dtype = _cuda_dtype()
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
-    allowed = torch.ones(1, 1, 24, 24, device = "cuda", dtype = torch.bool)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
+    allowed = torch.ones(1, 1, 24, 24, device = DEVICE, dtype = torch.bool)
     before = LH.LARGE_HEAD_ENGAGED["calls"]
     assert router(_Module(), q, kv, kv, allowed, is_causal = True)[0] == "original"
     assert calls[-1]["is_causal"] is True and LH.LARGE_HEAD_ENGAGED["calls"] == before
-    causal = _causal(24).cuda()[None, None]
+    causal = _causal(24).to(DEVICE)[None, None]
     assert router(_Module(), q, kv, kv, causal)[0] != "original"
     assert router(_Module(), q, kv, kv, causal, is_causal = False)[0] != "original"
     assert LH.LARGE_HEAD_ENGAGED["calls"] == before + 2 and len(calls) == 1
@@ -574,10 +577,10 @@ def test_router_falls_back_to_sdpa_on_mask_scan_oom(monkeypatch):
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     assert LH._self_check(device, dtype) is True
     monkeypatch.setattr(LH, "intervals_from_mask", oom)
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
     before = LH.LARGE_HEAD_ENGAGED["fallback"]
-    assert router(_Module(), q, kv, kv, _causal(24).cuda()[None, None])[0] == "original"
+    assert router(_Module(), q, kv, kv, _causal(24).to(DEVICE)[None, None])[0] == "original"
     assert LH.LARGE_HEAD_ENGAGED["fallback"] == before + 1 and len(calls) == 1
 
 
@@ -724,10 +727,10 @@ def test_router_uses_the_kernel_for_masks_made_under_inference_mode():
     router = LH._make_router(original)
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     assert LH._self_check(device, dtype) is True
-    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
     with torch.inference_mode():
-        mask = _causal(24).cuda()[None, None]
+        mask = _causal(24).to(DEVICE)[None, None]
         before = LH.LARGE_HEAD_ENGAGED["calls"]
         out, _ = router(_Module(), q, kv, kv, mask)
         reference, _ = router(_Module(), q, kv, kv, None)
@@ -782,9 +785,9 @@ def _wide_row_stride(shape, dtype, seed):
     need = ((shape[-2] - 1) * (1 << 29) + shape[-1]) * torch.empty((), dtype = dtype).element_size()
     if torch.cuda.mem_get_info()[0] < need + (1 << 30):
         pytest.skip(reason = f"needs {need / 2**30:.1f} GiB free for a 2**29 element row stride")
-    gen = torch.Generator(device = "cuda").manual_seed(seed)
-    x = torch.empty_strided(shape, (0, 0, 1 << 29, 1), device = "cuda", dtype = dtype)
-    x.copy_(torch.randn(shape, device = "cuda", dtype = dtype, generator = gen))
+    gen = torch.Generator(device = DEVICE).manual_seed(seed)
+    x = torch.empty_strided(shape, (0, 0, 1 << 29, 1), device = DEVICE, dtype = dtype)
+    x.copy_(torch.randn(shape, device = DEVICE, dtype = dtype, generator = gen))
     return x
 
 
@@ -793,7 +796,7 @@ def test_router_sends_a_wide_row_stride_query_to_sdpa():
     dtype = _cuda_dtype()
     S = 5
     q = _wide_row_stride((1, 1, S, 512), dtype, 0)
-    k = torch.randn(1, 1, S, 512, device = "cuda", dtype = dtype)
+    k = torch.randn(1, 1, S, 512, device = DEVICE, dtype = dtype)
     v = torch.randn_like(k)
 
     def original(module, query, key, value, attention_mask, **kwargs):
@@ -805,7 +808,7 @@ def test_router_sends_a_wide_row_stride_query_to_sdpa():
     out, _ = router(_Module(), q, k, v, None)
     torch.cuda.synchronize()
     assert LH.LARGE_HEAD_ENGAGED["calls"] == before
-    ref = _reference(q.float(), k.float(), v.float(), _causal(S).cuda())
+    ref = _reference(q.float(), k.float(), v.float(), _causal(S).to(DEVICE))
     assert torch.isfinite(out).all()
     assert (out.float() - ref).abs().max() <= 0.03 * ref.abs().max() + 0.02
     del q
@@ -819,7 +822,7 @@ def test_backward_copies_a_wide_row_stride_grad():
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     S = 5
     torch.manual_seed(1)
-    q, k, v = [torch.randn(1, 1, S, 512, device = "cuda", dtype = dtype) for _ in range(3)]
+    q, k, v = [torch.randn(1, 1, S, 512, device = DEVICE, dtype = dtype) for _ in range(3)]
     lo, hi = LH._dense_intervals(1, S, True, q.device)
     ours_in = [x.clone().requires_grad_() for x in (q, k, v)]
     out = LH.large_head_attention(*ours_in, lo, hi)
@@ -827,7 +830,7 @@ def test_backward_copies_a_wide_row_stride_grad():
     out.backward(grad.transpose(1, 2))
     torch.cuda.synchronize()
     ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
-    _reference(*ref_in, _causal(S).cuda()).backward(grad.float().transpose(1, 2))
+    _reference(*ref_in, _causal(S).to(DEVICE)).backward(grad.float().transpose(1, 2))
     for a, b in zip([x.grad for x in ours_in], [x.grad for x in ref_in]):
         assert torch.isfinite(a).all()
         assert (a.float() - b).abs().max() <= 0.03 * b.abs().max() + 0.02
@@ -850,9 +853,9 @@ def test_router_captures_into_a_cuda_graph_with_an_inference_mask():
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     assert LH._self_check(device, dtype) is True
     with torch.inference_mode():
-        q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
-        kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
-        mask = _causal(24).cuda()[None, None]
+        q = torch.randn(1, 4, 24, 512, device = DEVICE, dtype = dtype)
+        kv = torch.randn(1, 2, 24, 512, device = DEVICE, dtype = dtype)
+        mask = _causal(24).to(DEVICE)[None, None]
         eager_masked = router(_Module(), q, kv, kv, mask)[0]
         eager_dense = router(_Module(), q, kv, kv, None)[0]
         stream = torch.cuda.Stream()
@@ -888,12 +891,12 @@ def test_kernel_sliding_band_head_dim_256(S, heads, window):
     B, D = 2, 256
     i = torch.arange(S)
     allowed = (
-        (_causal(S) & (i[None, :] > i[:, None] - window)).cuda()[None, None].expand(B, 1, S, S)
+        (_causal(S) & (i[None, :] > i[:, None] - window)).to(DEVICE)[None, None].expand(B, 1, S, S)
     )
-    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    q = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype)
     lo, hi = LH.intervals_from_mask(allowed, B, S)
     assert int(lo[0, -1]) == S - window and int(hi[0, -1]) == S - 1
     ours_in = [x.detach().clone().requires_grad_() for x in (q, k, v)]
@@ -929,9 +932,9 @@ def test_router_compiled_takes_a_block_verified_causal_mask(monkeypatch):
     dtype = _cuda_dtype()
     device = torch.device("cuda", torch.cuda.current_device())
     assert LH._self_check(device, dtype) is True
-    q = torch.randn(1, 8, 40, 512, device = "cuda", dtype = dtype)
-    kv = torch.randn(1, 1, 40, 512, device = "cuda", dtype = dtype)
-    mask = _causal(40).cuda()[None, None]
+    q = torch.randn(1, 8, 40, 512, device = DEVICE, dtype = dtype)
+    kv = torch.randn(1, 1, 40, 512, device = DEVICE, dtype = dtype)
+    mask = _causal(40).to(DEVICE)[None, None]
     want = LH.large_head_attention(q, kv, kv, *LH._dense_intervals(1, 40, True, q.device), 1.0)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert router(_Module(), q, kv, kv, mask, scaling = 1.0)[0] == "original"
@@ -1001,10 +1004,10 @@ def test_dkdv_head_split_matches_unsplit(monkeypatch, heads):
     B, S, D = 1, 96, 512
     device = torch.device("cuda", torch.cuda.current_device())
     assert LH._dkdv_splits(device, B * HKV, S, H // HKV) > 1
-    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    q = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype)
     lo, hi = LH._dense_intervals(B, S, True, q.device)
     grads = []
     for split in ("1", "0"):
@@ -1040,13 +1043,13 @@ def _gqa_case(
     B, D = 2, 512
     allowed = (
         (_causal(S) if kind == "causal" else _packed(S, [S // 3, S // 2]))
-        .cuda()[None, None]
+        .to(DEVICE)[None, None]
         .expand(B, 1, S, S)
     )
-    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    q = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype)
     return q, k, v, grad, allowed
 
 
@@ -1279,11 +1282,11 @@ def test_head_dim_256_band_uses_its_own_table_and_no_tma(monkeypatch, tile_class
     dtype = _cuda_dtype()
     torch.manual_seed(0)
     S, window = 300, 64
-    q = torch.randn(1, 300, 16, 256, device = "cuda", dtype = dtype).transpose(1, 2)
-    k = torch.randn(1, 300, 8, 256, device = "cuda", dtype = dtype).transpose(1, 2)
-    v = torch.randn(1, 300, 8, 256, device = "cuda", dtype = dtype).transpose(1, 2)
-    grad = torch.randn(1, S, 16, 256, device = "cuda", dtype = dtype)
-    i = torch.arange(S, device = "cuda", dtype = torch.int32)
+    q = torch.randn(1, 300, 16, 256, device = DEVICE, dtype = dtype).transpose(1, 2)
+    k = torch.randn(1, 300, 8, 256, device = DEVICE, dtype = dtype).transpose(1, 2)
+    v = torch.randn(1, 300, 8, 256, device = DEVICE, dtype = dtype).transpose(1, 2)
+    grad = torch.randn(1, S, 16, 256, device = DEVICE, dtype = dtype)
+    i = torch.arange(S, device = DEVICE, dtype = torch.int32)
     lo, hi = (i - window + 1).clamp_min(0)[None].contiguous(), i[None].contiguous()
     ins = [x.detach().clone().requires_grad_() for x in (q, k, v)]
     out = LH.large_head_attention(*ins, lo, hi)
@@ -1296,7 +1299,7 @@ def test_head_dim_256_band_uses_its_own_table_and_no_tma(monkeypatch, tile_class
         assert ("_lh_bwd_dq", table["dq"], None, None) in seen
         assert ("_lh_bwd_dkdv", table["dkdv"], True, True) in seen
     assert made == []
-    j = torch.arange(S, device = "cuda")
+    j = torch.arange(S, device = DEVICE)
     allowed = ((j[None, :] >= lo[0][:, None]) & (j[None, :] <= hi[0][:, None]))[None, None]
     ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
     ref = _reference(*ref_in, allowed)
@@ -1323,11 +1326,11 @@ def test_kernel_matches_reference_in_both_half_dtypes(dtype, heads, kind):
     torch.manual_seed(H * 7 + HKV)
     B, S, D = 2, 131, 512
     allowed = {"causal": _causal(S), "sliding": _sliding(S, 48)}[kind]
-    allowed = allowed.cuda()[None, None].expand(B, 1, S, S)
-    q = torch.randn(B, H, D, S, device = "cuda", dtype = dtype).transpose(-1, -2)
-    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
-    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    allowed = allowed.to(DEVICE)[None, None].expand(B, 1, S, S)
+    q = torch.randn(B, H, D, S, device = DEVICE, dtype = dtype).transpose(-1, -2)
+    k = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = DEVICE, dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = DEVICE, dtype = dtype)
     lo, hi = LH.intervals_from_mask(allowed, B, S)
 
     ours_in = [x.detach().clone().requires_grad_() for x in (q, k, v)]
