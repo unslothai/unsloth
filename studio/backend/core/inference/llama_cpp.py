@@ -17349,7 +17349,6 @@ class LlamaCppBackend:
     def _inkling_hip_w1_mainline(
         self, binary: Optional[str], old_path: Optional[str]
     ) -> Optional[str]:
-        """Mainline DSpark sidecar beside the selected one, for one RX 7900 XTX and the measured file; else None."""
         try:
             if not old_path or Path(old_path).name not in (
                 _INKLING_DSPARK_OLD,

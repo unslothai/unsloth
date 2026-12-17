@@ -26,7 +26,6 @@ def dspark_precision_rank(name: str) -> int:
     return 3
 
 
-# Mainline-layout drafter (root name) ranks first: measured faster than _Old. UNSLOTH_INKLING_DSPARK_MAINLINE=0 reverts.
 _INKLING_DSPARK_MAINLINE_ENV = "UNSLOTH_INKLING_DSPARK_MAINLINE"
 _INKLING_DSPARK_ROOT = "dspark-inkling-2-mini-q8_0.gguf"
 PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
@@ -34,7 +33,7 @@ PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
 
 def dspark_preferred_first(name: str) -> int:
     base = Path(name).name.lower()
-    # One rank for download, snapshot reuse, offline lookup, VRAM planning and load; env read per call, not cached.
+    # Mainline root name ranks first (measured faster than _Old); env read per call, not cached.
     if (
         base == _INKLING_DSPARK_ROOT
         and os.environ.get(_INKLING_DSPARK_MAINLINE_ENV, "").strip() != "0"
