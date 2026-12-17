@@ -5200,3 +5200,50 @@ class TestLinuxUncoveredRocmGpuTakesVulkan:
         # Vulkan would reach the NVIDIA card too; the masked-NVIDIA rules stay as they are.
         with pytest.raises(PrebuiltFallback):
             self._resolve("gfx1035", has_physical_nvidia = True)
+
+
+class TestVulkanPreferredAmdBesideNvidiaUnderRocmTorch:
+    """Following ROCm torch clears has_physical_nvidia; Vulkan would still reach the NVIDIA card."""
+
+    _resolve = TestLinuxUncoveredRocmGpuTakesVulkan._resolve
+    _host = TestLinuxUncoveredRocmGpuTakesVulkan._host
+    _release = TestLinuxUncoveredRocmGpuTakesVulkan._release
+    _clean = TestLinuxUncoveredRocmGpuTakesVulkan._clean
+    TAG = TestLinuxUncoveredRocmGpuTakesVulkan.TAG
+    ROCM = TestLinuxUncoveredRocmGpuTakesVulkan.ROCM
+    VULKAN = TestLinuxUncoveredRocmGpuTakesVulkan.VULKAN
+    CPU = TestLinuxUncoveredRocmGpuTakesVulkan.CPU
+
+    @pytest.fixture(autouse = True)
+    def _icd(self, monkeypatch):
+        monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "_amd_vulkan_icd_present", lambda: True)
+
+    def _route(self, gfx, **overrides):
+        return INSTALL_LLAMA_PREBUILT.route_backend_request(
+            backend = None,
+            published_repo = INSTALL_LLAMA_PREBUILT.DEFAULT_PUBLISHED_REPO,
+            published_release_tag = self.TAG,
+            host = self._host(gfx, **overrides),
+        )
+
+    @pytest.mark.parametrize(
+        "gfx", ["gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1010", "gfx90c"]
+    )
+    def test_rocm_torch_beside_an_nvidia_card_is_not_routed_to_vulkan(self, gfx, monkeypatch):
+        monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "_rocm_torch_preferred", lambda: True)
+        route = self._route(
+            gfx,
+            nvidia_smi = "/usr/bin/nvidia-smi",
+            driver_cuda_version = (12, 8),
+            compute_caps = ["89"],
+            has_physical_nvidia = True,
+            has_usable_nvidia = True,
+        )
+        assert not route.host.vulkan_routed
+        assert route.persist_llama_backend is None
+
+    @pytest.mark.parametrize("gfx", ["gfx1152", "gfx1010"])
+    def test_a_leftover_nvidia_smi_without_a_card_keeps_vulkan(self, gfx):
+        # nvidia-smi on PATH lists no GPU here: no compute caps, so nothing for Vulkan to reach.
+        route = self._route(gfx, nvidia_smi = "/usr/bin/nvidia-smi")
+        assert route.host.vulkan_routed
