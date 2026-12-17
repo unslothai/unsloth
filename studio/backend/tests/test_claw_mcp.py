@@ -252,6 +252,17 @@ async def test_a_job_with_unreachable_servers_fails_with_mcp_unavailable(recorde
 
 
 @pytest.mark.asyncio
+async def test_a_mode_change_during_a_reply_applies_to_its_next_call(claw):
+    """The rule is built when a reply starts; a change of Ask before made meanwhile counts."""
+    service, script, fake = claw
+    service.config["approvals"] = {**service.config["approvals"], "mode": "all"}
+    rule = service.confirmation_rule("chat")
+    assert rule("terminal", {"command": "ls"}) is True
+    service.config["approvals"]["mode"] = "never"
+    assert rule("terminal", {"command": "ls"}) is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["risky", "all"])
 async def test_trusted_servers_never_ask(claw, mode):
     from state import tool_policy

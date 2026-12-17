@@ -618,14 +618,20 @@ class ClawService:
         return event
 
     def confirmation_rule(self, kind: str):
-        approvals = self.config.get("approvals") or {}
-        trusted = trusted_prefixes(list((self.config.get("mcp") or {}).get("trusted") or []))
-        return claw_confirmation_rule(
-            str(approvals.get("mode") or "risky"),
-            self.full_access,
-            workspace.workspace_dir(),
-            trusted,
-        )
+        """Read at each tool call, as Chat's permission mode is: a change made during a reply
+        applies to its next call."""
+
+        def rule(name: str, arguments):
+            approvals = self.config.get("approvals") or {}
+            trusted = trusted_prefixes(list((self.config.get("mcp") or {}).get("trusted") or []))
+            return claw_confirmation_rule(
+                str(approvals.get("mode") or "risky"),
+                self.full_access,
+                workspace.workspace_dir(),
+                trusted,
+            )(name, arguments)
+
+        return rule
 
     def usable_mcp(self, server_ids: list[str]) -> list[str]:
         """The chosen MCP servers that still exist and are enabled."""
