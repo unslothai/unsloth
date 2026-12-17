@@ -10451,6 +10451,26 @@ _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
 # Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
+
+# LLAMA_QSA_POOL_RESERVE_UNSHARED (unslothai/llama.cpp, on by default): libllama reserves a unified cache's QSA pool
+# list once (cache cells / ratio) instead of once per slot. Priced once whenever the bundled libllama carries it, unless
+# Studio's own environment, which every llama-server child inherits, sets it to 0; otherwise the per-slot price stays.
+_QSA_POOL_RESERVE_UNSHARED_ENV = "LLAMA_QSA_POOL_RESERVE_UNSHARED"
+
+
+def _qsa_pool_reserve_unshared(binary: Optional[str] = None) -> bool:
+    """Whether the launch's QSA pool reserve covers one sequence: libllama carries it and =0 does not turn it off."""
+    if str(os.environ.get(_QSA_POOL_RESERVE_UNSHARED_ENV) or "").strip() == "0":
+        return False
+    try:
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        return bool(binary) and _lib_reads_env(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _QSA_POOL_RESERVE_UNSHARED_ENV
+        )
+    except Exception:
+        return False
+
+
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
 _QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
@@ -27262,7 +27282,11 @@ class LlamaCppBackend:
             -(-(6 * ub + 4 * key_len + 4) // ratio) + 4 + self._QSA_CTX_COMPUTE_SLACK_PER_SLOT
         )
         # A non-unified cache sizes one stream's pools and stays under this; Studio launches unified.
-        extra = max(1, int(n_parallel)) * per_slot + self._QSA_CTX_COMPUTE_SLACK_PER_CELL
+        slots = max(1, int(n_parallel))
+        if slots > 1 and _qsa_pool_reserve_unshared():
+            # LLAMA_QSA_POOL_RESERVE_UNSHARED (default on): the unified reserve holds the pools of the cache once.
+            slots = 1
+        extra = slots * per_slot + self._QSA_CTX_COMPUTE_SLACK_PER_CELL
         if not flash_attn:
             # Not measured: llama.cpp's unfused selection path builds an f32 mask plus a scatter copy.
             extra += 2 * ub
