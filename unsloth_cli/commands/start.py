@@ -7348,8 +7348,8 @@ def _backup_hermes_entry(
     entry: Path,
     *,
     adopt = False,
-    baseline: Optional[str] = None,
-) -> None:
+    warn = True,
+) -> Path:
     backup, n = target.with_name(f"{target.name}.unsloth-old"), 1
     while os.path.lexists(backup):
         backup = target.with_name(f"{target.name}.unsloth-old{n}")
@@ -7357,14 +7357,10 @@ def _backup_hermes_entry(
     if adopt and (not os.path.lexists(entry) or (target.is_dir() and entry.is_dir())):
         _copy_missing_hermes_entries(target, entry)
     _rename_hermes_entry(target, backup)
-    # Compare only after taking the public name out of circulation. A new
-    # file at that name must never be deleted by the cleanup.
-    if baseline is not None:
-        with contextlib.suppress(OSError):
-            if _hermes_copy_digest(backup) == baseline:
-                _remove_overlay_entry(backup)
-                return
-    typer.echo(f"Warning: moved {target} to {backup}; Hermes now uses {entry}.", err = True)
+    # Even pristine copies may have open writers. Keep the old inode reachable.
+    if warn:
+        typer.echo(f"Warning: moved {target} to {backup}.", err = True)
+    return backup
 
 
 def _hermes_copy_digest(path: Path) -> str:
@@ -7552,23 +7548,24 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         )
         source.mkdir(parents = True, exist_ok = True, mode = 0o700)
         keep = _hermes_linked_entries(home, source)
-        # A pristine fallback is safe to refresh even when the native entry
-        # is a link. Backup rechecks the digest after moving the copy aside.
-        for name in keep.intersection(state):
-            with contextlib.suppress(OSError):
-                if _hermes_copy_digest(home / name) == state[name]:
-                    keep.remove(name)
     except (OSError, RuntimeError) as exc:
         typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
         _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
         return
     for name in _HERMES_USER_FILES:
-        if name in keep:
-            typer.echo(f"Warning: keeping linked Hermes files in {home / name}.", err = True)
-            continue
         # Link to the native name so a user can point it at another store.
         entry = source / name
         target = home / name
+        pristine = False
+        if name in state and os.path.lexists(target):
+            with contextlib.suppress(OSError, RuntimeError):
+                pristine = _hermes_copy_digest(target) == state[name]
+                if pristine and _hermes_copy_digest(entry.resolve()) == state[name]:
+                    continue
+        if name in keep and not pristine:
+            typer.echo(f"Warning: keeping linked Hermes files in {target}.", err = True)
+            continue
+        backup = None
         try:
             if name != "SOUL.md":
                 entry.resolve(strict = False).mkdir(parents = True, exist_ok = True, mode = 0o700)
@@ -7576,22 +7573,24 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             linked = target.is_symlink() or _is_junction(target)
             if _same_hermes_path(entry, target) and not (moved and linked):
                 continue
-            if linked:
-                _backup_hermes_entry(target, entry)
-            elif name in state and os.path.lexists(target):
-                _backup_hermes_entry(target, entry, baseline = state[name])
-            state.pop(name, None)
+            if linked or (name in state and os.path.lexists(target)):
+                backup = _backup_hermes_entry(target, entry, warn = not pristine)
             if name == "memories":
                 _link_hermes_memories(target, entry)
                 continue
-            if os.path.lexists(target):
-                _backup_hermes_entry(target, entry, adopt = True)
-            if not entry.exists():
-                continue
-            digest = _link_hermes_entry(entry, target)
+            if backup is None and os.path.lexists(target):
+                backup = _backup_hermes_entry(target, entry, adopt = True)
+            digest = _link_hermes_entry(entry, target) if entry.exists() else None
             if digest is not None:
                 state[name] = digest
+            else:
+                state.pop(name, None)
         except (OSError, RuntimeError) as exc:
+            if backup is not None:
+                try:
+                    _rename_hermes_entry(backup, target)
+                except OSError:
+                    typer.echo(f"Warning: previous Hermes files remain at {backup}.", err = True)
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
     _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
 

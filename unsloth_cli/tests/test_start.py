@@ -9371,6 +9371,48 @@ def test_hermes_saved_soul_link_keeps_its_memory_file(fake_studio, tmp_path, mon
     assert (home / "SOUL.md").is_symlink()
 
 
+def test_hermes_refresh_keeps_a_writer_on_the_previous_copy(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes" / "SOUL.md"
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    (user / "SOUL.md").write_text("new")
+    with saved.open("a") as editor:
+        assert runner.invoke(start.start_app, argv).exit_code == 0
+        editor.write("late edit")
+    backup = saved.with_name("SOUL.md.unsloth-old")
+    if os.name == "nt" and not backup.exists():
+        # Windows may deny renaming the open file.
+        assert saved.read_text().endswith("late edit")
+        return
+    assert backup.read_text().endswith("late edit")
+    assert saved.read_text() == "new"
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert not saved.with_name("SOUL.md.unsloth-old1").exists()
+
+
+def test_hermes_failed_fallback_refresh_keeps_working_copy(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes" / "SOUL.md"
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    previous = saved.read_bytes()
+    (user / "SOUL.md").write_text("new")
+    with mock.patch.object(shutil, "copy2", side_effect = OSError(errno.ENOSPC, "disk full")):
+        result = runner.invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+        assert "disk full" in result.output
+    assert saved.read_bytes() == previous
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert saved.read_text() == "new"
+
+
 def test_hermes_hashes_fallback_skills_off_the_live_path(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -9384,12 +9426,16 @@ def test_hermes_hashes_fallback_skills_off_the_live_path(fake_studio, tmp_path, 
         assert path != target
         return digest(path)
 
-    monkeypatch.setattr(start, "_hermes_copy_digest", check_path)
-    for _ in range(2):
-        result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    argv = ["hermes", "--no-launch"]
+    # The initial baseline must be computed in staging. Subsequent comparisons
+    # can read the live copy because they never authorize deleting that copy.
+    with monkeypatch.context() as patch:
+        patch.setattr(start, "_hermes_copy_digest", check_path)
+        result = CliRunner().invoke(start.start_app, argv)
         assert result.exit_code == 0, result.exception
-        assert (target / skill).read_text() == "standup\n"
-        (target / skill).write_text("live")
+    (target / skill).write_text("live")
+    assert CliRunner().invoke(start.start_app, argv).exit_code == 0
+    assert (target / skill).read_text() == "standup\n"
     assert (home / "skills.unsloth-old" / skill).read_text() == "live"
 
 
