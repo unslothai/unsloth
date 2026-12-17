@@ -65,6 +65,7 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
+from .image_color import condition_srgb
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -19726,11 +19727,13 @@ class DiffusionBackend:
                         init_pil, ref_extra = images_in[0], images_in[1:]
                     else:
                         # RGB for the instruction editors; the layered VAE reads the alpha as a fourth channel.
-                        from .image_color import condition_srgb
-                        init_pil = decode_b64_image(
-                            init_image, mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
+                        init_pil = condition_srgb(
+                            decode_b64_image(
+                                init_image,
+                                mode = getattr(fam, "condition_image_mode", "RGB") or "RGB",
+                            ),
+                            in_place = True,
                         )
-                        init_pil = condition_srgb(init_pil, in_place = True)
                 elif requested_workflow == "edit":
                     if not (
                         getattr(fam, "unified_edit", False) or getattr(fam, "reference_edit", False)
@@ -19759,13 +19762,17 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     mask_pil = decode_b64_image(mask_image, mode = "L")
                 elif init_image is not None and upscale is not None and upscale > 1.0:
                     # Upscale (hires fix): enlarge with Lanczos, then re-run img2img at low strength to add detail.
                     workflow = "upscale"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     iw, ih = init_pil.size
                     # Cap factor, then longest side 2048; round to 16 (VAE downsample + patch).
                     factor = max(1.0, min(float(upscale), 4.0))
@@ -19809,7 +19816,9 @@ class DiffusionBackend:
                 elif init_image is not None:
                     workflow = "img2img"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                 else:
                     workflow = "txt2img"
                 ref_resolution = None
