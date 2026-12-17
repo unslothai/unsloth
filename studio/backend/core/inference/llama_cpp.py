@@ -48050,6 +48050,9 @@ class LlamaCppBackend:
                     )
                     self._kill_process()
                     cmd = _kvw_cmd
+                    # Recorded like the host-RAM cut: an explicit request for the old count reloads.
+                    if _kvw_slots < int(n_parallel or 1) and _host_ram_slots_asked is None:
+                        _host_ram_slots_asked = n_parallel
                     n_parallel = _kvw_slots
                     # Admission and the per-slot context read it: keep it on the argv now running.
                     kv_cache_unified = _kv_unified_from_args(cmd)
