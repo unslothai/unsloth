@@ -1402,24 +1402,16 @@ def _in_nonreentrant_checkpoint():
     )
 
 
-# MoE layers with 16-bit expert stacks take graphs on grad-mode calls (forward, and a checkpoint's recompute in
-# backward): routing is all device work there (token counts, sort, grouped GEMMs on device offsets), and the
-# routing-replay op runs eagerly between graph partitions. No-grad calls (a checkpoint's first pass, evaluation) stay
-# plain: there the grouped_mm backend runs some GEMMs through an opaque per-expert loop op (cudagraph_unsafe), and
-# graphed around it the block returned NaN. Quantized experts (bnb 4-bit, fp8, MXFP4) read group bounds on the host
-# and stay plain.
-# Capture is only safe when every expert GEMM runs on a kernel that reads the group offsets on device. On these GPUs
-# torch._grouped_mm itself takes ATen's per-expert fallback, which copies the offsets to the host (a capture error, or
-# stale bounds if a copy were ever recorded), so auto mode needs unsloth_zoo's Triton grouped GEMM to serve every
-# expert GEMM class, and only on the GPU generations measured (same losses and grads as plain, step after step with
-# changing routing). UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keeps every MoE layer plain; =1 skips the GPU / kernel check.
+# 16-bit MoE layers take graphs only on grad-mode calls: graphed no-grad calls (a checkpoint's first pass) returned NaN.
+# Quantized experts stay plain: they read group bounds on the host. Auto mode also needs unsloth_zoo's Triton
+# grouped GEMM for every expert GEMM class, since torch._grouped_mm copies the offsets to the host on these GPUs.
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
 _MOE_GRAPHS_MIN_TORCH = "2.13"
-# (major, minor) CUDA capabilities where graphed MoE blocks were measured to match plain ones.
+# CUDA capabilities where graphed MoE blocks were measured to match plain ones.
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
-# Expert GEMM classes of unsloth_zoo's Triton grouped GEMM (LoRA-rank, and base GEMMs by expert count / size).
+# unsloth_zoo Triton grouped-GEMM classes: LoRA rank, and base GEMMs by expert count / size.
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -1438,7 +1430,6 @@ def _moe_layer(layer):
 
 
 def _moe_16bit_experts(layer):
-    """Every expert weight is a plain 16 / 32-bit float tensor (no bnb 4-bit, fp8, MXFP4 or int codes)."""
     ok = layer.__dict__.get("_unsloth_block_graphs_moe_16bit")
     if ok is None:
         ok = True
@@ -1461,7 +1452,6 @@ def _moe_16bit_experts(layer):
 
 
 def _moe_graphs_static_reason(layer):
-    """Why this MoE layer never takes graphs in this process (None: it may, on grad-mode calls)."""
     if not _moe_layer(layer):
         return None
     if not _MOE_GRAPHS:
@@ -1487,8 +1477,6 @@ def _moe_expert_device(layer):
 
 
 def _moe_gemm_reason(layer):
-    """None when every expert GEMM of this layer runs on a kernel that reads group offsets on device, on a GPU where
-    graphed MoE blocks were measured; else why the layer stays plain. Cached per layer."""
     why = layer.__dict__.get("_unsloth_block_graphs_moe_gemm", False)
     if why is False:
         why = _moe_gemm_reason_uncached(layer)
@@ -1529,8 +1517,6 @@ def _moe_gemm_reason_uncached(layer):
 
 
 def _graphs_unsafe_moe(layer, note = True):
-    """This call of an MoE layer runs plain: graphs turned off for MoE, quantized experts, or a no-grad call (a
-    checkpoint's first pass; graphed, it returned NaN)."""
     if not _moe_layer(layer):
         return False
     why = _moe_graphs_static_reason(layer)

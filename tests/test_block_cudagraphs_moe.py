@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs on MoE layers: 16-bit expert stacks take graphs on grad-mode calls (forward and a checkpoint's
-recompute); no-grad calls (a checkpoint's first pass) run plain;
-quantized experts and UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keep every call plain. Auto mode is never turned off by a 16-bit
-MoE layer. Runs on CPU."""
-
 import importlib.util
 import os
 import sys
@@ -59,13 +54,12 @@ class _Block(torch.nn.Module):
 def _moe_on(monkeypatch):
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
-    # The GPU / kernel check passes, as on a measured GPU; its own tests below undo this.
+    # Passes the GPU / kernel check; tests of the real check call monkeypatch.undo().
     monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     bc._CUDAGRAPH_STATE["notes"].clear()
 
 
 def _in_backward(fn):
-    """fn() evaluated inside an autograd backward with grad on, as a checkpoint recompute runs."""
     seen = []
 
     class F(torch.autograd.Function):
@@ -101,7 +95,6 @@ def test_no_grad_first_pass_runs_plain_and_recompute_takes_graphs():
     layer = _Block(FakeQwenMoeExperts())
     with torch.no_grad():
         assert bc._graphs_unsafe_moe(layer, note = False)
-    # The recompute runs with grad on inside backward.
     assert not _in_backward(lambda: bc._graphs_unsafe_moe(layer, note = False))
     # Neither turns auto mode off: only a static reason does.
     assert bc._moe_graphs_static_reason(layer) is None
@@ -187,7 +180,6 @@ class _FakeMoeUtils:
 
 @pytest.fixture
 def gemm_check(monkeypatch):
-    """The real GPU / kernel check on a fake CUDA expert device with capability `cap` and a fake unsloth_zoo."""
     monkeypatch.undo()
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
@@ -226,7 +218,6 @@ def test_unmeasured_gpu_stays_plain(gemm_check, cap):
 
 @pytest.mark.parametrize("kind", ["lora", "many", "mid", "few"])
 def test_any_gemm_class_on_torch_grouped_mm_stays_plain(gemm_check, kind):
-    """torch._grouped_mm's per-expert fallback copies offsets to the host: one such class keeps the layer plain."""
     assert gemm_check(zoo = _FakeMoeUtils(rows = {kind: 0})) == "MoE layer (torch grouped GEMM)"
 
 
