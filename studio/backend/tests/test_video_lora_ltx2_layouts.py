@@ -31,15 +31,6 @@ try:
         from diffusers.pipelines.ltx2.connectors import LTX2TextConnectors
 except Exception:  # noqa: BLE001 - diffusers without LTX-2
     pytest.skip("diffusers has no LTX-2 models", allow_module_level = True)
-# The LTX-2.5 structure flags arrived after 0.41 (Studio's Python 3.10 pin), which would build none of the models.
-if (
-    "use_prompt_adaln_single"
-    not in inspect.signature(LTX2VideoTransformer3DModel.__init__).parameters
-):
-    pytest.skip(
-        f"diffusers {diffusers.__version__} predates the LTX-2.5 transformer flags",
-        allow_module_level = True,
-    )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ltx2_lora_module_names.json"
 RANK = 2
@@ -108,6 +99,11 @@ _FAMILY = {"2.0": "ltx-2", "2.3": "ltx-2", "2.5": "ltx-2.5"}
 
 def _models(version, dtype = torch.float32):
     t_flags, c_flags = _FLAGS[version]
+    # diffusers <= 0.41 (Studio's Python 3.10 pin) predates the LTX-2.3 / 2.5 structure flags.
+    for cls, flags in ((LTX2VideoTransformer3DModel, t_flags), (LTX2TextConnectors, c_flags)):
+        absent = set(flags) - set(inspect.signature(cls.__init__).parameters)
+        if absent:
+            pytest.skip(f"diffusers {diffusers.__version__} {cls.__name__} lacks {sorted(absent)}")
     torch.manual_seed(0)
     transformer = LTX2VideoTransformer3DModel(**{**_SMALL_T, **t_flags}).to(dtype).eval()
     connectors = LTX2TextConnectors(**{**_SMALL_C, **c_flags}).to(dtype).eval()
@@ -270,7 +266,7 @@ def test_connector_deltas_are_refused_without_the_connectors(tmp_path):
     path = tmp_path / "ltx25.safetensors"
     _write_lora(path, entry["modules"], shapes)
     before = {k: v.clone() for k, v in transformer.state_dict().items()}
-    with pytest.raises(ValueError, match = r"does not have \(connectors\."):
+    with pytest.raises(ValueError, match = "also adapts the LTX-2 text connectors"):
         video_lora.bake_into_module_(transformer, [(str(path), 1.0)], family = "ltx-2.5")
     for k, v in transformer.state_dict().items():
         assert torch.equal(v, before[k]), k
@@ -447,3 +443,17 @@ def test_backend_bakes_ltx25_connectors_and_skips_their_cast_cache(tmp_path):
     logger = types.SimpleNamespace(info = lambda fmt, msg: seen.append(msg), warning = lambda *a: None)
     assert CC.save(cand, connectors, logger = logger) is None
     assert any("LoRA merged" in m for m in seen), seen
+
+
+def test_read_deltas_keeps_16_bit_factors_as_stored(tmp_path):
+    """No up-front fp32 copy of a multi-GB distilled LoRA: bf16 factors reach the bake as stored."""
+    path = tmp_path / "bf16.safetensors"
+    save_file(
+        {
+            "diffusion_model.patchify_proj.lora_A.weight": torch.randn(RANK, 4).bfloat16(),
+            "diffusion_model.patchify_proj.lora_B.weight": torch.randn(8, RANK).bfloat16(),
+        },
+        str(path),
+    )
+    ((a, b, _scale),) = video_lora.read_deltas([(str(path), 1.0)], family = "ltx-2")["proj_in"]
+    assert a.dtype == b.dtype == torch.bfloat16

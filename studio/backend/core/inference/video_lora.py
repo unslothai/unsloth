@@ -699,7 +699,9 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
                 raise ValueError(
                     f"{Path(str(path)).name}: {module} has only one of its LoRA factors"
                 )
-            a, b = slots["a"].float(), slots["b"].float()
+            # 16-bit factors stay as stored (each consumer casts per layer): an fp32 copy of a multi-GB
+            # distilled LoRA would double its host footprint during the bake.
+            a, b = _factor(slots["a"]), _factor(slots["b"])
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
@@ -722,6 +724,13 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
             for target, part in split if split is not None else ((module, b),):
                 out.setdefault(target, []).append((a, part, scale * float(weight)))
     return out
+
+
+def _factor(tensor: Any) -> Any:
+    import torch
+    return (
+        tensor if tensor.dtype in (torch.float32, torch.bfloat16, torch.float16) else tensor.float()
+    )
 
 
 def _plain_float(tensor: Any) -> bool:
@@ -750,14 +759,14 @@ def _checked_params(module: Any, deltas: dict, label: str) -> dict:
         # the layers exist but keep quantized codes (e.g. a ModelOpt FP8 runtime) rather than a float weight
         raise ValueError(
             f"The {label} layers {shown} hold quantized weights, not a dense float weight; LoRAs bake only into "
-            "the bfloat16 denoiser."
+            "dense bfloat16 weights."
         )
     for m, terms in deltas.items():
         weight = params[f"{m}.weight"]
         if not _plain_float(weight.data):
             raise ValueError(
                 f"The {label} layer {m} is not a dense float weight here ({type(weight.data).__name__}, "
-                f"{weight.dtype}); LoRAs bake only into the bfloat16 denoiser."
+                f"{weight.dtype}); LoRAs bake only into dense bfloat16 weights."
             )
         want = tuple(weight.shape)
         for a, b, _scale in terms:
@@ -783,6 +792,11 @@ def bake_into_module_(
     import torch
 
     deltas = read_deltas(files, family = family)
+    if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
+        raise ValueError(
+            "This LoRA also adapts the LTX-2 text connectors, which this load does not bake "
+            f"(no text connectors, or {LTX2_LORA_KEYS_ENV}=0)."
+        )
     targets = [(module, label, deltas)]
     if connectors is not None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
         cut = len(LTX2_CONNECTORS)
