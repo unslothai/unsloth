@@ -1421,13 +1421,17 @@ class HttpChatBackend:
             )
             else None
         )
-        # Status adds :quant to a shared checkpoint for routing. Keep that key
-        # for the guard and chat, but the loader needs the directory itself.
+        # The guard and chat use the scoped key. Load the base path or repo
+        # with a separate variant, even if /load echoes only the repo ID.
         if resident_variant:
             payload["gguf_variant"] = resident_variant
             if expected_resident:
-                payload["model_path"] = _local_load_path(model, resident_variant)
-        scoped_local = payload["model_path"] != model
+                from unsloth_cli.commands.start import _is_hub_model_id
+                repo = model.removesuffix(f":{resident_variant}")
+                payload["model_path"] = (
+                    repo if _is_hub_model_id(repo) else _local_load_path(model, resident_variant)
+                )
+        scoped_resident = payload["model_path"] != model
         self.gguf_variant = resident_variant
         if resident:
             from unsloth_cli.commands.start import _resident_reload_payload
@@ -1460,10 +1464,10 @@ class HttpChatBackend:
         self.supports_images = bool(loaded.get("is_vision"))
         self._model_id = (
             model
-            if scoped_local
+            if scoped_resident
             else self._pinned_model_id(loaded.get("model") or model, loaded, payload)
         )
-        if scoped_local:
+        if scoped_resident and _is_local(payload["model_path"]):
             self._watched = (model, (payload["model_path"], resident_variant))
         elif _is_local(self._model_id):
             serving = self._serving(self._model_id)
@@ -1511,7 +1515,9 @@ class HttpChatBackend:
             return model_id
         # Ask by the load's own key: a low-disk load may serve a smaller quant than asked.
         key, variant = payload["model_path"], payload.get("gguf_variant")
-        status = self._inference_status(f"{key}:{variant}" if variant else key) or {}
+        if variant and not key.endswith(f":{variant}"):
+            key = f"{key}:{variant}"
+        status = self._inference_status(key) or {}
         served_id = str(status.get("active_model") or "")
         # The load can echo an ownerless or differently cased id (ModelConfig.from_identifier).
         echoed = model_id if "/" in model_id else f"unsloth/{model_id}"

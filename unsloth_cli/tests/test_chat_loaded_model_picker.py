@@ -47,7 +47,9 @@ def studio(monkeypatch):
         def do_GET(self):
             if self.path.startswith("/api/inference/status"):
                 from urllib.parse import parse_qs, urlsplit
+
                 model = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+                state.setdefault("queries", []).append(model)
                 self._send(200, state.get("kept", {}).get(model, state["status"]))
             else:
                 self._send(404, {"detail": "Not Found"})
@@ -56,6 +58,7 @@ def studio(monkeypatch):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/v1/chat/completions":
                 state["chat"] = payload
+                state.setdefault("turns", []).append(payload.get("model"))
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(
@@ -74,7 +77,14 @@ def studio(monkeypatch):
             if state["refuse"]:
                 self._send(409, {"detail": state["refuse"]})
                 return
-            self._send(200, {"status": "loaded", "model": payload["model_path"], "is_gguf": True})
+            self._send(
+                200,
+                {
+                    "status": "loaded",
+                    "model": state.get("echo", payload["model_path"]),
+                    "is_gguf": True,
+                },
+            )
 
         def log_message(self, *a):
             pass
@@ -482,3 +492,27 @@ def test_scoped_local_guard_tracks_the_quant_when_its_sibling_unloads(
     else:
         assert "no longer loaded" in result.output
         assert "chat" not in studio
+
+
+def test_kept_hub_quant_stays_pinned_across_turns_with_an_empty_primary(studio):
+    selected, sibling = f"{LOADED}:Q4_K_M", f"{LOADED}:Q8_0"
+    studio["status"] = dict(
+        IDLE,
+        serving_checkpoints = [selected, sibling],
+        serving_quants = ["Q4_K_M", "Q8_0"],
+        multi_model_mode = "always",
+    )
+    studio["kept"] = {
+        selected: dict(BUSY, model_identifier = selected, multi_model_mode = "always"),
+        sibling: dict(
+            BUSY, model_identifier = sibling, gguf_variant = "Q8_0", multi_model_mode = "always"
+        ),
+    }
+    studio["echo"] = LOADED
+    result = _chat("\nHi\nAgain\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert studio["turns"] == [selected, selected]
+    assert f"{selected}:Q4_K_M" not in studio["queries"]
+    assert studio["loads"][0]["expected_resident"] == [selected, "Q4_K_M"]
+    assert studio["loads"][0]["model_path"] == LOADED
+    assert studio["loads"][0]["gguf_variant"] == "Q4_K_M"
