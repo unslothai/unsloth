@@ -4285,9 +4285,10 @@ function liveReceivedLimit(state: ChatRuntimeStore, cap: number | undefined): nu
   if (cap === undefined || !hasReceivedLimit(state, checkpoint)) return undefined;
   // Preset picks remove their keys from model memory. A later model-specific
   // edit, when present, still outranks the preset's literal limit.
+  const received = receivedTokenLimit?.checkpoint === checkpoint ? receivedTokenLimit.value : undefined;
   const limit = state.rememberParamsPerModel
-    ? state.paramsByModel[checkpoint]?.maxTokens ?? state.receivedPreset?.maxTokens
-    : receivedTokenLimit?.checkpoint === checkpoint ? receivedTokenLimit.value : undefined;
+    ? state.paramsByModel[checkpoint]?.maxTokens ?? state.receivedPreset?.maxTokens ?? received
+    : received;
   return limit === undefined ? undefined : Math.min(limit, cap);
 }
 
@@ -6096,7 +6097,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             provider.maxOutputTokens,
           ) &&
           externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
-          deferred?.values.maxTokens === undefined &&
+          // A received preset's literal cap is not the outgoing model's Max.
+          (deferred?.values.maxTokens ??
+            (state.rememberParamsPerModel && state.activePresetSource === "modified"
+              ? state.receivedPreset?.maxTokens
+              : undefined)) === undefined &&
           !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
         ) {
           nextMaxTokens = getExternalMaxOutputTokens(

@@ -1369,3 +1369,43 @@ test("a received preset's fixed limit survives switching from an external model 
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 4096);
   useExternalProvidersStore.setState({ providers: [] });
 });
+
+test("received preset limits survive an unrelated edit and an external Max switch", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { learnServedWindows } = await import("../src/features/chat/served-windows.ts");
+  const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
+  const connection = { id: "external-active-preset", baseUrl: "http://gpu:8000/v1" };
+  const models = ["Qwen/Qwen3-8B", "Qwen/Qwen3-32B"];
+  const [a, b] = models.map((model) => buildExternalModelId(connection.id, model));
+  useExternalProvidersStore.setState({ providers: [{
+    ...connection, providerType: "vllm", name: "vLLM", models, createdAt: 0, updatedAt: 0,
+  }] });
+  const learn = (sizeA: number, sizeB: number) => learnServedWindows(connection, [
+    { id: models[0], context_length: sizeA }, { id: models[1], context_length: sizeB },
+  ]);
+  const start = () => useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: a, maxTokens: 4096, temperature: 0.6 },
+  });
+  const receive = (maxTokens: number) => deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: a, raw: JSON.stringify({ maxTokens }),
+    forgetKeys: ["maxTokens"], samplingHolds: { maxTokens: true },
+  }));
+
+  learn(8192, 32768);
+  start();
+  receive(16384);
+  const edited = useChatRuntimeStore.getState();
+  edited.setParams({ ...edited.params, temperature: 0.3 });
+  learn(32768, 32768);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 16384);
+
+  learn(8192, 32768);
+  start();
+  receive(8192);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
+  useChatRuntimeStore.getState().setCheckpoint(b, null);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
+  useExternalProvidersStore.setState({ providers: [] });
+});
