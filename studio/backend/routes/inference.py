@@ -48231,7 +48231,9 @@ async def openai_responses(
             _stream_parts = _extract_content_parts(_stream_chat_req.messages, keep_tool_images = True)
             _responses_has_image = _messages_have_image(messages)
             # A text-only GGUF reads a tool result's image as a note and drops earlier turns', as in chat.
-            _tool_images_only = _responses_has_image and not _requires_image_input(messages, request)
+            _tool_images_only = _responses_has_image and not _requires_image_input(
+                messages, request
+            )
             from utils.hardware import DeviceType, get_device
 
             _stream_needs_grammar = (

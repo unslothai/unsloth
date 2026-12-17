@@ -56,7 +56,11 @@ class _TextOnlyGguf(FakeLlamaCppBackend):
         return 10
 
 
-def _client(monkeypatch, backend, switches = None):
+def _client(
+    monkeypatch,
+    backend,
+    switches = None,
+):
     async def _switch(*_a, **kwargs):
         if switches is not None:
             switches.append(kwargs)
@@ -68,7 +72,9 @@ def _client(monkeypatch, backend, switches = None):
     app.include_router(inference_route.router, prefix = "/v1")
     app.dependency_overrides[get_current_subject] = lambda: "tester"
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
-    return TestClient(app, raise_server_exceptions = False, headers = {"X-Unsloth-Omit-Earlier-Images": "true"})
+    return TestClient(
+        app, raise_server_exceptions = False, headers = {"X-Unsloth-Omit-Earlier-Images": "true"}
+    )
 
 
 def _has_image(messages) -> bool:
@@ -167,7 +173,10 @@ def test_anthropic_messages_answer_a_followup_after_an_earlier_image(monkeypatch
             "model": "test/model.gguf",
             "max_tokens": 16,
             "messages": [
-                {"role": "user", "content": [{"type": "text", "text": "What color?"}, _anthropic_image()]},
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "What color?"}, _anthropic_image()],
+                },
                 {"role": "assistant", "content": "Red"},
                 {"role": "user", "content": "Thanks, now say hi"},
             ],
