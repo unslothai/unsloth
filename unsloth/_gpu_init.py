@@ -28,6 +28,7 @@ from .import_fixes import (
     fix_torch_check_is_size,
     fix_torchao_torch_symbol_skew,
     fix_torchao_pytree_register_constant,
+    disable_unloadable_mslk,
     disable_torchao_if_torch_too_old,
     propagate_torchao_fix_to_subprocesses,
     check_fbgemm_gpu_version,
@@ -88,6 +89,8 @@ fix_bitsandbytes_rocm_arch_detection()
 fix_torchao_torch_symbol_skew()
 # Same skew for torchao 0.17+ on torch 2.6 (no pytree register_constant).
 fix_torchao_pytree_register_constant()
+# Before anything imports transformers -> torchao, which imports mslk unguarded.
+disable_unloadable_mslk()
 # Before unsloth_zoo and transformers (and vllm, below): real torchao on a torch without torch.distributed.
 from ._torchao_nodist import fix_torchao_without_torch_distributed
 
@@ -123,6 +126,7 @@ del patch_torch_missing_attribute_error
 del fix_torch_check_is_size
 del fix_torchao_torch_symbol_skew
 del fix_torchao_pytree_register_constant
+del disable_unloadable_mslk
 del disable_torchao_if_torch_too_old
 del propagate_torchao_fix_to_subprocesses
 del check_fbgemm_gpu_version
