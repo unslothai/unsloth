@@ -966,7 +966,7 @@ export const fr = {
     hideFromSidebar: "Masquer de la barre latérale",
     christmasTitle: "Joyeuses fêtes",
     winterTitle: "Il neige",
-    christmasDescription: "Studio s'habille pour les fêtes.",
+    christmasDescription: "Unsloth s'habille pour les fêtes.",
     winterDescription: "Un style hivernal tout en douceur pour les mois froids.",
     globeHint: "Cliquez sur la boule à neige pour la secouer",
     chooseTheme: "Choisir un thème de fêtes",
@@ -3060,7 +3060,7 @@ export const fr = {
         description: "Couleurs utilisées dans Unsloth, en mode clair et sombre.",
         standard: "Standard",
         moreThemes: "Plus de thèmes",
-        christmas: "Thèmes de Noël",
+        christmas: "Joyeuses fêtes",
         winter: "Thèmes d'hiver",
       },
       composer: {

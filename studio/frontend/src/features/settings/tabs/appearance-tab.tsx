@@ -3,6 +3,7 @@
 
 // Keep the background settings UI in this lazy tab, outside the chat startup barrel.
 // eslint-disable-next-line no-restricted-imports
+import { HolidaySettingsRow } from "@/features/holiday";
 import {
   ChatBackgroundControls,
   GlassControls,
@@ -12,7 +13,6 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useChatRuntimeStore } from "@/features/chat";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
-import { HolidaySettingsRow } from "@/features/holiday";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import {

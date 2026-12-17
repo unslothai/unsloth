@@ -7,10 +7,9 @@ import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
 import { usePersonalizationHydrated } from "../profile/personalization-hydrated.ts";
 import {
-  CHRISTMAS_THEME_IDS,
   type ColorThemeId,
+  HOLIDAY_THEME_IDS,
   type HolidayThemeId,
-  WINTER_THEME_IDS,
   isColorThemeId,
   isHolidayThemeId,
 } from "../settings/lib/color-themes.ts";
@@ -28,16 +27,12 @@ import {
 
 export const HOLIDAY_STORAGE_KEY = "unsloth_holiday";
 
-/** The palette a season starts on, picked once if the user is still on Standard. */
-export const DEFAULT_HOLIDAY_THEME: Record<HolidayPhase, HolidayThemeId> = {
-  christmas: "evergreen",
-  winter: "snowfall",
-};
-
 type HolidayState = {
   greetings: boolean;
   /** Falling snow only (the chat page's Hide snow pill and the dialog's switch). */
   snow: boolean;
+  /** Rising embers over the window; null until the user picks, which means on for Fireside without snow. */
+  embers: boolean | null;
   /** The composer's frost, snowcap and holly. */
   frost: boolean;
   lights: boolean;
@@ -45,11 +40,10 @@ type HolidayState = {
   removedSeason: string | null;
   // Season the sidebar row was hidden for (the X on the row); the theme itself stays.
   rowHiddenSeason: string | null;
-  // Season whose default palette was already applied, so it is applied at most once.
-  autoPickedSeason: string | null;
   restorePalette: ColorThemeId | null;
   setGreetings: (on: boolean) => void;
   setSnow: (on: boolean) => void;
+  setEmbers: (on: boolean) => void;
   setFrost: (on: boolean) => void;
   setLights: (on: boolean) => void;
 };
@@ -59,14 +53,15 @@ export const useHolidayStore = create<HolidayState>()(
     (set) => ({
       greetings: true,
       snow: true,
+      embers: null,
       frost: true,
       lights: true,
       removedSeason: null,
       rowHiddenSeason: null,
-      autoPickedSeason: null,
       restorePalette: null,
       setGreetings: (greetings) => set({ greetings }),
       setSnow: (snow) => set({ snow }),
+      setEmbers: (embers) => set({ embers }),
       setFrost: (frost) => set({ frost }),
       setLights: (lights) => set({ lights }),
     }),
@@ -75,20 +70,20 @@ export const useHolidayStore = create<HolidayState>()(
       partialize: ({
         greetings,
         snow,
+        embers,
         frost,
         lights,
         removedSeason,
         rowHiddenSeason,
-        autoPickedSeason,
         restorePalette,
       }) => ({
         greetings,
         snow,
+        embers,
         frost,
         lights,
         removedSeason,
         rowHiddenSeason,
-        autoPickedSeason,
         restorePalette,
       }),
       merge: (persisted, current) => {
@@ -98,11 +93,11 @@ export const useHolidayStore = create<HolidayState>()(
           ...current,
           greetings: p.greetings !== false,
           snow: p.snow !== false,
+          embers: typeof p.embers === "boolean" ? p.embers : null,
           frost: p.frost !== false,
           lights: p.lights !== false,
           removedSeason: str(p.removedSeason),
           rowHiddenSeason: str(p.rowHiddenSeason),
-          autoPickedSeason: str(p.autoPickedSeason),
           restorePalette:
             isColorThemeId(p.restorePalette) &&
             !isHolidayThemeId(p.restorePalette)
@@ -122,14 +117,14 @@ export function pickHolidayTheme(id: HolidayThemeId): void {
   if (!isHolidayThemeId(current)) {
     useHolidayStore.setState({ restorePalette: current });
   }
+  // Picking one after "Remove now" turns the season back on, else it is undone at once.
+  useHolidayStore.setState({ removedSeason: null });
   setPalette(id);
 }
 
-export function pickRandomHolidayTheme(phase: HolidayPhase): HolidayThemeId {
+export function pickRandomHolidayTheme(): HolidayThemeId {
   const current = getPalette();
-  const pool: readonly HolidayThemeId[] =
-    phase === "christmas" ? CHRISTMAS_THEME_IDS : WINTER_THEME_IDS;
-  const choices = pool.filter((id) => id !== current);
+  const choices = HOLIDAY_THEME_IDS.filter((id) => id !== current);
   const id = choices[Math.floor(Math.random() * choices.length)];
   pickHolidayTheme(id);
   return id;
@@ -194,20 +189,25 @@ function subscribePhase(cb: () => void): () => void {
   };
 }
 
-/** The live phase; null out of season or after "Remove now". */
-export function useHolidayPhase(): HolidayPhase | null {
-  const removed = useHolidayStore((s) => s.removedSeason);
-  const phase = useSyncExternalStore(
+/** The calendar's phase, even after "Remove now": settings use it so the theme can come back. */
+export function useCalendarHolidayPhase(): HolidayPhase | null {
+  return useSyncExternalStore(
     subscribePhase,
     () => livePhase,
     () => null,
   );
+}
+
+/** The live phase; null out of season or after "Remove now". */
+export function useHolidayPhase(): HolidayPhase | null {
+  const removed = useHolidayStore((s) => s.removedSeason);
+  const phase = useCalendarHolidayPhase();
   return phase && removed !== seasonId() ? phase : null;
 }
 
 /**
- * Mounted once (sidebar). In season it applies the season's default palette once, only over
- * Standard; out of season, or after "Remove now", it puts the pre-holiday palette back.
+ * Mounted once (sidebar). Holiday palettes are opt-in only: in season nothing is applied;
+ * out of season, or after "Remove now", it puts the pre-holiday palette back.
  */
 export function useHolidaySeason(): HolidayPhase | null {
   const phase = useHolidayPhase();
@@ -218,21 +218,8 @@ export function useHolidaySeason(): HolidayPhase | null {
     if (!hydrated) {
       return;
     }
-    if (!phase) {
-      if (isHolidayThemeId(palette)) {
-        restoreNormalTheme();
-      }
-      return;
-    }
-    const season = `${seasonId()}-${phase}`;
-    const { autoPickedSeason } = useHolidayStore.getState();
-    if (autoPickedSeason === season) {
-      return;
-    }
-    useHolidayStore.setState({ autoPickedSeason: season });
-    // Respect a palette the user chose; only Standard, or last phase's default, moves.
-    if (palette === "standard" || palette === DEFAULT_HOLIDAY_THEME.christmas) {
-      pickHolidayTheme(DEFAULT_HOLIDAY_THEME[phase]);
+    if (!phase && isHolidayThemeId(palette)) {
+      restoreNormalTheme();
     }
   }, [phase, palette, hydrated]);
   return phase;
@@ -253,17 +240,28 @@ export function useHolidayGreetings(): HolidayPhase | null {
  * Snow and lights dress a holiday palette only, as Halloween's decorations did. The sign-in page
  * passes `anyPalette`: before sign-in the account's palette is not known yet.
  */
+/** The user's ember choice, else the default: on for Fireside when snow is off. */
+export function emberChoice(
+  pick: boolean | null,
+  palette: string,
+  snow: boolean,
+): boolean {
+  return pick ?? (palette === "fireside" && !snow);
+}
+
 export function useHolidayDecor(anyPalette = false): {
   phase: HolidayPhase | null;
   /** In season, not removed, and on a holiday palette (or `anyPalette`). */
   dressed: boolean;
   snow: boolean;
+  embers: boolean;
   frost: boolean;
   lights: boolean;
 } {
   const phase = useHolidayPhase();
   const { palette } = usePalette();
   const snow = useHolidayStore((s) => s.snow);
+  const embersPick = useHolidayStore((s) => s.embers);
   const frost = useHolidayStore((s) => s.frost);
   const lights = useHolidayStore((s) => s.lights);
   const dressed = phase !== null && (anyPalette || isHolidayThemeId(palette));
@@ -271,6 +269,7 @@ export function useHolidayDecor(anyPalette = false): {
     phase,
     dressed,
     snow: dressed && snow,
+    embers: dressed && emberChoice(embersPick, palette, snow),
     frost: dressed && frost,
     lights: dressed && lights && phase === "christmas",
   };

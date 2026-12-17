@@ -966,7 +966,7 @@ export const de = {
     hideFromSidebar: "Aus der Seitenleiste ausblenden",
     christmasTitle: "Frohe Feiertage",
     winterTitle: "Es schneit",
-    christmasDescription: "Studio ist festlich geschmückt.",
+    christmasDescription: "Unsloth ist festlich geschmückt.",
     winterDescription: "Ein ruhiger Winterlook für die kalten Monate.",
     globeHint: "Klicke auf die Schneekugel, um sie zu schütteln",
     chooseTheme: "Feiertagsdesign wählen",
@@ -3061,7 +3061,7 @@ export const de = {
         description: "Farben, die in Unsloth im hellen und dunklen Modus verwendet werden.",
         standard: "Standard",
         moreThemes: "Weitere Designs",
-        christmas: "Weihnachtsdesigns",
+        christmas: "Frohe Feiertage",
         winter: "Winterdesigns",
       },
       composer: {

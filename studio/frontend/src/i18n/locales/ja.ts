@@ -964,7 +964,7 @@ export const ja = {
     hideFromSidebar: "サイドバーから隠す",
     christmasTitle: "ハッピーホリデー",
     winterTitle: "雪が降ってきた",
-    christmasDescription: "Studio がホリデー仕様になりました。",
+    christmasDescription: "Unsloth がホリデー仕様になりました。",
     winterDescription: "寒い季節のための、落ち着いた冬の見た目。",
     globeHint: "スノードームをクリックして振る",
     chooseTheme: "ホリデーテーマを選ぶ",
@@ -2995,7 +2995,7 @@ export const ja = {
         description: "Unsloth 全体で使用される配色。ライト・ダーク両対応。",
         standard: "スタンダード",
         moreThemes: "その他のテーマ",
-        christmas: "クリスマステーマ",
+        christmas: "ハッピーホリデー",
         winter: "冬のテーマ",
       },
       composer: {

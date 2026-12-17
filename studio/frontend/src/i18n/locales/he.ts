@@ -1000,7 +1000,7 @@ export const he = {
     hideFromSidebar: "הסתרה מסרגל הצד",
     christmasTitle: "חג שמח",
     winterTitle: "שירד שלג",
-    christmasDescription: "Studio מקושט לחגים.",
+    christmasDescription: "Unsloth מקושט לחגים.",
     winterDescription: "מראה חורפי שקט לחודשים הקרים.",
     globeHint: "לחצו על כדור השלג כדי לנער אותו",
     chooseTheme: "בחירת ערכת חג",
@@ -3075,7 +3075,7 @@ export const he = {
         description: "הצבעים שבשימוש בכל רחבי Unsloth, במצב בהיר וכהה.",
         standard: "סטנדרטית",
         moreThemes: "ערכות נושא נוספות",
-        christmas: "ערכות חג המולד",
+        christmas: "חג שמח",
         winter: "ערכות חורף",
       },
       composer: {

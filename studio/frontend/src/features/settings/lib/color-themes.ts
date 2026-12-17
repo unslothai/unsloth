@@ -33,26 +33,12 @@ export const FLAVOR_THEME_IDS = [
 ] as const;
 
 // Seasonal: offered from 1 Dec to the end of February (features/holiday), then they fall back to Standard.
-export const CHRISTMAS_THEME_IDS = [
+export const HOLIDAY_THEME_IDS = [
   "evergreen",
-  "santa-hat",
   "candy-cane",
   "gingerbread",
-  "tinsel",
-  "wrapped",
-] as const;
-
-export const WINTER_THEME_IDS = [
-  "snowfall",
-  "glacier",
-  "northern-lights",
   "frost-night",
   "fireside",
-] as const;
-
-export const HOLIDAY_THEME_IDS = [
-  ...CHRISTMAS_THEME_IDS,
-  ...WINTER_THEME_IDS,
 ] as const;
 
 export type HolidayThemeId = (typeof HOLIDAY_THEME_IDS)[number];
@@ -429,45 +415,31 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
     },
   },
   evergreen: {
-    name: "Evergreen",
+    name: "Christmas",
     light: {
-      accent: "#1f7a2c",
-      background: "#f3f8f1",
-      foreground: "#0f2a12",
-      surface: "#e5f1e1",
+      accent: "#b3121f",
+      background: "#fbf7ef",
+      foreground: "#17301f",
+      surface: "#e4ede0",
     },
     dark: {
-      accent: "#3ec95a",
-      background: "#0d1a10",
-      foreground: "#e6f5e8",
-      surface: "#13241a",
+      accent: "#e0313f",
+      background: "#0c1a12",
+      foreground: "#f5efe2",
+      surface: "#12291b",
     },
   },
-  "santa-hat": {
-    name: "Santa Hat",
-    light: {
-      accent: "#b8231b",
-      background: "#fff6f4",
-      foreground: "#3a0b08",
-      surface: "#ffe7e3",
-    },
-    dark: {
-      accent: "#ff5247",
-      background: "#1c0807",
-      foreground: "#fff0ec",
-      surface: "#29100e",
-    },
-  },
+
   "candy-cane": {
     name: "Candy Cane",
     light: {
-      accent: "#c8102e",
-      background: "#fff7f8",
+      accent: "#d3182f",
+      background: "#fffbfb",
       foreground: "#3a0610",
-      surface: "#ffe8ec",
+      surface: "#fdeef0",
     },
     dark: {
-      accent: "#ff5268",
+      accent: "#ec3048",
       background: "#1d0b0e",
       foreground: "#fff0f2",
       surface: "#2a1116",
@@ -488,96 +460,6 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
       surface: "#281a10",
     },
   },
-  tinsel: {
-    name: "Tinsel",
-    light: {
-      accent: "#7f5f00",
-      background: "#fffbec",
-      foreground: "#2e2400",
-      surface: "#fff1c9",
-    },
-    dark: {
-      accent: "#ffcc1a",
-      background: "#16130a",
-      foreground: "#fff7d6",
-      surface: "#221d0e",
-    },
-  },
-  wrapped: {
-    name: "Wrapped",
-    light: {
-      accent: "#ad1d7e",
-      background: "#fff4fa",
-      foreground: "#33082a",
-      surface: "#ffe4f3",
-    },
-    dark: {
-      accent: "#ff62c3",
-      background: "#1a0b18",
-      foreground: "#ffeef8",
-      surface: "#261124",
-    },
-  },
-  snowfall: {
-    name: "Snowfall",
-    light: {
-      accent: "#1d67a3",
-      background: "#f4f9fe",
-      foreground: "#0d2133",
-      surface: "#e4f1fb",
-    },
-    dark: {
-      accent: "#8fd2fb",
-      background: "#0c1620",
-      foreground: "#eaf6ff",
-      surface: "#14212e",
-    },
-  },
-  glacier: {
-    name: "Glacier",
-    light: {
-      accent: "#0b6b85",
-      background: "#f1fbfd",
-      foreground: "#062a33",
-      surface: "#ddf2f7",
-    },
-    dark: {
-      accent: "#67e8f9",
-      background: "#08191e",
-      foreground: "#e6fcff",
-      surface: "#0e252c",
-    },
-  },
-  "northern-lights": {
-    name: "Northern Lights",
-    light: {
-      accent: "#0a7565",
-      background: "#f1fbf8",
-      foreground: "#06251f",
-      surface: "#ddf3ed",
-    },
-    dark: {
-      accent: "#34e3b8",
-      background: "#081512",
-      foreground: "#e3fff7",
-      surface: "#0f211c",
-    },
-  },
-  "frost-night": {
-    name: "Frost Night",
-    light: {
-      accent: "#2a47a6",
-      background: "#f3f6ff",
-      foreground: "#0b1433",
-      surface: "#e4e9ff",
-    },
-    dark: {
-      accent: "#86a2ff",
-      background: "#090e1f",
-      foreground: "#e8edff",
-      surface: "#11192e",
-    },
-  },
   fireside: {
     name: "Fireside",
     light: {
@@ -591,6 +473,22 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
       background: "#1a0f09",
       foreground: "#fff1e6",
       surface: "#26170e",
+    },
+  },
+  // Shown as "Snowfall"; the id stays frost-night so saved palettes keep working.
+  "frost-night": {
+    name: "Snowfall",
+    light: {
+      accent: "#2a47a6",
+      background: "#f3f6ff",
+      foreground: "#0b1433",
+      surface: "#e4e9ff",
+    },
+    dark: {
+      accent: "#86a2ff",
+      background: "#090e1f",
+      foreground: "#e8edff",
+      surface: "#11192e",
     },
   },
 };

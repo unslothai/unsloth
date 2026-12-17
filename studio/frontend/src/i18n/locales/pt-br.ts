@@ -965,7 +965,7 @@ export const ptBR = {
     hideFromSidebar: "Ocultar da barra lateral",
     christmasTitle: "Boas festas",
     winterTitle: "Que neve",
-    christmasDescription: "O Studio está enfeitado para as festas.",
+    christmasDescription: "O Unsloth está enfeitado para as festas.",
     winterDescription: "Um visual de inverno tranquilo para os meses frios.",
     globeHint: "Clique no globo de neve para sacudi-lo",
     chooseTheme: "Escolher um tema de festas",
@@ -3043,7 +3043,7 @@ export const ptBR = {
         description: "Cores usadas no Unsloth, nos modos claro e escuro.",
         standard: "Padrão",
         moreThemes: "Mais temas",
-        christmas: "Temas de Natal",
+        christmas: "Boas festas",
         winter: "Temas de inverno",
       },
       composer: {

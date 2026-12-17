@@ -9,7 +9,11 @@ export type HolidayWelcome = {
   name?: string;
   sloth: string;
   enlarge?: boolean;
+  /** The holly after the greeting: Christmas only, on 40% of greetings so it stays a surprise. */
+  holly?: boolean;
 };
+
+const HOLLY_CHANCE = 0.4;
 
 // Michael's Drive art, cropped and saved as 192 px WebP in public/Sloth emojis/.
 const SANTA = "sloth christmas.webp";
@@ -88,7 +92,8 @@ export function buildHolidayWelcome(
   const [key, namedKey, sloths] = fixedLine(phase, now) ?? pick(LINES[phase]);
   const sloth = pick(sloths);
   const enlarge = ENLARGED.has(sloth);
+  const holly = phase === "christmas" && Math.random() < HOLLY_CHANCE;
   return name && namedKey
-    ? { key: namedKey, name, sloth, enlarge }
-    : { key, sloth, enlarge };
+    ? { key: namedKey, name, sloth, enlarge, holly }
+    : { key, sloth, enlarge, holly };
 }

@@ -965,7 +965,7 @@ export const ru = {
     hideFromSidebar: "Скрыть с боковой панели",
     christmasTitle: "С праздниками",
     winterTitle: "Пусть идёт снег",
-    christmasDescription: "Studio украшено к праздникам.",
+    christmasDescription: "Unsloth украшено к праздникам.",
     winterDescription: "Спокойный зимний стиль для холодных месяцев.",
     globeHint: "Нажмите на снежный шар, чтобы встряхнуть его",
     chooseTheme: "Выбрать праздничную тему",
@@ -3038,7 +3038,7 @@ export const ru = {
         description: "Цвета, используемые в Unsloth в светлой и тёмной теме.",
         standard: "Стандартная",
         moreThemes: "Другие темы",
-        christmas: "Рождественские темы",
+        christmas: "С праздниками",
         winter: "Зимние темы",
       },
       composer: {

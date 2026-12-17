@@ -166,6 +166,7 @@ import {
   useHolidayDecor,
   useHolidayRowVisible,
   useHolidaySeason,
+  HolidayFireside,
   HolidayLights,
 } from "@/features/holiday";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -6399,6 +6400,7 @@ export function AppSidebar() {
           "[&_[data-sidebar=sidebar]]:border-r [&_[data-sidebar=sidebar]]:border-sidebar-edge dark:[&_[data-sidebar=sidebar]]:border-r-0",
       )}
     >
+      <HolidayFireside />
       <SidebarHeader
         className={cn(
           "relative",

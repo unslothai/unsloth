@@ -6,19 +6,24 @@
 // until the next shake, so an open dialog idles at zero frames. Loaded with the dialog only.
 
 import {
+  ACESFilmicToneMapping,
   AmbientLight,
   BackSide,
   BufferGeometry,
   CanvasTexture,
   CircleGeometry,
   Color,
-  CylinderGeometry,
   DirectionalLight,
   Float32BufferAttribute,
   FrontSide,
   Group,
+  HemisphereLight,
+  LatheGeometry,
   Mesh,
+  MeshBasicMaterial,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
+  PMREMGenerator,
   PerspectiveCamera,
   PlaneGeometry,
   Points,
@@ -30,8 +35,10 @@ import {
   type Texture,
   TextureLoader,
   TorusGeometry,
+  Vector2,
   WebGLRenderer,
 } from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 
 export type SnowGlobe = {
   shake: (power?: number) => void;
@@ -50,15 +57,23 @@ void main() {
   gl_Position = projectionMatrix * mv;
 }`;
 const GLASS_FRAG = `
-uniform vec3 uTint; uniform float uSide;
+uniform vec3 uTint; uniform vec3 uFloor; uniform float uSide;
 varying vec3 vN; varying vec3 vV;
 void main() {
   vec3 n = normalize(vN) * uSide;
-  float fres = pow(1.0 - max(dot(n, vV), 0.0), 2.4);
-  // A window highlight, upper left, like the reflection on a real globe.
-  vec3 L = normalize(vec3(-0.55, 0.6, 0.6));
-  float spec = pow(max(dot(reflect(-L, n), vV), 0.0), 60.0);
-  gl_FragColor = vec4(mix(uTint, vec3(1.0), spec), fres * 0.55 + spec * 0.9 + 0.04);
+  float facing = max(dot(n, vV), 0.0);
+  // A crisp thin rim rather than a milky haze.
+  float rim = pow(1.0 - facing, 4.0);
+  // A soft studio window upper left, and a small sharp glint beside it.
+  vec3 L = normalize(vec3(-0.55, 0.62, 0.6));
+  float window = pow(max(dot(reflect(-L, n), vV), 0.0), 14.0);
+  vec3 L2 = normalize(vec3(-0.25, 0.75, 0.7));
+  float glint = pow(max(dot(reflect(-L2, n), vV), 0.0), 220.0);
+  // The plinth's colour caught in the bottom of the glass.
+  float low = smoothstep(0.1, -0.7, n.y) * rim;
+  vec3 col = mix(uTint, uFloor, low);
+  col = mix(col, vec3(1.0), clamp(window * 0.6 + glint, 0.0, 1.0));
+  gl_FragColor = vec4(col, rim * 0.7 + window * 0.22 + glint * 0.95 + 0.015);
 }`;
 
 const ART = 1.45;
@@ -104,15 +119,26 @@ export function createSnowGlobe(
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_DPR));
   renderer.outputColorSpace = SRGBColorSpace;
+  renderer.toneMapping = ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
 
   const scene = new Scene();
+  // A soft studio room for reflections, so the lacquer and gold read as real materials.
+  const pmrem = new PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
   const camera = new PerspectiveCamera(28, 1, 0.1, 50);
   camera.position.set(0, 0.35, 5.1);
   camera.lookAt(0, -0.12, 0);
-  scene.add(new AmbientLight(0xffffff, 1.4));
-  const sun = new DirectionalLight(0xffffff, 2.2);
+  scene.add(new AmbientLight(0xffffff, 0.45));
+  scene.add(new HemisphereLight(0xdfeeff, 0x3a2418, 0.9));
+  const sun = new DirectionalLight(0xfff4e6, 2.0);
   sun.position.set(-2, 3, 4);
   scene.add(sun);
+  // A cool rim from behind, to separate the globe from a dark dialog.
+  const rimLight = new DirectionalLight(0xcfe3ff, 1.1);
+  rimLight.position.set(2.5, 1.5, -3);
+  scene.add(rimLight);
 
   const globe = new Group();
   scene.add(globe);
@@ -146,7 +172,7 @@ export function createSnowGlobe(
       Math.PI * 0.676,
       Math.PI * 0.324,
     ),
-    new MeshStandardMaterial({ color: 0xf4f8ff, roughness: 0.9 }),
+    new MeshStandardMaterial({ color: 0xf6f8fc, roughness: 0.85 }),
   );
   const surface = new Mesh(
     new CircleGeometry(0.81, 40),
@@ -159,7 +185,8 @@ export function createSnowGlobe(
   const glass = (side: typeof BackSide | typeof FrontSide, sign: number) =>
     new ShaderMaterial({
       uniforms: {
-        uTint: { value: new Color("#cfeaff") },
+        uTint: { value: new Color("#d6ecff") },
+        uFloor: { value: new Color("#8a5a3a") },
         uSide: { value: sign },
       },
       vertexShader: GLASS_VERT,
@@ -173,21 +200,67 @@ export function createSnowGlobe(
   back.renderOrder = 1;
   front.renderOrder = 3;
 
-  const baseMat = new MeshStandardMaterial({
+  const baseMat = new MeshPhysicalMaterial({
     color: 0x1f7a2c,
-    roughness: 0.5,
-    metalness: 0.1,
+    roughness: 0.45,
+    metalness: 0.0,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.35,
+    // Lacquer, not chrome: a little studio reflection, so the plinth keeps its colour.
+    envMapIntensity: 0.3,
   });
-  const base = new Mesh(new CylinderGeometry(0.82, 1.0, 0.42, 48), baseMat);
-  base.position.y = -0.98;
+  // A low turned plinth (top under the ring at -0.77): a short neck, a soft waist, a rounded lip.
+  const profile = [
+    [0.0, -1.0],
+    [0.86, -1.0],
+    [0.9, -0.985],
+    [0.905, -0.96],
+    [0.88, -0.93],
+    [0.8, -0.9],
+    [0.775, -0.86],
+    [0.79, -0.8],
+    [0.8, -0.775],
+    [0.0, -0.775],
+  ].map(([r, y]) => new Vector2(r, y));
+  const base = new Mesh(new LatheGeometry(profile, 72), baseMat);
   const ringMat = new MeshStandardMaterial({
     color: 0xffcc00,
-    roughness: 0.3,
-    metalness: 0.8,
+    roughness: 0.22,
+    metalness: 1,
   });
-  const ring = new Mesh(new TorusGeometry(0.82, 0.045, 12, 48), ringMat);
+  const ring = new Mesh(new TorusGeometry(0.815, 0.03, 16, 72), ringMat);
   ring.rotation.x = Math.PI / 2;
-  ring.position.y = -0.77;
+  ring.position.y = -0.775;
+  // A fine gold band where the waist meets the lip.
+  const trim = new Mesh(new TorusGeometry(0.885, 0.012, 10, 72), ringMat);
+  trim.rotation.x = Math.PI / 2;
+  trim.position.y = -0.93;
+  // A soft contact shadow under the plinth.
+  const shadowTex = (() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const x = c.getContext("2d");
+    if (x) {
+      const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, "rgba(0,0,0,0.45)");
+      g.addColorStop(0.6, "rgba(0,0,0,0.15)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      x.fillStyle = g;
+      x.fillRect(0, 0, 64, 64);
+    }
+    return new CanvasTexture(c);
+  })();
+  const shadow = new Mesh(
+    new CircleGeometry(1.25, 48),
+    new MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.scale.set(1, 0.55, 1);
+  shadow.position.y = -1.005;
 
   // Snow inside the water: a few hundred points, stepped on the CPU only while the loop runs.
   const pos = new Float32Array(N * 3);
@@ -207,15 +280,17 @@ export function createSnowGlobe(
   const flakes = new Points(
     geo,
     new PointsMaterial({
-      size: 0.09,
+      size: 0.075,
       map: dot,
       transparent: true,
+      opacity: 0.92,
       depthWrite: false,
       color: 0xffffff,
     }),
   );
   flakes.renderOrder = 2;
-  globe.add(art, mound, surface, back, front, base, ring, flakes);
+  globe.add(art, mound, surface, back, front, base, ring, trim, flakes);
+  scene.add(shadow);
 
   let still = opts.still;
   let wobble = 0;
@@ -368,8 +443,14 @@ export function createSnowGlobe(
     shake,
     setScene,
     setColors(baseColor, ringColor) {
-      baseMat.color.set(baseColor).lerp(new Color(0x000000), 0.35);
+      baseMat.color.set(baseColor).lerp(new Color(0x000000), 0.72);
       ringMat.color.set(ringColor);
+      (front.material as ShaderMaterial).uniforms.uFloor.value.copy(
+        baseMat.color,
+      );
+      (back.material as ShaderMaterial).uniforms.uFloor.value.copy(
+        baseMat.color,
+      );
       render();
     },
     setStill(next) {
@@ -394,6 +475,9 @@ export function createSnowGlobe(
       });
       artTex?.dispose();
       dot.dispose();
+      shadowTex.dispose();
+      envTex.dispose();
+      pmrem.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       canvas.remove();

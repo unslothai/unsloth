@@ -1067,7 +1067,7 @@ export const uk = {
     hideFromSidebar: "Сховати з бічної панелі",
     christmasTitle: "Зі святами",
     winterTitle: "Хай падає сніг",
-    christmasDescription: "Studio прикрашено до свят.",
+    christmasDescription: "Unsloth прикрашено до свят.",
     winterDescription: "Спокійний зимовий стиль для холодних місяців.",
     globeHint: "Натисніть на сніжну кулю, щоб струсити її",
     chooseTheme: "Вибрати святкову тему",
@@ -3247,7 +3247,7 @@ export const uk = {
           "Кольори, що використовуються в Unsloth у світлому й темному режимах.",
         standard: "Стандартна",
         moreThemes: "Інші теми",
-        christmas: "Різдвяні теми",
+        christmas: "Зі святами",
         winter: "Зимові теми",
       },
       composer: {

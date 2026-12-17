@@ -964,7 +964,7 @@ export const ar = {
     hideFromSidebar: "إخفاء من الشريط الجانبي",
     christmasTitle: "أعياد سعيدة",
     winterTitle: "فليتساقط الثلج",
-    christmasDescription: "تزيّن Studio للأعياد.",
+    christmasDescription: "تزيّن Unsloth للأعياد.",
     winterDescription: "مظهر شتوي هادئ للأشهر الباردة.",
     globeHint: "انقر على كرة الثلج لهزّها",
     chooseTheme: "اختر سمة الأعياد",
@@ -3027,7 +3027,7 @@ export const ar = {
         description: "الألوان المستخدمة في Unsloth في الوضعين الفاتح والداكن.",
         standard: "قياسية",
         moreThemes: "المزيد من السمات",
-        christmas: "سمات عيد الميلاد",
+        christmas: "أعياد سعيدة",
         winter: "سمات الشتاء",
       },
       composer: {

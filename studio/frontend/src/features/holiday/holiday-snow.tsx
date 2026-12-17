@@ -8,49 +8,22 @@ import {
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { SnowflakeIcon } from "@hugeicons/core-free-icons";
+import { SnowIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 import { useChatWelcomeShown } from "../chat-background/welcome.ts";
-import { useTheme } from "../settings/stores/theme-store.ts";
+import { isHolidayThemeId } from "../settings/lib/color-themes.ts";
+import { usePalette, useTheme } from "../settings/stores/theme-store.ts";
+import { HolidayEmberWindow } from "./holiday-fireside.tsx";
 import { useHolidayDecor, useHolidayStore } from "./holiday-store.ts";
 import type { Snow } from "./snow-engine.ts";
 
 // White reads on dark; on light a pale ice blue keeps flakes visible against near-white.
 const SNOW_COLOR = { dark: "#ffffff", light: "#7fb9e0" } as const;
 
-// The decoration follows the OS setting (and Settings > Reduce motion "Off", which forces motion).
-// Studio's own Reduce motion ships "On" by default for UI transitions; honouring it here would
-// freeze the snow for nearly everyone, so the snow has its own off switch (the Hide snow pill).
-// index.css applies the same rule to the glints and the twinkle.
-function reducedMotion(): boolean {
-  if (document.documentElement.classList.contains("force-motion")) {
-    return false;
-  }
-  return (
-    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
-  );
-}
-
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(reducedMotion);
-  useEffect(() => {
-    const update = () => setReduced(reducedMotion());
-    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-    media?.addEventListener("change", update);
-    return () => {
-      observer.disconnect();
-      media?.removeEventListener("change", update);
-    };
-  }, []);
-  return reduced;
-}
+// The snow keeps falling under the OS's Reduce motion too: it is sparse and slow, and it has its
+// own off switch (the Hide snow pill and the dialog's Falling snow), which is the way to stop it.
 
 /**
  * Hide snow / Show snow: a small snowflake button whose tooltip says what it does. It stops
@@ -69,12 +42,12 @@ function SnowPill({ snow }: { snow: boolean }) {
           aria-pressed={!snow}
           onClick={() => useHolidayStore.getState().setSnow(!snow)}
           className={cn(
-            "holiday-snow-pill pointer-events-auto fixed end-4 bottom-4 z-[46] flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/80 text-foreground shadow-sm backdrop-blur-sm transition-[background-color,opacity] hover:bg-accent hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:hidden",
+            "holiday-snow-pill pointer-events-auto fixed end-4 bottom-4 z-[46] flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground/80 transition-[background-color,color,opacity] hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:hidden",
             !snow && "opacity-55",
           )}
         >
           <HugeiconsIcon
-            icon={SnowflakeIcon}
+            icon={SnowIcon}
             strokeWidth={1.75}
             className="size-4"
           />
@@ -93,24 +66,25 @@ function SnowPill({ snow }: { snow: boolean }) {
  */
 function SnowCanvas({
   band,
+  sparse = false,
   className,
   testId,
 }: {
   band: boolean;
+  sparse?: boolean;
   className: string;
   testId: string;
 }) {
   const { resolved } = useTheme();
-  const still = useReducedMotion();
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Snow | null>(null);
   const color = SNOW_COLOR[resolved];
-  const optsRef = useRef({ color, still });
+  const optsRef = useRef({ color, still: false });
 
   useEffect(() => {
-    optsRef.current = { color, still };
-    engineRef.current?.update({ color, still });
-  }, [color, still]);
+    optsRef.current = { color, still: false };
+    engineRef.current?.update({ color });
+  }, [color]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -126,6 +100,7 @@ function SnowCanvas({
         ...optsRef.current,
         software: softwareCompositing(),
         band,
+        sparse,
       });
     });
     return () => {
@@ -133,7 +108,7 @@ function SnowCanvas({
       engineRef.current?.destroy();
       engineRef.current = null;
     };
-  }, [band]);
+  }, [band, sparse]);
 
   return (
     <div
@@ -176,26 +151,45 @@ export function HolidaySnowBand() {
 }
 
 /**
- * Full-window snow on the sign-in page, and the Hide snow pill wherever snow can fall. On the
- * chat page the snow falls in the composer's band (HolidaySnowBand), on the new-chat screen
- * only, so the pill shows there and not during a conversation.
+ * Full-window snow on the sign-in page, a light slow snowfall on every other page, and the
+ * Hide snow pill wherever the new-chat band shows (HolidaySnowBand).
  */
 export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
   const login = page === "login";
-  const { dressed, snow } = useHolidayDecor(login);
+  const { dressed, snow, embers } = useHolidayDecor(login);
   const welcome = useChatWelcomeShown();
   const showPill = login || (page === "chat" && welcome);
+  const onHolidayPalette = isHolidayThemeId(usePalette().palette);
   return (
     <>
       {snow && login && (
         <SnowCanvas
           band={false}
+          sparse={true}
           testId="holiday-snow"
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
+      {/* Everywhere else: a light, slow snowfall over the whole window, under dialogs. */}
+      {/* Not under the new-chat band, which already snows there. */}
+      {snow && !login && !(page === "chat" && welcome) && (
+        <SnowCanvas
+          band={false}
+          sparse={true}
+          testId="holiday-snow-ambient"
+          className="pointer-events-none fixed inset-0 z-[45]"
+        />
+      )}
+      {/* Embers drift up through the whole window, snow or not (the dialog's Rising embers switch). */}
+      {embers && (
+        <HolidayEmberWindow
+          testId="holiday-embers-window"
+          className="pointer-events-none fixed inset-0 z-[45]"
+        />
+      )}
       {/* The pill stays while the snow is hidden, so it can be brought back. */}
-      {dressed && showPill && <SnowPill snow={snow} />}
+      {/* Only while a holiday theme is in use: switching it off or removing it takes the pill too. */}
+      {dressed && onHolidayPalette && showPill && <SnowPill snow={snow} />}
     </>
   );
 }

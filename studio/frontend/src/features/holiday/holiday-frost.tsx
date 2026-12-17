@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { memo, useEffect } from "react";
+import { memo, useEffect, useState } from "react";
 import { useChatWelcomeShown } from "../chat-background/welcome";
 import { useTheme } from "../settings/stores/theme-store";
 import { HolidaySnowBand } from "./holiday-snow";
@@ -71,6 +71,8 @@ export const HolidayComposerFrost = memo(function HolidayComposerFrost({
 }: {
   snowBand?: boolean;
 }) {
+  // The holly sits on 40% of composers, rolled once per mount (each new chat), like the greeting's.
+  const [holly] = useState(() => Math.random() < 0.4);
   const { frost, phase } = useHolidayDecor();
   const welcome = useChatWelcomeShown();
   const { resolved } = useTheme();
@@ -111,7 +113,7 @@ export const HolidayComposerFrost = memo(function HolidayComposerFrost({
           />
         ))}
       </span>
-      {phase === "christmas" && <HolidayHolly />}
+      {phase === "christmas" && holly && <HolidayHolly />}
     </>
   );
 });

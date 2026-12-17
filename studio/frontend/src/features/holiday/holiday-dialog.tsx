@@ -15,24 +15,24 @@ import {
 } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import {
+  FlameIcon,
   GiftIcon,
-  LightbulbIcon,
   MessageCircleHeartIcon,
   MountainSnowIcon,
-  PineTreeIcon,
   SnowIcon,
-  SnowflakeIcon,
+  SparklesIcon,
+  Tree07Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  CHRISTMAS_THEME_IDS,
   COLOR_THEMES,
+  HOLIDAY_THEME_IDS,
   type HolidayThemeId,
-  WINTER_THEME_IDS,
 } from "../settings/lib/color-themes";
 import { usePalette, useTheme } from "../settings/stores/theme-store";
 import {
+  emberChoice,
   pickHolidayTheme,
   pickRandomHolidayTheme,
   removeHoliday,
@@ -119,25 +119,34 @@ function Toggle({ checked }: { checked: boolean }) {
   );
 }
 
-// Swatches use the dark accent with the palette's second colour, as the menu chips do.
-function swatch(id: HolidayThemeId): string {
-  const { dark } = COLOR_THEMES[id];
-  return `linear-gradient(135deg, ${dark.accent} 30%, color-mix(in srgb, ${dark.accent} 55%, ${dark.background}) 100%)`;
-}
+// Frosted composer: "snow-cover" from UIX Icons (MIT, github.com/mdrakibshekh/uix-icons), with
+// its bottom line removed and the rest moved down to sit centred.
+const SnowCappedBoxIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M3 13.5v-2C3 9 6 7 9 7.5c2 .25 3 1 4.5 1c2.5 0 4-1.5 6-.5c1.5.75 1.5 2.5 1.5 3.5v2m-18.5 0h19",
+      transform: "translate(0 1.75)",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "0",
+    },
+  ],
+];
 
-function ThemeGrid({
-  ids,
-  title,
-}: { ids: readonly HolidayThemeId[]; title: string }) {
+// Each circle is a crop of its theme in its own colours: the sidebar, its motif edge (.holiday-preview-edge
+// in index.css) and the page beside it.
+function ThemeGrid({ ids }: { ids: readonly HolidayThemeId[] }) {
   const { palette } = usePalette();
+  const { resolved } = useTheme();
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="px-1 font-medium text-muted-foreground text-xs">
-        {title}
-      </h3>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {ids.map((id) => {
           const selected = palette === id;
+          const c = COLOR_THEMES[id][resolved];
           return (
             <button
               key={id}
@@ -154,9 +163,17 @@ function ThemeGrid({
             >
               <span
                 aria-hidden="true"
-                className="size-7 shrink-0 rounded-full"
-                style={{ background: swatch(id) }}
-              />
+                data-swatch={id}
+                className="holiday-preview relative block size-7 shrink-0 overflow-hidden rounded-full ring-1 ring-black/10 dark:ring-white/15"
+                style={{ background: c.background }}
+              >
+                <span
+                  className="holiday-preview-side absolute inset-y-0 left-0 w-[58%]"
+                  style={{ background: c.surface }}
+                >
+                  <span className="holiday-preview-edge absolute inset-y-0 right-0" />
+                </span>
+              </span>
               <span className="min-w-0 truncate whitespace-nowrap font-medium text-sm">
                 {COLOR_THEMES[id].name}
               </span>
@@ -275,13 +292,16 @@ export function HolidayDialog({
   const [view, setView] = useState<"home" | "themes">("home");
   const greetings = useHolidayStore((s) => s.greetings);
   const snow = useHolidayStore((s) => s.snow);
+  const embersPick = useHolidayStore((s) => s.embers);
+  const { palette: activePalette } = usePalette();
+  const embers = emberChoice(embersPick, activePalette, snow);
   const frost = useHolidayStore((s) => s.frost);
   const lights = useHolidayStore((s) => s.lights);
   const shakeRef = useRef<(() => void) | null>(null);
   const christmas = phase === "christmas";
 
   const surprise = () => {
-    pickRandomHolidayTheme(phase);
+    pickRandomHolidayTheme();
     shakeRef.current?.();
     if (!reducedMotion()) {
       import("canvas-confetti").then(({ default: confetti }) =>
@@ -312,154 +332,152 @@ export function HolidayDialog({
     >
       <DialogContent
         data-testid="holiday-dialog"
-        className="gap-0 overflow-x-hidden px-0 pt-0 pb-0 sm:max-w-[min(calc(560px*var(--ui-space-scale,1)),calc(100%-2rem))]"
+        className="gap-0 overflow-hidden px-0 pt-0 pb-0 sm:max-w-[min(calc(560px*var(--ui-space-scale,1)),calc(100%-2rem))]"
       >
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-56 bg-[radial-gradient(110%_100%_at_50%_0%,color-mix(in_oklab,var(--primary)_22%,transparent),transparent_70%)]" />
-        {view === "home" ? (
-          <div className="relative flex flex-col">
-            <div className="flex flex-col items-center gap-2 px-12 pt-4 pb-6 text-center">
-              <div
-                className="h-[min(calc(200px*var(--ui-space-scale,1)),22dvh)] w-full"
-                title={t("holiday.globeHint")}
-              >
-                <Globe
-                  phase={phase}
-                  onShake={(fn) => {
-                    shakeRef.current = fn;
-                  }}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-56 max-h-full bg-[radial-gradient(110%_100%_at_50%_0%,color-mix(in_oklab,var(--primary)_22%,transparent),transparent_70%)]" />
+        {/* Scrolls inside the box, so the fade mask (index.css) leaves the dialog's own edges solid. */}
+        <div
+          data-slot="holiday-dialog-scroll"
+          className="relative min-h-0 max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] overflow-y-auto overflow-x-hidden"
+        >
+          {view === "home" ? (
+            <div className="relative flex flex-col">
+              <div className="flex flex-col items-center gap-2 px-12 pt-4 pb-6 text-center">
+                <div
+                  className="h-[min(calc(200px*var(--ui-space-scale,1)),22dvh)] w-full"
+                  title={t("holiday.globeHint")}
+                >
+                  <Globe
+                    phase={phase}
+                    onShake={(fn) => {
+                      shakeRef.current = fn;
+                    }}
+                  />
+                </div>
+                <DialogTitle className="font-semibold text-2xl tracking-[-0.01em]">
+                  {t(
+                    christmas
+                      ? "holiday.christmasTitle"
+                      : "holiday.winterTitle",
+                  )}
+                </DialogTitle>
+                <DialogDescription className="max-w-sm text-muted-foreground text-sm">
+                  {t(
+                    christmas
+                      ? "holiday.christmasDescription"
+                      : "holiday.winterDescription",
+                  )}
+                </DialogDescription>
+              </div>
+              <div className="flex flex-col gap-1 px-6">
+                <Row
+                  icon={christmas ? Tree07Icon : MountainSnowIcon}
+                  label={t("holiday.chooseTheme")}
+                  onClick={() => setView("themes")}
+                  trailing={<ArrowBadge />}
+                />
+                <Row
+                  icon={MessageCircleHeartIcon}
+                  label={t("holiday.greetings")}
+                  description={t("holiday.greetingsDescription")}
+                  onClick={() =>
+                    useHolidayStore.getState().setGreetings(!greetings)
+                  }
+                  checked={greetings}
+                  trailing={<Toggle checked={greetings} />}
+                />
+                <Row
+                  icon={SnowIcon}
+                  label={t("holiday.snow")}
+                  description={t("holiday.snowDescription")}
+                  onClick={() => useHolidayStore.getState().setSnow(!snow)}
+                  checked={snow}
+                  trailing={<Toggle checked={snow} />}
+                />
+                <Row
+                  icon={FlameIcon}
+                  label={t("holiday.embers")}
+                  description={t("holiday.embersDescription")}
+                  onClick={() => useHolidayStore.getState().setEmbers(!embers)}
+                  checked={embers}
+                  trailing={<Toggle checked={embers} />}
+                />
+                <Row
+                  icon={SnowCappedBoxIcon}
+                  label={t("holiday.frost")}
+                  description={t("holiday.frostDescription")}
+                  onClick={() => useHolidayStore.getState().setFrost(!frost)}
+                  checked={frost}
+                  trailing={<Toggle checked={frost} />}
+                />
+                {christmas && (
+                  <Row
+                    icon={SparklesIcon}
+                    label={t("holiday.lights")}
+                    description={t("holiday.lightsDescription")}
+                    onClick={() =>
+                      useHolidayStore.getState().setLights(!lights)
+                    }
+                    checked={lights}
+                    trailing={<Toggle checked={lights} />}
+                  />
+                )}
+                <Row
+                  icon={GiftIcon}
+                  label={t("holiday.surprise")}
+                  description={t("holiday.surpriseDescription")}
+                  onClick={surprise}
+                  trailing={<ArrowBadge />}
                 />
               </div>
-              <DialogTitle className="font-semibold text-2xl tracking-[-0.01em]">
-                {t(
-                  christmas ? "holiday.christmasTitle" : "holiday.winterTitle",
-                )}
-              </DialogTitle>
-              <DialogDescription className="max-w-sm text-muted-foreground text-sm">
+              <p className="px-12 pt-5 pb-7 text-center text-muted-foreground text-xs italic">
                 {t(
                   christmas
-                    ? "holiday.christmasDescription"
-                    : "holiday.winterDescription",
-                )}
-              </DialogDescription>
+                    ? "holiday.christmasFooter"
+                    : "holiday.winterFooter",
+                )}{" "}
+                <button
+                  type="button"
+                  data-testid="holiday-remove"
+                  onClick={() => {
+                    removeHoliday();
+                    onOpenChange(false);
+                  }}
+                  className="cursor-pointer text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                >
+                  {t("holiday.removeNow")}
+                </button>
+              </p>
             </div>
-            <div className="flex flex-col gap-1 px-6">
-              <Row
-                icon={christmas ? PineTreeIcon : MountainSnowIcon}
-                label={t("holiday.chooseTheme")}
-                onClick={() => setView("themes")}
-                trailing={<ArrowBadge />}
-              />
-              <Row
-                icon={MessageCircleHeartIcon}
-                label={t("holiday.greetings")}
-                description={t("holiday.greetingsDescription")}
-                onClick={() =>
-                  useHolidayStore.getState().setGreetings(!greetings)
-                }
-                checked={greetings}
-                trailing={<Toggle checked={greetings} />}
-              />
-              <Row
-                icon={SnowflakeIcon}
-                label={t("holiday.snow")}
-                description={t("holiday.snowDescription")}
-                onClick={() => useHolidayStore.getState().setSnow(!snow)}
-                checked={snow}
-                trailing={<Toggle checked={snow} />}
-              />
-              <Row
-                icon={SnowIcon}
-                label={t("holiday.frost")}
-                description={t("holiday.frostDescription")}
-                onClick={() => useHolidayStore.getState().setFrost(!frost)}
-                checked={frost}
-                trailing={<Toggle checked={frost} />}
-              />
-              {christmas && (
-                <Row
-                  icon={LightbulbIcon}
-                  label={t("holiday.lights")}
-                  description={t("holiday.lightsDescription")}
-                  onClick={() => useHolidayStore.getState().setLights(!lights)}
-                  checked={lights}
-                  trailing={<Toggle checked={lights} />}
-                />
-              )}
-              <Row
-                icon={GiftIcon}
-                label={t("holiday.surprise")}
-                description={t("holiday.surpriseDescription")}
-                onClick={surprise}
-                trailing={<ArrowBadge />}
-              />
+          ) : (
+            <div className="relative flex flex-col gap-5 px-6 pt-6 pb-7">
+              <div className="flex items-center gap-2 pr-8">
+                <button
+                  type="button"
+                  aria-label={t("holiday.back")}
+                  onClick={() => setView("home")}
+                  className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
+                >
+                  <HugeiconsIcon
+                    icon={ChevronLeftStandardIcon}
+                    className="size-4 -translate-x-px rtl:translate-x-px rtl:rotate-180"
+                  />
+                </button>
+                <DialogTitle className="font-semibold text-lg">
+                  {t("holiday.themesTitle")}
+                </DialogTitle>
+                <DialogDescription className="sr-only">
+                  {t(
+                    christmas
+                      ? "holiday.christmasDescription"
+                      : "holiday.winterDescription",
+                  )}
+                </DialogDescription>
+              </div>
+              <ThemeGrid ids={HOLIDAY_THEME_IDS} />
             </div>
-            <p className="px-12 pt-5 pb-7 text-center text-muted-foreground text-xs italic">
-              {t(
-                christmas ? "holiday.christmasFooter" : "holiday.winterFooter",
-              )}{" "}
-              <button
-                type="button"
-                data-testid="holiday-remove"
-                onClick={() => {
-                  removeHoliday();
-                  onOpenChange(false);
-                }}
-                className="cursor-pointer text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
-              >
-                {t("holiday.removeNow")}
-              </button>
-            </p>
-          </div>
-        ) : (
-          <div className="relative flex flex-col gap-5 px-6 pt-6 pb-7">
-            <div className="flex items-center gap-2 pr-8">
-              <button
-                type="button"
-                aria-label={t("holiday.back")}
-                onClick={() => setView("home")}
-                className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
-              >
-                <HugeiconsIcon
-                  icon={ChevronLeftStandardIcon}
-                  className="size-4 -translate-x-px rtl:translate-x-px rtl:rotate-180"
-                />
-              </button>
-              <DialogTitle className="font-semibold text-lg">
-                {t("holiday.themesTitle")}
-              </DialogTitle>
-              <DialogDescription className="sr-only">
-                {t(
-                  christmas
-                    ? "holiday.christmasDescription"
-                    : "holiday.winterDescription",
-                )}
-              </DialogDescription>
-            </div>
-            {christmas ? (
-              <>
-                <ThemeGrid
-                  ids={CHRISTMAS_THEME_IDS}
-                  title={t("holiday.christmasThemes")}
-                />
-                <ThemeGrid
-                  ids={WINTER_THEME_IDS}
-                  title={t("holiday.winterThemes")}
-                />
-              </>
-            ) : (
-              <>
-                <ThemeGrid
-                  ids={WINTER_THEME_IDS}
-                  title={t("holiday.winterThemes")}
-                />
-                <ThemeGrid
-                  ids={CHRISTMAS_THEME_IDS}
-                  title={t("holiday.christmasThemes")}
-                />
-              </>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );

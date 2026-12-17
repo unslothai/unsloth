@@ -963,7 +963,7 @@ export const ko = {
     hideFromSidebar: "사이드바에서 숨기기",
     christmasTitle: "즐거운 연말 되세요",
     winterTitle: "눈이 내려요",
-    christmasDescription: "Studio가 연말 분위기로 꾸며졌어요.",
+    christmasDescription: "Unsloth가 연말 분위기로 꾸며졌어요.",
     winterDescription: "추운 계절을 위한 차분한 겨울 테마예요.",
     globeHint: "스노우볼을 클릭해 흔들어 보세요",
     chooseTheme: "연말 테마 선택",
@@ -3007,7 +3007,7 @@ export const ko = {
         description: "라이트 모드와 다크 모드에서 Unsloth 전반에 쓰이는 색상입니다.",
         standard: "표준",
         moreThemes: "더 많은 테마",
-        christmas: "크리스마스 테마",
+        christmas: "즐거운 연말 되세요",
         winter: "겨울 테마",
       },
       composer: {

@@ -1069,7 +1069,7 @@ export const pl = {
     hideFromSidebar: "Ukryj na pasku bocznym",
     christmasTitle: "Wesołych świąt",
     winterTitle: "Niech pada śnieg",
-    christmasDescription: "Studio jest udekorowane na święta.",
+    christmasDescription: "Unsloth jest udekorowane na święta.",
     winterDescription: "Spokojny zimowy wygląd na chłodne miesiące.",
     globeHint: "Kliknij śnieżną kulę, aby nią potrząsnąć",
     chooseTheme: "Wybierz motyw świąteczny",
@@ -3257,7 +3257,7 @@ export const pl = {
           "Kolory używane w całym Unsloth, w trybie jasnym i ciemnym.",
         standard: "Standardowy",
         moreThemes: "Więcej motywów",
-        christmas: "Motywy bożonarodzeniowe",
+        christmas: "Wesołych świąt",
         winter: "Motywy zimowe",
       },
       composer: {

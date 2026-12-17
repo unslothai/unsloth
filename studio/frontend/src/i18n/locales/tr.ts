@@ -1055,7 +1055,7 @@ export const tr = {
     hideFromSidebar: "Kenar çubuğundan gizle",
     christmasTitle: "Mutlu bayramlar",
     winterTitle: "Kar yağsın",
-    christmasDescription: "Studio bayram için süslendi.",
+    christmasDescription: "Unsloth bayram için süslendi.",
     winterDescription: "Soğuk aylar için sakin bir kış görünümü.",
     globeHint: "Sallamak için kar küresine tıklayın",
     chooseTheme: "Bir tatil teması seç",
@@ -3216,7 +3216,7 @@ export const tr = {
         description: "Unsloth genelinde açık ve koyu modda kullanılan renkler.",
         standard: "Standart",
         moreThemes: "Diğer temalar",
-        christmas: "Noel temaları",
+        christmas: "Mutlu bayramlar",
         winter: "Kış temaları",
       },
       composer: {

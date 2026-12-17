@@ -4,8 +4,12 @@
 // The dialog, the snow engine and the globe are left out on purpose: they load on demand.
 export { HolidayComposerFrost, HolidayHolly } from "./holiday-frost";
 export { buildHolidayWelcome, pickHolidaySloth } from "./holiday-greetings";
+export { HolidayFireside } from "./holiday-fireside";
 export { HolidayLights } from "./holiday-lights";
-export { HolidaySettingsRow } from "./holiday-settings-row";
+export {
+  HolidayNavSettingsRow,
+  HolidaySettingsRow,
+} from "./holiday-settings-row";
 export { HolidaySnow } from "./holiday-snow";
 export {
   HOLIDAY_STORAGE_KEY,
@@ -13,6 +17,7 @@ export {
   pickHolidayTheme,
   useHolidayDecor,
   useHolidayGreetings,
+  useCalendarHolidayPhase,
   useHolidayPhase,
   useHolidayRowVisible,
   useHolidaySeason,

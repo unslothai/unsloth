@@ -1068,7 +1068,7 @@ export const es419 = {
     hideFromSidebar: "Ocultar de la barra lateral",
     christmasTitle: "Felices fiestas",
     winterTitle: "Que nieve",
-    christmasDescription: "Studio se viste de fiesta.",
+    christmasDescription: "Unsloth se viste de fiesta.",
     winterDescription: "Un estilo invernal tranquilo para los meses fríos.",
     globeHint: "Haz clic en la bola de nieve para agitarla",
     chooseTheme: "Elegir un tema festivo",
@@ -3260,7 +3260,7 @@ export const es419 = {
         description: "Colores que se usan en Unsloth, en modo claro y oscuro.",
         standard: "Estándar",
         moreThemes: "Más temas",
-        christmas: "Temas de Navidad",
+        christmas: "Felices fiestas",
         winter: "Temas de invierno",
       },
       composer: {

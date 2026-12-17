@@ -1062,7 +1062,7 @@ export const cs = {
     hideFromSidebar: "Skrýt z postranního panelu",
     christmasTitle: "Veselé svátky",
     winterTitle: "Ať sněží",
-    christmasDescription: "Studio je slavnostně vyzdobené.",
+    christmasDescription: "Unsloth je slavnostně vyzdobené.",
     winterDescription: "Klidný zimní vzhled pro chladné měsíce.",
     globeHint: "Klikněte na sněžítko a zatřeste jím",
     chooseTheme: "Vybrat sváteční motiv",
@@ -3239,7 +3239,7 @@ export const cs = {
           "Barvy používané v celém Unsloth, ve světlém i tmavém režimu.",
         standard: "Standardní",
         moreThemes: "Další motivy",
-        christmas: "Vánoční motivy",
+        christmas: "Veselé svátky",
         winter: "Zimní motivy",
       },
       composer: {

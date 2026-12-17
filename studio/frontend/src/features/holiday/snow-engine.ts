@@ -15,6 +15,8 @@ export type SnowOptions = {
    * over the last few px, as if settling on the composer's snowcap.
    */
   band?: boolean;
+  /** Whole-window ambient snow on every page: a few slow flakes, never a flurry. */
+  sparse?: boolean;
 };
 
 export type Snow = {
@@ -28,7 +30,9 @@ const MAX_DPR = 1.5;
 // Flakes per CSS pixel of area, capped so a 4K window costs the same as a laptop. The band is a
 // small strip, so it can afford a denser fall.
 const DENSITY = 1 / 10000;
-const BAND_DENSITY = 1 / 3600;
+const BAND_DENSITY = 1 / 12000;
+const SPARSE_DENSITY = 1 / 90000;
+const SPARSE_MAX = 18;
 // A band flake fades out over this many px above the band's bottom edge (the snowcap).
 const LAND = 10;
 const MAX_FLAKES = 180;
@@ -39,7 +43,7 @@ const SPRITE = 64;
 /** speed is in CSS px per second, so a flake crosses any window height at the same pace. */
 export type Flake = { x: number; seed: number; depth: number; speed: number };
 
-export function makeFlakes(n: number, band = false): Flake[] {
+export function makeFlakes(n: number, band = false, sparse = false): Flake[] {
   return Array.from({ length: n }, () => {
     const depth = Math.random() ** 1.6;
     return {
@@ -48,9 +52,12 @@ export function makeFlakes(n: number, band = false): Flake[] {
       depth,
       // Window: far flakes 22-40 px/s, near ones 70-125, so parallax reads as depth. The band
       // is a few hundred px tall, so it falls gently: 14-52 px/s.
+      // Sparse: 10-53 px/s, so a flake takes many seconds to cross the window.
       speed: band
         ? 14 + depth * 30 + Math.random() * 8
-        : 22 + depth * 85 + Math.random() * 18,
+        : sparse
+          ? 10 + depth * 35 + Math.random() * 8
+          : 22 + depth * 85 + Math.random() * 18,
     };
   });
 }
@@ -407,11 +414,17 @@ export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
   const area =
     (host.clientWidth || window.innerWidth) *
     (host.clientHeight || window.innerHeight);
-  const n = Math.min(
-    MAX_FLAKES,
-    Math.max(24, Math.round(area * (opts.band ? BAND_DENSITY : DENSITY))),
-  );
   const band = opts.band === true;
+  const sparse = !band && opts.sparse === true;
+  const n = sparse
+    ? Math.min(SPARSE_MAX, Math.max(6, Math.round(area * SPARSE_DENSITY)))
+    : Math.min(
+        MAX_FLAKES,
+        Math.max(
+          band ? 10 : 24,
+          Math.round(area * (band ? BAND_DENSITY : DENSITY)),
+        ),
+      );
   const mount = () => {
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-hidden", "true");
@@ -434,7 +447,10 @@ export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
   };
   if (!opts.software) {
     const canvas = mount();
-    const gl = wrap(createWebGL(canvas, opts, makeFlakes(n, band)), canvas);
+    const gl = wrap(
+      createWebGL(canvas, opts, makeFlakes(n, band, sparse)),
+      canvas,
+    );
     if (gl) {
       return gl;
     }
@@ -442,7 +458,7 @@ export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
   // A canvas keeps the first context type it is asked for, so 2D gets a fresh one.
   const canvas = mount();
   return wrap(
-    create2D(canvas, opts, makeFlakes(Math.round(n * 0.6), band)),
+    create2D(canvas, opts, makeFlakes(Math.round(n * 0.6), band, sparse)),
     canvas,
   );
 }

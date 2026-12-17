@@ -3018,6 +3018,7 @@ type Welcome = {
   name?: string;
   sloth: string;
   enlarge?: boolean;
+  holly?: boolean;
 };
 const DEFAULT_WELCOME: Welcome = {
   key: "welcome.onYourMind",
@@ -3160,7 +3161,7 @@ const ThreadWelcome: FC<{
                 ? customText
                 : t(welcome.key, welcome.name ? { name: welcome.name } : undefined)}
           </h1>
-          {holiday === "christmas" && !incognito && !customText && (
+          {holiday === "christmas" && welcome.holly && !incognito && !customText && (
             <HolidayHolly className="holiday-greeting-holly" />
           )}
         </div>

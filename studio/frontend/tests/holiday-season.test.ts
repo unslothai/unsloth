@@ -15,10 +15,8 @@ import {
   seasonId,
 } from "../src/features/holiday/season.ts";
 import {
-  CHRISTMAS_THEME_IDS,
   COLOR_THEMES,
   HOLIDAY_THEME_IDS,
-  WINTER_THEME_IDS,
   isHolidayThemeId,
 } from "../src/features/settings/lib/color-themes.ts";
 import { en } from "../src/i18n/locales/en.ts";
@@ -53,11 +51,8 @@ test("the next phase boundary is the nearest of 7 Jan, 1 Mar and 1 Dec", () => {
   assert.ok(msUntilPhaseChange(new Date(2027, 0, 7)) > 0);
 });
 
-test("holiday palettes are registered, named and split into Christmas and winter", () => {
-  assert.equal(
-    HOLIDAY_THEME_IDS.length,
-    CHRISTMAS_THEME_IDS.length + WINTER_THEME_IDS.length,
-  );
+test("holiday palettes are one registered, named list", () => {
+  assert.equal(new Set(HOLIDAY_THEME_IDS).size, HOLIDAY_THEME_IDS.length);
   for (const id of HOLIDAY_THEME_IDS) {
     assert.ok(isHolidayThemeId(id), id);
     assert.ok(COLOR_THEMES[id].name, `${id} has a name`);

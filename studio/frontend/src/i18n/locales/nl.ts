@@ -1071,7 +1071,7 @@ export const nl = {
     hideFromSidebar: "Verbergen in zijbalk",
     christmasTitle: "Fijne feestdagen",
     winterTitle: "Laat het sneeuwen",
-    christmasDescription: "Studio is feestelijk versierd.",
+    christmasDescription: "Unsloth is feestelijk versierd.",
     winterDescription: "Een rustige winterlook voor de koude maanden.",
     globeHint: "Klik op de sneeuwbol om hem te schudden",
     chooseTheme: "Kies een feestthema",
@@ -3259,7 +3259,7 @@ export const nl = {
           "Kleuren die in heel Unsloth worden gebruikt, in de lichte en donkere modus.",
         standard: "Standaard",
         moreThemes: "Meer thema's",
-        christmas: "Kerstthema's",
+        christmas: "Fijne feestdagen",
         winter: "Winterthema's",
       },
       composer: {

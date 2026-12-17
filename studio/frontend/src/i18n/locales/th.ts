@@ -1013,7 +1013,7 @@ export const th = {
     hideFromSidebar: "ซ่อนจากแถบด้านข้าง",
     christmasTitle: "สุขสันต์วันหยุด",
     winterTitle: "ให้หิมะตก",
-    christmasDescription: "Studio แต่งตัวรับเทศกาลแล้ว",
+    christmasDescription: "Unsloth แต่งตัวรับเทศกาลแล้ว",
     winterDescription: "ลุคฤดูหนาวสงบ ๆ สำหรับเดือนที่หนาวเย็น",
     globeHint: "คลิกลูกแก้วหิมะเพื่อเขย่า",
     chooseTheme: "เลือกธีมเทศกาล",
@@ -3113,7 +3113,7 @@ export const th = {
         description: "สีที่ใช้ทั่วทั้ง Unsloth ทั้งในโหมดสว่างและโหมดมืด",
         standard: "มาตรฐาน",
         moreThemes: "ธีมเพิ่มเติม",
-        christmas: "ธีมคริสต์มาส",
+        christmas: "สุขสันต์วันหยุด",
         winter: "ธีมฤดูหนาว",
       },
       composer: {

@@ -1057,7 +1057,7 @@ export const fa = {
     hideFromSidebar: "پنهان کردن از نوار کناری",
     christmasTitle: "تعطیلات خوش",
     winterTitle: "بگذار برف ببارد",
-    christmasDescription: "Studio برای تعطیلات آراسته شده است.",
+    christmasDescription: "Unsloth برای تعطیلات آراسته شده است.",
     winterDescription: "ظاهری آرام و زمستانی برای ماه‌های سرد.",
     globeHint: "برای تکان دادن گوی برفی روی آن کلیک کنید",
     chooseTheme: "انتخاب پوستهٔ تعطیلات",
@@ -3209,7 +3209,7 @@ export const fa = {
           "رنگ‌هایی که در سراسر Unsloth، در حالت روشن و تیره، استفاده می‌شوند.",
         standard: "استاندارد",
         moreThemes: "پوسته‌های بیشتر",
-        christmas: "پوسته‌های کریسمس",
+        christmas: "تعطیلات خوش",
         winter: "پوسته‌های زمستانی",
       },
       composer: {

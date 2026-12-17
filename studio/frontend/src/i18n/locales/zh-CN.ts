@@ -963,7 +963,7 @@ export const zhCN = {
     hideFromSidebar: "从侧边栏隐藏",
     christmasTitle: "节日快乐",
     winterTitle: "下雪啦",
-    christmasDescription: "Studio 已换上节日装扮。",
+    christmasDescription: "Unsloth 已换上节日装扮。",
     winterDescription: "为寒冷月份准备的安静冬日外观。",
     globeHint: "点击雪花球来摇一摇",
     chooseTheme: "选择节日主题",
@@ -3000,7 +3000,7 @@ export const zhCN = {
         description: "Unsloth 全局使用的配色，支持浅色和深色模式。",
         standard: "标准",
         moreThemes: "更多主题",
-        christmas: "圣诞主题",
+        christmas: "节日快乐",
         winter: "冬季主题",
       },
       composer: {

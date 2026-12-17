@@ -1061,7 +1061,7 @@ export const vi = {
     hideFromSidebar: "Ẩn khỏi thanh bên",
     christmasTitle: "Chúc mừng mùa lễ",
     winterTitle: "Tuyết rơi rồi",
-    christmasDescription: "Studio đã được trang trí cho mùa lễ.",
+    christmasDescription: "Unsloth đã được trang trí cho mùa lễ.",
     winterDescription: "Một giao diện mùa đông yên bình cho những tháng lạnh.",
     globeHint: "Nhấp vào quả cầu tuyết để lắc",
     chooseTheme: "Chọn chủ đề mùa lễ",
@@ -3226,7 +3226,7 @@ export const vi = {
           "Màu sắc dùng trong toàn bộ Unsloth, ở chế độ sáng và tối.",
         standard: "Tiêu chuẩn",
         moreThemes: "Thêm chủ đề",
-        christmas: "Chủ đề Giáng sinh",
+        christmas: "Chúc mừng mùa lễ",
         winter: "Chủ đề mùa đông",
       },
       composer: {

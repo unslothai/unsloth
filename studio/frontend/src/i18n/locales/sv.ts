@@ -1017,7 +1017,7 @@ export const sv = {
     hideFromSidebar: "Dölj från sidofältet",
     christmasTitle: "God helg",
     winterTitle: "Låt det snöa",
-    christmasDescription: "Studio är pyntat för helgerna.",
+    christmasDescription: "Unsloth är pyntat för helgerna.",
     winterDescription: "En stillsam vinterlook för de kalla månaderna.",
     globeHint: "Klicka på snöglobben för att skaka den",
     chooseTheme: "Välj ett helgtema",
@@ -3154,7 +3154,7 @@ export const sv = {
         description: "Färger som används i Unsloth, i ljust och mörkt läge.",
         standard: "Standard",
         moreThemes: "Fler teman",
-        christmas: "Julteman",
+        christmas: "God helg",
         winter: "Vinterteman",
       },
       composer: {

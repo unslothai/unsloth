@@ -1008,7 +1008,7 @@ export const zhTW = {
     hideFromSidebar: "從側邊欄隱藏",
     christmasTitle: "節日快樂",
     winterTitle: "下雪了",
-    christmasDescription: "Studio 已換上節日裝扮。",
+    christmasDescription: "Unsloth 已換上節日裝扮。",
     winterDescription: "為寒冷月份準備的安靜冬日外觀。",
     globeHint: "點擊雪花球來搖一搖",
     chooseTheme: "選擇節日主題",
@@ -3068,7 +3068,7 @@ export const zhTW = {
         description: "Unsloth 在淺色與深色模式中使用的色彩。",
         standard: "標準",
         moreThemes: "更多主題",
-        christmas: "聖誕主題",
+        christmas: "節日快樂",
         winter: "冬季主題",
       },
       composer: {

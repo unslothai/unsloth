@@ -12,24 +12,24 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  MATERIAL_LABELS,
   MATERIALS,
+  MATERIAL_LABELS,
   nativeMaterialAvailable,
   useMaterialStore,
 } from "@/features/chat-background";
+import { pickHolidayTheme, useCalendarHolidayPhase } from "@/features/holiday";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
+import { GiftIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { pickHolidayTheme, useHolidayPhase } from "@/features/holiday";
 import {
-  CHRISTMAS_THEME_IDS,
   COLOR_THEMES,
   type ColorThemeId,
   FLAVOR_THEME_IDS,
+  HOLIDAY_THEME_IDS,
   UNSLOTH_THEME_IDS,
-  WINTER_THEME_IDS,
   isHolidayThemeId,
 } from "../lib/color-themes";
 import { usePalette, useTheme } from "../stores/theme-store";
@@ -55,6 +55,18 @@ function ThemeChip({
       }
     >
       Aa
+    </span>
+  );
+}
+
+// The sidebar row's gift: a red box with a green ribbon (.holiday-gift-chip in index.css).
+function HolidayChip() {
+  return (
+    <span
+      aria-hidden="true"
+      className="holiday-gift-chip flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-background"
+    >
+      <HugeiconsIcon icon={GiftIcon} strokeWidth={1.75} className="size-3.5" />
     </span>
   );
 }
@@ -126,7 +138,7 @@ export function ColorThemeSelect() {
       `settings.appearance.palette.${id as (typeof UNSLOTH_THEME_IDS)[number]}`,
     );
 
-  const holidayPhase = useHolidayPhase();
+  const holidayPhase = useCalendarHolidayPhase();
   const renderItem = (id: ColorThemeId) => (
     <DropdownMenuItem
       key={id}
@@ -182,28 +194,21 @@ export function ColorThemeSelect() {
             </div>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        {holidayPhase &&
-          (holidayPhase === "christmas"
-            ? (["christmas", "winter"] as const)
-            : (["winter", "christmas"] as const)
-          ).map((group) => (
-            <DropdownMenuSub key={group}>
-              <DropdownMenuSubTrigger className="gap-2.5">
-                <ThemeChip colors={null} />
-                <span className="flex-1 whitespace-nowrap">
-                  {t(`settings.appearance.palette.${group}`)}
-                </span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="flex max-h-[min(--spacing(112),var(--radix-dropdown-menu-content-available-height))] w-64 flex-col">
-                <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-                  {(group === "christmas"
-                    ? CHRISTMAS_THEME_IDS
-                    : WINTER_THEME_IDS
-                  ).map(renderItem)}
-                </div>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          ))}
+        {holidayPhase && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2.5">
+              <HolidayChip />
+              <span className="flex-1 whitespace-nowrap">
+                {t("settings.appearance.palette.christmas")}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="flex max-h-[min(--spacing(112),var(--radix-dropdown-menu-content-available-height))] w-64 flex-col">
+              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+                {HOLIDAY_THEME_IDS.map(renderItem)}
+              </div>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

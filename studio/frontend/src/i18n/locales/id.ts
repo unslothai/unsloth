@@ -1061,7 +1061,7 @@ export const id = {
     hideFromSidebar: "Sembunyikan dari bilah sisi",
     christmasTitle: "Selamat berlibur",
     winterTitle: "Biarkan salju turun",
-    christmasDescription: "Studio berdandan untuk musim liburan.",
+    christmasDescription: "Unsloth berdandan untuk musim liburan.",
     winterDescription: "Tampilan musim dingin yang tenang untuk bulan-bulan dingin.",
     globeHint: "Klik bola salju untuk mengguncangnya",
     chooseTheme: "Pilih tema liburan",
@@ -3223,7 +3223,7 @@ export const id = {
           "Warna yang digunakan di seluruh Unsloth, dalam mode terang dan gelap.",
         standard: "Standar",
         moreThemes: "Tema lainnya",
-        christmas: "Tema Natal",
+        christmas: "Selamat berlibur",
         winter: "Tema musim dingin",
       },
       composer: {

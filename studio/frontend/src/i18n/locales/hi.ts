@@ -964,7 +964,7 @@ export const hi = {
     hideFromSidebar: "साइडबार से छिपाएँ",
     christmasTitle: "छुट्टियों की शुभकामनाएँ",
     winterTitle: "बर्फ़ गिरने दो",
-    christmasDescription: "Studio छुट्टियों के लिए सजा है।",
+    christmasDescription: "Unsloth छुट्टियों के लिए सजा है।",
     winterDescription: "ठंडे महीनों के लिए एक शांत सर्दियों वाला रूप।",
     globeHint: "हिलाने के लिए स्नो ग्लोब पर क्लिक करें",
     chooseTheme: "छुट्टियों की थीम चुनें",
@@ -3032,7 +3032,7 @@ export const hi = {
         description: "लाइट और डार्क मोड में पूरे Unsloth में दिखने वाले रंग।",
         standard: "मानक",
         moreThemes: "और थीम",
-        christmas: "क्रिसमस थीम",
+        christmas: "छुट्टियों की शुभकामनाएँ",
         winter: "सर्दियों की थीम",
       },
       composer: {

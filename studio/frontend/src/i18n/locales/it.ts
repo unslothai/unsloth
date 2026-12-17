@@ -2855,7 +2855,7 @@ export const it = {
         description: "Colori usati in Unsloth, nei temi chiaro e scuro.",
         standard: "Standard",
         moreThemes: "Altri temi",
-        christmas: "Temi di Natale",
+        christmas: "Buone feste",
         winter: "Temi invernali",
       },
       composer: {
@@ -4465,7 +4465,7 @@ export const it = {
     hideFromSidebar: "Nascondi dalla barra laterale",
     christmasTitle: "Buone feste",
     winterTitle: "Che nevichi",
-    christmasDescription: "Studio si veste a festa.",
+    christmasDescription: "Unsloth si veste a festa.",
     winterDescription: "Un look invernale tranquillo per i mesi freddi.",
     globeHint: "Fai clic sulla palla di neve per scuoterla",
     chooseTheme: "Scegli un tema delle feste",
