@@ -52668,9 +52668,10 @@ class LlamaCppBackend:
                         f"{lead} without the draft model (speculative decoding off) to free VRAM.",
                     )
             elif stage == 2:
-                ctx = int(intent.n_ctx or 0)
-                if ctx <= 0:
-                    ctx = int(getattr(self, "_kv_cache_context_total", 0) or 0)
+                # Halve what the crashed child served: fitting may have cut the request already.
+                asked = int(intent.n_ctx or 0)
+                served = int(getattr(self, "_kv_cache_context_total", 0) or 0)
+                ctx = min(asked, served) if asked > 0 and served > 0 else (asked or served)
                 try:
                     slots = int(self.effective_parallel_slots or intent.n_parallel or 1)
                 except Exception:

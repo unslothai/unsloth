@@ -440,3 +440,14 @@ def test_an_unattributed_oom_restores_the_uniform_growth(monkeypatch):
     second = type("P", (), {"args": ["/x/llama-server", "--fit", "on", "--fit-target", "2048"]})()
     backend._note_gpu_oom_strike(INTENT, second)
     assert backend._gpu_oom_device_margins is None
+
+
+def test_the_context_fallback_halves_the_served_context():
+    backend = LlamaCppBackend()
+    backend._gpu_oom_fallback_stage = 1
+    backend._gpu_oom_respawns = 4
+    backend._kv_cache_context_total = 16384
+    backend._effective_parallel_slots = 1
+    asked = GgufLoadIntent(gguf_path = "/m.gguf", model_identifier = "m", n_ctx = 131072, n_parallel = 1)
+    smaller, _notice = backend._gpu_oom_fallback(asked)
+    assert smaller.n_ctx == 8192
