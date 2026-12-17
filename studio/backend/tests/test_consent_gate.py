@@ -573,6 +573,27 @@ class TestConsentGate:
         assert d.blocked is True
         assert d.block_cause == "unscannable"
 
+    def test_offline_mode_fails_closed_when_auto_map_python_file_is_missing(self, monkeypatch, tmp_path):
+        (tmp_path / "config.json").write_text(
+            json.dumps(
+                {
+                    "auto_map": {
+                        "AutoConfig": "configuration_safe.C",
+                        "AutoModel": "modeling_missing.M",
+                    }
+                }
+            ),
+            encoding = "utf-8",
+        )
+        (tmp_path / "configuration_safe.py").write_text("class C:\n    pass\n", encoding = "utf-8")
+        (tmp_path / "model.safetensors").write_bytes(b"weights")
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        with patch("utils.utils.checkpoint_directory_is_complete", return_value = True):
+            d = self._gate_with_unreachable_repo(config_state = True, snapshot = tmp_path)
+        assert d.has_remote_code is True
+        assert d.blocked is True
+        assert d.block_cause == "unscannable"
+
     def test_declared_code_stays_code_even_when_the_repo_answers_404(self):
         d = self._gate_with_unreachable_repo(True, self._repo_not_found())
         assert d.has_remote_code is True and d.blocked is True
