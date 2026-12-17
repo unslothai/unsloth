@@ -64,8 +64,12 @@ def test_image_url_detection_uses_path_before_query_and_fragment():
     for value, expected in [
         ("https://example.org/chart.PNG#view", True),
         ("https://example.org/post?next=chart.png", False),
+        ("/post?next=chart.png", False),
+        ("https://example.org/download?file=chart.png", True),
+        ("/download?file=chart.png", True),
+        ("https://example.org/download?image=photo.webp#zoom", True),
         ("https://example.org/chart.jpg?size=2", True),
         ("local.png", True),
     ]:
         result = format_detection.detect_multimodal_dataset([{"asset": value}])
-        assert result["is_image"] is expected
+        assert result["is_image"] is expected, f"failed for {value!r}"
