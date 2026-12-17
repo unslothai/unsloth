@@ -30,6 +30,8 @@ class ModelKeeper:
         # What the window's model notice says now: "none" or "loading".
         self.notice_state: Optional[str] = None
         self.loading_task: Optional[asyncio.Task] = None
+        # A start-time load of the configured model failed and the window was told so.
+        self.start_failure_shown = False
         # (identity, launch) of the last llama.cpp model the claw answered with, as Studio
         # launched it.
         self.launch: Optional[tuple] = None
@@ -145,9 +147,10 @@ class ModelKeeper:
         while True:
             state = await self.model_state()
             if state["ready"]:
-                if self.notice_sent:
+                if self.notice_sent or self.start_failure_shown:
                     self.notice_sent = False
                     self.notice_state = None
+                    self.start_failure_shown = False
                     await claw.studio.clear("model")
                     claw.emit("model", model_state = "ready")
                 self.keep_launch()
@@ -194,6 +197,77 @@ class ModelKeeper:
                     "no_model", f"No model became available within {int(wait_s // 60)} minutes."
                 )
             await asyncio.sleep(5)
+
+    async def preload(self) -> None:
+        """At start: begin loading the configured model when nothing is served, so it is ready
+        before the first message instead of loading then. A model Studio already serves (one the
+        owner loaded, or this one) or is loading is left alone, as turns leave it alone: the
+        configured model is brought in only when nothing answers. Runs in the background."""
+        configured = self.claw.config.get("model")
+        if not configured or is_connection(configured):
+            return
+        if self.loading_task is not None and not self.loading_task.done():
+            return
+        state = await self.model_state()
+        if state["ready"] or state["loading"] or not self.claw.running:
+            return
+        self.loading_task = asyncio.create_task(self._preload(configured), name = "claw-preload")
+
+    async def _preload(self, configured: str) -> None:
+        claw = self.claw
+        claw.emit("model", model_state = "loading")
+        try:
+            ok, detail = await self.reload_model(configured)
+        except Exception as exc:  # the claw runs on; a message tries again
+            ok, detail = False, str(exc)[:400]
+        if not claw.running:
+            return
+        if ok:
+            claw.emit("model", model_state = "ready")
+            return
+        # Said once, in the window: the owner may not be at Telegram, and the next message (which
+        # loads it again) tells Telegram through the usual notice if it is still missing.
+        logger.warning("claw: %s did not load at start: %s", configured, detail)
+        from core.claw import workspace
+
+        name = workspace.identity_name() or "Claw"
+        reason = (detail or "no reason given").strip().rstrip(".")
+        self.start_failure_shown = True
+        await claw.studio.notice(
+            f"Couldn't load {model_label(configured)}: {reason}. {name} tries again when a "
+            "message arrives, or choose another model in Settings › Model.",
+            kind = "model",
+        )
+        claw.emit("model", model_state = "none")
+        claw.emit("error", f"The model {configured} did not load at start: {detail}")
+
+    def preloading(self) -> bool:
+        return self.loading_task is not None and not self.loading_task.done()
+
+    def pending_model(self) -> Optional[str]:
+        """The model the claw brings in when none is served: the configured one, else the one
+        Studio unloaded for being idle."""
+        configured = self.claw.config.get("model")
+        if configured:
+            return configured
+        from core.inference.llama_keepwarm import get_last_unloaded_model
+
+        try:
+            unloaded = get_last_unloaded_model()
+        except Exception:
+            return None
+        return str(unloaded[0]) if unloaded else None
+
+    def state_label(self, state: dict) -> str:
+        """The window's word for the model: "ready", "loading" (Studio loads one, or the claw is
+        bringing its model in), "idle" (none served, but the claw loads one by itself when a
+        message arrives: the configured model, or the one Studio unloaded for being idle), or
+        "none" (nothing served and nothing to load: the owner has to choose)."""
+        if state.get("ready"):
+            return "ready"
+        if state.get("loading") or self.preloading():
+            return "loading"
+        return "idle" if self.pending_model() else "none"
 
     def keep_launch(self) -> None:
         from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
@@ -325,7 +399,7 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
 
 def model_label(model: str) -> str:
     """A repo id's last part without the GGUF suffix, as the window's status strip shows it."""
-    name = model.rstrip("/").split("/")[-1] or model
+    name = (model.rstrip("/").split("/")[-1] or model).split(":")[0]
     return name[:-5] if name.lower().endswith("-gguf") else name
 
 

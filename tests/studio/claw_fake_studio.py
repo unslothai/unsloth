@@ -10,8 +10,10 @@ real approval gate and the real browser action slot. Test-only routes under /__t
 - POST /__test__/claw/script     {"steps": [...]}   queue the next turn's script (FIFO)
 - POST /__test__/claw/telegram   {"text"} | {"photo": path} | {"press": {"message_id", "data"}}
 - GET  /__test__/claw/telegram/sent?after=N         what the bot sent
-- POST /__test__/claw/model      {"state": "ready" | "loading" | "none", "turn_delay": s}
-  the scripted model, and how long each turn waits before its run starts
+- POST /__test__/claw/model      {"state": "ready" | "loading" | "none", "turn_delay": s,
+  "name": id, "load_seconds": s, "load_fails": reason}
+  the scripted model, how long each turn waits before its run starts, and how a load of the
+  claw's configured model goes
 
 Script steps: {"reasoning": str}, {"text": str}, {"sleep": s},
 {"tool": name, "args": {...}, "result": str, "seconds": s}, {"browser": name, "args": {...}},
@@ -48,7 +50,7 @@ TOKEN = "123456789:FAKE_token_for_the_claw_window_harness_xx"
 SCRIPTS: list[list[dict]] = []
 SCRIPTED_MODEL = "unsloth/Scripted-Model-GGUF"
 # The scripted model's state: "ready", "loading" or "none" (POST /__test__/claw/model).
-MODEL = {"state": "ready"}
+MODEL = {"state": "ready", "name": SCRIPTED_MODEL, "load_seconds": 3.0, "load_fails": ""}
 
 
 def _sse(payload: dict) -> str:
@@ -373,6 +375,10 @@ def _test_router(fake):
         body = await request.json()
         MODEL["state"] = body.get("state", "ready")
         MODEL["turn_delay"] = float(body.get("turn_delay", 0))
+        # What a load of the claw's configured model does: how long it takes, and whether it fails.
+        for key in ("name", "load_seconds", "load_fails"):
+            if key in body:
+                MODEL[key] = body[key]
         return MODEL
 
     @router.get("/__test__/claw/telegram/sent")
@@ -433,13 +439,25 @@ def main() -> None:
             return {
                 "ready": MODEL["state"] == "ready",
                 "loading": MODEL["state"] == "loading",
-                "model": SCRIPTED_MODEL,
+                "model": MODEL["name"],
                 "variant": "Q4_K_M",
                 "context": 65536,
                 "vision": True,
             }
 
         ModelKeeper.model_state = scripted_model
+
+        async def scripted_load(self, model):
+            # Loading the claw's configured model: "loading" for a while, then ready (or failed).
+            MODEL["state"], MODEL["name"] = "loading", model
+            await asyncio.sleep(float(MODEL.get("load_seconds", 3)))
+            if MODEL.get("load_fails"):
+                MODEL["state"] = "none"
+                return False, str(MODEL["load_fails"])
+            MODEL["state"] = "ready"
+            return True, ""
+
+        ModelKeeper.load_model = scripted_load
         ensure_model = ModelKeeper.ensure_model
 
         async def slow_ensure_model(self, *args, **kwargs):

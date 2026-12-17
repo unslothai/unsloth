@@ -367,6 +367,10 @@ class ClawService:
                 self._tasks.append(asyncio.create_task(self._watchdog(), name = "claw-watchdog"))
             else:
                 await asyncio.to_thread(self._set_enabled, True)
+            # Ready by the owner's first message: the configured model starts loading now when
+            # nothing is served (Studio's start, an idle unload), in the background.
+            self.models.start_failure_shown = False
+            await self.models.preload()
             access = "full access" if self.full_access else "sandboxed"
             via = f" with Telegram @{self.telegram.bot_username}" if self.telegram else ""
             self.emit("status", f"Claw started ({access}){via}.", running = True)
@@ -820,8 +824,9 @@ class ClawService:
             state = await self.models.model_state()
             view["model"] = {
                 "id": self.config.get("model"),
-                "state": "ready" if state["ready"] else "loading" if state["loading"] else "none",
-                "name": state.get("model"),
+                "state": self.models.state_label(state),
+                # Nothing served yet: the model the claw is loading, or loads when needed.
+                "name": state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
                 "variant": state.get("variant"),
             }
