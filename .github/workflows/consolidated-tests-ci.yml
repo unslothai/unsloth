@@ -150,9 +150,8 @@ jobs:
             trl_spec: "trl>=0.18.2,<1.0.0"
           - id: tlatest5-trl1latest
             label: "HF=latest + TRL=latest"
-            # Held below 5.24 until unsloth-zoo's patches are ported: 5.24.0 rewrote the sources they
-            # match (GLM-5-Next, Qwen4-Exp, DSA indexers, Cache.update, masking_utils). pyproject caps <=5.18.
-            transformers_spec: "transformers>=5,<5.24"
+            # Newest release inside the published window (pyproject caps <=5.27.1).
+            transformers_spec: "transformers>=5,<=5.27.1"
             trl_spec: "trl>=1,<2"
           - id: pyproject
             label: "HF=default + TRL=default"
@@ -261,6 +260,12 @@ jobs:
           python -m pytest -v --tb=short \
             tests/version_compat/test_sft_assistant_mask_fallback_trainer.py \
             tests/version_compat/test_sft_end_of_turn_eos_trainer.py
+
+      - name: every RL trainer forwards vllm_sampling_params to VLLMGeneration (HARD GATE)
+        # Patches the installed TRL's trainers through unsloth on CPU, so it needs the real stack, not the bundle.
+        run: |
+          python -m pytest -v --tb=short \
+            tests/version_compat/test_vllm_generation_sampling_params_all_trainers.py
 
       - name: generation correctness guards (HARD GATE)
         run: |
@@ -2062,9 +2067,8 @@ jobs:
             trl_spec: "trl>=0.18.2,<1.0.0"
           - id: tlatest5-trl1latest
             label: "HF=latest + TRL=latest"
-            # Held below 5.24 until unsloth-zoo's patches are ported: 5.24.0 rewrote the sources they
-            # match (GLM-5-Next, Qwen4-Exp, DSA indexers, Cache.update, masking_utils). pyproject caps <=5.18.
-            transformers_spec: "transformers>=5,<5.24"
+            # Newest release inside the published window (pyproject caps <=5.27.1).
+            transformers_spec: "transformers>=5,<=5.27.1"
             trl_spec: "trl>=1,<2"
           - id: pyproject
             label: "HF=default + TRL=default"

@@ -3888,3 +3888,100 @@ def test_generate_progress_counts_a_watcher_only_when_the_poll_asks_for_the_prev
     assert "image" not in DP._last_watch
     assert client.get("/api/inference/images/generate-progress?preview=1").status_code == 200
     assert set(DP._last_watch) == {"image"}
+
+
+@pytest.mark.parametrize("scheme", ["fp8", "int8"])
+@pytest.mark.parametrize("cache_only", [False, True])
+def test_image_load_can_guard_the_encoder_or_the_entire_load(
+    client, monkeypatch, scheme, cache_only
+):
+    from core.inference import diffusion_te_prequant as tpq
+
+    backend = diffusion_module.get_diffusion_backend()
+    checked = []
+    monkeypatch.setattr(tpq, "require_cached_te_pick", lambda *args: checked.append(args[-1]))
+    body = dict(
+        model_path = "unsloth/Qwen-Image-2.1-GGUF",
+        gguf_filename = "qwen-image-2.1-Q4_K_M.gguf",
+        text_encoder_quant = scheme,
+        require_cached_text_encoder = scheme,
+        memory_mode = "balanced",
+    )
+    if cache_only:
+        body["local_files_only"] = True
+    response = _post_load(client, **body)
+    assert response.status_code == 200, response.text
+    assert checked == [scheme]
+    assert backend.last_load_kwargs["require_cached_text_encoder"] == scheme
+    assert backend.last_load_kwargs["memory_mode"] == "balanced"
+    assert backend.last_load_kwargs["local_files_only"] is cache_only
+    assert backend.last_precision_kwargs["local_files_only"] is cache_only
+
+
+def test_cache_only_image_load_keeps_manual_selection_and_disables_network_preflight(
+    client, monkeypatch
+):
+    from core.inference import (
+        diffusion_compat,
+        diffusion_device,
+        diffusion_hub_evidence,
+        media_keepwarm,
+    )
+
+    backend = diffusion_module.get_diffusion_backend()
+    probes, manual = [], []
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", _cuda_target)
+    monkeypatch.setattr(
+        diffusion_hub_evidence, "prefetch_for_pick", lambda *a: probes.append(a[-1])
+    )
+    monkeypatch.setattr(
+        diffusion_compat, "assert_pick_is_not_speech", lambda *a: probes.append(a[-1])
+    )
+    monkeypatch.setattr(
+        backend, "preflight_base_access", lambda *a, **kw: probes.append(kw["allow_network"])
+    )
+    monkeypatch.setattr(
+        media_keepwarm, "note_load_origin", lambda *a, **kw: manual.append(kw["user_action"])
+    )
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1-GGUF",
+        gguf_filename = "qwen-image-2.1-Q4_K_M.gguf",
+        local_files_only = True,
+    )
+    assert response.status_code == 200, response.text
+    assert probes == [False, False, False]
+    assert backend.last_precision_kwargs["local_files_only"] is True
+    assert backend.last_load_kwargs["local_files_only"] is True
+    assert callable(backend.last_load_kwargs["on_load_ready"])
+    assert manual == [True]
+
+
+def test_a_stale_encoder_choice_cannot_evict_chat(client, monkeypatch):
+    from core.inference import diffusion_te_prequant as tpq
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setattr(tpq, "_local_te_path", lambda *a: None)
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1-GGUF",
+        gguf_filename = "qwen-image-2.1-Q4_K_M.gguf",
+        require_cached_text_encoder = "fp8",
+    )
+    assert response.status_code == 409
+    assert "Review the download options" in response.json()["detail"]
+    assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+
+
+@pytest.mark.parametrize("cache_only", [True, False])
+def test_only_a_cache_only_pipeline_replays_the_planned_bf16_encoder(client, cache_only):
+    backend = diffusion_module.get_diffusion_backend()
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1",
+        local_files_only = cache_only,
+        planned_te_bf16_auto = True,
+    )
+    assert response.status_code == 200, response.text
+    assert backend.last_load_kwargs.get("planned_te_bf16_auto", False) is cache_only
+    assert backend.last_load_kwargs["local_files_only"] is cache_only

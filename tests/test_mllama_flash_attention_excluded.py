@@ -34,7 +34,12 @@ def _tiny_mllama():
 def test_mllama_resolves_off_flash_even_when_flash_is_available(monkeypatch):
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     model_class, config = _tiny_mllama()
-    assert _utils._model_class_supports_flash_attention(model_class)
+    # Transformers <= 5.18 declares flash support here (later versions declare none), so only
+    # Unsloth's own exclusion keeps Mllama off flash there.
+    if not _utils._model_class_supports_flash_attention(model_class):
+        monkeypatch.setattr(model_class, "_supports_flash_attn", True)
+        monkeypatch.setattr(model_class, "_supports_flash_attn_2", True, raising = False)
+        assert _utils._model_class_supports_flash_attention(model_class)
     impl = _utils.resolve_attention_implementation(model_class, config, supports_sdpa = True)
     assert impl in ("sdpa", "eager")
     assert _utils._get_flash_attention_disable_reason(config) is not None

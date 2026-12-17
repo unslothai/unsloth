@@ -135,6 +135,7 @@ export function drafterEligible(
     config.modelType !== "embeddings" &&
     !config.isEmbeddingModel &&
     config.trainingMethod !== "cpt" &&
+    config.trainingMethod !== "grpo" &&
     // A vision / audio model on a text dataset trains the text path, which the drafter supports.
     !(config.isVisionModel && config.isDatasetImage === true) &&
     !(config.isAudioModel && config.isDatasetAudio)

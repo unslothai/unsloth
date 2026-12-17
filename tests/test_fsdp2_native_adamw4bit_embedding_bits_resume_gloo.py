@@ -156,9 +156,10 @@ def trial(bits, source = None, only = ""):
                     )
                     exact += ok
                 elif (aw._saved_bits(st) or 32) == (aw._saved_bits(old) or 32) == 8 and mode == "fsdp2":
-                    # FSDP2 (optimizer.pt and optimizer_dcp/) requantizes 8-bit state on load, on main too.
+                    # Both checkpoint formats decode to float32. Restoring a negative peak
+                    # through the signed map must not shrink its block a second time.
                     a, b = dense(st), dense(old)
-                    ok = all((x - y).norm() <= 0.02 * y.norm() + 1e-12 for x, y in zip(a, b))
+                    ok = all(torch.equal(x, y) for x, y in zip(a, b))
                     exact += ok
                 elif (aw._saved_bits(st) or 32) == (aw._saved_bits(old) or 32):
                     now = raw(st)

@@ -450,7 +450,8 @@ def validate_model(
             "Select one GPU, use Replicas, or load an unquantized checkpoint with 4-bit precision."
         )
     template = _model_chat_template(config, hf_token)
-    reasoning_parser = reasoning_parser_for_template(template, engine)
+    identifier = getattr(config, "identifier", None) or str(config.path)
+    reasoning_parser = reasoning_parser_for_template(template, engine, identifier)
     options = {
         "tool_parser": tool_parser_for_template(template, engine),
         "precision": precision,
@@ -485,9 +486,9 @@ def validate_model(
         options["reasoning_flags"] = detect_reasoning_flags(
             template,
             # The detector reads DeepSeek's `thinking` toggle off the id; a renamed local directory loses it.
-            f"deepseek {config.identifier}"
+            f"deepseek {identifier}"
             if reasoning_parser in ("deepseek_v3", "deepseek-v3")
-            else config.identifier,
+            else identifier,
             log_source = "managed engine",
         )
     if (precision == "fp8" or kv_cache_dtype == "fp8") and profile(engine)["platform"] == "cuda":

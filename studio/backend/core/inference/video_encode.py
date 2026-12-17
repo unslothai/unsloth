@@ -72,6 +72,7 @@ def add_x264_stream(
     height: int,
     *,
     reference: bool = False,
+    reference_color: bool = False,
 ) -> Any:
     options = dict(x264_options())
     if reference:
@@ -81,7 +82,7 @@ def add_x264_stream(
     stream.height = int(height)
     stream.pix_fmt = "yuv420p"
     stream.codec_context.thread_type = "FRAME"
-    if reference:
+    if reference or reference_color:
         _tag_bt709(stream.codec_context)
     return stream
 
@@ -108,6 +109,10 @@ def x264_frame(
     frame = av.VideoFrame.from_ndarray(rgb, format = "rgb24")
     if not reference:
         return frame
+    return reference_x264_frame(frame, reformatter)
+
+
+def reference_x264_frame(frame: Any, reformatter: Any) -> Any:
     if reformatter is None:
         frame = frame.reformat(format = "yuv420p", dst_colorspace = _BT709)
     else:

@@ -663,6 +663,17 @@ def record_one_card_note(pipe: Any, note: Optional[OneCardNote]) -> bool:
     return False
 
 
+def _weak_pipe(pipe: Any) -> Callable[[], Any]:
+    """A callable returning ``pipe`` while something else keeps it alive, else None; never a strong reference."""
+    if pipe is None:
+        return lambda: None
+    try:
+        return weakref.ref(pipe)
+    except TypeError:
+        # Not weakly referenceable: keep no reference, so an unchanged pipe reads as a new one (records a note).
+        return lambda: None
+
+
 def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
     """Decorate a backend's ``_run_load(self, **kwargs)``: pop ``_gpu_ordinals`` (every selected card, from
     begin_load, or :data:`AUTOMATIC_ORDINALS`) and run the load inside :func:`selection_scope` with ``gpu_ordinal``
@@ -676,12 +687,14 @@ def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
         selection, note = one_card_note(kwargs.get("gpu_ordinal"), ordinals)
         if note is not None:
             _log_info("diffusion.multigpu: %s", note.summary())
-        before = getattr(getattr(self, "_state", None), "pipe", None)
+        # Weakly: a strong local here would keep the replaced pipeline (weights, pinned host copies) alive
+        # through the whole replacement load, past the teardown that frees it.
+        before = _weak_pipe(getattr(getattr(self, "_state", None), "pipe", None))
         with selection_scope(selection):
             result = run_load(self, *args, **kwargs)
         if note is not None:
             pipe = getattr(getattr(self, "_state", None), "pipe", None)
-            if pipe is not None and pipe is not before:
+            if pipe is not None and pipe is not before():
                 record_one_card_note(pipe, note)
         return result
 

@@ -51,6 +51,7 @@ __all__ = [
     "attach_int8_nf4_base",
     "Int8NF4BaseState",
     "nf4_eligible_base",
+    "Int8NVFP4BaseState",
     "eligible_base",
     "int8_lora_fwd",
     "int8_lora_dgrad",
@@ -75,6 +76,7 @@ INT8_LORA_STATS = {
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
     "nf4_tile_decode": 0,
+    "nvfp4_decode": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -1780,10 +1782,44 @@ def _quant_state_on(quant_state, device):
     return quant_state
 
 
+def _is_nvfp4_state(quant_state) -> bool:
+    return type(quant_state).__name__ == "NVFP4QuantState"
+
+
 def _nf4_dense(weight, quant_state, device):
-    from .utils import fast_dequantize
     packed = weight if weight.device == device else weight.to(device)
+    if _is_nvfp4_state(quant_state):
+        from .nvfp4 import nvfp4_dequantize
+        _count("nvfp4_decode")
+        return nvfp4_dequantize(
+            packed,
+            quant_state.scale.to(device),
+            quant_state.global_scale.to(device),
+            quant_state.dtype,
+        )
+    from .utils import fast_dequantize
+
     return fast_dequantize(packed, quant_state)
+
+
+def _nvfp4_row_tiles(weight, quant_state, rows_per_chunk) -> bool:
+    shape = tuple(getattr(quant_state, "shape", ()) or ())
+    scale = getattr(quant_state, "scale", None)
+    if (
+        len(shape) != 2
+        or not isinstance(scale, torch.Tensor)
+        or not isinstance(weight, torch.Tensor)
+    ):
+        return False
+    N, K = (int(x) for x in shape)
+    return (
+        N > rows_per_chunk
+        and weight.dim() == 2
+        and tuple(weight.shape) == (N, K // 2)
+        and weight.is_contiguous()
+        and scale.dim() == 2
+        and scale.shape[0] == N
+    )
 
 
 def nf4_row_tiles(
@@ -1791,7 +1827,9 @@ def nf4_row_tiles(
     quant_state,
     rows_per_chunk: int = QUANTIZE_ROWS,
 ) -> bool:
-    """True when the weight spans several chunks with edges on NF4-block, nested-absmax and storage-word boundaries."""
+    """True when the weight spans several chunks, cut on NF4-block, nested-absmax and storage-word edges (NVFP4: rows)."""
+    if _is_nvfp4_state(quant_state):
+        return _nvfp4_row_tiles(weight, quant_state, rows_per_chunk)
     if type(quant_state) is list or getattr(quant_state, "quant_type", "nf4") != "nf4":
         return False
     shape = tuple(getattr(quant_state, "shape", ()) or ())
@@ -1837,6 +1875,14 @@ def _nf4_row_tile(weight, quant_state, r0, r1):
     """Packed bytes and a copied quant state for rows [r0, r1): views into the packed storage and absmax."""
     import copy
 
+    if _is_nvfp4_state(quant_state):
+        tile = type(quant_state)(
+            quant_state.scale[r0:r1],
+            quant_state.global_scale,
+            (r1 - r0, int(quant_state.shape[1])),
+            quant_state.dtype,
+        )
+        return weight[r0:r1], tile
     N, K = (int(x) for x in quant_state.shape)
     blocksize = int(quant_state.blocksize)
     item = weight.element_size()
@@ -1952,6 +1998,61 @@ class Int8NF4BaseState(Int8LoRABaseState):
         return out
 
 
+class Int8NVFP4BaseState(Int8NF4BaseState):
+    _unsloth_int8_nvfp4 = True
+
+    def refresh(self, weight: torch.Tensor):
+        quant_state = getattr(weight, "quant_state", None)
+        if quant_state is not None:
+            # model.half() changes the decode dtype; the dequantized fallbacks must follow it.
+            self.dtype = quant_state.dtype
+        return super().refresh(weight)
+
+
+def _nvfp4_base_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """_fp8_base_apply that keeps NVFP4 storage dtypes: a plain Module._apply would cast the e4m3 scales."""
+    state = self.__dict__.get("_unsloth_fp8_lora")
+    apply = type(self)._apply
+    if state is not None and state.offloaded:
+        probe = fn(torch.empty(0, dtype = state.dtype, device = state.device))
+        if probe.device == state.device and probe.dtype == state.dtype:
+            packed = self._parameters.pop("weight_packed")
+            try:
+                return apply(self, fn, recurse)
+            finally:
+                self._parameters["weight_packed"] = packed
+        state.restore(self)
+    out = apply(self, fn, recurse)
+    if state is not None:
+        state._key = None
+        state.refresh(self.weight)
+    return out
+
+
+def _nvfp4_base(module) -> bool:
+    if type(module).__name__ != "_UnslothNVFP4Linear":
+        return False
+    params = getattr(module, "_parameters", {})
+    packed = params.get("weight_packed")
+    scale = params.get("weight_scale")
+    global_scale = params.get("weight_global_scale")
+    return (
+        isinstance(packed, torch.Tensor)
+        and packed.dtype == torch.uint8
+        and packed.dim() == 2
+        and isinstance(scale, torch.Tensor)
+        and scale.dtype == torch.float8_e4m3fn
+        and tuple(scale.shape) == (packed.shape[0], packed.shape[1] * 2 // 16)
+        and isinstance(global_scale, torch.Tensor)
+        and global_scale.numel() == 1
+        and params.get("weight_zero_point") is None
+    )
+
+
 def _int8_nf4_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if state.wq is None:
@@ -1970,16 +2071,21 @@ def _int8_nf4_base_forward(self, x):
 
 
 def nf4_eligible_base(module) -> Optional[str]:
+    nvfp4 = _nvfp4_base(module)
     weight = getattr(module, "weight", None)
-    if not _is_bnb_4bit_weight(weight):
-        return "not a bitsandbytes 4-bit weight"
+    if not nvfp4 and not _is_bnb_4bit_weight(weight):
+        return "not a bitsandbytes 4-bit or NVFP4 weight"
     if not weight.is_cuda:
         return f"weight on {weight.device}"
     if weight.requires_grad:
         return "the base weight is trained"
-    quant_type = getattr(weight.quant_state, "quant_type", "nf4")
-    if quant_type != "nf4":
-        return f"4-bit quant type {quant_type} is not nf4"
+    if nvfp4:
+        if not module.weight_scale.is_cuda or module.weight_scale.device != weight.device:
+            return f"NVFP4 scales on {module.weight_scale.device}"
+    else:
+        quant_type = getattr(weight.quant_state, "quant_type", "nf4")
+        if quant_type != "nf4":
+            return f"4-bit quant type {quant_type} is not nf4"
     dtype = getattr(weight.quant_state, "dtype", None)
     if dtype not in (torch.bfloat16, torch.float16):
         return f"4-bit compute dtype {dtype} is not 16 bit"
@@ -2029,10 +2135,11 @@ def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
         why = nf4_eligible_base(module)
         if why is not None:
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
-        state = Int8NF4BaseState(module.weight)
+        nvfp4 = _nvfp4_base(module)
+        state = (Int8NVFP4BaseState if nvfp4 else Int8NF4BaseState)(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_nf4_base_forward, module)
-        module._apply = types.MethodType(_fp8_base_apply, module)
+        module._apply = types.MethodType(_nvfp4_base_apply if nvfp4 else _fp8_base_apply, module)
         inert = module.__dict__.pop("_unsloth_nf4_inert_load_hook", None)
         if inert is not None:
             inert.remove()

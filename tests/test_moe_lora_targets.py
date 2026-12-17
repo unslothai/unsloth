@@ -41,6 +41,18 @@ def test_regex_mlp_targets_discover_moe_parameters(target_modules):
     ]
 
 
+@pytest.mark.parametrize("prefix", ["", "thinker."])
+def test_regex_keeps_different_expert_leaves_in_their_own_layers(prefix):
+    from unsloth.models._utils import get_moe_target_parameters
+    pattern = re.escape(prefix) + (
+        r"model\.layers\.(?:0\.mlp\.experts\.(gate_proj|up_proj)|1\.mlp\.experts\.down_proj)"
+    )
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), pattern, path_prefix = prefix) == [
+        "model.layers.0.mlp.experts.gate_up_proj",
+        "model.layers.1.mlp.experts.down_proj",
+    ]
+
+
 def test_explicit_dotted_module_target_does_not_discover_moe_parameters():
     from unsloth.models._utils import get_moe_target_parameters
     assert (

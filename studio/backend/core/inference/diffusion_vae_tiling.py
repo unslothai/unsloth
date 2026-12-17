@@ -797,6 +797,56 @@ def _row_plan(vae: Any, z: Any) -> Optional[tuple[bool, tuple[int, int]]]:
         return None
 
 
+# MPS decodes the whole map in the VAE's stock forward (post_quant_conv, decoder) when its estimated peak fits, as an
+# untiled decode does: unified memory usually holds it, and no narrowed row band is read or written. The row strips
+# stay the low-memory path. ``0``: the strips whenever they fit, as before.
+MPS_STOCK_DECODE_ENV = "UNSLOTH_VAE_MPS_STOCK_DECODE"
+
+
+def _stock_whole_first(z: Any) -> bool:
+    return z.device.type == "mps" and (
+        os.environ.get(MPS_STOCK_DECODE_ENV) or ""
+    ).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def stock_whole_mib(vae: Any, z: Any, scale: float) -> float:
+    """Peak MiB of one row of the stock whole-map forward: the class's unfused 16-bit figure per latent (scaled for a
+    32-bit VAE) plus the chunked mid-block attention scores."""
+    from . import diffusion_vae_strips as strips
+
+    per_latent = decode_mib_per_latent(_geometry(vae)[0], False, type(vae).__name__) * scale
+    try:
+        from . import diffusion_vae_attn_chunked as chunked
+        scores = chunked.score_budget_bytes(strips._score_budget_mb()) / 2**20
+    except Exception:  # noqa: BLE001
+        scores = 1024.0
+    return per_latent * int(z.shape[-2]) * int(z.shape[-1]) + scores
+
+
+def _stock_whole(vae: Any, z: Any) -> Any:
+    """AutoencoderKL's untiled decode (``strips.full_map_ok`` checked the body), a row at a time, the mid-block
+    attention chunked as in the strips."""
+    import torch
+
+    from . import diffusion_vae_strips as strips
+
+    rows = []
+    with torch.no_grad(), strips._attention_bound():
+        for i in range(z.shape[0]):
+            row = z[i : i + 1]
+            post = getattr(vae, "post_quant_conv", None)
+            if post is not None:
+                row = post(row)
+            rows.append(vae.decoder(row))
+    vae._unsloth_vae_stock_whole_calls = vae.__dict__.get("_unsloth_vae_stock_whole_calls", 0) + 1
+    return rows[0] if len(rows) == 1 else torch.cat(rows)
+
+
 def full_map_decode(
     vae: Any,
     z: Any,
@@ -819,7 +869,9 @@ def full_map_decode(
         if free is None:
             _log_full_map_once(vae, False, "no free-memory reading on this device")
             return None
-        if need > FREE_FRACTION * free[0]:
+        stock_need = stock_whole_mib(vae, z, free[1]) if _stock_whole_first(z) else None
+        stock = stock_need is not None and stock_need <= FREE_FRACTION * free[0]
+        if not stock and need > FREE_FRACTION * free[0]:
             _log_full_map_once(
                 vae,
                 False,
@@ -828,14 +880,38 @@ def full_map_decode(
             return None
     except Exception:  # noqa: BLE001 - unknown figures: the tiles
         return None
-    try:
-        dec = strips.full_map_decode(vae, z)
-    except Exception as exc:  # noqa: BLE001 - the tiles are the fallback
-        _clear_partial(vae, z)
-        _log_full_map_once(vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})")
-        return None
+    dec = None
+    if stock:
+        try:
+            dec = _stock_whole(vae, z)
+            need = stock_need
+        except Exception as exc:  # noqa: BLE001 - the strips, then the tiles, are the fallback
+            _clear_partial(vae, z)
+            if not _is_oom(exc) or need > FREE_FRACTION * free[0]:
+                _log_full_map_once(
+                    vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})"
+                )
+                return None
+            stock = False
+    if dec is None:
+        try:
+            if not strips.strips_verified(vae, z, vae.__dict__.get("_unsloth_wide_logger")):
+                _log_full_map_once(
+                    vae, False, "the strip decode failed its self-check on this device"
+                )
+                return None
+            dec = strips.full_map_decode(vae, z)
+        except Exception as exc:  # noqa: BLE001 - the tiles are the fallback
+            _clear_partial(vae, z)
+            _log_full_map_once(
+                vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})"
+            )
+            return None
     _log_full_map_once(
-        vae, True, f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free"
+        vae,
+        True,
+        ("in one stock forward, " if stock else "")
+        + f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
     )
     if not return_dict:
         return (dec,)
