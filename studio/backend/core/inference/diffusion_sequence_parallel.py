@@ -493,7 +493,6 @@ def _zimage_call_refusal(kwargs: dict) -> Optional[str]:
 
 
 def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
-    """Why this call is not split, or None. An odd one-reference run splits unevenly; swaps use each card's length."""
     torch = _torch()
     name = type(module).__name__
     for key in SP_UNSPLIT_INPUTS.get(name, ()):

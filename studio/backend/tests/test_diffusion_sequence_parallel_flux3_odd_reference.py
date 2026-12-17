@@ -37,7 +37,7 @@ ODD = (7, 15, 23)
 
 
 def _close_or_equal(out, ref, rows):
-    """Bit-exact once each card has 8+ rows; below that CPU BLAS picks another kernel, so only a tolerance holds."""
+    """Below 8 rows per card CPU BLAS picks another kernel, so only a tolerance holds."""
     if rows < 8:
         torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-5)
     else:
@@ -60,7 +60,7 @@ def test_an_odd_reference_splits_into_unequal_halves_and_matches_one_card(kind, 
     assert router.stats["sequence_split_skip"] is None, router.stats
     assert len(built) == 1
     assert sp.STATS["failures"] == 0, sp.STATS["last_error"]
-    # every self-attention swapped (qkv + out), the image_cond mode blocks included
+    # qkv + out per self-attention, image_cond mode blocks included
     assert sp.STATS["swaps"] - swaps == STEPS * 2 * ((3 * LAYERS + SINGLE) * 2 + 1)
 
 
