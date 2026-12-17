@@ -89,13 +89,14 @@ class Conversation:
             return thread_id
         return self.ensure_thread()
 
-    def save_user_message(self, inbound: dict, thread_id: str) -> None:
+    def save_user_message(self, inbound: dict, thread_id: str) -> bool:
+        """Write an owner message into the conversation; False when it is there already."""
         from storage import studio_db
 
         # The Studio message takes the inbound message's id: saving it again (a turn that is
         # answered again after a restart or /retry) finds it instead of adding a second copy.
         if studio_db.get_chat_message(thread_id, inbound["id"]) is not None:
-            return
+            return False
         previous = store.get_state(LAST_INBOUND_KEY)
         prefix = prompt.time_prefix(inbound["sentAt"], self.claw.timezone, previous)
         store.set_state(LAST_INBOUND_KEY, inbound["sentAt"])
@@ -127,6 +128,7 @@ class Conversation:
             ],
             return_rows = False,
         )
+        return True
 
     @staticmethod
     def queue_deliveries(items: list[dict]) -> None:

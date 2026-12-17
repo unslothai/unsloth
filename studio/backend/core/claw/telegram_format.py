@@ -344,3 +344,21 @@ def split_plain(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
 def render_chunks(md: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     """Markdown as Telegram HTML messages, each valid on its own and within limit."""
     return split_html(markdown_to_telegram_html(md), limit)
+
+
+def quoted_chunks(
+    label: str,
+    text: str,
+    limit: int = MESSAGE_LIMIT,
+) -> list[str]:
+    """The owner's own message from another channel, as the bot can post it: a bold label, then
+    the text as typed (not read as Markdown) in a quote. Long text continues the quote."""
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    body = _escape(_CONTROL.sub("", text).strip())
+    head = f"<b>{_escape(label)}</b>"
+    if not body:
+        return [head]
+    # Split without the label, so the cut never falls right after it and leaves it alone.
+    chunks = split_html(f"<blockquote>{body}</blockquote>", limit - _u16(head) - 1)
+    return [f"{head}\n{chunks[0]}", *chunks[1:]]

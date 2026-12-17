@@ -215,7 +215,8 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
         None,
     ]
     assert calls[-1]["tool_fields"]["mcp_enabled"] is False
-    # A window message: the notice shows in the window only.
+    # A window message: Telegram follows that turn too, the notice between the quoted message
+    # and the reply.
     seq = len(fake.sent)
     await _window(service, "and pull requests?")
     assert await _until(lambda: _inbound_statuses() == ["done", "done"])
@@ -223,7 +224,12 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
     notices = [n["text"] for n in service.status()["notices"]]
     # The window words it for itself; Telegram's text above is unchanged.
     assert notices.count("Couldn't reach the MCP server GitHub, so this reply doesn't use it.") == 2
-    assert [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"] == []
+    out = await _sent(fake, seq, count = 3)
+    assert _texts(out) == [
+        "<b>You, in Unsloth Studio:</b>\n<blockquote>and pull requests?</blockquote>",
+        "[claw] MCP servers unreachable (GitHub): answered without them.",
+        "answered without MCP",
+    ]
 
 
 @pytest.mark.asyncio

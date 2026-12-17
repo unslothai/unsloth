@@ -3,8 +3,9 @@
 
 """The chat lane: one turn at a time over the one inbound queue every channel feeds. A turn
 answers the oldest queued message's conversation together with the messages after it there, from
-any channel; its reply goes to each push channel among their origins, and the window always shows
-it through the turn's live run."""
+any channel. The window always shows the turn through its live run. Every bound push channel
+follows it too, whichever channel the owner wrote on: the owner's messages from the others, quoted,
+then the reply and the turn's notices, so each channel reads as the same conversation."""
 
 from __future__ import annotations
 
@@ -42,6 +43,8 @@ class ChatLane:
         self.turn_active = False
         self.turn_started = 0.0
         self.origins: list[str] = []
+        # The push channels following this turn: every bound one at its start.
+        self.reach: list[str] = []
         self.thread_id: Optional[str] = None
         self.mirror: Optional[RunMirror] = None
         self.stop_requested = False
@@ -103,7 +106,8 @@ class ChatLane:
         self.live_sent = False
         self.live_queue = None
         self.mirror = None
-        pushed = claw.delivery.targets(origins)
+        pushed = claw.delivery.targets(None)
+        reach = self.reach = [channel.name for channel in pushed]
         for channel in pushed:
             await channel.typing(True)
         # What the last turn reported (stopped, failed) is over now.
@@ -115,7 +119,8 @@ class ChatLane:
             context = claw.context("chat")
             # Saved now, not on arrival: a message that lands mid-turn follows that turn's reply.
             for item in batch:
-                await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id)
+                if await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id):
+                    await self.show_elsewhere(item, context.workspace)
             claw.emit("inbound_saved", thread_id = thread_id, inbound_ids = ids)
             # The window shows the turn as under way now; its run (run_id) may start only after
             # the model is ready, which can take a while.
@@ -147,7 +152,7 @@ class ChatLane:
                 reply += "\n\n[claw] The reply hit the length limit and was cut off."
             # From here the answer is durable: a restart sends it instead of answering again.
             entries = claw.delivery.entries(
-                Outgoing("reply", reply, tuple(context.files), "reply"), origins
+                Outgoing("reply", reply, tuple(context.files), "reply"), reach
             )
             await asyncio.to_thread(store.record_answer, ids, entries)
             for entry in entries:
@@ -192,7 +197,7 @@ class ChatLane:
                     )
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
                 await claw.delivery.notify(
-                    "[claw] Stopped.", origins = origins, kind = "turn", window_text = "Reply stopped."
+                    "[claw] Stopped.", origins = reach, kind = "turn", window_text = "Reply stopped."
                 )
                 claw.emit("notice", "Turn cancelled.")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "cancelled")
@@ -202,7 +207,7 @@ class ChatLane:
                 await claw.delivery.notify(
                     f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. "
                     "Send /retry to try again.",
-                    origins = origins,
+                    origins = reach,
                     durable = True,
                     kind = "turn",
                     action = "retry",
@@ -222,7 +227,7 @@ class ChatLane:
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
                 "[claw] The reply was interrupted. Send /retry to try again.",
-                origins = origins,
+                origins = reach,
                 durable = True,
                 kind = "turn",
                 action = "retry",
@@ -235,7 +240,7 @@ class ChatLane:
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
                 f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.",
-                origins = origins,
+                origins = reach,
                 durable = True,
                 kind = "turn",
                 action = "retry",
@@ -253,6 +258,7 @@ class ChatLane:
             self.cancel = None
             self.mirror = None
             self.origins = []
+            self.reach = []
             claw.emit_queue()
 
     async def _discard(self, error: str) -> None:
@@ -276,7 +282,7 @@ class ChatLane:
             if self.stop_requested:
                 raise TurnFailed("cancelled")
             try:
-                state = await claw.models.ensure_model(cancel, origins = tuple(self.origins))
+                state = await claw.models.ensure_model(cancel, origins = tuple(self.reach))
                 return await self.run_chat(thread_id, context, state, cancel, batch, with_tools)
             except TurnFailed as failure:
                 if failure.code == "cancelled" or not claw.running:
@@ -290,7 +296,7 @@ class ChatLane:
                     context.mcp = ()
                     await claw.delivery.notify(
                         f"[claw] MCP servers unreachable ({servers}): answered without them.",
-                        origins = self.origins,
+                        origins = self.reach,
                         window_text = (
                             f"Couldn't reach the MCP server {servers}, so this reply doesn't use it."
                             if len(unreachable) == 1
@@ -405,15 +411,15 @@ class ChatLane:
             return DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 
     def live_text(self, text: str) -> None:
-        """A text the model wrote before a tool call goes out now, to the push channels among the
-        turn's origins, as its own message (as Hermes agent sends interim messages), and leaves
+        """A text the model wrote before a tool call goes out now, to the push channels following
+        the turn, as its own message (as Hermes agent sends interim messages), and leaves
         the final reply. Queued in order through the outbox, so a restart cannot lose it. The
         window sees it in the live run."""
         self.live_count += 1
         text = final_text(text).strip()
         if not text:
             return
-        entries = self.claw.delivery.entries(Outgoing("reply", text), self.origins)
+        entries = self.claw.delivery.entries(Outgoing("reply", text), self.reach)
         if not entries:
             return
         self.live_sent = True
@@ -428,6 +434,28 @@ class ChatLane:
 
         self.live_queue = asyncio.ensure_future(queue())
         self.claw.emit("reply", text)
+
+    async def show_elsewhere(self, item: dict, workspace: Optional[str]) -> None:
+        """An owner message, once it is in the conversation, goes to the push channels following
+        the turn that it was not written on, with its files, ahead of the reply in their outbox. A
+        bot cannot post as the owner, so the channel shows it quoted under a label."""
+        written_on = item.get("channel") or "telegram"
+        others = [name for name in self.reach if name != written_on]
+        if not others:
+            return
+        from core.claw.tools import stage_received
+
+        files = []
+        for info in item.get("files") or []:
+            staged = await asyncio.to_thread(stage_received, workspace, info.get("path") or "")
+            if staged is None:
+                logger.warning("claw: %s is gone, not shown on %s", info.get("name"), others)
+                continue
+            files.append({"path": str(staged), "caption": ""})
+        out = Outgoing("owner", item.get("text") or "", tuple(files), "message", written_on)
+        for entry in self.claw.delivery.entries(out, others):
+            await asyncio.to_thread(store.queue_outbox, entry)
+            self.claw.delivery.wake(entry["channel"])
 
     def note_arrival(self, channel: Any) -> None:
         """A message reached the claw: a push channel waiting behind a long turn hears so once."""

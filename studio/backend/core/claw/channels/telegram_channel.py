@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """The Telegram channel: long polling for the paired owner's messages and button presses, and
-sending through the outbox. Only the paired owner, in their private chat, is answered."""
+sending through the outbox. Only the paired owner, in their private chat, is answered. The chat
+follows the whole conversation: what the owner writes in the Claw window comes back quoted, and
+the replies to it follow."""
 
 from __future__ import annotations
 
@@ -38,6 +40,8 @@ TYPING_EVERY_S = 4.0
 ALBUM_WAIT_S = 2.0
 # getMe refused or Telegram unreachable at start: tried again after these, the last repeating.
 CONNECT_RETRY_S = (5, 15, 30, 60, 120, 300)
+# The line above the owner's message from another channel, quoted in the Telegram chat.
+OWNER_LABELS = {"studio": "You, in Unsloth Studio:"}
 CONFLICT_TEXT = (
     "Another program is reading this bot's updates (Telegram 409). Stop it and restart the claw."
 )
@@ -125,13 +129,19 @@ class TelegramChannel(Channel):
         from core.claw.telegram_format import (
             CAPTION_LIMIT,
             markdown_to_telegram_html,
+            quoted_chunks,
             render_chunks,
             utf16_len,
         )
 
         if out.kind == "notice":
             return [{"plain": out.text}]
-        steps = [{"html": chunk} for chunk in render_chunks(out.text)]
+        if out.kind == "owner":
+            # A bot cannot post as the owner: their words come back labelled and quoted.
+            label = OWNER_LABELS.get(out.channel, "You wrote:")
+            steps = [{"html": chunk} for chunk in quoted_chunks(label, out.text)]
+        else:
+            steps = [{"html": chunk} for chunk in render_chunks(out.text)]
         for item in out.files:
             caption = markdown_to_telegram_html(item.get("caption") or "")
             if utf16_len(caption) > CAPTION_LIMIT:

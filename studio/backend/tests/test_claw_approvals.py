@@ -639,6 +639,12 @@ async def test_a_window_turn_asks_telegram_only_when_nobody_watches_the_window(g
     fake.press(prompt["message_id"], _press_data(prompt, "Allow"))
     assert await _until(lambda: _inbound_statuses() == ["done", "done"])
     assert gate.results == ["removed 3 folders", "removed 3 folders"]
-    # The window-only turns sent no reply to Telegram, only the prompt.
+    # Telegram follows both window turns: each message quoted, then its reply; it was asked to
+    # approve only the second, which nobody watched in the window.
     sent = [m for m in fake.sent if m["method"] == "sendMessage"]
-    assert [m["message_id"] for m in sent] == [prompt["message_id"]]
+    assert [_buttons(m) for m in sent].count(["Allow", "Deny"]) == 1
+    quoted = [m["text"] for m in sent if m["text"].startswith("<b>You, in Unsloth Studio:</b>")]
+    assert [text.split("<blockquote>")[1] for text in quoted] == [
+        "clean up the old builds</blockquote>",
+        "and the logs</blockquote>",
+    ]

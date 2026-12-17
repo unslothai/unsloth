@@ -40,7 +40,7 @@ class Delivery:
                 event.set()
 
     def targets(self, origins: Optional[Iterable[str]]) -> list[Channel]:
-        """Push channels that should get something for these origins (None: every bound one)."""
+        """Bound push channels among these names (None: every bound one)."""
         wanted = None if origins is None else set(origins)
         return [
             channel
@@ -49,7 +49,8 @@ class Delivery:
         ]
 
     def entries(self, out: Outgoing, origins: Optional[Iterable[str]]) -> list[dict]:
-        """Outbox rows for `out`, one per push channel among `origins` that renders something."""
+        """Outbox rows for `out`, one per bound push channel among `origins` that renders
+        something."""
         rows = []
         for channel in self.targets(origins):
             steps = channel.render(out)
@@ -76,26 +77,32 @@ class Delivery:
         empty one when the window already shows the fact elsewhere);
         a push channel gets it when it is among `origins` (None: every bound one). A durable one
         (a failure the owner must hear about) goes through the outbox, so the outage that caused
-        the failure cannot also lose the notice."""
+        the failure cannot also lose the notice. So does any notice for a channel with messages
+        still waiting there: it never overtakes the message it follows (the owner's own, quoted
+        from another channel, or a text sent mid-turn)."""
         for channel in self.claw.channels:
             if not channel.pushes:
                 await channel.notice(
                     text if window_text is None else window_text, markdown, kind, action
                 )
         targets = self.targets(origins)
-        if durable:
-            rows = [
-                {"channel": channel.name, "source": "notice", "steps": [{"plain": text}]}
-                | channel.address()
-                for channel in targets
-            ]
-            if rows:
-                await asyncio.to_thread(_queue_all, rows)
-                for row in rows:
-                    self.wake(row["channel"])
-            return
+        queued = [
+            channel
+            for channel in targets
+            if durable or await asyncio.to_thread(store.outbox_count, channel.name)
+        ]
+        rows = [
+            {"channel": channel.name, "source": "notice", "steps": [{"plain": text}]}
+            | channel.address()
+            for channel in queued
+        ]
+        if rows:
+            await asyncio.to_thread(_queue_all, rows)
+            for row in rows:
+                self.wake(row["channel"])
         for channel in targets:
-            await channel.notice(text, markdown)
+            if channel not in queued:
+                await channel.notice(text, markdown)
 
     async def sender_loop(self, channel: Channel) -> None:
         """Send this channel's queued messages oldest first. While the owner cannot be reached the

@@ -36,10 +36,11 @@ class Inbound:
 class Outgoing:
     """Something for the owner, before a channel renders it."""
 
-    kind: str  # "reply" | "notice" | "delivery"
+    kind: str  # "reply" | "notice" | "delivery" | "owner" (the owner's message from `channel`)
     text: str
     files: tuple[dict, ...] = ()  # {"path", "caption"} as send_file collects them
-    source: str = "reply"  # "reply" | "job <slug>" | "heartbeat" | "notice"
+    source: str = "reply"  # "reply" | "job <slug>" | "heartbeat" | "notice" | "message"
+    channel: str = ""  # kind "owner": the channel the owner wrote on
 
 
 class ChannelUnreachable(Exception):
@@ -52,8 +53,9 @@ class ChannelRefused(Exception):
 
 class Channel:
     name: ClassVar[str]
-    # True: delivers to the owner's device through the durable outbox, and is told about turns it
-    # takes part in (typing, interim texts). False: the owner reads the conversation itself.
+    # True: delivers to the owner's device through the durable outbox, and follows every chat turn
+    # while bound (the owner's messages from other channels, typing, interim texts, the reply).
+    # False: the owner reads the conversation itself.
     pushes: ClassVar[bool]
 
     async def start(self) -> None:

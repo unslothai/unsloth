@@ -247,18 +247,34 @@ def _stage(context: ClawContext, path: Path) -> Path:
     """A private copy of exactly the file that passed the checks, from one open handle that refuses
     a symlink and is checked against the workspace (Studio's open-in-app staging), kept in the claw
     home: Studio prunes its staging cache after a day, and a message can wait longer to be sent."""
+    root = None if context.full_access or not context.workspace else Path(context.workspace)
+    return _keep_copy(path, root)
+
+
+def _keep_copy(path: Path, root: Optional[Path]) -> Path:
     import uuid
 
     from core.claw import config as claw_config
     from utils.paths.path_utils import _stage_for_open
 
-    root = None if context.full_access or not context.workspace else Path(context.workspace)
     staged = _stage_for_open(path, root)
     folder = claw_config.claw_home() / SENT_DIR / uuid.uuid4().hex
     folder.mkdir(parents = True)
     target = folder / staged.name
     shutil.copyfile(staged, target)
     return target
+
+
+def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
+    """A file the owner sent on one channel, staged as send_file stages a file so another channel
+    can be sent it: always confined to the workspace, which tools could have changed meanwhile.
+    None when it is gone or no longer a regular file there."""
+    if not workspace:
+        return None
+    try:
+        return _keep_copy(Path(workspace) / relative, Path(workspace))
+    except (FileNotFoundError, OSError):
+        return None
 
 
 def _listing(workspace: Optional[Path], limit: int = 12) -> list[str]:
