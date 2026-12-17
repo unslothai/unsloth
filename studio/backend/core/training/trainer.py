@@ -5977,7 +5977,8 @@ class UnslothTrainer:
                 eval_mapped, _, _ = build_prompt_dataset(
                     eval_dataset,
                     prompt_column = prompt_col,
-                    answer_column = answer_col,
+                    # answer_col == prompt_col means the answer is the last assistant turn, not a column.
+                    answer_column = None if answer_col == prompt_col else answer_col,
                     system_prompt = grpo.get("system_prompt"),
                     rewards = grpo.get("rewards") or [],
                 )

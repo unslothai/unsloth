@@ -1175,6 +1175,30 @@ def test_prepare_grpo_dataset_maps_the_eval_split_like_train():
     assert set(eval_mapped.column_names) == set(info["dataset"].column_names)
 
 
+def test_prepare_grpo_dataset_eval_conversations_keep_the_last_assistant_answer():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+
+    def rows(n):
+        return [
+            {
+                "messages": [
+                    {"role": "user", "content": f"q{i}"},
+                    {"role": "assistant", "content": f"a{i}"},
+                ]
+            }
+            for i in range(n)
+        ]
+
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(rows(10)),
+        {"rewards": [{"type": "exact_match"}]},
+        eval_dataset = datasets.Dataset.from_list(rows(4)),
+    )
+    assert info["dataset"][0]["answer"] == "a0"
+    assert [row["answer"] for row in eval_mapped] == ["a0", "a1", "a2", "a3"]
+
+
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
     datasets = pytest.importorskip("datasets")
     host = _prepare_harness()
