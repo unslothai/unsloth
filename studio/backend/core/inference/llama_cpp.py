@@ -10472,7 +10472,6 @@ def _resident_ubatch_vk_uma(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 # ggml_backend_vk_device_supports_op refuses a tensor over RADV's 0xfffffffc buffer cap.
-# The cell-wide f16 KQ mask is n_ctx x ub x 2 bytes: 1M cells at ub 2048 is exactly 4 GiB.
 _VK_MAX_TENSOR_BYTES = 0xFFFFFFFC
 
 
@@ -33638,9 +33637,7 @@ class LlamaCppBackend:
         vulkan_binary: Optional[str] = None,
         large_only: bool = False,
     ) -> bool:
-        """AMD APU for the resident raise; ``large_only`` admits only Strix Halo class.
-
-        Vulkan reports Strix Halo as total 0 (host RAM), so shared devices need a large-APU probe name."""
+        """Vulkan reports Strix Halo as total 0, so shared devices match by large-APU probe name."""
         detected = list(detected_gpus or ())
         if not detected or _metal_capable_host():
             return False
@@ -40980,7 +40977,6 @@ class LlamaCppBackend:
                         _res_arch or "", (None, "MoE", None)
                     )
                     _res_ub_switch = _moe_switch(_res_env) if _res_env else "off"
-                    # on: any Vulkan GPU or AMD APU; auto (default): large APUs only; off: gates below unchanged.
                     _res_vk_uma_mode = _resident_ubatch_vk_uma_mode()
                     _res_vk_uma = _res_vk_uma_mode == "on"
                     _res_apu_cache: list = []
@@ -41025,7 +41021,6 @@ class LlamaCppBackend:
                             or _res_apu()
                         )
                     )
-                    # Which launches only this switch admits: logged once with the raise below.
                     _res_by_opt_in = bool(
                         _res_resident
                         and (_res_vk_uma or _res_apu())
@@ -41218,7 +41213,6 @@ class LlamaCppBackend:
                                     _res_cost_mib,
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
-                        # Opt-in never trades context: step down the ladder until the planned context fits.
                         if _res_by_opt_in and _res_grows and _res_ub_switch != "on":
                             _res_target = int(_effective_ubatch or 0)
                             if is_vulkan_backend and not _vk_kq_mask_fits(

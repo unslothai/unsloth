@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_RESIDENT_UBATCH_VK_UMA: auto (large AMD APUs, default), 1 (any Vulkan GPU or AMD APU), 0 (off)."""
-
 from __future__ import annotations
 
 import sys
@@ -47,7 +45,6 @@ def _as(
     vulkan = False,
     apu = False,
 ):
-    """Make every backend the launch helpers build a Vulkan one and / or an AMD APU."""
     real = placement._backend
     force_vulkan = vulkan
 
@@ -269,7 +266,7 @@ def test_hip_apu_keeps_2048_at_1m_cells(tmp_path, _host, _inkling_log):
     assert not any("stepping down" in line for line in _inkling_log), _inkling_log
 
 
-_STRIX_WIN = [(0, 98_413, 0)]  # AMD CI gfx1151 on Windows: Vulkan reports total 0
+_STRIX_WIN = [(0, 98_413, 0)]
 
 
 def _probe_names(backend, names):
