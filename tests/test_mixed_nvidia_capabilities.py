@@ -1114,7 +1114,9 @@ def test_an_8bit_model_is_never_replicated(monkeypatch):
 def test_a_forced_float32_load_is_not_judged_on_its_temporary_bf16():
     import ast
 
-    src = (Path(__file__).resolve().parents[1] / "unsloth" / "models" / "vision.py").read_text()
+    src = (Path(__file__).resolve().parents[1] / "unsloth" / "models" / "vision.py").read_text(
+        encoding = "utf-8"
+    )
     calls = [
         node
         for node in ast.walk(ast.parse(src))
@@ -1177,7 +1179,7 @@ def test_an_automatic_dtype_inference_load_on_a_gfx10_card_gets_the_upcast_check
 
     src = (
         Path(__file__).resolve().parents[1] / "unsloth" / "models" / "sentence_transformer.py"
-    ).read_text()
+    ).read_text(encoding = "utf-8")
     guards = [
         node
         for node in ast.walk(ast.parse(src))
@@ -1204,7 +1206,7 @@ def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_tra
         monkeypatch, [(12, 0)] * 3, None, None, archs = R9700_AND_IGPU, device_type = "hip"
     )
     src_path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
-    tree = ast.parse(src_path.read_text())
+    tree = ast.parse(src_path.read_text(encoding = "utf-8"))
     found = [
         n
         for n in tree.body
@@ -1244,7 +1246,7 @@ def test_full_eval_rechecks_the_placement_after_moving_the_model(monkeypatch):
         monkeypatch, [(12, 0)] * 3, None, None, archs = R9700_AND_IGPU, device_type = "hip"
     )
     src_path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
-    tree = ast.parse(src_path.read_text())
+    tree = ast.parse(src_path.read_text(encoding = "utf-8"))
     found = [
         n
         for n in tree.body
