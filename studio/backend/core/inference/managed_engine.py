@@ -149,8 +149,7 @@ def _windows_amd_adapter_names() -> list[str] | None:
 
 
 def _windows_rows_matching_hip() -> dict[int, bool] | None:
-    """{GPU id: is discrete} where Windows's AMD adapter list and HIP name the same card; None
-    unless only some do."""
+    """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
         return None

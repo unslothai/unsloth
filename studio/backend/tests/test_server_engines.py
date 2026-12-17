@@ -1590,7 +1590,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     monkeypatch.setattr(
         managed_engine, "support_reason", lambda engine, *ids: checked.extend(ids) or None
     )
-    # True on every Windows host, where Strata still runs natively.
     monkeypatch.setattr(wsl_host, "active", lambda: True)
     monkeypatch.setattr(
         managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1, 2]
@@ -1636,7 +1635,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
     )
     assert managed_engine._windows_rows_matching_hip() is None
-    # Only the integrated Radeon agrees: stepping aside keeps the discrete default.
     swapped_with_igpu = [
         {"index": 0, "name": r9700},
         {"index": 1, "name": "AMD Radeon RX 9070 XT"},
@@ -1649,7 +1647,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
     )
     assert managed_engine._windows_rows_matching_hip() is None
-    # A matching discrete card beside a matching integrated one: the default takes the discrete card.
     four = [*swapped_with_igpu, {"index": 3, "name": r9700}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": four})
     monkeypatch.setattr(
