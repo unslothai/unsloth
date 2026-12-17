@@ -2047,8 +2047,7 @@ function findLatestUserImageBase64(messages: RunMessages): string | undefined {
   return undefined;
 }
 
-// Only pruneOutboundHistory's private array is changed. Keep the saved chat
-// intact for switching back to vision, and keep the entire unfinished turn.
+// Replaces array entries, never message objects, so the saved chat can return to vision.
 function omitEarlierImages(messages: RunMessage[]): boolean {
   let end = messages.length - 1;
   while (end >= 0 && messages[end]?.role !== "user") end -= 1;
@@ -5892,7 +5891,6 @@ export function createOpenAIStreamAdapter(
         visionDisabledByUser: runtime.loadedVisionDisabledByUser,
         mmprojFallbackReason: runtime.mmprojFallbackReason,
       });
-      // A chat that switched to a model without vision keeps going: only a new image is refused.
       const dropEarlierImages =
         imageGateReason !== null && (isExternalRequest || imageModelLoaded);
       // Bound before building the envelope so dropped content is never stringified or reparsed.

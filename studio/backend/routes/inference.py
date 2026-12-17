@@ -11107,8 +11107,7 @@ def _omit_tool_images(messages) -> None:
 
 
 def _image_history_end(messages, is_user_turn = lambda m: m.role == "user") -> int:
-    # Require an assistant reply followed by a newer prompt. A trailing
-    # assistant or consecutive user messages belong to the current turn.
+    # Trailing assistant or consecutive user messages stay in the current turn.
     seen_prompt = False
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
@@ -11120,7 +11119,6 @@ def _image_history_end(messages, is_user_turn = lambda m: m.role == "user") -> i
 
 
 def _omit_image_history_requested(request) -> bool:
-    # Direct callers must explicitly opt in to losing image context.
     return getattr(request, "headers", {}).get("x-unsloth-omit-earlier-images") == "true"
 
 
@@ -13027,8 +13025,7 @@ async def _maybe_auto_switch_model(
     the chat route, the only one an NPU model serves; ``npu_request_check``
     refuses a request an NPU target would reject once loaded, given its catalog entry.
     """
-    # A text-only GGUF reads tool-result images as a note and drops earlier turns', so only audio
-    # or video needs its mmproj.
+    # Text-only GGUFs read tool-result images as a note, so only audio or video needs mmproj.
     gguf_requires_vision = (
         (require_audio_input or require_video) if tool_images_only else require_vision
     )
@@ -37849,8 +37846,7 @@ async def produce_openai_chat_completions(
     _supports_tool_passthrough = getattr(
         llama_backend, "supports_tool_passthrough", llama_backend.supports_tools
     )
-    # Before the route split so both paths treat a tool-result image as a note on text-only GGUF,
-    # and drop earlier turns' images so a chat that switched to it keeps going.
+    # Before the route split so both paths drop earlier images the same way.
     if using_gguf and not llama_backend.is_vision:
         _omit_tool_images(payload.messages)
         if _omit_image_history_requested(request) and _omit_earlier_turn_images(payload.messages):
@@ -48230,7 +48226,6 @@ async def openai_responses(
             _stream_chat_req = _build_chat_request(payload, messages, stream = True)
             _stream_parts = _extract_content_parts(_stream_chat_req.messages, keep_tool_images = True)
             _responses_has_image = _messages_have_image(messages)
-            # A text-only GGUF reads a tool result's image as a note and drops earlier turns', as in chat.
             _tool_images_only = _responses_has_image and not _requires_image_input(
                 messages, request
             )
@@ -51577,8 +51572,6 @@ async def anthropic_messages(
     if _anthropic_top_level_image and not llama_backend.is_vision:
         if _omit_image_history_requested(request):
             _omit_anthropic_earlier_turn_images(payload.messages)
-            # Only the loaded GGUF decides whether images are omitted. Recheck
-            # tool permissions and routing against the actual remaining blocks.
             _anthropic_has_image = _anthropic_request_has_image(payload)
             _anthropic_top_level_image = _anthropic_request_has_image(payload, tool_results = False)
             selected_server_tools = _checked_server_tools(_anthropic_top_level_image)
