@@ -8573,15 +8573,21 @@ def test_hermes_failed_profile_refresh_preserves_manifest(fake_studio, tmp_path,
     assert start._hermes_session_home(home, root / "profiles" / "work") == home
 
 
-@pytest.mark.parametrize("alias", [None, "SOUL.md", "memories", "skills", "skills/personal"])
+@pytest.mark.parametrize(
+    "alias", [None, "SOUL.md", "memories", "skills", "skills/personal", "chain"]
+)
 def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch, alias):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
     if alias:
-        path = user / alias
+        path = user / ("skills" if alias == "chain" else alias)
         external = tmp_path / "external"
         path.rename(external)
         try:
+            if alias == "chain":
+                intermediate = tmp_path / "alias"
+                intermediate.symlink_to(external, target_is_directory = True)
+                external = intermediate
             path.symlink_to(external, target_is_directory = external.is_dir())
         except OSError:
             pytest.skip("needs symlink privilege")
@@ -9134,6 +9140,33 @@ def _seed_hermes_session(home, name):
         db.commit()
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("secondary", [False, True])
+def test_hermes_resume_reuses_relocated_session_directory(
+    fake_studio, tmp_path, monkeypatch, secondary
+):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    homes = _record_hermes_homes(monkeypatch)
+    runner = CliRunner()
+    argv = ["hermes", "--persist"]
+    if secondary:
+        assert runner.invoke(start.start_app, argv).exit_code == 0
+        (root / "active_profile").write_text("work")
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    saved = homes[-1]
+    _seed_hermes_session(saved, "relocated")
+    moved = tmp_path / "storage"
+    saved.rename(moved)
+    try:
+        saved.symlink_to(moved, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    for args in (["--continue"], argv + ["--resume", "relocated"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert homes[-1].samefile(moved)
 
 
 def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_path, monkeypatch):

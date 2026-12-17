@@ -7496,8 +7496,8 @@ def _hermes_session_home(
         if candidate != home and not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
             continue
         with contextlib.suppress(OSError, RuntimeError):
-            if candidate.is_symlink() or _is_junction(candidate):
-                continue
+            # A saved database may itself be relocated behind a symlink or
+            # junction. Its manifest still has to identify the requested source.
             recorded = previous if candidate == home else _hermes_saved_source(candidate)
             if recorded == source:
                 exact.append(candidate)
@@ -7534,6 +7534,27 @@ def _hermes_link_target(path: Path) -> Path:
     return path.parent / value
 
 
+def _hermes_link_crosses_home(link: Path, root: Path) -> bool:
+    # Resolving the final destination hides intermediate links through the
+    # saved home. Inspect each link in the target and its parent directories.
+    pending = [link]
+    visited = set()
+    while pending:
+        current = pending.pop()
+        info = current.lstat()
+        identity = (info.st_dev, info.st_ino)
+        if identity in visited:
+            continue
+        visited.add(identity)
+        dest = _hermes_link_target(current)
+        for part in (dest, *dest.parents):
+            if _same_hermes_path(part, root):
+                return True
+            if part.is_symlink() or _is_junction(part):
+                pending.append(part)
+    return False
+
+
 def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
     # Only inspect entries that would change. Normal overlay links already
     # pointing at their native files are left untouched on every launch.
@@ -7544,9 +7565,7 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
     }
     if not saved:
         return set()
-    # Follow independent native directory links once. A path through an
-    # intermediate alias can depend on the saved layout even when its final
-    # referent is outside it, so leave those layouts alone.
+    # Follow independent native directory links once.
     root = home.resolve()
     pending = [source / name for name in _HERMES_USER_FILES]
     visited = set()
@@ -7555,9 +7574,9 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
         if path.is_symlink() or _is_junction(path):
             dest = path.resolve(strict = False)
             if (
-                dest != Path(os.path.abspath(_hermes_link_target(path)))
-                or dest.is_relative_to(root)
+                dest.is_relative_to(root)
                 or root.is_relative_to(dest)
+                or _hermes_link_crosses_home(path, root)
             ):
                 return saved
             path = dest
