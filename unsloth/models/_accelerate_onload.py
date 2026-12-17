@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 """Onloads accelerate-offloaded weights for Unsloth's fast decoder paths.
 
 A device_map that puts a decoder layer (or the final norm / lm_head) on "cpu" or "disk" makes accelerate park

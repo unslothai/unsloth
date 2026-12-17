@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 """A device_map that offloads a decoder layer to cpu / disk leaves its weights on meta until each submodule's own
 accelerate hook runs. Unsloth's fast paths read submodule weights directly (fast_rms_layernorm(layer.input_layernorm,
 X), fused LoRA, the decode loop), so the Triton kernels got a meta pointer: "illegal memory access". These tests run
