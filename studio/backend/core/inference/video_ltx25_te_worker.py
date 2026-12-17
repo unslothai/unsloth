@@ -782,8 +782,7 @@ def _to_device(tensor: Any, device: Any) -> Any:
     return tensor.to(device, copy = True, non_blocking = pinned)
 
 
-# ROCm's direct copy from file-backed host pages stalls when the host is short of memory (RX 9060 XT, 15 GiB host),
-# so on a short host mapped weights go through a small anonymous buffer; a roomy host keeps the faster direct copy.
+# ROCm's direct copy from file-backed pages stalls on a short host, so mapped weights bounce through a small buffer.
 ROCM_BOUNCE_ENV = "UNSLOTH_LTX25_TE_ROCM_BOUNCE"
 _BOUNCE_BYTES = 64 << 20
 _BOUNCE = {"on": False}
@@ -802,7 +801,7 @@ def _bounce_for_encode(model: Any, device: Any) -> bool:
     ):
         return True
     try:
-        # Mapped tensors included (``_owned_tensors`` skips them). Two copies: MemAvailable counts cached file pages as free.
+        # Mapped tensors count (unlike _owned_tensors); MemAvailable counts cached file pages as free, so two copies.
         return not _host_fits(_onload_host_tensors(model), copies = 2, floor_only = True)
     except Exception:  # noqa: BLE001
         return True

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routing of the LTX-2.5 encoder worker's ROCm bounce buffer; the CPU stands in for the card, so only routing is tested."""
-
 from __future__ import annotations
 
 import warnings
@@ -116,7 +114,6 @@ def test_file_backed_spans_read_proc_maps(tmp_path):
 def test_short_hosts_only_and_the_env_override(monkeypatch):
     model = torch.nn.Linear(64, 64)
     need = sum(p.numel() * p.element_size() for p in model.parameters())
-    # Shared-mapped weights are skipped by ``_owned_tensors`` but the onload still copies them.
     monkeypatch.setattr(worker, "_owned_tensors", lambda model: [])
     reserve = 1 << 20
     headroom = {"available": 0}
@@ -125,7 +122,6 @@ def test_short_hosts_only_and_the_env_override(monkeypatch):
     )
     monkeypatch.delenv(worker.ROCM_BOUNCE_ENV, raising = False)
     monkeypatch.setattr(worker, "_rocm_bounce_wanted", lambda device: True)
-    # Under two copies above the floor still bounces (MemAvailable counts cached file pages as free); two copies go direct.
     headroom["available"] = reserve + need * 3 // 2
     assert worker._bounce_for_encode(model, "cuda") is True
     headroom["available"] = reserve + need * 2
