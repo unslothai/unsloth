@@ -1088,13 +1088,17 @@ def as_named_state(
     return named
 
 
-def _bnb_import(inner, state_dict):
+def _bnb_import(
+    inner,
+    state_dict,
+    move_to_device = True,
+):
     """torch Adam state (float32 moments, whole or this rank's slices) into a bitsandbytes Adam: each moment is
     quantized into the 8-bit blocks (or copied into the 32-bit state) the optimizer allocates itself."""
     from .fsdp2_bnb_optim import _LocalShardMixin, is_local_shard_bnb_optimizer
 
     if is_local_shard_bnb_optimizer(inner):
-        return type(inner).load_state_dict(inner, state_dict)
+        return type(inner).load_state_dict(inner, state_dict, move_to_device = move_to_device)
     vars(inner).pop(
         "_unsloth_flat_plans", None
     )  # Unsloth's fused 8-bit AdamW repacks from the new state
@@ -1112,7 +1116,9 @@ def _bnb_import(inner, state_dict):
     ]
     with torch.no_grad():
         for index, saved in state_dict["state"].items():
-            _LocalShardMixin._import_state(inner, *slots[index], saved)
+            _LocalShardMixin._import_state(
+                inner, *slots[index], saved, move_to_device = move_to_device
+            )
     return None
 
 
