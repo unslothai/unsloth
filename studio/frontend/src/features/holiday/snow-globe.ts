@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The holiday dialog's header: Michael's scene inside a three.js glass globe. Tap to shake it,
-// drag to turn it. It only renders while something moves: once the snow settles the loop stops
-// until the next shake, so an open dialog idles at zero frames. Loaded with the dialog only.
-
 import {
   ACESFilmicToneMapping,
   AmbientLight,
@@ -123,7 +119,6 @@ export function createSnowGlobe(
   renderer.toneMappingExposure = 1.05;
 
   const scene = new Scene();
-  // A soft studio room for reflections, so the lacquer and gold read as real materials.
   const pmrem = new PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTex;
@@ -135,7 +130,6 @@ export function createSnowGlobe(
   const sun = new DirectionalLight(0xfff4e6, 2.0);
   sun.position.set(-2, 3, 4);
   scene.add(sun);
-  // A cool rim from behind, to separate the globe from a dark dialog.
   const rimLight = new DirectionalLight(0xcfe3ff, 1.1);
   rimLight.position.set(2.5, 1.5, -3);
   scene.add(rimLight);
@@ -143,7 +137,6 @@ export function createSnowGlobe(
   const globe = new Group();
   scene.add(globe);
 
-  // The art stands on the snow and is clipped to the inside of the glass.
   const loader = new TextureLoader();
   let artTex: Texture | null = null;
   const artMat = new ShaderMaterial({
@@ -206,10 +199,8 @@ export function createSnowGlobe(
     metalness: 0.0,
     clearcoat: 0.3,
     clearcoatRoughness: 0.35,
-    // Lacquer, not chrome: a little studio reflection, so the plinth keeps its colour.
     envMapIntensity: 0.3,
   });
-  // A low turned plinth (top under the ring at -0.77): a short neck, a soft waist, a rounded lip.
   const profile = [
     [0.0, -1.0],
     [0.86, -1.0],
@@ -231,11 +222,9 @@ export function createSnowGlobe(
   const ring = new Mesh(new TorusGeometry(0.815, 0.03, 16, 72), ringMat);
   ring.rotation.x = Math.PI / 2;
   ring.position.y = -0.775;
-  // A fine gold band where the waist meets the lip.
   const trim = new Mesh(new TorusGeometry(0.885, 0.012, 10, 72), ringMat);
   trim.rotation.x = Math.PI / 2;
   trim.position.y = -0.93;
-  // A soft contact shadow under the plinth.
   const shadowTex = (() => {
     const c = document.createElement("canvas");
     c.width = c.height = 64;
@@ -262,7 +251,6 @@ export function createSnowGlobe(
   shadow.scale.set(1, 0.55, 1);
   shadow.position.y = -1.005;
 
-  // Snow inside the water: a few hundred points, stepped on the CPU only while the loop runs.
   const pos = new Float32Array(N * 3);
   const vel = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
@@ -352,7 +340,6 @@ export function createSnowGlobe(
       wobble > 0.002 ||
       Math.abs(rotTarget - globe.rotation.y) > 0.001;
     quietFor = moving ? 0 : quietFor + dt;
-    // Sleep once everything has settled; a shake or a drag wakes it.
     if (quietFor < 0.2 && !document.hidden) {
       raf = requestAnimationFrame(frame);
     }

@@ -3,7 +3,6 @@
 
 import { memo } from "react";
 
-// Red and green with a little gold, from the Drive ornaments.
 const COLORS = [
   "#d93a2b",
   "#3ec95a",
@@ -13,8 +12,6 @@ const COLORS = [
   "#f0b020",
 ];
 const COUNT = 9;
-// viewBox units; the svg spans the logo lockup's width and keeps this aspect ratio, so the
-// string grows and shrinks with the UI font scale like the wordmark does.
 const WIDTH = 180;
 const TOP = 1.5;
 const SAG = 3.5;
@@ -26,11 +23,6 @@ const WIRE = Array.from(
   (_, i) => ` Q${(i + 0.5) * span} ${TOP + SAG * 2} ${(i + 1) * span} ${TOP}`,
 ).join("");
 
-/**
- * A mini string of lights hung under the "unsloth" lockup, from the logo to the beta badge.
- * Christmas only, on by default. Static SVG: the twinkle is a CSS opacity animation on each
- * bulb's glow, which the compositor runs without layout.
- */
 export const HolidayLights = memo(function HolidayLights() {
   return (
     <svg

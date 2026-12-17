@@ -59,7 +59,6 @@ function ThemeChip({
   );
 }
 
-// The sidebar row's gift: a red box with a green ribbon (.holiday-gift-chip in index.css).
 function HolidayChip() {
   return (
     <span
@@ -142,7 +141,6 @@ export function ColorThemeSelect() {
   const renderItem = (id: ColorThemeId) => (
     <DropdownMenuItem
       key={id}
-      // Holiday picks remember the palette to restore when the season ends.
       onSelect={() =>
         isHolidayThemeId(id) ? pickHolidayTheme(id) : setPalette(id)
       }

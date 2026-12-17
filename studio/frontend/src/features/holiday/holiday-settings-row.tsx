@@ -15,7 +15,6 @@ import {
 } from "./holiday-store";
 import { seasonId } from "./season";
 
-/** Both switches also bring the theme back after "Remove now". */
 function useHolidayRowToggle() {
   const removed = useHolidayStore((s) => s.removedSeason) === seasonId();
   const phase = useCalendarHolidayPhase();
@@ -24,7 +23,6 @@ function useHolidayRowToggle() {
   return { phase, visible, toggle };
 }
 
-/** Settings > Appearance > Theme, like Halloween's Trick or treat row. Shown only in season. */
 export function HolidaySettingsRow() {
   const t = useT();
   const { phase, visible, toggle } = useHolidayRowToggle();
@@ -43,7 +41,6 @@ export function HolidaySettingsRow() {
   );
 }
 
-/** Sidebar navigation list row; not draggable, it always sits after the tabs. Shown only in season. */
 export function HolidayNavSettingsRow() {
   const t = useT();
   const { phase, visible, toggle } = useHolidayRowToggle();

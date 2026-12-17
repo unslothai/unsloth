@@ -60,7 +60,6 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const { q } = useSearch({ strict: false });
   const isLoginMode = mode === "login";
   const holiday = useHolidayGreetings();
-  // Picked once, so a re-render does not swap the sloth.
   const [holidaySloth] = useState(() => (holiday ? pickHolidaySloth(holiday) : null));
   const loginSloth = isLoginMode ? holidaySloth : null;
   const [showPassword, setShowPassword] = useState(false);

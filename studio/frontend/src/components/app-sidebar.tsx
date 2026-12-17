@@ -1390,7 +1390,6 @@ function AudioRailFlyout(props: RailFlyoutProps<AudioWorkflowId>) {
   );
 }
 
-// The holiday dialog and its three.js globe load on first open only.
 const HolidayDialog = lazy(() =>
   import("@/features/holiday/holiday-dialog").then((m) => ({
     default: m.HolidayDialog,
@@ -1419,7 +1418,6 @@ export function AppSidebar() {
   const holidayPhase = useHolidaySeason();
   const showHolidayRow = useHolidayRowVisible(holidayPhase);
   const { lights: holidayLights } = useHolidayDecor();
-  // Mounted on first open, then kept so closing animates out.
   const [holidayOpen, setHolidayOpen] = useState<boolean | null>(null);
   const { pathname, search, href } = useRouterState({
     select: (s) => ({
@@ -6404,7 +6402,6 @@ export function AppSidebar() {
       <SidebarHeader
         className={cn(
           "relative",
-          // Room for the mini string of lights hanging under the logo lockup.
           holidayLights && "mb-[calc(6px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:mb-0",
           usesCustomTitlebar
             ? "shrink-0 p-0 pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-padding-top,11px))]"

@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Fireside's hearth on a 2D canvas filling `host`: a low particle fire along the floor (soft sprites,
- * white-gold at the base cooling to red at the tips), embers rising above it and an occasional crackle.
- */
-
 export type Embers = { destroy: () => void };
 
 type Ember = {
@@ -23,14 +18,11 @@ type Ember = {
 
 const FPS = 30;
 const MAX_DPR = 1.5;
-// Steady embers per second, and the most alive at once, so a tall sidebar never turns into a blaze.
 const RATE = 4;
 const MAX = 34;
 
-// Flame tongues per second and the most alive at once.
 const FLAME_RATE = 110;
 const FLAME_MAX = 170;
-// A flame's colour as it rises: hot base, orange body, red tip, smoke-dark end.
 const FLAME_STOPS: [number, number, number][] = [
   [255, 246, 214],
   [255, 214, 120],
@@ -53,7 +45,6 @@ type Flame = {
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
-// One soft round sprite per colour stop, drawn once; flames are stamped with these.
 function sprites(): HTMLCanvasElement[] {
   return FLAME_STOPS.map(([r, g, b]) => {
     const c = document.createElement("canvas");
@@ -79,7 +70,6 @@ function sprites(): HTMLCanvasElement[] {
   });
 }
 
-// Where along the floor the fire burns: a broad bed towards the edge, densest a little in from it.
 function bedX(w: number): number {
   const left = w * 0.3;
   const right = w - 6;
@@ -87,7 +77,6 @@ function bedX(w: number): number {
   return left + (right - left) * (0.25 + t * 0.75);
 }
 
-// White-gold while fresh, cooling through orange to a dull red as it dies.
 function color(t: number): [number, number, number] {
   if (t < 0.25) {
     const k = t / 0.25;
@@ -103,7 +92,6 @@ function color(t: number): [number, number, number] {
 
 function ember(w: number, h: number, spark: boolean, x?: number): Ember {
   return {
-    // Most rise from near the fire in the corner, a few from across the floor.
     x: x ?? (Math.random() < 0.7 ? w - rand(8, Math.min(70, w)) : rand(0, w)),
     y: h - rand(0, 14),
     vx: spark ? rand(-60, 60) : rand(-6, 6),
@@ -117,14 +105,12 @@ function ember(w: number, h: number, spark: boolean, x?: number): Ember {
   };
 }
 
-// Window mode: a few embers drifting up through the whole page, Fireside's stand-in for snow.
 const AMBIENT_DENSITY = 1 / 70000;
 const AMBIENT_MAX = 22;
 
 function drifter(w: number, h: number, seed: boolean): Ember {
   return {
     x: rand(0, w),
-    // At start, scatter through the window so it never opens empty; later, rise from below.
     y: seed ? rand(h * 0.2, h) : h + rand(0, 20),
     vx: rand(-5, 5),
     vy: rand(-34, -14),
@@ -181,7 +167,6 @@ export function createEmbers(
       return;
     }
     lastDraw = now;
-    // A hidden tab or a long stall should not dump a backlog of embers at once.
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
 
@@ -214,7 +199,6 @@ export function createEmbers(
     }
     nextCrack -= dt;
     if (!ambient && nextCrack <= 0) {
-      // The crack: a log pops and throws a handful of quick sparks from one spot.
       const x = w - rand(10, Math.min(60, w));
       for (let i = 0, n = Math.round(rand(5, 10)); i < n; i++) {
         embers.push(ember(w, h, true, x + rand(-4, 4)));
@@ -223,8 +207,6 @@ export function createEmbers(
     }
 
     ctx.clearRect(0, 0, w, h);
-    // Additive light reads as fire on dark; on a light sidebar it would wash out, so the flames
-    // multiply in there (deepening the page to orange) while the embers still glow on top.
     const dark = document.documentElement.classList.contains("dark");
 
     flameCarry += ambient ? 0 : FLAME_RATE * dt;
@@ -242,7 +224,6 @@ export function createEmbers(
       flameCarry -= 1;
     }
     flameCarry = Math.min(flameCarry, 1);
-    // Additive on dark; multiplied into a light sidebar so it deepens it rather than washing out.
     ctx.globalCompositeOperation = dark ? "lighter" : "multiply";
     const time = now / 1000;
     flames = flames.filter((f) => {
@@ -251,7 +232,6 @@ export function createEmbers(
         return false;
       }
       const t = f.age / f.life;
-      // Flames narrow and lick sideways as they rise.
       f.y += f.vy * dt * (1 + t * 0.6);
       const lick =
         Math.sin(time * 7 + f.seed) * 2.2 +
@@ -285,7 +265,6 @@ export function createEmbers(
       e.y += e.vy * dt;
       const t = e.age / e.life;
       const [r, g, b] = color(t);
-      // Fade in fast, flicker, fade out slowly.
       const flicker = 0.75 + 0.25 * Math.sin(e.age * 18 + e.phase);
       const a = Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker;
       ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a * 0.22})`;

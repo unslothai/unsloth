@@ -29,16 +29,11 @@ export const HOLIDAY_STORAGE_KEY = "unsloth_holiday";
 
 type HolidayState = {
   greetings: boolean;
-  /** Falling snow only (the chat page's Hide snow pill and the dialog's switch). */
   snow: boolean;
-  /** Rising embers over the window; null until the user picks, which means on for Fireside without snow. */
   embers: boolean | null;
-  /** The composer's frost, snowcap and holly. */
   frost: boolean;
   lights: boolean;
-  // Season the theme was removed for; it stays off until next December.
   removedSeason: string | null;
-  // Season the sidebar row was hidden for (the X on the row); the theme itself stays.
   rowHiddenSeason: string | null;
   restorePalette: ColorThemeId | null;
   setGreetings: (on: boolean) => void;
@@ -109,7 +104,6 @@ export const useHolidayStore = create<HolidayState>()(
   ),
 );
 
-// Another tab can remove the theme or pick the palette to restore; reread before acting on it.
 syncAcrossWindows(useHolidayStore);
 
 export function pickHolidayTheme(id: HolidayThemeId): void {
@@ -117,7 +111,6 @@ export function pickHolidayTheme(id: HolidayThemeId): void {
   if (!isHolidayThemeId(current)) {
     useHolidayStore.setState({ restorePalette: current });
   }
-  // Picking one after "Remove now" turns the season back on, else it is undone at once.
   useHolidayStore.setState({ removedSeason: null });
   setPalette(id);
 }
@@ -146,12 +139,10 @@ export function hideHolidayRow(now: Date = new Date()): void {
   useHolidayStore.setState({ rowHiddenSeason: seasonId(now) });
 }
 
-/** Settings switch: brings the row back, and the theme with it if it was removed. */
 export function showHolidayRow(): void {
   useHolidayStore.setState({ rowHiddenSeason: null, removedSeason: null });
 }
 
-// One shared clock for every consumer: re-read at each phase boundary and when the window wakes.
 let livePhase: HolidayPhase | null = holidayPhase();
 const phaseListeners = new Set<() => void>();
 let phaseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -189,7 +180,6 @@ function subscribePhase(cb: () => void): () => void {
   };
 }
 
-/** The calendar's phase, even after "Remove now": settings use it so the theme can come back. */
 export function useCalendarHolidayPhase(): HolidayPhase | null {
   return useSyncExternalStore(
     subscribePhase,
@@ -198,21 +188,15 @@ export function useCalendarHolidayPhase(): HolidayPhase | null {
   );
 }
 
-/** The live phase; null out of season or after "Remove now". */
 export function useHolidayPhase(): HolidayPhase | null {
   const removed = useHolidayStore((s) => s.removedSeason);
   const phase = useCalendarHolidayPhase();
   return phase && removed !== seasonId() ? phase : null;
 }
 
-/**
- * Mounted once (sidebar). Holiday palettes are opt-in only: in season nothing is applied;
- * out of season, or after "Remove now", it puts the pre-holiday palette back.
- */
 export function useHolidaySeason(): HolidayPhase | null {
   const phase = useHolidayPhase();
   const { palette } = usePalette();
-  // Before the account's saved palette arrives, the local one may be stale: decide nothing yet.
   const hydrated = usePersonalizationHydrated();
   useEffect(() => {
     if (!hydrated) {
@@ -236,11 +220,6 @@ export function useHolidayGreetings(): HolidayPhase | null {
   return on ? phase : null;
 }
 
-/**
- * Snow and lights dress a holiday palette only, as Halloween's decorations did. The sign-in page
- * passes `anyPalette`: before sign-in the account's palette is not known yet.
- */
-/** The user's ember choice, else the default: on for Fireside when snow is off. */
 export function emberChoice(
   pick: boolean | null,
   palette: string,
@@ -251,7 +230,6 @@ export function emberChoice(
 
 export function useHolidayDecor(anyPalette = false): {
   phase: HolidayPhase | null;
-  /** In season, not removed, and on a holiday palette (or `anyPalette`). */
   dressed: boolean;
   snow: boolean;
   embers: boolean;

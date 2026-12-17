@@ -43,7 +43,6 @@ import type { SnowGlobe } from "./snow-globe";
 
 const GLOBE_SCENE: Record<HolidayPhase, string> = {
   christmas: publicAssetUrl("Sloth emojis/holiday globe scene.webp"),
-  // The Drive art is all Christmas; winter keeps the cocoa sloth from the greetings.
   winter: publicAssetUrl("Sloth emojis/large sloth drink.png"),
 };
 
@@ -62,7 +61,6 @@ function Row({
   description?: string;
   onClick: () => void;
   trailing: ReactNode;
-  /** Set for on/off rows: the row is then announced as a switch. */
   checked?: boolean;
 }) {
   return (
@@ -89,7 +87,6 @@ function Row({
   );
 }
 
-// A chevron's arms carry its weight, so nudge it 1px towards the point to look centred.
 function ArrowBadge() {
   return (
     <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
@@ -101,8 +98,7 @@ function ArrowBadge() {
   );
 }
 
-// The whole row is the switch (role="switch" on its button), so this is only its picture:
-// a real Switch here would nest a button in a button.
+// Picture only: the row is the switch, and a real Switch would nest a button in a button.
 function Toggle({ checked }: { checked: boolean }) {
   const state = checked ? "checked" : "unchecked";
   return (
@@ -119,8 +115,7 @@ function Toggle({ checked }: { checked: boolean }) {
   );
 }
 
-// Frosted composer: "snow-cover" from UIX Icons (MIT, github.com/mdrakibshekh/uix-icons), with
-// its bottom line removed and the rest moved down to sit centred.
+// "snow-cover" from UIX Icons (MIT, github.com/mdrakibshekh/uix-icons), modified.
 const SnowCappedBoxIcon: IconSvgElement = [
   [
     "path",
@@ -136,8 +131,6 @@ const SnowCappedBoxIcon: IconSvgElement = [
   ],
 ];
 
-// Each circle is a crop of its theme in its own colours: the sidebar, its motif edge (.holiday-preview-edge
-// in index.css) and the page beside it.
 function ThemeGrid({ ids }: { ids: readonly HolidayThemeId[] }) {
   const { palette } = usePalette();
   const { resolved } = useTheme();
@@ -198,7 +191,6 @@ function reducedMotion(): boolean {
   );
 }
 
-/** three.js is fetched when the dialog first opens and released when it closes. */
 function Globe({
   phase,
   onShake,
@@ -209,7 +201,6 @@ function Globe({
   const { palette } = usePalette();
   const { resolved } = useTheme();
 
-  // Built once per open; the scene and colours update in the effects below.
   const initial = useRef({ phase, onShake });
   useEffect(() => {
     const host = hostRef.current;
@@ -241,14 +232,12 @@ function Globe({
       globeRef.current?.destroy();
       globeRef.current = null;
     };
-    // The globe lives as long as the dialog; scene and colours update below.
   }, []);
 
   useEffect(() => {
     globeRef.current?.setScene(GLOBE_SCENE[phase]);
   }, [phase]);
 
-  // The base takes the palette's accent; the ring its second colour.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-read the CSS variables when the palette or mode flips.
   useEffect(() => {
     if (globeRef.current) {
@@ -271,7 +260,6 @@ function Globe({
 function applyColors(globe: SnowGlobe) {
   const css = getComputedStyle(document.documentElement);
   const accent = css.getPropertyValue("--th-accent").trim() || "#1f7a2c";
-  // At Christmas the ring takes the palette's opposite colour (index.css), so the globe is red and green.
   const second =
     css.getPropertyValue("--holiday-counter").trim() ||
     css.getPropertyValue("--th-chart-2").trim() ||
@@ -335,7 +323,6 @@ export function HolidayDialog({
         className="gap-0 overflow-hidden px-0 pt-0 pb-0 sm:max-w-[min(calc(560px*var(--ui-space-scale,1)),calc(100%-2rem))]"
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-56 max-h-full bg-[radial-gradient(110%_100%_at_50%_0%,color-mix(in_oklab,var(--primary)_22%,transparent),transparent_70%)]" />
-        {/* Scrolls inside the box, so the fade mask (index.css) leaves the dialog's own edges solid. */}
         <div
           data-slot="holiday-dialog-scroll"
           className="relative min-h-0 max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] overflow-y-auto overflow-x-hidden"

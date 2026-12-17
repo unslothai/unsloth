@@ -32,7 +32,6 @@ export const FLAVOR_THEME_IDS = [
   "pina-paraiso",
 ] as const;
 
-// Seasonal: offered from 1 Dec to the end of February (features/holiday), then they fall back to Standard.
 export const HOLIDAY_THEME_IDS = [
   "evergreen",
   "candy-cane",

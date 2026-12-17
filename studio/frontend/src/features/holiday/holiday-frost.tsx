@@ -7,8 +7,6 @@ import { useTheme } from "../settings/stores/theme-store";
 import { HolidaySnowBand } from "./holiday-snow";
 import { useHolidayDecor } from "./holiday-store";
 
-// Where the six glints sit, near the crystal corners, and their delays. Physical sides: the
-// layer itself is mirrored in RTL (index.css), which carries the glints with it.
 const GLINTS = [
   { left: "4%", bottom: "16%", delay: 0 },
   { left: "12%", bottom: "38%", delay: 1.7 },
@@ -18,7 +16,6 @@ const GLINTS = [
   { right: "3%", bottom: "22%", delay: 2.4 },
 ] as const;
 
-/** Two holly leaves and three berries. Static SVG; sits on the snowcap's start end by default. */
 export function HolidayHolly({
   className = "holiday-holly",
 }: {
@@ -60,18 +57,11 @@ export function HolidayHolly({
   );
 }
 
-/**
- * Holiday dressing for a composer, rendered inside `.unsloth-composer-surface`: a snowcap
- * on the top edge, holly at Christmas, rime in two corners, an icy inner edge and six glints (the frost setting),
- * and with `snowBand`, on the new-chat screen, snow falling onto the cap from above (the
- * snow setting). The rime tiles are painted once per mode by frost-texture.ts (loaded on use).
- */
 export const HolidayComposerFrost = memo(function HolidayComposerFrost({
   snowBand = false,
 }: {
   snowBand?: boolean;
 }) {
-  // The holly sits on 40% of composers, rolled once per mount (each new chat), like the greeting's.
   const [holly] = useState(() => Math.random() < 0.4);
   const { frost, phase } = useHolidayDecor();
   const welcome = useChatWelcomeShown();

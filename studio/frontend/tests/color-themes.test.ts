@@ -17,7 +17,6 @@ const read = (path: string) =>
   readFileSync(new URL(path, import.meta.url), "utf8");
 
 const indexCss = read("../src/index.css");
-// Palettes with their own seed blocks in index.css: the flavors and the seasonal ones.
 const SEEDED_THEME_IDS = [...FLAVOR_THEME_IDS, ...HOLIDAY_THEME_IDS];
 const themeBoot = read("../public/theme-boot.js");
 const backendSettings = read("../../backend/routes/settings.py");

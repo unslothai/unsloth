@@ -6,10 +6,6 @@ import { usePalette } from "../settings/stores/theme-store.ts";
 import type { Embers } from "./fireside-embers.ts";
 import { useHolidayDecor } from "./holiday-store.ts";
 
-/**
- * Fireside's hearth in the foot of the sidebar: a low fire behind the footer, embers that rise and
- * crackle, and warm light breathing up the sidebar. The canvas engine loads only on Fireside.
- */
 export function HolidayFireside() {
   const { dressed } = useHolidayDecor();
   const { palette } = usePalette();
@@ -49,7 +45,6 @@ export function HolidayFireside() {
   );
 }
 
-/** Fireside's stand-in for the window snow: a few embers drifting up through the page. */
 export function HolidayEmberWindow({
   className,
   testId,

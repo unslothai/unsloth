@@ -24,7 +24,6 @@ test("every flake falls at a visible pace: even the slowest crosses a 1080p wind
 test("a flake moves down by its speed in px/s, whatever the window height", () => {
   const f: Flake = { x: 0.5, seed: 0.1, depth: 0.5, speed: 60 };
   for (const h of [600, 1080, 2160]) {
-    // Hold the gust still so only the fall changes.
     const [, y0] = flakeAt(f, 10, 1200, h, 0);
     const [, y1] = flakeAt(f, 11, 1200, h, 0);
     assert.ok(Math.abs(y1 - y0 - 60) < 1e-6, `h=${h}: moved ${y1 - y0}`);

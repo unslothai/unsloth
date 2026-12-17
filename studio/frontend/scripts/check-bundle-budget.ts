@@ -11,10 +11,6 @@ const DIST = resolve(HERE, "..", "dist");
 
 export const BUDGET = {
   // Keep the prior headroom when measured startup imports move out of the entry graph.
-  // +6.5 KB for the seasonal holiday theme: 11 palettes (meta the appearance store reads at boot),
-  // the season store, its strings, the composer frost and the sidebar lights. Its snow engine, rime
-  // painter, dialog and three.js globe all load on demand.
-  // Measured on the same machine: main 1244.7 KB -> 1251.0 KB eager transfer.
   transferBytes: 1_278_376,
   rawBytes: 3_971_182,
 };

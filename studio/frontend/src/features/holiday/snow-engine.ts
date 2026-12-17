@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Falling snow: one WebGL draw call a frame. Every flake's path is a function of time in the
-// vertex shader, so the CPU uploads nothing per frame; a 2D canvas runs the same paths where
-// compositing is in software. Loaded on demand (holiday-snow.tsx), never on the startup path.
-
 export type SnowOptions = {
   color: string;
-  /** Draw one still frame and stop (reduced motion). */
   still: boolean;
   software: boolean;
-  /**
-   * A band above the composer instead of the whole window: denser, slower flakes that fade out
-   * over the last few px, as if settling on the composer's snowcap.
-   */
   band?: boolean;
-  /** Whole-window ambient snow on every page: a few slow flakes, never a flurry. */
   sparse?: boolean;
 };
 
@@ -27,20 +17,15 @@ export type Snow = {
 
 const FPS = 30;
 const MAX_DPR = 1.5;
-// Flakes per CSS pixel of area, capped so a 4K window costs the same as a laptop. The band is a
-// small strip, so it can afford a denser fall.
 const DENSITY = 1 / 10000;
 const BAND_DENSITY = 1 / 12000;
 const SPARSE_DENSITY = 1 / 90000;
 const SPARSE_MAX = 18;
-// A band flake fades out over this many px above the band's bottom edge (the snowcap).
 const LAND = 10;
 const MAX_FLAKES = 180;
-// Shared by both renderers: the window is padded so a flake leaves fully before it wraps.
 const PAD = 30;
 const SPRITE = 64;
 
-/** speed is in CSS px per second, so a flake crosses any window height at the same pace. */
 export type Flake = { x: number; seed: number; depth: number; speed: number };
 
 export function makeFlakes(n: number, band = false, sparse = false): Flake[] {
@@ -50,9 +35,6 @@ export function makeFlakes(n: number, band = false, sparse = false): Flake[] {
       x: Math.random(),
       seed: Math.random(),
       depth,
-      // Window: far flakes 22-40 px/s, near ones 70-125, so parallax reads as depth. The band
-      // is a few hundred px tall, so it falls gently: 14-52 px/s.
-      // Sparse: 10-53 px/s, so a flake takes many seconds to cross the window.
       speed: band
         ? 14 + depth * 30 + Math.random() * 8
         : sparse
@@ -62,17 +44,14 @@ export function makeFlakes(n: number, band = false, sparse = false): Flake[] {
   });
 }
 
-/** Point size in CSS px for a flake at this depth: small crystals, near ones a little bigger. */
 export function flakeSize(depth: number): number {
   return 5 + depth * 6;
 }
 
-/** A band flake's opacity factor at height y: 1 above the snowcap, fading to 0 on it. */
 export function landing(y: number, h: number): number {
   return Math.min(1, Math.max(0, (h - y) / LAND));
 }
 
-/** Six spokes with a V on each, in the Drive art's style; one V reads cleanly at 5-11px. */
 function drawFlake(ctx: CanvasRenderingContext2D, size: number, color: string) {
   const c = size / 2;
   const r = size * 0.42;
@@ -113,7 +92,6 @@ function sprite(color: string): HTMLCanvasElement {
   return c;
 }
 
-/** GLSL mod(): always non-negative, unlike %. */
 function mod(a: number, n: number): number {
   return a - n * Math.floor(a / n);
 }
@@ -126,15 +104,10 @@ function rgb(color: string): [number, number, number] {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
-/** A slow shared gust (px) that drifts the whole field together; mirrored in the shader. */
 function gust(t: number): number {
   return Math.sin(t * 0.11 + 1.3) * 70 + Math.sin(t * 0.27) * 22;
 }
 
-/**
- * Where a flake is at `t` seconds in a `w` x `h` window: the 2D renderer's path, and the same
- * maths the vertex shader runs. Both axes wrap through the window plus PAD.
- */
 export function flakeAt(
   f: Flake,
   t: number,
@@ -151,8 +124,6 @@ export function flakeAt(
   return [x, y];
 }
 
-// Shared by both renderers so a flake falls the same way in each. y and x both wrap through
-// the window plus PAD, so a gust never empties one side; near flakes drift and sway more.
 const VERT = `
 attribute vec4 aFlake; // x (0..1), seed, depth (0 far..1 near), speed (px/s)
 uniform float uTime, uPx, uPad, uLand;
@@ -317,7 +288,6 @@ function create2D(
         if (fade <= 0) {
           continue;
         }
-        // Unrotated here: the software path keeps to plain image draws.
         const s = flakeSize(f.depth);
         ctx.globalAlpha = (0.4 + f.depth * 0.55) * fade;
         ctx.drawImage(img, x - s / 2, y - s / 2, s, s);
@@ -325,12 +295,10 @@ function create2D(
       ctx.globalAlpha = 1;
     },
     () => {
-      // A 2D context holds no GPU objects to free.
     },
   );
 }
 
-/** Frame pacing, sizing, visibility and teardown shared by both renderers. */
 function loop(
   canvas: HTMLCanvasElement,
   initial: SnowOptions,
@@ -351,7 +319,6 @@ function loop(
   let px = 1;
   let raf = 0;
   let last = 0;
-  // A random phase so a reload does not restart every flake at the top.
   const start = performance.now() - Math.random() * 60_000;
   const frameMs = 1000 / FPS;
 
@@ -382,7 +349,6 @@ function loop(
     px = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     canvas.width = Math.max(1, Math.round(w * px));
     canvas.height = Math.max(1, Math.round(h * px));
-    // Resizing clears the canvas: repaint now so a still frame or a paused tab is not left blank.
     paint(performance.now());
   };
   const ro = new ResizeObserver(resize);
@@ -409,7 +375,6 @@ function loop(
   };
 }
 
-/** Mounts a canvas in `host` and starts the snow; destroy() removes it again. */
 export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
   const area =
     (host.clientWidth || window.innerWidth) *

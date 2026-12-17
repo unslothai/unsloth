@@ -3,8 +3,6 @@
 
 import { useSyncExternalStore } from "react";
 
-// True once the signed-in account's saved appearance has been read back from the server.
-// Code that changes the palette on its own waits for this, so the server copy cannot overwrite it.
 let hydrated = false;
 const listeners = new Set<() => void>();
 

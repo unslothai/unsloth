@@ -19,16 +19,8 @@ import { HolidayEmberWindow } from "./holiday-fireside.tsx";
 import { useHolidayDecor, useHolidayStore } from "./holiday-store.ts";
 import type { Snow } from "./snow-engine.ts";
 
-// White reads on dark; on light a pale ice blue keeps flakes visible against near-white.
 const SNOW_COLOR = { dark: "#ffffff", light: "#7fb9e0" } as const;
 
-// The snow keeps falling under the OS's Reduce motion too: it is sparse and slow, and it has its
-// own off switch (the Hide snow pill and the dialog's Falling snow), which is the way to stop it.
-
-/**
- * Hide snow / Show snow: a small snowflake button whose tooltip says what it does. It stops
- * (and frees) only the falling snow; everything else stays. Dimmed while the snow is hidden.
- */
 function SnowPill({ snow }: { snow: boolean }) {
   const t = useT();
   const label = t(snow ? "holiday.hideSnow" : "holiday.showSnow");
@@ -60,10 +52,6 @@ function SnowPill({ snow }: { snow: boolean }) {
   );
 }
 
-/**
- * A canvas of falling snow filling its host. The engine (~4 KB) loads on first use and is
- * destroyed (GPU context released) on unmount, so hiding the snow frees it.
- */
 function SnowCanvas({
   band,
   sparse = false,
@@ -120,14 +108,8 @@ function SnowCanvas({
   );
 }
 
-// Lifts the new-chat greeting above the band, so flakes fall behind the title (index.css).
 const BAND_ATTR = "data-holiday-snowband";
 
-/**
- * Snow falling onto the composer from just above it, on the new-chat screen only: it hangs
- * off the composer surface and fades in from the top, so it never covers the rest of the page
- * or a conversation's messages. Rendered by the composer's frost layer.
- */
 export function HolidaySnowBand() {
   const { snow } = useHolidayDecor();
   useEffect(() => {
@@ -150,10 +132,6 @@ export function HolidaySnowBand() {
   );
 }
 
-/**
- * Full-window snow on the sign-in page, a light slow snowfall on every other page, and the
- * Hide snow pill wherever the new-chat band shows (HolidaySnowBand).
- */
 export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
   const login = page === "login";
   const { dressed, snow, embers } = useHolidayDecor(login);
@@ -170,8 +148,6 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
-      {/* Everywhere else: a light, slow snowfall over the whole window, under dialogs. */}
-      {/* Not under the new-chat band, which already snows there. */}
       {snow && !login && !(page === "chat" && welcome) && (
         <SnowCanvas
           band={false}
@@ -180,15 +156,12 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
-      {/* Embers drift up through the whole window, snow or not (the dialog's Rising embers switch). */}
       {embers && (
         <HolidayEmberWindow
           testId="holiday-embers-window"
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
-      {/* The pill stays while the snow is hidden, so it can be brought back. */}
-      {/* Only while a holiday theme is in use: switching it off or removing it takes the pill too. */}
       {dressed && onHolidayPalette && showPill && <SnowPill snow={snow} />}
     </>
   );
