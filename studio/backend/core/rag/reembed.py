@@ -147,12 +147,11 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         stored = conn.execute(
             "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
         ).fetchone()
-        # vec0 does not index chunk_id. Refresh an invalidated snapshot outside the
-        # write lock only when the next document needs proof of absence.
         snapshot = vec_rowids.get(doc["scope"])
-        if snapshot is None or snapshot.needs_refresh(conn, doc["id"]):
+        if snapshot is None:
             snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
             vec_rowids[doc["scope"]] = snapshot
+        refresh = snapshot.refresh_epoch(conn, doc["id"])
     finally:
         conn.close()
     # Per document: an ST failure can hand the model to llama-server, whose tokenizer and limit differ.
@@ -173,6 +172,11 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         raise _Stopped
     conn = rag_db.get_connection()
     try:
+        # Wait for a quiet encode before rebuilding an invalidated map. Otherwise
+        # a busy scope can incur both a full rebuild and a fallback on every swap.
+        if refresh is not None and refresh == snapshot.refresh_epoch(conn, doc["id"]):
+            snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
+            vec_rowids[doc["scope"]] = snapshot
         swapped = store.replace_document_vectors(
             conn,
             doc["id"],

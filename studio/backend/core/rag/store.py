@@ -589,14 +589,11 @@ class VectorRowidSnapshot:
         self.epoch = vec_cache.read_epoch(conn, scope)
         self.by_document = vec_rowids_by_document(conn, scope)
 
-    def needs_refresh(self, conn: sqlite3.Connection, document_id: str) -> bool:
-        # If epochs are unavailable, keep using positive hints without rescanning
-        # the whole partition in addition to the per-document fallback.
-        return (
-            self.epoch is None
-            and document_id not in self.by_document
-            and vec_cache.read_epoch(conn, self.scope) is not None
-        )
+    def refresh_epoch(self, conn: sqlite3.Connection, document_id: str) -> tuple | None:
+        """Only an invalidated map missing this document needs a new proof of absence."""
+        if self.epoch is None and document_id not in self.by_document:
+            return vec_cache.read_epoch(conn, self.scope)
+        return None
 
     def current(self, conn: sqlite3.Connection, scope: str) -> bool:
         return (
