@@ -89,7 +89,7 @@ function DropboxCode({ flowId, onReopen, onCancel }: {
     }
   }
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-4">
+    <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
       <FieldRow stacked id="dropbox-code" label={t("settings.connectors.dropboxCode")}>
         <Input
           id="dropbox-code" type="password" autoComplete="off" disabled={busy}
@@ -135,7 +135,7 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
     <div
       role="status"
       data-connector-sign-in={state.status}
-      className="flex flex-col gap-3 rounded-2xl border border-border/60 bg-muted/30 p-4"
+      className="flex flex-col gap-3 rounded-2xl border border-border/60 bg-muted/30 p-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"
     >
       <div className="flex items-start gap-3">
         <Spinner className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
@@ -282,7 +282,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         }}
       >
         <div className="flex items-start gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-muted/40">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             {entry ? (
               <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
             ) : (
@@ -306,7 +306,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             className="flex min-w-0 flex-col gap-5"
           >
             {dropbox && needsClient && (
-              <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
+              <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
                 <SetupStep n={1} title="Dropbox App Console"
                   link={{ label: t("shell.search.footer.open"), url: "https://www.dropbox.com/developers/apps/create" }}>
                   <p>{entry.client_hint}</p>
@@ -322,7 +322,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
               </ol>
             )}
             {guidedToken && entry.token_url && (
-              <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
+              <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
                 <SetupStep n={1} title={entry.id === "discord" ? "Discord Developer Portal" : "GitHub · Fine-grained token"}
                   link={{ label: t(entry.id === "github" ? "settings.connectors.create" : "shell.search.footer.open"), url: entry.token_url }}>
                   <p>{entry.token_hint}</p>

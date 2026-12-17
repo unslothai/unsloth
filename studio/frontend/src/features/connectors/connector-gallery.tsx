@@ -23,7 +23,7 @@ function Tile({ id, label, description, onClick }: {
       onClick={onClick}
       data-connector-tile={id}
       className={cn(
-        "group/tile flex min-w-0 items-center gap-3 rounded-xl border border-border/75 bg-background px-4 py-3.5 text-start transition-colors hover:border-border hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group/tile flex min-w-0 items-center gap-3 rounded-xl border border-border/75 bg-background px-4 py-3.5 text-start transition-colors hover:border-border hover:bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         id === GOOGLE_WORKSPACE_ID && "col-span-full",
       )}
     >

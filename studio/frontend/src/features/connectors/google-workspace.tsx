@@ -102,7 +102,7 @@ export function GoogleWorkspace({
       <SubpageHeader onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex items-center gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-muted/40">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             <ConnectorLogo connectorId={GOOGLE_WORKSPACE_ID} name="Google Workspace" className="size-6" />
           </span>
           <div className="flex min-w-0 flex-col gap-1">
@@ -118,7 +118,7 @@ export function GoogleWorkspace({
         {needsClient && (
           editing ? (
             <section
-              className="rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5"
+              className="rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault();

@@ -749,7 +749,7 @@ export function ConnectorsPage() {
               </Button>
             )}
           </div>
-          <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
+          <div className="divide-y divide-border/60 rounded-2xl border border-border/80 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             {matches.map((server) => {
               const entry = entryFor(server);
               return (
