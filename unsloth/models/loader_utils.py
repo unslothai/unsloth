@@ -3751,9 +3751,14 @@ def _decompress_like_a_full_load(module, dense = None):
         if dense is not None:
             module._parameters.pop("weight_packed", None)
             module.weight = torch.nn.Parameter(dense, requires_grad = False)
-        elif decompress_module is not None:
+        elif (
+            decompress_module is not None
+            and getattr(module, "quantization_scheme", None) is not None
+        ):
             decompress_module(module)
         else:
+            # compressed-tensors' decompress_module returns without decoding a module that carries no
+            # quantization_scheme (an Unsloth-built or stripped layer), so decode those here.
             _dequantize_in_place_without_compressed_tensors(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)
