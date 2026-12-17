@@ -2482,6 +2482,71 @@ def reuse_connector_outputs(runner: Any):
                 del runner.encode_prompt
 
 
+UPSAMPLER_RESTORE_HOST_ENV = "UNSLOTH_LTX25_UPSAMPLER_RESTORE_HOST"
+
+
+def _upsampler_restore_host_enabled() -> bool:
+    return (os.environ.get(UPSAMPLER_RESTORE_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _upsampler_to_device(tensor: Any, device: Any) -> Any:
+    try:
+        pinned = tensor.device.type == "cpu" and tensor.is_pinned()
+    except Exception:  # noqa: BLE001
+        pinned = False
+    return tensor.to(device, copy = True, non_blocking = pinned)
+
+
+def _repoints_upsampler(module: Any) -> bool:
+    import torch
+    if not _upsampler_restore_host_enabled() or not isinstance(module, torch.nn.Module):
+        return False
+    try:
+        return all(type(sub)._apply is torch.nn.Module._apply for sub in module.modules())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class _UpsamplerOnload:
+    """Upload a CPU-resident latent upsampler for Stage 1->2 and restore its original host parameters and buffers
+    (shared or mapped) by repointing module tables instead of copying ~1 GB back from the card."""
+
+    def __init__(self, device: Any) -> None:
+        self.device = device
+        self.saved: list = []
+        self.moved: dict = {}
+
+    def add(self, module: Any) -> None:
+        import torch
+        for sub in module.modules():
+            for table, is_param in ((sub._parameters, True), (sub._buffers, False)):
+                for key, tensor in list(table.items()):
+                    if tensor is None:
+                        continue
+                    copied = self.moved.get(id(tensor))
+                    if copied is None:
+                        raw = _upsampler_to_device(tensor.data if is_param else tensor, self.device)
+                        copied = (
+                            torch.nn.Parameter(raw, requires_grad = tensor.requires_grad)
+                            if is_param
+                            else raw
+                        )
+                        self.moved[id(tensor)] = copied
+                    self.saved.append((table, key, tensor))
+                    table[key] = copied
+
+    def restore(self) -> None:
+        while self.saved:
+            table, key, original = self.saved.pop()
+            table[key] = original
+        self.moved.clear()
+
+
 def _render(
     pipe: Any,
     kwargs: dict[str, Any],
@@ -2683,8 +2748,19 @@ def _render(
             # Saved before the move: Module.to() swaps the parameter's storage in place, so param.device follows it.
             home = param.device
             moved = home != video_latents.device
+            onload = (
+                _UpsamplerOnload(video_latents.device)
+                if moved and home.type == "cpu" and _repoints_upsampler(upsampler)
+                else None
+            )
             try:
-                if moved:
+                if onload is not None:
+                    onload.add(upsampler)
+                    logger.info(
+                        "video.ltx25: latent upsampler onloaded to %s, host weights kept (no copy back)",
+                        video_latents.device,
+                    )
+                elif moved:
                     # Inside the try: Module.to can move the first parameters before a later allocation fails.
                     upsampler.to(video_latents.device)
                 # ``dtype`` reads a per-layer cast's compute dtype (fp16-card low-RAM route), else the weights'
@@ -2701,7 +2777,9 @@ def _render(
                 else:
                     upsampled = upsampler(stage1_latents)
             finally:
-                if moved:
+                if onload is not None:
+                    onload.restore()
+                elif moved:
                     upsampler.to(home)
         if cancel is not None and cancel.is_set():
             from .video_families import VIDEO_CANCELLED_MSG

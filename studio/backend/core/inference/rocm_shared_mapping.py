@@ -346,4 +346,9 @@ def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, i
     state = getattr(pipe, _MERGED_ATTR, None)
     layers = state.get("layers") if isinstance(state, dict) else None
     skip = [getattr(e, "module", None) for e in layers or ()]
-    return share_mapped_weights(components.values(), logger, skip = skip)
+    modules = list(components.values())
+    # LTX-2.5 holds its ~1 GB spatial latent upsampler beside pipe.components so the placement plan leaves it alone.
+    upsampler = getattr(pipe, "_unsloth_ltx25_upsampler", None)
+    if upsampler is not None and all(upsampler is not m for m in modules):
+        modules.append(upsampler)
+    return share_mapped_weights(modules, logger, skip = skip)
