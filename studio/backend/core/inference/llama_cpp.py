@@ -52623,6 +52623,9 @@ class LlamaCppBackend:
     def _note_gpu_oom_device(self, key, proc) -> Optional[int]:
         named = getattr(self, "_gpu_oom_device", None)
         if not _oom_respawn_per_device_enabled() or named is None or named[0] is not proc:
+            # An OOM that names no device could be on any card: drop the targeted map so the
+            # respawn keeps the uniform headroom on all of them.
+            self._gpu_oom_device_margins = None
             return None
         device = named[1]
         try:

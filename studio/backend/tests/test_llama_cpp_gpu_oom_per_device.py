@@ -426,3 +426,17 @@ def test_windows_hip_bundle_is_a_hip_child(tmp_path):
     assert not llama_cpp._bundled_hip_backend(str(tmp_path))
     (tmp_path / "ggml-hip.dll").write_bytes(b"MZ")
     assert llama_cpp._bundled_hip_backend(str(tmp_path))
+
+
+def test_an_unattributed_oom_restores_the_uniform_growth(monkeypatch):
+    monkeypatch.setattr(llama_cpp, "_bundled_hip_present", lambda _d: False)
+    backend = LlamaCppBackend()
+    backend._model_identifier = "m"
+    first = type("P", (), {"args": ["/x/llama-server", "--fit", "on", "--fit-target", "1024"]})()
+    backend._gpu_oom_device = (first, 0)
+    backend._note_gpu_oom_strike(INTENT, first)
+    assert backend._gpu_oom_device_margins is not None
+    # The next child runs out of memory without a "current device:" line.
+    second = type("P", (), {"args": ["/x/llama-server", "--fit", "on", "--fit-target", "2048"]})()
+    backend._note_gpu_oom_strike(INTENT, second)
+    assert backend._gpu_oom_device_margins is None
