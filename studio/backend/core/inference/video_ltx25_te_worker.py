@@ -782,6 +782,109 @@ def _to_device(tensor: Any, device: Any) -> Any:
     return tensor.to(device, copy = True, non_blocking = pinned)
 
 
+# ROCm copies a pageable host source to the card in place: with the host short of memory, reclaim of that source's
+# file-backed pages stalls the copy (RX 9060 XT, 15 GiB host: one 64 MiB chunk of the encoder file took 45 s, then a
+# copy never finished; through the server the worker died with SIGSEGV), while the same bytes copied from anonymous
+# memory moved 12 GB in 17 s. On a short host mapped weights are therefore read into a small anonymous buffer first, a
+# chunk at a time. A host with room for the encoder twice above the floor keeps the direct copy (faster: R9700, 121 GB
+# host, warm encode 1.1-1.4 s direct vs 1.8-1.9 s through the buffer). ``0`` turns it off, ``1`` uses it on any host.
+ROCM_BOUNCE_ENV = "UNSLOTH_LTX25_TE_ROCM_BOUNCE"
+_BOUNCE_BYTES = 64 << 20
+# Whether this encode reads mapped weights through the buffer, and the bytes it moved (``bounced_mib``).
+_BOUNCE = {"on": False}
+_BOUNCED = {"bytes": 0}
+
+
+def _bounce_for_encode(model: Any, device: Any) -> bool:
+    if not _rocm_bounce_wanted(device):
+        return False
+    if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+        "force",
+    ):
+        return True
+    try:
+        # Every host tensor the onload copies, mapped ones included (``_owned_tensors`` leaves shared mappings out).
+        # Twice: MemAvailable counts the encoder's own cached file pages (and the DiT's) as free.
+        return not _host_fits(_onload_host_tensors(model), copies = 2, floor_only = True)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _onload_host_tensors(model: Any) -> list:
+    from core.inference.diffusion_te_embed_host import is_host_embedding
+
+    seen: set = set()
+    out: list = []
+    for module in model.modules():
+        if is_host_embedding(module):
+            continue
+        for tensor in (*module._parameters.values(), *module._buffers.values()):
+            if tensor is None or tensor.device.type != "cpu" or id(tensor) in seen:
+                continue
+            seen.add(id(tensor))
+            out.append(tensor)
+    return out
+
+
+def _rocm_bounce_wanted(device: Any) -> bool:
+    if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if not sys.platform.startswith("linux") or str(device).split(":", 1)[0] != "cuda":
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        return is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _file_backed_spans(maps_path: str = "/proc/self/maps") -> list:
+    """Sorted ``(start, end)`` of every file-backed mapping; [] when unreadable."""
+    spans = []
+    try:
+        with open(maps_path, "r", encoding = "utf-8", errors = "replace") as fh:
+            for line in fh:
+                fields = line.split(None, 5)
+                if len(fields) < 6 or fields[4] == "0" or not fields[5].strip().startswith("/"):
+                    continue
+                lo, _, hi = fields[0].partition("-")
+                spans.append((int(lo, 16), int(hi, 16)))
+    except (OSError, ValueError):
+        return []
+    spans.sort()
+    return spans
+
+
+def _in_spans(spans: list, address: int) -> bool:
+    import bisect
+    i = bisect.bisect_right(spans, (address, float("inf"))) - 1
+    return i >= 0 and spans[i][0] <= address < spans[i][1]
+
+
+def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
+    """``tensor.to(device)`` for a contiguous host tensor, read through ``bounce`` (anonymous, uint8) a chunk at a time."""
+    import torch
+
+    out = torch.empty_like(tensor, device = device)
+    src = tensor.reshape(-1).view(torch.uint8)
+    dst = out.reshape(-1).view(torch.uint8)
+    step = bounce.numel()
+    for start in range(0, src.numel(), step):
+        part = src[start : start + step]
+        stage = bounce[: part.numel()]
+        stage.copy_(part)
+        # A pageable source: the copy returns once the card has the bytes, so the buffer is free for the next chunk.
+        dst[start : start + part.numel()].copy_(stage)
+    _BOUNCED["bytes"] += src.numel()
+    return out
+
+
 def _onloads_whole(model: Any) -> bool:
     import torch
     try:
@@ -1138,11 +1241,31 @@ class _Onload:
         self.moved: dict = {}
         # id(tensor) -> (host data_ptr, device copy); a moved host storage falls back to a plain copy.
         self.ready = ready or {}
+        # ROCm only: file-backed spans, and the anonymous buffer mapped sources are read through.
+        self._spans: Optional[list] = None
+        self._bounce: Any = None
+
+    def _mapped_source(self, tensor: Any) -> bool:
+        if self._spans is None:
+            self._spans = _file_backed_spans() if _BOUNCE["on"] else []
+        if not self._spans:
+            return False
+        try:
+            if tensor.device.type != "cpu" or tensor.is_pinned() or not tensor.is_contiguous():
+                return False
+            return tensor.numel() > 0 and _in_spans(self._spans, int(tensor.data_ptr()))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _copy(self, key: int, tensor: Any) -> Any:
         hit = self.ready.get(key)
         if hit is not None and hit[0] == tensor.data_ptr():
             return hit[1]
+        if self._mapped_source(tensor):
+            import torch
+            if self._bounce is None:
+                self._bounce = torch.empty(_BOUNCE_BYTES, dtype = torch.uint8)
+            return _bounced_to_device(tensor, self.device, self._bounce)
         return _to_device(tensor, self.device)
 
     def add(
@@ -1531,6 +1654,7 @@ def _encode_on(
 ) -> tuple[Any, Any, str]:
     """``rows``: each prompt is its own batch-1 forward under one onload; embeds and masks come back as lists."""
     resident = bool(config.get("resident"))
+    _BOUNCED["bytes"] = 0
     device, stream = _encode_plan(config, model, server_reserved_mib)
     tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
@@ -1604,6 +1728,7 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
 
     resident = bool(config.get("resident"))
     onloaded = not resident and device != "cpu" and stream is None
+    _BOUNCE["on"] = not resident and device != "cpu" and _bounce_for_encode(model, device)
     if not resident and device != "cpu" and _discrete_card(device):
         if "_embed_host_bytes" not in config and _onloads_whole(model):
             from core.inference.diffusion_te_embed_host import keep_on_host
@@ -2010,6 +2135,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host": bool(config.get("_owned_host")),
                     "owned_host_mib": int(config.get("_owned_host_bytes") or 0) >> 20,
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
+                    "bounced_mib": int(_BOUNCED["bytes"]) >> 20,
                     **_memory_stats(config.get("device") or ""),
                 },
             )
