@@ -175,6 +175,20 @@ def test_numeric_match_compares_whole_fractions():
         {**spec, "extract": "last_number"}, ["3/2", "1 / 2", "total 1 then 2"], ["2", ".5", "2"]
     ) == [0, 1, 1]
     assert _score({**spec, "tolerance": 0.001}, ["1/3", "1/3"], ["0.333", "0.33"]) == [1, 0]
+    # A fraction ending a sentence is still one number; an earlier one is not the answer.
+    assert _score(
+        spec,
+        [
+            "So the answer is 3/2",
+            r"<answer>x = \frac{1}{2}</answer>",
+            "On 12/25 she had 3 apples",
+            "1/2.5",
+            "1,000/4",
+            "Use 1/2 cup.",
+        ],
+        ["2", "0.5", "3", "2.5", "4", "0.5"],
+    ) == [0, 1, 1, 1, 1, 1]
+    assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():

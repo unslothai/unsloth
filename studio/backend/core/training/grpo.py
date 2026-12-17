@@ -143,11 +143,26 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
     return value if case_sensitive else value.casefold()
 
 
-# A complete fractional answer is one number. Do not grade it by its denominator.
+# A fraction is one number: grade it by its value, not by its denominator.
 _FRACTION = _re.compile(
-    r"([+-]?\d+)\s*/\s*([+-]?\d+)"
+    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
     r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
 )
+
+
+def _trailing_fraction(text: str, number_end: int):
+    """The value of a fraction whose denominator is the last number, else False."""
+    for match in _FRACTION.finditer(text):
+        top, bottom, sign, latex_top, latex_bottom = match.groups()
+        if match.end(2 if top is not None else 5) != number_end:
+            continue
+        try:
+            if top is not None:
+                return int(top) / int(bottom)
+            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return None
+    return False
 
 
 def parse_number(value: Any) -> Optional[float]:
@@ -157,24 +172,17 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    if "/" in text or "frac" in text:
-        raw = text.strip().rstrip(".").strip()
-        if len(raw) >= 2 and raw[0] == raw[-1] == "$":
-            raw = raw[1:-1].strip()
-        match = _FRACTION.fullmatch(raw)
-        if match is not None:
-            top, bottom, sign, latex_top, latex_bottom = match.groups()
-            try:
-                if top is not None:
-                    return int(top) / int(bottom)
-                return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
-            except (ValueError, OverflowError, ZeroDivisionError):
-                return None
-    raw = _last_number_text(text)
-    if raw is None:
+    last = None
+    for last in _NUMBER.finditer(text):
+        pass
+    if last is None:
         return None
+    if "/" in text or "frac" in text:
+        fraction = _trailing_fraction(text, last.end())
+        if fraction is not False:
+            return fraction
     try:
-        number = float(raw.replace(",", ""))
+        number = float(last.group().replace(",", ""))
     except ValueError:
         return None
     return number if math.isfinite(number) else None
@@ -226,7 +234,7 @@ def _numeric_match(spec: dict) -> Callable:
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
             want = parse_number(extract_answer(answer, "auto")) if answer is not None else None
-            # parse_number already selects the last number. Preserve an isolated fraction first.
+            # parse_number needs the text around the last number to see a fraction.
             got = parse_number(
                 extract_answer(completion, "full" if mode == "last_number" else mode)
             )
