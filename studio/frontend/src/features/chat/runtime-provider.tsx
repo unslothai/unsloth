@@ -1681,6 +1681,11 @@ function scheduleGenerationRecovery(
 
     // A run whose producer writes the reply itself (the claw): this view follows it, never saves.
     let serverWrites = false;
+    // Its stored row stays empty until it settles, so a view that had not imported the row when
+    // the replay was published (the window opened during a long approval wait) is published again.
+    let republish: ReturnType<typeof setTimeout> | null = null;
+    let republishes = 0;
+    let lastRunning = true;
     /** `running` is passed in: a stalled follow settles while the run is non-terminal. */
     const commit = async (
       nextMetadata: Record<string, unknown>,
@@ -1688,6 +1693,7 @@ function scheduleGenerationRecovery(
       save = true,
     ) => {
       currentMetadata = nextMetadata;
+      lastRunning = running;
       const content = rebuild();
       if (save && !serverWrites) {
         await saveStoredChatMessage({
@@ -1703,6 +1709,7 @@ function scheduleGenerationRecovery(
         });
       }
 
+      let shown = false;
       for (const view of views) {
         const listItem = view.threadListItem().getState();
         if (
@@ -1712,6 +1719,7 @@ function scheduleGenerationRecovery(
           continue;
         try {
           const exported = view.thread().export();
+          shown ||= exported.messages.some((item) => item.message.id === storedMessage.id);
           const messages = exported.messages.map((item) =>
             item.message.id === storedMessage.id
               ? {
@@ -1737,6 +1745,13 @@ function scheduleGenerationRecovery(
         } catch {
           // Storage remains authoritative if the thread unmounted between awaits.
         }
+      }
+      if (!shown && serverWrites && running && republish === null && republishes < 40) {
+        republishes += 1;
+        republish = setTimeout(() => {
+          republish = null;
+          if (lastRunning) void commit(currentMetadata, true, false);
+        }, 250);
       }
     };
 
