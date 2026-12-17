@@ -36,7 +36,6 @@ export function HubDetailShell({
 }: {
   onBack: () => void;
   backLabel?: string;
-  /** Room under the content; the default config view ends on its own footer, so it needs little. */
   endPadding?: string;
   compact?: boolean;
   children: ReactNode;

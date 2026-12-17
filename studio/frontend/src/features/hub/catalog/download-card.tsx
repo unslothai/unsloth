@@ -43,8 +43,7 @@ import {
 } from "./use-download-card-state";
 import { PlayIcon } from "@/lib/play-icon";
 
-/** Opens the default config once the card has a runnable pick, for the row menu's Edit default
- *  config: the card already knows which quant is selected. The Hub clears `intent` once opened. */
+/** Runs `configure` once it exists; the Hub clears `intent` after opening. */
 export function useConfigureIntent(
   intent: number | undefined,
   configure: (() => void) | null,

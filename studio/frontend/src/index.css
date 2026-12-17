@@ -5555,7 +5555,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background: oklch(0.67 0 0 / 0.5);
 }
 
-/* Unlayered, so the global 8px rule above cannot win: a slimmer thumb, kept off the rounded corners. */
+/* Unlayered, so the global 8px rule cannot win. */
 .system-prompt-box {
 	scrollbar-width: thin;
 }

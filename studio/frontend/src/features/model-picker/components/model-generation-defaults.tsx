@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Writes the two memories Chat already keeps per model: the server's sampling defaults (what any
-// request naming the model gets) and Chat's per-model params (prompt, output cap, seed).
 
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
@@ -43,11 +41,10 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
 
-// Just past the longest label ("Repetition Penalty"), with room before the value on the right.
 const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
 const SLIDER_TRACK = "mr-[calc(16px*var(--ui-space-scale,1))]";
 
-/** The slider's top stop, read as "Max": the loaded window, whatever it turns out to be. */
+/** Read as "Max": the loaded window. */
 const MAX_TOKENS_SLIDER_MAX = 131_072;
 
 type Sampling = Required<SavedSampling>;
@@ -75,10 +72,10 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     (state) => state.setRememberedParamsForModel,
   );
 
-  // undefined until read; a save before then would null every field the read has not shown.
+  // undefined until read: a save before then would null unseen fields.
   const [saved, setSaved] = useState<SavedSampling | null | undefined>();
   const [busy, setBusy] = useState(false);
-  // Drafts hold only what was touched, so Save never writes a field the user did not set.
+  // Only touched fields are written.
   const [sampling, setSampling] = useState<SavedSampling>({});
   const [prompt, setPrompt] = useState<string | null>(null);
   const [variables, setVariables] = useState<string | null>(null);
@@ -88,7 +85,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
     null,
   );
-  // The PUT replaces the model's whole entry, so a failed read must not stand in for "none saved".
+  // The PUT replaces the whole entry, so a failed read is not "none saved".
   const [readFailed, setReadFailed] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
 
@@ -131,8 +128,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
   const typedSeed = parseSeed(shownSeed);
 
-  // A number being typed commits on blur, which a disabled Save would swallow: enable it while
-  // a field has focus, so the click that blurs the field also saves it.
+  // Enabled while typing: a number commits on blur, which a disabled Save would swallow.
   const [editing, setEditing] = useState(false);
   const dirty =
     Object.keys(sampling).length > 0 ||
@@ -186,7 +182,6 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     }
   };
 
-  /** Back to the model's own recommendation; the prompt, cap and seed are left as they are. */
   const resetSampling = async () => {
     setBusy(true);
     try {
@@ -194,12 +189,11 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       const store = useChatRuntimeStore.getState();
       store.beginForgetRememberedSampling(modelId);
       await writeSavedSampling(modelId, null);
-      // As Chat's sampling footer: the moved-value check needs this account's memory loaded.
       await store.hydratePersistedSettings().catch(() => undefined);
       useChatRuntimeStore
         .getState()
         .forgetRememberedSamplingForModel(modelId, forgotten);
-      // A model loaded in Chat would keep the saved sampling live; hand it the recommendation back.
+      // A model loaded in Chat keeps its live sampling until handed this.
       if (forgotten) {
         const read = await readRecommendedSampling(
           modelId,
@@ -282,7 +276,6 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           value={shownPrompt}
           disabled={!loaded || busy}
           placeholder="Example: You are a concise, friendly assistant. Answer in plain language and say when you are unsure."
-          // Two lines to start, growing with the prompt.
           className="max-h-48 min-h-[calc(3em+1.25rem)] flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
           onChange={(event) => setPrompt(event.target.value)}
         />
@@ -355,7 +348,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           max={1}
           step={0.01}
           disabled={!loaded || busy}
-          // Unset, the server picks it (the model's recommendation, else llama.cpp's); moving it sets one.
+          // Unset, the server picks it.
           format={customMinP ? undefined : () => "Auto"}
           onChange={(next) => {
             setMinPMode("custom");
@@ -363,8 +356,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           }}
           info={t("runSettings.sampling.minPInfo")}
         />
-        {/* In the gap under the row, out of flow: appearing on the blur that commits a typed value,
-            an in-flow link moved Save from under the click that caused the blur. */}
+        {/* Out of flow: in flow, appearing on blur moved Save from under the click. */}
         {customMinP ? (
           <button
             type="button"
@@ -496,7 +488,6 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   );
 }
 
-/** Blank is a random seed (null); anything else must be a whole number in range. */
 function parseSeed(text: string): number | null | "invalid" {
   if (text === "") return null;
   if (!/^\d+$/.test(text)) return "invalid";

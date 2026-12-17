@@ -81,7 +81,7 @@ export async function fetchDefaultChatTemplate(
   return data.chat_template ?? null;
 }
 
-/** Whether the model's chat template can think, as a load would report it; null when unreadable. */
+/** null when the template is unreadable. */
 export async function fetchTemplateReasoningSupport(
   modelName: string,
   hfToken?: string | null,

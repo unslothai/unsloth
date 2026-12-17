@@ -782,7 +782,6 @@ export const InventoryRow = memo(function InventoryRow({
       }
     : undefined;
   const localMenuRow = Boolean(localActionPath) && row.kind === "local";
-  // The inspector's card opens it, for the quant it has selected; media models offer none there.
   const configureItems =
     onConfigure && !isDataset && !row.partial && !row.companionPrefetch
       ? [

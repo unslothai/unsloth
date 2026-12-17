@@ -423,7 +423,6 @@ export function QuantOptionsMenu({
   const pinnedKeys = usePinnedModelsStore((s) => s.pinned);
   const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
   const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
-  // A quant is its own favorite, as in the chat picker; a whole repo acts as its Hub row does.
   const pinned = quant
     ? pinnedKeys.includes(pinKey(repoId, quant))
     : pinCoversId(pinnedKeys, repoId);

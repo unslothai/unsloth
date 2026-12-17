@@ -18,8 +18,7 @@ function remember(key: string, value: boolean | null): void {
   }
 }
 
-/** Reasoning support read from the chat template; undefined while unknown or unreadable. A quant
- *  repo often ships its template only inside the weights, so the base model's is the fallback. */
+/** Falls back to the base model: a quant repo often has its template only in the weights. */
 export function useTemplateReasoning(
   modelName: string | null,
   baseModelName?: string | null,
@@ -52,7 +51,6 @@ export function useTemplateReasoning(
       if (controller.signal.aborted) return;
       remember(key, value);
       setFetched({ key, value });
-      // A failure is not cached, so a transient one does not pin the heuristic.
     })().catch(() => undefined);
     return () => controller.abort();
   }, [key]);

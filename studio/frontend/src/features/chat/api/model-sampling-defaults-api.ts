@@ -13,7 +13,6 @@ import {
 
 const DEFAULTS_URL = "/api/settings/model-sampling-defaults";
 
-/** The sampling a request naming `modelId` gets from the server; null when none is saved. */
 export async function readSavedSampling(
   modelId: string,
   signal?: AbortSignal,

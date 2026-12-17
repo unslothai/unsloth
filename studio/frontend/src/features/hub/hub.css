@@ -821,7 +821,7 @@
 }
 
 @layer utilities {
-  /* The run settings footer pins to the picker popover; in the Hub it pins to the detail scroller. */
+  /* In the Hub the footer pins to the detail scroller, not the picker popover. */
   .hub-page .model-defaults-config [data-pinned-footer] {
     bottom: 0;
     margin-bottom: 0;

@@ -191,7 +191,6 @@ export function ParamSlider({
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
-  /** Inline only: a fixed width lines up the sliders of a stack. */
   labelClassName?: string;
   sliderClassName?: string;
   commitWhileDragging?: boolean;
@@ -775,8 +774,7 @@ export function ChatSettingsPanel({
     // A drag resizes via a custom property without re-rendering.
     const observer = new ResizeObserver(() => measurePromptRef.current());
     observer.observe(node);
-    // The box's own height is set inline, so watch its frame too: a panel or section opening
-    // changes the width the prompt wraps at after the first measure.
+    // The height is inline, so watch the frame: opening a panel changes the wrap width.
     if (node.parentElement) observer.observe(node.parentElement);
     promptObserverRef.current = observer;
     measurePromptRef.current();
@@ -1186,8 +1184,7 @@ export function ChatSettingsPanel({
       if (!el || el.clientWidth === 0) {
         return;
       }
-      // Sized here, not by `field-sizing: content`, which WebKit (Desktop, Safari) lacks: there the
-      // box kept its grown height and scrollbar after the prompt shrank.
+      // Not `field-sizing: content`: WebKit (Desktop, Safari) lacks it.
       el.style.height = "auto";
       const full = el.scrollHeight;
       const cap = Number.parseFloat(getComputedStyle(el).maxHeight);
@@ -1582,7 +1579,6 @@ export function ChatSettingsPanel({
               rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
-              // Two lines to start, growing with the prompt; past the cap it scrolls (the pencil opens the editor).
               className={"system-prompt-box block min-h-[calc(3.25em+1.25rem)] max-h-[calc(9.75em+1.25rem)] w-full resize-none overflow-y-auto bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground"}
             />
           </div>

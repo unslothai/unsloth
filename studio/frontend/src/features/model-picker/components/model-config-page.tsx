@@ -3098,7 +3098,7 @@ interface ModelConfigPageProps {
   variant?: "page" | "sidebar";
   showHeader?: boolean;
   focusField?: ModelConfigFocus;
-  /** Edits saved defaults only (the Hub): no Load, so Save is the primary action. */
+  /** No Load: Save is the primary action. */
   saveOnly?: boolean;
 }
 

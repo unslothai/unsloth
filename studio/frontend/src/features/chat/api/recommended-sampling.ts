@@ -10,7 +10,6 @@ import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import type { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 
-/** The model's own sampling, as its load recommends it: the reader Chat's sampling footer inlines. */
 export async function readRecommendedSampling(
   modelId: string,
   defaults: InferenceParams,
@@ -35,7 +34,7 @@ export async function readRecommendedSampling(
     status.inference as Record<string, unknown> | undefined,
     defaults,
   );
-  // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
+  // Qwen3's recommendation depends on the thinking mode.
   const recommendFor = (reasoningEnabled: boolean) => {
     const qwen = status.supports_reasoning
       ? qwenThinking(
@@ -49,7 +48,7 @@ export async function readRecommendedSampling(
   return { status, recommendFor };
 }
 
-/** Whether `status` describes `modelId` as the loaded model (mid-switch it still names the outgoing one). */
+/** Mid-switch, the status still names the outgoing model. */
 export function statusServesModel(
   status: InferenceStatusResponse,
   modelId: string,

@@ -2033,7 +2033,6 @@ export function ModelsPage() {
     ],
   );
 
-  // From a row's menu: that row's inspector card opens the config for the quant it has selected.
   const [configureIntent, setConfigureIntent] = useState<{
     rowId: string;
     nonce: number;
@@ -2045,7 +2044,6 @@ export function ModelsPage() {
     },
     [handleSelect],
   );
-  // Picking another model closes it.
   if (defaultConfig && defaultConfig.modelId !== selectedModel?.id) {
     setDefaultConfig(null);
   }
@@ -2066,7 +2064,7 @@ export function ModelsPage() {
         });
         return;
       }
-      // As requestModelConfigHandoff: settings saved under the old load id move to the repo id.
+      // As requestModelConfigHandoff: move settings from the old load id to the repo id.
       const { loadId, ggufVariant } = request.meta;
       if (request.meta.source === "hub" && loadId?.trim() && loadId !== request.id) {
         adoptLegacyConfigKey(request.id, loadId, ggufVariant);
@@ -2077,7 +2075,6 @@ export function ModelsPage() {
     [selectedModel],
   );
   const closeDefaultConfig = useCallback(() => setDefaultConfig(null), []);
-  // Only the engine picker's Use reaches this in save-only mode: finish the load from chat.
   const handleDefaultConfigRun = useCallback(() => {
     if (!defaultConfig) {
       return;

@@ -13,7 +13,6 @@ import {
 import { ModelConfigPage } from "./model-config-page";
 import { ModelGenerationDefaults } from "./model-generation-defaults";
 
-/** A model's (or quant's) saved Run settings, edited without loading it (the Hub's gear). */
 export function ModelDefaultsPanel({
   request,
   onBack,
@@ -21,7 +20,7 @@ export function ModelDefaultsPanel({
 }: {
   request: ModelConfigHandoffRequest;
   onBack: () => void;
-  /** Only the engine picker's Use reaches this: Save is the panel's own action. */
+  /** Only the engine picker's Use calls this. */
   onRun: () => void;
 }) {
   const target = useMemo(

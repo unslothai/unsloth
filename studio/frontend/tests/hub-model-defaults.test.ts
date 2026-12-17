@@ -31,7 +31,6 @@ test("the Hub gear mounts the shared Run settings panel, keyed per model and qua
     hubPage,
     /adoptLegacyConfigKey\(request\.id, loadId, ggufVariant\)/,
   );
-  // Another model closes it, as does Back to Hub.
   assert.match(
     hubPage,
     /defaultConfig\.modelId !== selectedModel\?\.id[\s\S]*?setDefaultConfig\(null\)/,
@@ -75,7 +74,6 @@ test("the gear sits beside Run for chat models only", () => {
   );
   assert.match(card, /\{onConfigure && \(\s*<ModelConfigureActionButton/);
   assert.match(card, /aria-label="Edit default config"/);
-  // An image checkpoint file loads on the Images page, which has no Run settings.
   assert.match(
     safetensors,
     /onConfigure=\{checkpoint \? undefined : onConfigure\}/,
@@ -91,15 +89,12 @@ test("the panel's Prompt and generation section writes Chat's own per-model memo
   );
   const footer = read("features/chat/components/sampling-footer.tsx");
 
-  // Keyed as Chat keys a load: the pick id without its quant.
   assert.match(
     panel,
     /<ModelGenerationDefaults modelId=\{target\.configId \?\? target\.id\} \/>/,
   );
-  // Sampling goes to the server defaults the chat footer saves, so API requests get it too.
   assert.match(generation, /await writeSavedSampling\(modelId, nextSampling\)/);
   assert.match(footer, /from "\.\.\/api\/model-sampling-defaults-api"/);
-  // Prompt, cap and seed go to Chat's per-model params, touched fields only.
   assert.match(generation, /setRememberedParamsForModel\(modelId, patch\)/);
   assert.match(
     generation,
@@ -117,11 +112,9 @@ test("the Hub opens Advanced, and a row menu opens the config through the inspec
   const hubPage = read("features/hub/hub-page.tsx");
   const gguf = read("features/hub/catalog/gguf-download-card.tsx");
 
-  // A focus reveal opens Advanced for this visit without flipping the saved switch.
   assert.match(panel, /focusField="advanced"/);
   assert.match(rows, /label: "Edit default config"/);
   assert.match(rows, /items=\{configureItems\}/);
-  // Selected first, then the card fires its gear for the quant it shows; opening clears the intent.
   assert.match(
     hubPage,
     /handleSelect\(rowId\);\s*setConfigureIntent\(\{ rowId, nonce: Date\.now\(\) \}\);/,
@@ -140,8 +133,7 @@ test("a failed read of saved sampling keeps the section locked instead of saving
   const generation = read(
     "features/model-picker/components/model-generation-defaults.tsx",
   );
-  // The server's PUT replaces the whole entry: treating a failed read as "none saved" would null
-  // every saved field the user did not touch on the next Save.
+  // The PUT replaces the whole entry: a failed read must not save as "none saved".
   assert.match(
     generation,
     /\.catch\(\(\) => \{\s*if \(!controller\.signal\.aborted\) \{?\s*setReadFailed\(true\);/,
@@ -161,7 +153,6 @@ test("resetting Hub sampling hands a model loaded in Chat its recommendation bac
   const generation = read(
     "features/model-picker/components/model-generation-defaults.tsx",
   );
-  // Forgetting the memory alone leaves the live sliders on the reset values.
   assert.match(generation, /statusServesModel\(read\.status, modelId\)/);
   assert.match(
     generation,

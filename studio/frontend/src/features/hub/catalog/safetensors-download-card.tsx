@@ -98,7 +98,6 @@ export function SafetensorsDownloadCard({
   cachePath?: string | null;
   knownBytes?: number | null;
   onRun?: () => void;
-  /** Root checkpoint only: an image checkpoint file has no load settings here. */
   onConfigure?: () => void;
   configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;

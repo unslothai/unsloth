@@ -504,9 +504,7 @@ export type ModelInspectorActions = {
     selection: HubModelRunSelection,
     mediaPage: ReturnType<typeof studioPageForTask> | "audio",
   ) => void;
-  /** Opens the chat model's saved load settings in the Hub; media runtimes have none. */
   onConfigure?: (selection: HubModelRunSelection) => void;
-  /** Bumped by the row menu's Edit default config: the card opens it for its selected quant. */
   configureIntent?: number;
   runConfigPending?: boolean;
 };
@@ -613,7 +611,7 @@ export const ModelInspector = memo(function ModelInspector({
     supportTagsKey,
   ]);
 
-  // Tags rarely say whether a model thinks; its chat template does.
+  // Tags rarely say whether a model thinks; the chat template does.
   const reasoningProbeId =
     !model || isDataset
       ? null
