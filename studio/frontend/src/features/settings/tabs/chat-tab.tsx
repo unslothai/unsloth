@@ -37,7 +37,6 @@ import {
   Download01Icon,
   ImageIcon,
   LayoutTwoColumnIcon,
-  LeftToRightListBulletIcon,
   LibrariesIcon,
   MagicWand01Icon,
   MaskTheater02Icon,
@@ -225,7 +224,7 @@ const PLUS_MENU_SETTINGS: {
   {
     id: "skillList",
     labelKey: "settings.chat.menu.skillList",
-    icon: <HugeiconsIcon icon={LeftToRightListBulletIcon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+    icon: <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
   },
   {
     id: "projects",

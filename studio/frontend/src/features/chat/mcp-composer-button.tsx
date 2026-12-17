@@ -15,6 +15,7 @@ import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { Cancel01Icon, McpServerIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactNode,
@@ -102,6 +103,10 @@ type McpPreset = {
 };
 
 // Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
+const MCP_PINNED_PRESET = "unsloth-studio";
+const MCP_SUGGESTED_PRESETS = ["unsloth-docs", "context7", "huggingface"];
+const MCP_SUGGEST_UNTIL = 2;
+
 const MCP_PRESETS: readonly McpPreset[] = [
   {
     id: "unsloth-studio",
@@ -545,11 +550,19 @@ export function useMcpMenu({
   const editorIds = Object.keys(EDITOR_MCP) as EditorMcpId[];
   const editorEnabled = (id: EditorMcpId) =>
     servers.some((server) => server.builtin_id === id && server.is_enabled);
-  const shownPresets = presets.filter((preset) => enabledUrls.has(normalizeMcpUrl(preset.url)));
-  const morePresets = presets.filter((preset) => !enabledUrls.has(normalizeMcpUrl(preset.url)));
   const localServers = customServers.filter((server) => !isRemoteServer(server));
-  const anyListed =
-    shownPresets.length > 0 || blenderEnabled || editorIds.some(editorEnabled) || localServers.length > 0;
+  const presetOn = (preset: McpPreset) => enabledUrls.has(normalizeMcpUrl(preset.url));
+  // Unsloth always stays; the suggestions give way to More once two other servers are on.
+  const otherServersOn =
+    presets.filter((preset) => preset.id !== MCP_PINNED_PRESET && presetOn(preset)).length +
+    (blenderEnabled ? 1 : 0) +
+    editorIds.filter(editorEnabled).length +
+    localServers.filter((server) => server.is_enabled).length;
+  const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;
+  const listed = (preset: McpPreset) =>
+    preset.id === MCP_PINNED_PRESET || presetOn(preset) || (suggesting && MCP_SUGGESTED_PRESETS.includes(preset.id));
+  const shownPresets = presets.filter(listed);
+  const morePresets = presets.filter((preset) => !listed(preset));
   const renderPresetRow = (preset: McpPreset) => {
     const norm = normalizeMcpUrl(preset.url);
     return renderRow({
@@ -582,7 +595,7 @@ export function useMcpMenu({
     const appRows = renderAppRows("", true);
     return (
       <>
-        {anyListed ? <DropdownMenuLabel>MCP Servers</DropdownMenuLabel> : null}
+        <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
         {usable && paused ? (
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
             {t("settings.remoteLan.toolsPaused")}
@@ -624,6 +637,7 @@ export function useMcpMenu({
         ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => openConnectors()} data-mcp-connectors="">
+          <HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={2} />
           {t("settings.connectors.manageApps")}
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -632,6 +646,7 @@ export function useMcpMenu({
             openDialog(() => setDialogOpen(true));
           }}
         >
+          <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
           {t("shell.commandPalette.manageMcpServers")}
         </DropdownMenuItem>
       </>

@@ -340,6 +340,22 @@ test("with apps added, the MCP submenu lists the recent ones under their own Con
   const src = readSrc("features/chat/mcp-composer-button.tsx");
   assert.match(src, /const appRows = renderAppRows\("", true\);/);
   assert.match(src, /\{appRows\.length > 0 \? \(\s*<>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>\{t\("settings\.tabs\.connectors"\)\}<\/DropdownMenuLabel>\s*\{appRows\}/);
-  assert.match(src, /data-mcp-connectors="">\s*\{t\("settings\.connectors\.manageApps"\)\}/);
+  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon[^>]*\/>\s*\{t\("settings\.connectors\.manageApps"\)\}/);
   assert.equal(en.settings.connectors.manageApps, "Manage connected apps");
+});
+
+test("the MCP submenu always heads its servers apart from Connected apps, and both Manage rows carry an icon", () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /<>\s*<DropdownMenuLabel>MCP Servers<\/DropdownMenuLabel>/);
+  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon icon=\{ConnectorPlugIcon\} strokeWidth=\{2\} \/>/);
+  assert.match(src, /<HugeiconsIcon icon=\{McpServerIcon\} strokeWidth=\{2\} \/>\s*\{t\("shell\.commandPalette\.manageMcpServers"\)\}/);
+});
+
+test("the MCP submenu always lists Unsloth, and suggests Unsloth Docs, Context7 and Hugging Face until two other servers are on", () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /const MCP_PINNED_PRESET = "unsloth-studio";/);
+  assert.match(src, /const MCP_SUGGESTED_PRESETS = \["unsloth-docs", "context7", "huggingface"\];/);
+  assert.match(src, /const MCP_SUGGEST_UNTIL = 2;/);
+  assert.match(src, /const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;/);
+  assert.match(src, /preset\.id === MCP_PINNED_PRESET \|\| presetOn\(preset\) \|\| \(suggesting && MCP_SUGGESTED_PRESETS\.includes\(preset\.id\)\)/);
 });
