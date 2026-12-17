@@ -201,7 +201,7 @@ def _pick_model(console, status: Optional[dict] = None) -> str:
     if not loaded:
         return pick_model_entry(console).model
     quant = status.get("gguf_variant") or ""
-    name = loaded.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].removesuffix(f":{quant}")
+    name = loaded.removesuffix(f":{quant}").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
     current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
     targets = _resident_targets(loaded, quant)
     alternatives = [row for row in list_chat_models() if row.model not in targets]

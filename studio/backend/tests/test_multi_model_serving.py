@@ -2585,3 +2585,35 @@ def test_native_picker_turn_keeps_the_selected_extra_slot(backends, monkeypatch)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
     assert exc.value.status_code == 409
+
+
+def test_status_round_trips_local_build_keys_with_nested_variants(backends, monkeypatch, tmp_path):
+    primary, extra = backends
+    primary.unload_model()
+    folder = str(tmp_path / "weights")
+    variants = ["distilled/model-Q4_K_M", "instruct/model-Q4_K_M"]
+    extra.llama = FakeLlama(folder, variants[0])
+    twin = model_slots.ExtraSlot(FakeLlama(folder, variants[1]), FakeOrchestrator(), "owner")
+    model_slots.slots.append(twin)
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        if not llama.is_loaded:
+            return InferenceStatusResponse()
+        return InferenceStatusResponse(
+            active_model = "weights",
+            model_identifier = folder,
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    keys = asyncio.run(inf.get_status("s")).serving_checkpoints
+    assert keys == [f"{folder}:{variant}" for variant in variants]
+    for key, variant, slot in zip(keys, variants, [extra, twin]):
+        status = asyncio.run(inf.get_status("s", model = key))
+        assert status.model_identifier == key
+        assert status.gguf_variant == variant
+        assert _routed(key)[0] is slot
+        assert _selected(LoadRequest(model_path = folder, gguf_variant = variant)) is slot
+    assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None

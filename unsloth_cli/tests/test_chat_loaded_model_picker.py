@@ -442,21 +442,24 @@ def test_empty_primary_shows_and_guards_the_kept_model(studio, pick):
     assert "require_idle" not in studio["loads"][0]
 
 
-def test_local_directory_quant_uses_a_bare_load_path_and_scoped_chat_key(studio, tmp_path):
+@pytest.mark.parametrize("quant", ["Q4_K_M", "distilled/model-Q4_K_M"])
+def test_local_directory_quant_uses_a_bare_load_path_and_scoped_chat_key(studio, tmp_path, quant):
     folder = str(tmp_path / "weights")
-    selected = f"{folder}:Q4_K_M"
+    selected = f"{folder}:{quant}"
     studio["status"].update(
         model_identifier = selected,
         active_model = "weights",
         multi_model_mode = "always",
         serving_checkpoints = [selected, f"{folder}:Q8_0"],
-        serving_quants = ["Q4_K_M", "Q8_0"],
+        gguf_variant = quant,
+        serving_quants = [quant, "Q8_0"],
     )
     result = _chat("\nHi\n/exit\n")
     assert result.exit_code == 0, result.output
-    assert studio["loads"][0]["expected_resident"] == [selected, "Q4_K_M"]
+    assert "1. weights" in result.output
+    assert studio["loads"][0]["expected_resident"] == [selected, quant]
     assert studio["loads"][0]["model_path"] == folder
-    assert studio["loads"][0]["gguf_variant"] == "Q4_K_M"
+    assert studio["loads"][0]["gguf_variant"] == quant
     assert studio["chat"]["model"] == selected
 
 
