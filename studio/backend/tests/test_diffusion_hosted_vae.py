@@ -693,7 +693,6 @@ def test_gguf_and_offline_pipeline_reuse_older_vae_snapshot_on_later_loads(
     repo_dir = Path(root) / ("models--" + REPO.replace("/", "--"))
     new_rev = "b" * 40
     (repo_dir / "snapshots" / new_rev).mkdir(parents = True, exist_ok = True)
-    # Simulate Load #2: an earlier encoder or denoiser fetch already moved refs/main to ``new_rev``.
     (repo_dir / "refs" / "main").write_text(new_rev)
     assert huggingface_hub.try_to_load_from_cache(REPO, FILE, cache_dir = root) is None
 

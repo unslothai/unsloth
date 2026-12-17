@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Older-snapshot fallback for cached Qwen-Image-2.1 files: never trust a stale, damaged or tombstoned entry.
-CPU, no network."""
-
 from __future__ import annotations
 
 import os
@@ -83,7 +80,6 @@ def test_refs_main_entry_wins_and_no_fallback_without_opt_in(cache):
     cache.main(C)
     cache.snapshot(C)
     assert _find(cache, allow = False) is None
-    # The newest older snapshot (B) wins over A.
     assert Path(_find(cache)).read_bytes() == b"new"
 
 
@@ -112,7 +108,7 @@ def test_dangling_refs_main_entry_blocks_the_fallback(cache):
 
 def test_newest_older_snapshot_damaged_does_not_fall_through_to_an_older_one(cache):
     cache.snapshot(A, b"oldest-valid")
-    cache.snapshot(B, dangling = True)  # newer than A, blob gone
+    cache.snapshot(B, dangling = True)
     cache.snapshot(C)
     cache.main(C)
     assert _find(cache) is None
@@ -121,7 +117,7 @@ def test_newest_older_snapshot_damaged_does_not_fall_through_to_an_older_one(cac
 def test_newest_older_snapshot_tombstoned_does_not_fall_through(cache):
     cache.snapshot(A, b"oldest-valid")
     cache.snapshot(B)
-    cache.tombstone(B)  # B said the file does not exist, after A had it
+    cache.tombstone(B)
     cache.snapshot(C)
     cache.main(C)
     assert _find(cache) is None
@@ -134,7 +130,6 @@ def test_missing_refs_or_snapshots_is_none(cache):
 
 
 def test_gguf_vae_rejects_an_older_snapshot_with_the_wrong_layout(tmp_path, monkeypatch):
-    """Same byte count, different tensors: the layout digest must refuse it for the GGUF and the offline pipeline."""
     from huggingface_hub import constants
     from safetensors.torch import save_file
 
@@ -162,7 +157,6 @@ def test_gguf_vae_rejects_an_older_snapshot_with_the_wrong_layout(tmp_path, monk
     kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = str(cache.root))
     with hv.cached_hosted_vae_scope():
         assert hv.hosted_vae_plan_files(fam, "Qwen/Qwen-Image-2.1", **kw) == {}
-    # The control: the right layout in the same place is reused.
     (cache.repo / "blobs" / (A[:8] + "blob")).write_bytes(good.read_bytes())
     with hv.cached_hosted_vae_scope():
         assert hv.hosted_vae_plan_files(fam, "Qwen/Qwen-Image-2.1", **kw)

@@ -934,7 +934,6 @@ def test_later_loads_reuse_older_encoder_snapshot_after_ref_advance(tmp_path, mo
     guarded = scheme.split("_", 1)[1] if scheme.startswith("guarded_") else None
     mode = guarded or resolve_te_quant_request(None, fam.te_quant_auto)[0]
 
-    # Reference hidden states before refs/main advances.
     ref.write_text(old.name)
     cfg = tmp_path / "base_cfg"
     enc.config.save_pretrained(cfg / "text_encoder")
@@ -953,7 +952,6 @@ def test_later_loads_reuse_older_encoder_snapshot_after_ref_advance(tmp_path, mo
         )["text_encoder"]
         ref_hidden = ref_enc(input_ids = tokens, output_hidden_states = True).hidden_states[-1]
 
-    # Load #2: an earlier denoiser/VAE fetch moved refs/main to ``new`` without copying the encoder.
     ref.write_text(new.name)
     assert huggingface_hub.try_to_load_from_cache(REPO, path.name) is None
     with tpq.cached_te_pick_scope(), torch.no_grad():

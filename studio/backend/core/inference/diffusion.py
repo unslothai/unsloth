@@ -8621,7 +8621,6 @@ class DiffusionBackend:
             # load_pipeline downloads the pre-cast encoder. A mirrored file is read in place, never cached.
             from .diffusion_te_prequant import te_prequant_unmirrored
 
-            # Cache-only encoders and GGUF's cached VAE are read in place, never downloaded.
             te_downloads = [
                 files for c, files in te_prequant_files.items() if c not in reused_encoders
             ]

@@ -125,8 +125,7 @@ def _cached_hub_snapshot_file(
     *,
     allow_older_snapshots: bool = False,
 ) -> Optional[str]:
-    """``repo_id/filename`` in ``root`` (None = HF_HUB_CACHE): ``refs/main`` first; when ``refs/main`` lacks both the
-    file and a ``.no_exist`` tombstone, ``allow_older_snapshots`` checks the newest cached snapshot mentioning it."""
+    """``refs/main`` first; newest older snapshot only if opted in and ``refs/main`` has neither file nor tombstone."""
     if not repo_id or not filename:
         return None
     from huggingface_hub import constants, try_to_load_from_cache

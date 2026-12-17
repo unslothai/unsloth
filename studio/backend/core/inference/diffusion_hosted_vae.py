@@ -257,7 +257,6 @@ def hosted_vae_pipe_kwargs(
         if path is None and local_files_only and hosted_vae_snapshot_pin_enabled():
             from .diffusion_compat import _cached_hub_snapshot_file
             for root in dict.fromkeys((cache_dir, None)):
-                # Same size + layout check as the GGUF path before trusting an older snapshot.
                 candidate = _valid_qwen21_vae(
                     _cached_hub_snapshot_file(repo_id, filename, root, allow_older_snapshots = True)
                 )
