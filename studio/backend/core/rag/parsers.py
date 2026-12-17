@@ -425,6 +425,11 @@ class _Stripper(HTMLParser):
                 self._track_mathml(tag, attrs, index)
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
+        if self._page_marker is not None:
+            # a browser ends an open <a> at the next <a>, even a hidden one
+            nested_link = tag == "a" and len(self._tag_positions["a"]) > 1
+            if tag not in _HTML_PAGE_LABEL_TAGS or nested_link:
+                self._page_marker = None
         if self._hidden_at is not None or hidden:
             if tag in _HTML_RAW_TEXT:
                 # older HTMLParser versions parse these as markup, so hidden tags inside could end the scope
@@ -495,12 +500,7 @@ class _Stripper(HTMLParser):
             self._anchor = (index, self._line, len(self._line))
             for sup in self._sups:
                 sup[3] = True
-        if self._page_marker is not None:
-            # a browser ends an open <a> at the next <a>, so the marker's extent is no longer known
-            nested_link = tag == "a" and len(self._tag_positions["a"]) > 1
-            if tag not in _HTML_PAGE_LABEL_TAGS or nested_link:
-                self._page_marker = None
-        elif tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
+        if self._page_marker is None and tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
             for name, value in attrs:
                 if value and name in _HTML_PAGE_BREAK and _HTML_PAGE_BREAK[name] in value.split():
                     if not (

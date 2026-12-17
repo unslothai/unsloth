@@ -1486,6 +1486,7 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
         ('<div role="doc-pagebreak"><p>12</p><p>B</p></div>', "12\nB"),
         # a second <a> ends the first in a browser, so the marker's end is unknown
         ('Amount <a role="doc-pagebreak">12<a href="#amount">34</a></a> USD', "Amount 1234 USD"),
+        ('Amount <a role="doc-pagebreak">12<a hidden>skip</a>34</a> USD', "Amount 1234 USD"),
         (
             '<p>Total <a href="#t"><span role="doc-pagebreak">12<a href="#x">34</a></span>'
             "</a> due</p>",
