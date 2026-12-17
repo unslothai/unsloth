@@ -23,6 +23,7 @@ import {
 import type { BackendModelConfig, DecisionCheckpoint } from "../api/models-api";
 import { cacheReferenceMatchesSelection } from "../lib/cache-reference";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { grpoConfigFrom } from "../lib/grpo-config";
 import {
   createDatasetCacheUsabilityIdentity,
   datasetCacheUsabilityIdentitiesEqual,
@@ -1758,6 +1759,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ drafterLearningRate }),
         setDrafterDraftSteps: (drafterDraftSteps) =>
           setUserEdit({ drafterDraftSteps }),
+        setGrpo: (patch) =>
+          setUserEdit((state) => ({ grpo: { ...state.grpo, ...patch } })),
         setDrafterCapability: (drafterCapability) =>
           set({ drafterCapability }),
         setPacking: (packing) => setUserEdit((state) => ({
@@ -1919,6 +1922,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             "early_stopping_patience",
           );
           const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
+          const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
           setUserEdit((state) => {
             const importsCompletionsInCpt =
               state.trainingMethod === "cpt" &&
@@ -1943,6 +1947,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               ...(importsDrafter
                 ? drafterStateFrom(config.training?.drafter)
+                : {}),
+              ...(importsGrpo
+                ? { grpo: grpoConfigFrom(config.training?.grpo) }
                 : {}),
               ...(patch.trainOnCompletions !== undefined
                 ? { trainOnCompletionsDefaultPendingFor: null }

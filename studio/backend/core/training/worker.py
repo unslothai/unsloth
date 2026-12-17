@@ -5409,6 +5409,21 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     trainer = UnslothTrainer()
     trainer.gguf_file = config.get("gguf_file") or None
+    is_grpo = config.get("rl_method") == "grpo"
+    grpo_settings = dict(config.get("grpo") or {}) if is_grpo else None
+    if is_grpo:
+        # Layer offload is not planned for generation, and vLLM must be loaded with the model.
+        config["offload_layers"] = 0
+        if grpo_settings.get("use_vllm"):
+            trainer._fast_inference_kwargs = {
+                "fast_inference": True,
+                "max_lora_rank": int(config.get("lora_r", 16)),
+                **(
+                    {"gpu_memory_utilization": float(grpo_settings["vllm_gpu_memory_utilization"])}
+                    if grpo_settings.get("vllm_gpu_memory_utilization") is not None
+                    else {}
+                ),
+            }
     trainer.lora_base_precision = config.get("lora_base_precision") or "default"
     trainer.qat_scheme = config.get("qat_scheme") or None
     trainer.qat_distill = config.get("qat_distill")
@@ -5467,6 +5482,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 hf_token = hf_token,
                 max_train_rows = max_train_rows,
                 max_train_rows_seed = max_train_rows_seed,
+                grpo = grpo_settings,
             )
             if isinstance(result, tuple):
                 loaded_dataset, loaded_eval_dataset = result
@@ -5523,6 +5539,13 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if trainer.should_stop:
             event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
             return
+        if is_grpo:
+            grpo_error = _grpo_model_error(trainer)
+            if grpo_error:
+                event_queue.put(
+                    {"type": "error", "error": grpo_error, "stack": "", "ts": time.time()}
+                )
+                return
 
         # Packing opt-out reads the probed branch, not client flags; streaming and explicit ranges opt out.
         raw_text_mode = is_cpt_for_dataset or config.get("format_type") == "raw"
@@ -5946,6 +5969,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
         trainer._train_worker(
             dataset,
+            grpo = grpo_settings,
             output_dir = output_dir,
             num_epochs = config.get("num_epochs", 3),
             learning_rate = lr_value,
@@ -6070,6 +6094,19 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "ts": time.time(),
                 }
             )
+
+
+def _grpo_model_error(trainer) -> Optional[str]:
+    """GRPO phase 1 trains text causal LMs; the probe has already classified the model."""
+    if getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False):
+        return (
+            "GRPO in Studio trains text-only models for now; this is a vision / multimodal model."
+        )
+    if getattr(trainer, "_audio_type", None) or getattr(trainer, "is_audio", False):
+        return "GRPO in Studio trains text-only models for now; this is an audio model."
+    if getattr(trainer, "diffusion_lm_profile", None):
+        return "GRPO is not available for text-diffusion models."
+    return None
 
 
 def _send_status(event_queue: Any, message: str) -> None:
@@ -6227,6 +6264,7 @@ def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingPro
             progress.num_tokens,
             progress.epoch,
             progress.eval_loss,
+            getattr(progress, "rl_metrics", None),
         )
         is_repeat = metrics == last_metrics[0]
         if (
@@ -6250,6 +6288,7 @@ def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingPro
                     "grad_norm": progress.grad_norm,
                     "num_tokens": progress.num_tokens,
                     "eval_loss": progress.eval_loss,
+                    "rl_metrics": getattr(progress, "rl_metrics", None),
                     "status_message": progress.status_message,
                     "offload": getattr(progress, "offload", None),
                     "memory_peaks": _process_memory_peaks(),

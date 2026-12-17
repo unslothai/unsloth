@@ -30,6 +30,7 @@ export function mapRunConfigToOverride(
     trainingMethod: parseBackendTrainingMethod(
       config.training_type,
       config.load_in_4bit,
+      config.rl_method,
     ),
     isDecision: config.is_decision === true,
     epochs: config.num_epochs as number | undefined,
