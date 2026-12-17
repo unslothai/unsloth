@@ -388,7 +388,7 @@ def _mapped_gemma_stack(
 
 
 def test_te_worker_keeps_rocm_shared_mappings_across_short_and_full_host_encodes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     from core.inference import diffusion_memory as dm
     from core.inference import video_ltx25_te_worker as worker
@@ -433,6 +433,10 @@ def test_te_worker_keeps_rocm_shared_mappings_across_short_and_full_host_encodes
             raw_t = t.data if isinstance(t, torch.nn.Parameter) else t
             assert raw_t.data_ptr() == shared_ptrs[id(t)]
             _assert_readonly_shared(raw_t)
+    # One engagement line per worker, on the first encode.
+    assert (
+        capsys.readouterr().err.count("stay on read-only shared mappings, no anonymous copy") == 1
+    )
 
     # 2. Mixed model (one private/anonymous weight beside r--s shared weights): only the non-shared weight is owned.
     mixed_dir = tmp_path / "mixed"

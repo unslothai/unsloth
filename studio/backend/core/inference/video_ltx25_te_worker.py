@@ -1627,12 +1627,16 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
             config["_owned_host_bytes"] = owned_bytes
             if owned_done and owned_bytes == 0:
                 config["_shared_host"] = True
-                print(
-                    f"video.ltx25_te: host weights stay on read-only shared mappings, no anonymous copy "
-                    f"({_shared_bytes(model) >> 20} MiB)",
-                    file = sys.stderr,
-                    flush = True,
-                )
+            if not config.get("_shared_logged") and _keep_shared_mappings():
+                config["_shared_logged"] = True
+                shared = _shared_bytes(model)
+                if shared:
+                    print(
+                        f"video.ltx25_te: {shared >> 20} MiB of host weights stay on read-only shared "
+                        f"mappings, no anonymous copy ({owned_bytes >> 20} MiB owned)",
+                        file = sys.stderr,
+                        flush = True,
+                    )
     if config.get("_embed_host_bytes"):
         from core.inference.diffusion_te_embed_host import set_device
         set_device(model, device)
