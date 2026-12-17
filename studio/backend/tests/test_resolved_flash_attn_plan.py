@@ -134,11 +134,7 @@ def _flash_attn_in(cmd) -> bool:
 
 
 class TestTheTensorPlanPricesTheLaunch:
-    """A pool too small at f16-priced V and large enough once V is priced as launched.
-
-    The tensor plan only sizes the launch when it caps the context; by default an
-    explicit context it cannot hold is kept and the load drops to layer split.
-    """
+    """The tensor plan only sizes the launch when it caps the context rather than keeping an explicit one."""
 
     @pytest.fixture(autouse = True)
     def _tensor_plan_caps_the_context(self, monkeypatch):
@@ -198,9 +194,6 @@ class TestTheTensorPlanPricesTheLaunch:
 
 
 def test_a_kept_explicit_context_publishes_the_fit_as_its_warning_threshold(tmp_path, monkeypatch):
-    """Default: tensor mode keeps an explicit context it cannot hold and drops to layer
-    split. The launch runs the requested context; max_context_length is the VRAM fit the
-    UI warns above, so it sits below the launch, never above it."""
     monkeypatch.delenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", raising = False)
     backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
     captured = _placement._launch(
