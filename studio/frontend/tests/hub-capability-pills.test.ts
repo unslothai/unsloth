@@ -52,7 +52,6 @@ test("task pills carry a task icon and sizes a hard drive", () => {
   );
   for (const file of [
     "catalog/models-catalog-rows.tsx",
-    "catalog/models-header.tsx",
     "catalog/npu-model-detail.tsx",
     "catalog/model-inspector.tsx",
   ]) {
@@ -60,4 +59,8 @@ test("task pills carry a task icon and sizes a hard drive", () => {
     assert.doesNotMatch(source, /\bPackageIcon\b/, file);
     assert.match(source, /\bHardDriveIcon\b/, file);
   }
+  // The Cache count is not a size, and the SSD pill beside it already shows the drive.
+  const header = read("catalog/models-header.tsx");
+  assert.doesNotMatch(header, /\bPackageIcon\b|\bHardDriveIcon\b/);
+  assert.match(header, /icon=\{CloudDownloadIcon\}\s*label="Cache"/);
 });
