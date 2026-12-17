@@ -9842,6 +9842,7 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 :root[data-palette="gingerbread"].dark {
 	--ginger-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='360'%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006' numOctaves='2' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 0.12 -0.05039999999999999'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' seed='5' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 0.16 -0.064'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3Cfilter id='p' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.62' numOctaves='1' seed='23' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 2.2 -1.584'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
 }
+:root[data-palette="gingerbread"]:not([data-glass], [data-chat-wallpaper-ready]) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]),
 :root[data-palette="gingerbread"]:not([data-glass]) [data-slot="sidebar-inner"],
 :root[data-palette="gingerbread"]:not([data-glass]) [data-slot="sidebar-inner"] .sidebar-sticky-label {
 	background-image: var(--ginger-texture);
@@ -9994,6 +9995,82 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	border-radius: 0;
 	filter: drop-shadow(-1px 1px 1.5px rgb(90 45 15 / 0.35));
 }
+
+/* The custom titlebar's drag region starts at the live sidebar edge and ends
+   at the caption buttons. Bend the sidebar trim around the 12px corner, then
+   fade a rotated piece of the same texture into the available space. */
+:root[data-palette="candy-cane"] {
+	--deco-edge-w: 9px;
+	--deco-edge: var(--candy-gloss-x), repeating-linear-gradient(150deg,
+		var(--candy-red-deep), var(--candy-red) 5px, var(--candy-white) 6.5px 12px,
+		var(--candy-red) 13.5px, var(--candy-red-deep) 16.5px);
+	--deco-corner:
+		radial-gradient(circle at bottom right, rgb(80 0 10 / 0.12) 12px, transparent 14px, rgb(255 255 255 / 0.55) 17px, rgb(80 0 10 / 0.16) 21px),
+		repeating-conic-gradient(at bottom right, var(--candy-red-deep), var(--candy-red) 9deg,
+			var(--candy-white) 14deg 32deg, var(--candy-red) 37deg, var(--candy-red-deep) 45deg);
+	--deco-side-mask: none;
+}
+:root[data-palette="gingerbread"] {
+	--deco-corner: radial-gradient(circle at bottom right, #f4e4c9 12px, #fff8ec 15px, #ead5b2 16px, transparent 17px);
+}
+:root[data-palette="evergreen"] {
+	/* Crossfade both ends of the diagonal sprig into the straight sections. */
+	--deco-join: 2px;
+	--deco-side-mask: linear-gradient(transparent, #000 7px, #000 90%, transparent);
+	--deco-top-mask: linear-gradient(transparent, #000 60%, #000 calc(100% - 7px), transparent);
+}
+:root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) {
+	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after {
+		top: calc(var(--studio-custom-titlebar-height) + var(--deco-join, 12px));
+		border-top-left-radius: 0;
+		border-top-right-radius: 0;
+		background: var(--deco-edge);
+		mask-image: var(--deco-side-mask, linear-gradient(#000 90%, transparent));
+	}
+
+	& > [data-slot="window-titlebar-drag"] {
+		container-type: inline-size;
+
+		&::before, &::after {
+			content: "";
+			position: absolute;
+			right: 100%;
+			bottom: 0;
+			pointer-events: none;
+			transform-origin: bottom right;
+		}
+		&::before {
+			width: 21px;
+			height: 21px;
+			transform: translate(12px, 12px);
+			background: var(--deco-corner);
+			mask-image: radial-gradient(circle at bottom right, transparent 11.5px, #000 12px 20.5px, transparent 21px);
+		}
+		&::after {
+			width: var(--deco-edge-w);
+			height: min(114px, 100cqw - 12px);
+			transform: translateX(var(--deco-join, 12px)) rotate(90deg);
+			background: var(--deco-edge);
+			mask-image: var(--deco-top-mask, linear-gradient(transparent, #000 60%));
+		}
+		/* A very narrow window may leave no room for the bend itself. */
+		@container (width < 16px) {
+			&::before, &::after { content: none; }
+		}
+		@media (prefers-reduced-motion: no-preference) {
+			&::before, &::after { animation: var(--deco-edge-anim, none); }
+		}
+	}
+}
+:root[data-palette="evergreen"] [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) > [data-slot="window-titlebar-drag"]::before {
+	width: var(--deco-edge-w);
+	height: 28px;
+	transform: translate(-5px, 15px) rotate(45deg);
+	background: var(--deco-edge);
+	background-position-y: -28px;
+	mask-image: linear-gradient(transparent, #000 26% 74%, transparent);
+}
+
 .holiday-fireside {
 	mask-image: linear-gradient(to top, #000 0%, rgb(0 0 0 / 0.85) 22%, rgb(0 0 0 / 0.5) 48%, rgb(0 0 0 / 0.2) 72%, transparent 100%);
 }
