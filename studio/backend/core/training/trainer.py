@@ -1536,6 +1536,7 @@ class UnslothTrainer:
         batch_size = training_args.get("batch_size", 2)
         gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
         warmup_steps_val = training_args.get("warmup_steps", 5)
+        warmup_ratio_val = training_args.get("warmup_ratio")
         max_steps_val = training_args.get("max_steps", 0)
         learning_rate = training_args.get("learning_rate", 2e-4)
         weight_decay = training_args.get("weight_decay", 0.001)
@@ -1546,7 +1547,6 @@ class UnslothTrainer:
         config = {
             "per_device_train_batch_size": batch_size,
             "gradient_accumulation_steps": gradient_accumulation_steps,
-            "warmup_steps": warmup_steps_val if warmup_steps_val is not None else 5,
             "learning_rate": learning_rate,
             "fp16": not is_bfloat16_supported(),
             "bf16": is_bfloat16_supported(),
@@ -1565,6 +1565,17 @@ class UnslothTrainer:
             config["logging_dir"] = str(
                 resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
             )
+
+        # transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
+        # 1.0 as one step, so full warmup is sent just under 1.
+        if warmup_steps_val is None and warmup_ratio_val is not None:
+            from transformers import TrainingArguments
+
+            has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
+            ratio = min(float(warmup_ratio_val), math.nextafter(1.0, 0.0))
+            config["warmup_ratio" if has_ratio else "warmup_steps"] = ratio
+        else:
+            config["warmup_steps"] = warmup_steps_val if warmup_steps_val is not None else 5
 
         if max_steps_val and max_steps_val > 0:
             config["max_steps"] = max_steps_val
