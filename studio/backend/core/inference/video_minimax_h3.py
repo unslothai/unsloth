@@ -1360,8 +1360,7 @@ def _decode_audio_stream(
     def _take(resampled: Any, source: Any = None) -> bool:
         nonlocal source_total, previous_end
         block = resampled.to_ndarray().reshape(-1, channels)
-        # PyAV 15 expands a short last M4A packet to a full AAC frame. Format conversion
-        # loses its duration, so require the original duration to agree with the track end.
+        # PyAV 15 pads a short last AAC packet to a full frame; resampling drops its duration.
         if (
             aac_end is not None
             and source is not None
