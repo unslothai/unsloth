@@ -155,6 +155,23 @@ def test_folder_keeps_one_backdrop_while_tone_drifts(monkeypatch):
     assert {f.getpixel((0, 0)) for f in vr.frames_from_images(items)} == {(255, 255, 255)}
 
 
+def test_folder_fade_in_does_not_pick_the_backdrop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        image = Image.new("RGBA", (208, 120), (255, 255, 255, 0))
+        if i:  # Frame 0 is fully transparent; the white subject appears from frame 1.
+            image.paste((255, 255, 255, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    frames = vr.frames_from_images(items)
+    assert {f.getpixel((0, 0)) for f in frames} == {(0, 0, 0)}
+    assert [bool(c.any()) for c in vr.control_frames(frames)] == [False] + [True] * (
+        vr.MIN_FRAMES - 1
+    )
+
+
 def test_folder_scales_16bit_before_fit(monkeypatch):
     monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
     gray = np.full((120, 208), 32, dtype = np.uint8)

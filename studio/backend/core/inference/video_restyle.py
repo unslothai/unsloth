@@ -213,17 +213,26 @@ def frames_from_images(items: list[tuple[str, bytes]], limit: int = MAX_FRAMES) 
         ((name, data) for name, data in items if name.lower().endswith(IMAGE_SUFFIXES)),
         key = lambda item: item[0],
     )
-    out, background = [], None
+    out, background, blank = [], None, []
     normalize = os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0"
     for name, data in named[:limit]:
         try:
             with Image.open(io.BytesIO(data)) as image:
                 # One backdrop per clip: a per-frame pick flips white/black as the subject's tone drifts.
                 if background is None and normalize:
-                    background = flatten_background(image)
+                    picked = flatten_background(image)
+                    if (
+                        picked is False
+                    ):  # A fade-in's empty frame must not pick for the visible ones.
+                        blank.append(len(out))
+                    else:
+                        background = picked
                 out.append(fit_frame(image, upload = True, background = background))
         except Exception as exc:  # noqa: BLE001
             raise RestyleError(f"Could not read frame {Path(name).name}: {exc}") from exc
+    if background is not None:
+        for i in blank:
+            out[i] = Image.new("RGB", out[i].size, background)
     return out
 
 

@@ -391,8 +391,11 @@ def _ink_background(rgba, alpha):
 
 
 def flatten_background(image):
+    """flattened_rgb's backdrop for *image*: None when opaque, False when nothing is visible."""
     rgba, alpha = _alpha_source(image)
-    return None if alpha is None else _ink_background(rgba, alpha)
+    if alpha is None:
+        return None
+    return _ink_background(rgba, alpha) if alpha.getextrema()[1] else False
 
 
 def flattened_rgb(image, background = None):
