@@ -689,8 +689,7 @@ def test_xccl_collective_runs_on_the_replicas_own_xpu(monkeypatch, backend):
 
 
 def test_fp64_less_xpu_rank_joins_the_exchange_and_every_rank_steps_locally(monkeypatch):
-    # Mixed cards: the float64 checksum cannot run on an Arc A-series rank, so it must vote no inside the
-    # all_gather (an early return would leave the other ranks waiting in it).
+    # Vote no inside the all_gather: an early return would leave the other ranks waiting in it.
     import torch.distributed as dist
     from types import SimpleNamespace
 
@@ -731,13 +730,13 @@ def test_fp64_less_xpu_rank_joins_the_exchange_and_every_rank_steps_locally(monk
     for rank in (0, 1):
         with pytest.raises(Sent):
             step(rank, lambda t, pg: rows.append(t.tolist()) or (_ for _ in ()).throw(Sent()))
-    assert [row[2] for row in rows] == [1, 0]  # ok: rank 1 has no float64
+    assert [row[2] for row in rows] == [1, 0]
     gathered = []
     results = [
         step(rank, lambda t, pg: gathered.append(1) or torch.tensor(rows[0] + rows[1]))
         for rank in (0, 1)
     ]
-    assert results == [None, None] and gathered == [1, 1]  # one exchange each, no checksum round
+    assert results == [None, None] and gathered == [1, 1]
 
 
 @pytest.mark.parametrize(
