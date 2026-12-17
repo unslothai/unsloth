@@ -210,3 +210,37 @@ def test_gate():
         os.environ.pop(env, None)
         if old is not None:
             os.environ[env] = old
+
+
+def test_an_early_pin_failure_still_releases_every_onload(fake_pins):
+    weight = torch.nn.Parameter(torch.zeros(4), requires_grad = False)
+    group = types.SimpleNamespace(cpu_param_dict = {weight: weight.data})
+    pinner = dm._GroupPinner(torch.nn.Module(), [group], torch.device("cpu"))
+    pinner.byte_cap = lambda: 1 / 0
+    pinner._run()
+    assert all(event.is_set() for event in pinner._done.values())
+
+
+def test_a_neighbours_copy_on_write_page_survives_the_drop(tmp_path):
+    page = mmap.PAGESIZE
+    path = tmp_path / "ckpt.bin"
+    path.write_bytes(bytes(4 * page))
+    with open(path, "r+b") as fh:
+        mm = mmap.mmap(fh.fileno(), 4 * page, flags = mmap.MAP_PRIVATE)
+    buf = torch.frombuffer(mm, dtype = torch.uint8)
+    base = buf.data_ptr()
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    dropper = pf._SourcePageDropper(
+        [(base, base + 4 * page, 0, str(path))], lambda lo, n: libc.madvise(lo, n, 4), page
+    )
+    # the copied source ends mid page 2; its neighbour (rest of page 2) is written after the clean snapshot
+    src = buf[: 2 * page + 100]
+    buf[2 * page + 200] = 7
+    try:
+        dropper([src])
+        assert int(buf[2 * page + 200]) == 7
+    finally:
+        dropper.close()
+        del src, buf
+        mm.close()

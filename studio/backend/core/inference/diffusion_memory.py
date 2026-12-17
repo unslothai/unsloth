@@ -10876,6 +10876,7 @@ class _GroupPinner:
         start = time.perf_counter()
         failed = None
         pool = None
+        dropper = None
         try:
             if (
                 self.lazy_resident
@@ -11025,7 +11026,7 @@ class _GroupPinner:
                 if self.shared_bytes:
                     how += ", %.1f GiB of it shared by tied groups" % (self.shared_bytes / 2**30)
                 if self.dropped:
-                    how += ", %.1f GiB of copied checkpoint pages dropped from the page cache" % (
+                    how += ", %.1f GiB of copied checkpoint pages advised out of the page cache" % (
                         self.dropped / 2**30
                     )
                 self.logger.info(

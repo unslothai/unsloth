@@ -218,8 +218,9 @@ def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
 
 
 class _SourcePageDropper:
-    """Drops the pages each copied source touches on a clean file mapping (MADV_DONTNEED, then POSIX_FADV_DONTNEED).
-    FADV rounds inward, so a page an uncopied neighbour still reads stays; a folio straddling two copied tensors leaves once both are copied."""
+    """Unmaps (MADV_DONTNEED) then drops (POSIX_FADV_DONTNEED) copied sources' pages on a clean file mapping, rounded
+    inward to the run of copied tensors, so a page an uncopied neighbour shares stays; a folio straddling two copied
+    tensors leaves once both are copied."""
 
     _FOLIO_SLACK = 2 << 20
 
@@ -264,22 +265,24 @@ class _SourcePageDropper:
         advised = 0
         for i, ranges in spans.items():
             start, _end, offset, path = self._mappings[i]
-            fresh = [
-                (inner_lo, inner_hi)
-                for lo, hi, inner_lo, inner_hi in ranges
-                if self._madvise(lo, hi - lo) == 0 and inner_hi > inner_lo
-            ]
-            if not fresh:
-                continue
             merged = _merge_runs(self._dropped.get(i, []) + list(ranges))
             self._dropped[i] = merged
-            fd = self._fd(path)
+            fresh = [
+                (inner_lo, inner_hi)
+                for _lo, _hi, inner_lo, inner_hi in ranges
+                if inner_hi > inner_lo
+            ]
+            fd = self._fd(path) if fresh else None
             if fd is None:
                 continue
             for lo, hi in _merge_spans(fresh):
+                # both advices stay inside the run's safe bounds: MADV_DONTNEED past them could zap a neighbour's
+                # copy-on-write page written after the smaps snapshot
                 run = next((r for r in merged if r[0] <= lo and hi <= r[1]), (lo, hi, lo, hi))
                 a = max(run[2], lo - self._FOLIO_SLACK)
                 b = min(run[3], hi + self._FOLIO_SLACK)
+                if b <= a or self._madvise(a, b - a) != 0:
+                    continue
                 try:
                     os.posix_fadvise(fd, offset + a - start, b - a, os.POSIX_FADV_DONTNEED)
                     advised += hi - lo
