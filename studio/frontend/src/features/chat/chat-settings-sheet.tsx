@@ -764,7 +764,6 @@ export function ChatSettingsPanel({
     setSeedDraft(null);
   }, [currentCheckpoint, showSeed]);
   const systemPromptBoxRef = useRef<HTMLTextAreaElement>(null);
-  const [systemPromptOverflows, setSystemPromptOverflows] = useState(false);
   const promptObserverRef = useRef<ResizeObserver | null>(null);
   const measurePromptRef = useRef<() => void>(() => {});
   // Callback ref: the textarea remounts when the section reopens.
@@ -776,6 +775,9 @@ export function ChatSettingsPanel({
     // A drag resizes via a custom property without re-rendering.
     const observer = new ResizeObserver(() => measurePromptRef.current());
     observer.observe(node);
+    // The box's own height is set inline, so watch its frame too: a panel or section opening
+    // changes the width the prompt wraps at after the first measure.
+    if (node.parentElement) observer.observe(node.parentElement);
     promptObserverRef.current = observer;
     measurePromptRef.current();
   }, []);
@@ -1181,12 +1183,15 @@ export function ChatSettingsPanel({
   useEffect(() => {
     measurePromptRef.current = () => {
       const el = systemPromptBoxRef.current;
-      setSystemPromptOverflows(
-        currentSystemPrompt.length > 0 &&
-          el != null &&
-          el.clientHeight > 0 &&
-          el.scrollHeight > el.clientHeight + 1,
-      );
+      if (!el || el.clientWidth === 0) {
+        return;
+      }
+      // Sized here, not by `field-sizing: content`, which WebKit (Desktop, Safari) lacks: there the
+      // box kept its grown height and scrollbar after the prompt shrank.
+      el.style.height = "auto";
+      const full = el.scrollHeight;
+      const cap = Number.parseFloat(getComputedStyle(el).maxHeight);
+      el.style.height = `${Number.isFinite(cap) ? Math.min(full, cap) : full}px`;
     };
     measurePromptRef.current();
   }, [currentSystemPrompt, open]);
@@ -1568,31 +1573,17 @@ export function ChatSettingsPanel({
             </p>
           ) : (
           <div
-            className={cn(
-              "panel-text-surface w-full overflow-hidden !rounded-lg",
-              systemPromptOverflows && "cursor-pointer",
-            )}
+            className="panel-text-surface w-full overflow-hidden !rounded-lg"
           >
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
               onChange={(e) => set("systemPrompt")(e.target.value)}
-              onMouseDown={(e) => {
-                if (
-                  systemPromptOverflows &&
-                  document.activeElement !== e.currentTarget
-                ) {
-                  e.preventDefault();
-                  openSystemPromptEditor();
-                }
-              }}
+              rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
-              className={cn(
-                // Two lines to start, growing with the prompt; past the cap a click opens the editor.
-                "block field-sizing-content min-h-[calc(3.25em+1.25rem)] max-h-[calc(9.75em+1.25rem)] w-full resize-none overflow-y-auto bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none [scrollbar-width:thin] placeholder:text-muted-foreground",
-                systemPromptOverflows && "cursor-pointer",
-              )}
+              // Two lines to start, growing with the prompt; past the cap it scrolls (the pencil opens the editor).
+              className={"system-prompt-box block min-h-[calc(3.25em+1.25rem)] max-h-[calc(9.75em+1.25rem)] w-full resize-none overflow-y-auto bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground"}
             />
           </div>
           )}
