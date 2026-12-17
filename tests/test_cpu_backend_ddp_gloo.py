@@ -60,6 +60,15 @@ if world > 1:
 if rank == 0:
     with open(result_file, "w") as f:
         json.dump(result, f)
+if world > 1:
+    dist.barrier()  # rank 0 has written the result before any rank starts tearing down
+    dist.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+# The run is done and its result is on disk. Interpreter teardown can still hit std::terminate on a joinable C++
+# thread ("terminate called without an active exception", exit -6) even after destroy_process_group (#17244, the
+# TP gloo suite), which failed this test once its training had finished: skip teardown.
+os._exit(0)
 """
 
 
