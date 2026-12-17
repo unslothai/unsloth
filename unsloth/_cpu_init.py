@@ -1234,6 +1234,37 @@ def _cpu_ulysses_collate(collator, examples):
     return batch
 
 
+def _install_cpu_repeat_sampler_resume(cls):
+    # The CPU backend runs stock TRL, bypassing the generated trainers' epoch hook.
+    original = getattr(cls, "get_train_dataloader", None)
+    if original is None or getattr(original, "_unsloth_cpu_repeat_resume", False):
+        return
+
+    @functools.wraps(original)
+    def get_train_dataloader(self, *args, **kwargs):
+        loader = original(self, *args, **kwargs)
+        batch = getattr(loader, "batch_sampler", None)
+        if batch is None or hasattr(batch, "set_epoch"):
+            return loader
+        inner = getattr(batch, "batch_sampler", None)
+        sampler = getattr(batch if inner is None else inner, "sampler", None)
+        if sampler is None or hasattr(sampler, "_unsloth_tp_set_epoch"):
+            return loader
+        helper = _load_by_file("_cpu_repeat_sampler", "utils", "repeat_sampler.py")
+        helper.make_repeat_sampler_resumable(sampler)
+        return helper.forward_repeat_sampler_set_epoch(loader)
+
+    get_train_dataloader._unsloth_cpu_repeat_resume = True
+    cls.get_train_dataloader = get_train_dataloader
+
+
+# install_cpu_training_defaults already imported the available preference trainers.
+for _kind in ("GRPO", "RLOO"):
+    _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
+    _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
+del _kind, _module
+
+
 def _install_cpu_parallel_resume_guard():
     # CPU twin of install_portable_resume's refusal: without it the stock Trainer finds no optimizer.pt
     # beside unsloth_tp/ or unsloth_ep/ shards and silently restarts AdamW. Parallel trainers override
