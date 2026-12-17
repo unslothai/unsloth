@@ -3652,10 +3652,11 @@ def _collective_device(pg, params = ()):
         module = getattr(torch, kind, None)
         if name in backend and module is not None and module.is_available():
             # The replica's own GPU: DDP on <kind>:rank without set_device leaves every current device at 0.
-            for p in params:
-                if p.device.type == kind:
-                    return p.device
-            return torch.device(kind, module.current_device())
+            device = next((p.device for p in params if p.device.type == kind), None)
+            device = device or torch.device(kind, module.current_device())
+            # _content_checksum runs in float64, which Arc A-series XPUs lack: those keep the path from before.
+            if kind != "xpu" or getattr(module.get_device_properties(device), "has_fp64", True):
+                return device
     if "gloo" in backend:
         return torch.device("cpu")
     return None

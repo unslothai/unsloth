@@ -669,7 +669,11 @@ def test_xccl_collective_runs_on_the_replicas_own_xpu(monkeypatch, backend):
     monkeypatch.setattr(
         torch,
         "xpu",
-        SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
+        SimpleNamespace(
+            is_available = lambda: True,
+            current_device = lambda: 0,
+            get_device_properties = lambda d: SimpleNamespace(has_fp64 = d.index != 2),
+        ),
         raising = False,
     )
     cpu, xpu1 = (
@@ -678,10 +682,10 @@ def test_xccl_collective_runs_on_the_replicas_own_xpu(monkeypatch, backend):
     )
     assert M._collective_device(None, [cpu, xpu1]) == torch.device("xpu", 1)
     assert M._collective_device(None, []) == torch.device("xpu", 0)
+    before = None if backend == "xccl" else torch.device("cpu")
+    assert M._collective_device(None, [SimpleNamespace(device = torch.device("xpu", 2))]) == before
     monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
-    assert M._collective_device(None, [xpu1]) == (
-        None if backend == "xccl" else torch.device("cpu")
-    )
+    assert M._collective_device(None, [xpu1]) == before
 
 
 @pytest.mark.parametrize(
