@@ -2415,8 +2415,7 @@ _SKIP_UNLESS_FORCED = set()
 
 
 def _enters_cuda_stream(layer):
-    """The layer's forward runs under torch.cuda.stream(...) (Nemotron-H remote code). On ROCm, Dynamo's
-    resume frame after that context segfaults in the compiled recompute under gradient checkpointing."""
+    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
     code = getattr(getattr(type(layer), "forward", None), "__code__", None)
     return code is not None and {"cuda", "stream"} <= set(code.co_names)
 
