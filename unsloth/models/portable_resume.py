@@ -48,7 +48,7 @@ _BNB_AUX = (
     "_unsloth_gnorm_vec_unseeded",  # fsdp2_bnb_optim._GNORM_UNSEEDED
 )
 _BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
-_ID_BASE = 2**32  # slice maps: global rank * _ID_BASE + local flat index, exact in float64
+_ID_BASE = 2**32
 
 
 def _dist():
@@ -202,16 +202,15 @@ def _slice_map(
         return direct
     local = _local(p)
     rank = _rank()
-    ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
-        rank * _ID_BASE
-    )
+    # int64, not float64: Intel Arc XPUs have no fp64.
+    ids = torch.arange(local.numel(), dtype = torch.int64, device = local.device) + rank * _ID_BASE
     full = _full_value(model, p, ids.reshape(local.shape), layouts).cpu()
     del ids
     shape = tuple(full.shape)
     flat = full.reshape(-1)
     del full
-    low = float(rank * _ID_BASE)
-    mine = (flat >= low) & (flat < low + _ID_BASE)  # ids are exact integers in float64
+    low = rank * _ID_BASE
+    mine = (flat >= low) & (flat < low + _ID_BASE)
     src = mine.nonzero().squeeze(1)
     dst = (flat[mine] - low).long()
     del flat, mine
@@ -678,12 +677,12 @@ def portable_size_decision(model):
         budget = float(os.environ.get(_PORTABLE_MAX_GB_ENV, _PORTABLE_MAX_GB)) * 2**30
     except ValueError:
         budget = _PORTABLE_MAX_GB * 2**30
-    counts = [float(trainable), float(total), float(force_on), float(force_off)]
+    counts = [int(trainable), int(total), int(force_on), int(force_off)]
     dist = _dist()
     if dist is not None:
         from .tp_native import _flag_device
 
-        t = torch.tensor(counts, dtype = torch.float64, device = _flag_device())
+        t = torch.tensor(counts, dtype = torch.int64, device = _flag_device())
         dist.all_reduce(t)
         counts = t.tolist()
     trainable, total, force_on, force_off = counts
