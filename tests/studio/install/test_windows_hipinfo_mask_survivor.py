@@ -8,6 +8,7 @@ named physical GPU 2 instead of GPU 1."""
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,11 +66,17 @@ def detect(
         monkeypatch.setenv(var, value)
     if probe == "amd-smi":
         monkeypatch.setenv("UNSLOTH_ENABLE_AMD_SMI", "1")
-    monkeypatch.setattr(m.shutil, "which", lambda name: name if name == probe else None)
+    # Absolute and outside sys.prefix, else the lookup takes a relative stub for the venv's own copy.
+    sdk_bin = os.path.join(os.path.abspath(os.sep), "hip-sdk-stub", "bin")
+    monkeypatch.setattr(
+        m.shutil,
+        "which",
+        lambda name, path = None: os.path.join(sdk_bin, name) if name == probe else None,
+    )
     monkeypatch.setattr(m, "nvidia_library_inventory", lambda *a, **k: None)
 
     def fake_run_capture(command, **kwargs):
-        if command[0] == probe:
+        if os.path.basename(command[0]) == probe:
             return SimpleNamespace(returncode = returncode, stdout = stdout, stderr = "")
         return SimpleNamespace(returncode = 1, stdout = "", stderr = "")
 
@@ -145,6 +152,7 @@ def detect_driver_only(
     monkeypatch,
     adapters,
     env = None,
+    which = None,
 ):
     """Windows with the AMD driver but no HIP SDK: no hipinfo to run, only display adapter names."""
     monkeypatch.setattr(m.platform, "system", lambda: "Windows")
@@ -161,7 +169,8 @@ def detect_driver_only(
         monkeypatch.delenv(var, raising = False)
     for var, value in (env or {}).items():
         monkeypatch.setenv(var, value)
-    monkeypatch.setattr(m.shutil, "which", lambda name: name if name == "powershell" else None)
+    which = which or {"powershell": "powershell"}
+    monkeypatch.setattr(m.shutil, "which", lambda name, path = None: which.get(name))
     monkeypatch.setattr(m, "nvidia_library_inventory", lambda *a, **k: None)
     monkeypatch.setattr(m, "windows_amd_gpu_in_registry", lambda: True)
     monkeypatch.setattr(m, "windows_intel_gpu_in_registry", lambda: False)
@@ -231,3 +240,17 @@ def test_driver_only_host_under_a_mask_does_not_guess_from_names(monkeypatch):
     )
     assert host.has_rocm is False
     assert not any("AMD|Radeon" in c[-1] for c in calls)
+
+
+def test_driver_only_host_never_runs_the_venv_hipinfo(monkeypatch, tmp_path):
+    """The torch wheel's unsigned hipInfo.exe in the venv is blocked by Smart App Control."""
+    scripts = tmp_path / "venv" / "Scripts"
+    scripts.mkdir(parents = True)
+    venv_hipinfo = str(scripts / "hipInfo.exe")
+    monkeypatch.setattr(m.sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(m.sys, "executable", str(scripts / "python.exe"))
+    which = {"powershell": "powershell", "hipinfo": venv_hipinfo}
+    monkeypatch.setattr(m.shutil, "which", lambda name, path = None: which.get(name))
+    host, calls = detect_driver_only(monkeypatch, [("AMD Radeon RX 6500 XT", 0)], which = which)
+    assert venv_hipinfo not in [c[0] for c in calls]
+    assert (host.has_rocm, host.rocm_gfx_target) == (True, "gfx1034")
