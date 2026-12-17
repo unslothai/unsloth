@@ -47,6 +47,31 @@ export async function readRecommendedSampling(
   return { status, recommendFor };
 }
 
+/** An unloaded model's own defaults: the status only describes the resident one. */
+export async function readUnloadedRecommendedSampling(
+  modelId: string,
+  defaults: InferenceParams,
+  qwenThinking: typeof resolveQwenThinkingParams,
+  reasoningEnabled: boolean,
+  signal?: AbortSignal,
+): Promise<Partial<InferenceParams>> {
+  const path = modelId.split("/").map(encodeURIComponent).join("/");
+  const res = await authFetch(`/api/models/config/${path}`, { signal });
+  if (!res.ok) {
+    throw new Error(
+      await readFastApiError(
+        res,
+        translate("chatExtras.samplingFooter.recommendedFailed"),
+      ),
+    );
+  }
+  const body = (await res.json()) as { config?: { inference?: Record<string, unknown> } };
+  return {
+    ...recommendedSampling(body.config?.inference, defaults),
+    ...qwenThinking(modelId, reasoningEnabled),
+  };
+}
+
 /** Mid-switch, the status still names the outgoing model. */
 export function statusServesModel(
   status: InferenceStatusResponse,

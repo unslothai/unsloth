@@ -174,8 +174,14 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
   const panel = read("features/model-picker/components/model-generation-defaults.tsx");
   assert.match(panel, /Object\.assign\(\{\}, \.\.\.\[\.\.\.present\]\.reverse\(\)\)/);
   assert.match(panel, /sampling\[key\] \?\? saved\?\.\[key\] \?\? recommended\[key\]/);
-  assert.match(panel, /read\.recommendFor\(useChatRuntimeStore\.getState\(\)\.reasoningEnabled\)/);
-  assert.match(panel, /!checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\)\s*return;\s*const next = read\.recommendFor/);
+  // The resident model's status, or else the edited model's own config: never another model's numbers.
+  assert.match(
+    panel,
+    /checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\? read\.recommendFor\(reasoningEnabled\)\s*: readUnloadedRecommendedSampling\(/,
+  );
+  const api = read("features/chat/api/recommended-sampling.ts");
+  assert.match(api, /authFetch\(`\/api\/models\/config\/\$\{path\}`/);
+  assert.match(api, /recommendedSampling\(body\.config\?\.inference, defaults\),\s*\.\.\.qwenThinking\(modelId, reasoningEnabled\)/);
   assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
   assert.doesNotMatch(panel, /patch\.minP = undefined/);
 });

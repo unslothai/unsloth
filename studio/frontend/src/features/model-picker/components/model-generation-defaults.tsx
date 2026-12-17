@@ -20,6 +20,7 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import {
   readRecommendedSampling,
+  readUnloadedRecommendedSampling,
   statusServesModel,
 } from "@/features/chat/api/recommended-sampling";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
@@ -114,15 +115,22 @@ export function ModelGenerationDefaults({
     setMinPMode(null);
     setReadFailed(false);
     setRecommended(RECOMMENDED);
+    const reasoningEnabled = useChatRuntimeStore.getState().reasoningEnabled;
     readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
-      .then((read) => {
+      .then((read) =>
         // The status falls back to the resident model, whose recommendation is not this one's.
-        if (
-          controller.signal.aborted ||
-          !checkpointIds.some((id) => statusServesModel(read.status, id))
-        )
-          return;
-        const next = read.recommendFor(useChatRuntimeStore.getState().reasoningEnabled);
+        checkpointIds.some((id) => statusServesModel(read.status, id))
+          ? read.recommendFor(reasoningEnabled)
+          : readUnloadedRecommendedSampling(
+              modelId,
+              DEFAULT_INFERENCE_PARAMS,
+              resolveQwenThinkingParams,
+              reasoningEnabled,
+              controller.signal,
+            ),
+      )
+      .then((next) => {
+        if (controller.signal.aborted) return;
         setRecommended((current) => {
           const merged = { ...current };
           for (const key of Object.keys(RECOMMENDED) as (keyof Sampling)[]) {
