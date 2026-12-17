@@ -239,6 +239,7 @@ const SEARCH_LABELS: Record<string, string> = {
   assistants: "Assistant chat",
   permissions: "Tool permissions",
   addConnectors: "Connect apps",
+  addSkill: "Add skill",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -264,6 +265,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   assistants: "assistant helper template task",
   permissions: "sandbox approve access",
   addConnectors: "mcp plugins integrations apps",
+  addSkill: "new create skill",
 };
 
 /** Descriptions are left out: their incidental words matched unrelated rows. */

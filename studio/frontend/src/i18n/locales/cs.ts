@@ -7770,6 +7770,7 @@ export const cs = {
     removeAudio: "Odebrat zvuk",
     toolsAndAttachments: "Nástroje a přílohy",
     addConnectors: "Propojit aplikace",
+    addSkill: "Nová dovednost",
     addFilesAndMore: "Přidat soubory a další",
     uploadAudio: "Nahrát zvuk",
     chatWithFiles: "Chat se soubory",

@@ -456,7 +456,7 @@ test("Connected apps sits after the last + menu section, right above Skills, in 
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.doesNotMatch(src, /index === 0 && connectors/, file);
-    assert.match(src, /\{connectors \? <PlusMenuGroup>\{connectors\}<\/PlusMenuGroup> : null\}\s*\{skillMatches\.length > 0/, file);
+    assert.match(src, /\{connectors \? <PlusMenuGroup>\{connectors\}<\/PlusMenuGroup> : null\}\s*\{\(skillMatches\.length > 0 \|\| addSkillShown\)/, file);
   }
 });
 
@@ -464,7 +464,7 @@ test("Show connected apps and Show skills hide those sections, while search stil
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /connectorsShown && \(query \|\| showConnectedApps\) \? mcpMenu\.renderConnectors/, file);
-    assert.match(src, /skillMatches\.length > 0 && \(query \|\| \(plusPins\.skills !== false && showSkillRows\)\)/, file);
+    assert.match(src, /\(skillMatches\.length > 0 \|\| addSkillShown\) && \(query \|\| \(plusPins\.skills !== false && showSkillRows\)\)/, file);
   }
   const store = readSrc("features/chat/stores/plus-menu-prefs-store.ts");
   assert.match(store, /look\.showConnectedApps !== false &&\s*look\.showSkills !== false/);
@@ -473,4 +473,15 @@ test("Show connected apps and Show skills hide those sections, while search stil
 test("the + menu only trims its right padding when the scrollbar takes width, so overlay scrollbars keep even sides", () => {
   assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /"data-scrollbar-space",\s*viewport\.offsetWidth > viewport\.clientWidth,/);
   assert.match(readSrc("index.css"), /composer-plus-menu\[data-slot\]\[data-scrollable\]\[data-scrollbar-space\] > \[data-slot="dropdown-menu-viewport"\] \{\s*padding-right:/);
+});
+
+test("the + menu's Skills section ends with Add skill, shown even with no skills, opening the New skill form", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /const addSkillShown = matchesPlusQuery\("addSkill", query, t\("chatComposer\.addSkill"\)\);/, file);
+    assert.match(src, /\{\(skillMatches\.length > 0 \|\| addSkillShown\) && \(query \|\| \(plusPins\.skills !== false && showSkillRows\)\)/, file);
+    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => \{ setSkillsDialogNew\(true\); setSkillsDialogOpen\(true\); \}\)\} \/>/, file);
+    assert.match(src, /if \(!open\) setSkillsDialogNew\(false\);\s*\}\}\s*startNew=\{skillsDialogNew\}/, file);
+  }
+  assert.match(readSrc("features/chat/components/chat-skills-dialog.tsx"), /if \(!open \|\| !startNew\) return;\s*setDraft\(null\);\s*setView\(\{ kind: "new" \}\);/);
 });

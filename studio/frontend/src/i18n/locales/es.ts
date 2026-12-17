@@ -7422,6 +7422,7 @@ export const es = {
     removeAudio: "Quitar audio",
     toolsAndAttachments: "Herramientas y adjuntos",
     addConnectors: "Conectar aplicaciones",
+    addSkill: "Nueva habilidad",
     addFilesAndMore: "Añadir archivos y más",
     uploadAudio: "Subir audio",
     chatWithFiles: "Chatear con archivos",

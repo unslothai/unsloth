@@ -580,6 +580,7 @@ export function useMcpMenu({
 
   const renderBody = (onClose: () => void) => {
     closeRef.current = onClose;
+    const appRows = renderAppRows("");
     return (
       <>
         {anyListed ? <DropdownMenuLabel>MCP Servers</DropdownMenuLabel> : null}
@@ -616,9 +617,16 @@ export function useMcpMenu({
             {editorIds.filter((id) => !editorEnabled(id)).map(renderEditorRow)}
           </McpMoreSubContent>
         </DropdownMenuSub>
+        {appRows.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{t("settings.tabs.connectors")}</DropdownMenuLabel>
+            {appRows}
+          </>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => openConnectors()} data-mcp-connectors="">
-          {t("settings.tabs.connectors")}
+          {t("settings.connectors.manageApps")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
@@ -631,11 +639,8 @@ export function useMcpMenu({
       </>
     );
   };
-  const renderConnectors = (query: string, onClose: () => void) => {
-    closeRef.current = onClose;
-    const addLabel = t("chatComposer.addConnectors");
-    const add = matchesPlusQuery("addConnectors", query, addLabel);
-    const rows = rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
+  function renderAppRows(query: string) {
+    return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
       renderRow({
         key: server.id,
         label: server.display_name,
@@ -654,6 +659,13 @@ export function useMcpMenu({
         description,
       }),
     );
+  }
+
+  const renderConnectors = (query: string, onClose: () => void) => {
+    closeRef.current = onClose;
+    const addLabel = t("chatComposer.addConnectors");
+    const add = matchesPlusQuery("addConnectors", query, addLabel);
+    const rows = renderAppRows(query);
     const suggested = menuSuggestedConnectors(servers, catalog, query).map((entry) => (
       <DropdownMenuItem key={`suggested-${entry.id}`} data-mcp-suggested={entry.id} onSelect={() => openConnectorEntry(entry.id)}>
         <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-[calc(16px*var(--ui-space-scale,1))]" />

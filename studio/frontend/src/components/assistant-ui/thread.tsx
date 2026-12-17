@@ -125,7 +125,7 @@ import {
 } from "@/components/assistant-ui/tool-ui-image-generation";
 import { KnowledgeBaseToolUI } from "@/components/assistant-ui/tool-ui-knowledge-base";
 import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
-import { PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
+import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import {
   ChatSkillsDialog,
   contextReportBranch,
@@ -7422,6 +7422,7 @@ const ComposerToolsMenu: FC<{
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = plusPins.mcp !== false && !mcpDisabled;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
+  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -7849,7 +7850,8 @@ const ComposerToolsMenu: FC<{
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
   );
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors;
+  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (
@@ -7934,10 +7936,13 @@ const ComposerToolsMenu: FC<{
         </Fragment>
         ))}
         {connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
-        {skillMatches.length > 0 && (query || (plusPins.skills !== false && showSkillRows)) ? (
+        {(skillMatches.length > 0 || addSkillShown) && (query || (plusPins.skills !== false && showSkillRows)) ? (
           <PlusMenuGroup>
             {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
             <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={(next) => aui.composer().setText(next)} />
+            {addSkillShown ? (
+              <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+            ) : null}
           </PlusMenuGroup>
         ) : null}
         </PlusMenuQueryContext.Provider>
@@ -7950,7 +7955,14 @@ const ComposerToolsMenu: FC<{
         onOpenChange={setNewProjectOpen}
       />
       {mcpMenu.dialogs}
-      <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
+      <ChatSkillsDialog
+        open={skillsDialogOpen}
+        onOpenChange={(open) => {
+          setSkillsDialogOpen(open);
+          if (!open) setSkillsDialogNew(false);
+        }}
+        startNew={skillsDialogNew}
+      />
     </>
   );
 };

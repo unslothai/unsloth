@@ -7751,6 +7751,7 @@ export const id = {
     removeAudio: "Hapus audio",
     toolsAndAttachments: "Alat dan lampiran",
     addConnectors: "Hubungkan aplikasi",
+    addSkill: "Skill baru",
     addFilesAndMore: "Tambah file dan lainnya",
     uploadAudio: "Unggah audio",
     chatWithFiles: "Chat dengan file",

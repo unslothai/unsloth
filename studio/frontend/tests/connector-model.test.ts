@@ -306,3 +306,11 @@ test("the MCP submenu lists what is on and local servers; examples that are off 
   assert.match(src, /\{shownPresets\.map\(renderPresetRow\)\}\s*\{blenderEnabled \? renderBlenderRow\(\) : null\}\s*\{editorIds\.filter\(editorEnabled\)\.map\(renderEditorRow\)\}\s*\{localServers\.map/);
   assert.match(src, /<McpMoreSubContent>\s*\{morePresets\.map\(renderPresetRow\)\}\s*\{blenderEnabled \? null : renderBlenderRow\(\)\}/);
 });
+
+test("with apps added, the MCP submenu lists the recent ones under their own Connected apps heading", () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /const appRows = renderAppRows\(""\);/);
+  assert.match(src, /\{appRows\.length > 0 \? \(\s*<>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>\{t\("settings\.tabs\.connectors"\)\}<\/DropdownMenuLabel>\s*\{appRows\}/);
+  assert.match(src, /data-mcp-connectors="">\s*\{t\("settings\.connectors\.manageApps"\)\}/);
+  assert.equal(en.settings.connectors.manageApps, "Manage connected apps");
+});

@@ -7436,6 +7436,7 @@ export const fr = {
     removeAudio: "Retirer l'audio",
     toolsAndAttachments: "Outils et pièces jointes",
     addConnectors: "Connecter des applications",
+    addSkill: "Nouvelle compétence",
     addFilesAndMore: "Ajouter des fichiers et plus",
     uploadAudio: "Importer un audio",
     chatWithFiles: "Discuter avec des fichiers",
