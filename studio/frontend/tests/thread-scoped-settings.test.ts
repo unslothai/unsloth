@@ -207,3 +207,11 @@ test("the context and the model are not per-chat", () => {
     {},
   );
 });
+
+test("a chat keeps explicit connector selections, including an empty selection", () => {
+  for (const ids of [[], ["one", "two"]]) {
+    const saved = { mcpChatServerIds: ids };
+    assert.deepEqual(sanitizeThreadScopedSettings(saved), saved);
+  }
+  assert.deepEqual(sanitizeThreadScopedSettings({ mcpChatServerIds: false }), {});
+});

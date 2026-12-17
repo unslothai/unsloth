@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { getChatProject } from "./api/chat-api";
+import { resolveProjectId } from "./api/chat-adapter";
+import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
@@ -73,7 +76,6 @@ import {
   type McpServerConfig,
   createMcpServer,
   listMcpServers,
-  updateMcpServer,
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
@@ -161,10 +163,12 @@ export function useMcpMenu({
   );
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
   const paused = usePlatformStore((s) => s.toolCallsPaused);
+  const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const projectId = useChatRuntimeStore((s) => s.activeProjectId);
+  const selected = useChatRuntimeStore((s) => s.mcpChatServerIds);
+  const [projectIds, setProjectIds] = useState<string[] | null>(null);
+  const assistantIds = assistantMcpServerIds(threadId);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
-  const setMcpEnabledForChat = useChatRuntimeStore(
-    (s) => s.setMcpEnabledForChat,
-  );
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
 
   const [servers, setServers] = useState<McpServerConfig[]>([]);
@@ -214,11 +218,13 @@ export function useMcpMenu({
         },
       );
       try {
-        const rows = await listMcpServers({
-          waitForPendingMutations,
-          minimumMutationEpoch,
-        });
+        const [rows, project] = await Promise.all([
+          listMcpServers({ waitForPendingMutations, minimumMutationEpoch }),
+          resolveProjectId(threadId ?? undefined, undefined, { composerProjectId: projectId, rethrowReadFailure: true })
+            .then((id) => id ? getChatProject(id) : null),
+        ]);
         if (listRefreshGenerationRef.current !== generation) return;
+        setProjectIds(project?.mcpServerIds ?? null);
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
@@ -231,7 +237,9 @@ export function useMcpMenu({
         if (rows.some((row) => row.use_oauth)) {
           void listConnectorAuthState().then((states) => {
             if (listRefreshGenerationRef.current === generation) setAuthState(states);
-          }, () => undefined);
+          }, () => {
+            if (listRefreshGenerationRef.current === generation) setAuthState({});
+          });
         }
         return rows;
       } catch {
@@ -239,11 +247,12 @@ export function useMcpMenu({
           listRefreshGenerationRef.current === generation &&
           hasLoadedServerSnapshotRef.current
         ) {
+          setProjectIds([]);
           setServersLoaded(true);
         }
       }
     },
-    [],
+    [threadId, projectId],
   );
 
   useEffect(
@@ -363,8 +372,21 @@ export function useMcpMenu({
         },
       ]
     : MCP_PRESETS;
+  const available = (id: string) =>
+    (!projectIds || projectIds.includes(id)) && (!assistantIds || assistantIds.includes(id));
+  const checked = (server: McpServerConfig) => server.is_enabled && available(server.id) &&
+    mcpEnabledForChat && (!selected || selected.includes(server.id));
+  function setMcpEnabledForChat(enabled: boolean) {
+    const state = useChatRuntimeStore.getState();
+    if (enabled && state.mcpChatServerIds?.length === 0) {
+      // The last unchecked app left an explicit empty scope. Restore allowed apps on Turn on.
+      state.selectMcpServers(servers.filter((s) => s.is_enabled && available(s.id)).map((s) => s.id));
+      return;
+    }
+    state.setMcpEnabledForChat(enabled);
+  }
   const enabledUrls = new Set(
-    servers.filter((s) => s.is_enabled).map((s) => normalizeMcpUrl(s.url)),
+    servers.filter(checked).map((s) => normalizeMcpUrl(s.url)),
   );
   const customServers = servers.filter(
     (s) =>
@@ -374,11 +396,11 @@ export function useMcpMenu({
       !presets.some((p) => normalizeMcpUrl(p.url) === normalizeMcpUrl(s.url)),
   );
   const blenderEnabled = servers.some(
-    (server) => server.builtin_id === "blender" && server.is_enabled,
+    (server) => server.builtin_id === "blender" && checked(server),
   );
   const enabledCount = servers.filter(
     (s) =>
-      s.is_enabled &&
+      checked(s) &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
   ).length;
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
@@ -425,29 +447,19 @@ export function useMcpMenu({
     pendingUrlsRef.current.add(norm);
     setPendingUrls(new Set(pendingUrlsRef.current));
     try {
-      if (args.checked) {
-        if (args.existing) {
-          if (!args.existing.is_enabled) {
-            applyServer(
-              await updateMcpServer(args.existing.id, { isEnabled: true }),
-            );
-          }
-        } else {
-          applyServer(
-            await createMcpServer({
-              displayName: args.displayName,
-              url: args.url,
-              isEnabled: true,
-            }),
-          );
-        }
-        setMcpEnabledForChat(true);
-        if (args.disablesWebSearch) setToolsEnabled(false);
-      } else if (args.existing) {
-        applyServer(
-          await updateMcpServer(args.existing.id, { isEnabled: false }),
-        );
+      let target = args.existing;
+      if (!target) {
+        target = await createMcpServer({ displayName: args.displayName, url: args.url, isEnabled: true });
+        applyServer(target);
       }
+      if (!available(target.id) || !target.is_enabled) return;
+      const store = useChatRuntimeStore.getState();
+      if (store.activeThreadId !== threadId || store.activeProjectId !== projectId) return;
+      const ids = new Set(servers.filter(checked).map((server) => server.id));
+      if (args.checked) ids.add(target.id);
+      else ids.delete(target.id);
+      store.selectMcpServers([...ids]);
+      if (args.checked && args.disablesWebSearch) setToolsEnabled(false);
     } catch (err) {
       toast.error("Failed to update MCP server", {
         description: err instanceof Error ? err.message : String(err),
@@ -482,17 +494,28 @@ export function useMcpMenu({
     icon?: ReactNode;
     description?: string;
   }) => {
+    const excluded = opts.existing ? !available(opts.existing.id) : !!(projectIds || assistantIds);
+    const unknown = opts.existing?.use_oauth && !authState[opts.existing.id];
     const signIn =
       opts.existing?.use_oauth &&
       (authState[opts.existing.id] === "signed_out" || authState[opts.existing.id] === "expired");
     return (
     <DropdownMenuItem
       key={opts.key}
-      disabled={!serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
+      disabled={excluded || !serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
         if (opts.existing) noteConnectorUse(opts.existing.id);
+        if (opts.existing && (unknown || !opts.existing.is_enabled)) {
+          if (isRemoteServer(opts.existing)) {
+            openConnectors(opts.existing.id);
+          } else {
+            closeRef.current();
+            openDialog(() => setDialogOpen(true));
+          }
+          return;
+        }
         if (signIn && opts.existing) {
           openConnectors(opts.existing.id, true);
           return;
@@ -521,7 +544,11 @@ export function useMcpMenu({
       ) : (
         <span className="truncate">{opts.label}</span>
       )}
-      {signIn ? (
+      {excluded || unknown || (opts.existing && !opts.existing.is_enabled) ? (
+        <span className="ml-auto text-xs text-muted-foreground">
+          {excluded ? "Outside this chat" : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
+        </span>
+      ) : signIn ? (
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
       ) : opts.enabled ? (
         <HugeiconsIcon
@@ -552,7 +579,7 @@ export function useMcpMenu({
 
   const editorIds = Object.keys(EDITOR_MCP) as EditorMcpId[];
   const editorEnabled = (id: EditorMcpId) =>
-    servers.some((server) => server.builtin_id === id && server.is_enabled);
+    servers.some((server) => server.builtin_id === id && checked(server));
   const localServers = customServers.filter((server) => !isRemoteServer(server));
   const presetOn = (preset: McpPreset) => enabledUrls.has(normalizeMcpUrl(preset.url));
   // Unsloth always stays; the suggestions give way to More once another server is on.
@@ -560,7 +587,7 @@ export function useMcpMenu({
     presets.filter((preset) => preset.id !== MCP_PINNED_PRESET && presetOn(preset)).length +
     (blenderEnabled ? 1 : 0) +
     editorIds.filter(editorEnabled).length +
-    localServers.filter((server) => server.is_enabled).length;
+    localServers.filter(checked).length;
   const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;
   const exampleIds = [...presets.map((preset) => preset.id), "blender", ...editorIds];
   const exampleOn = (id: string) => {
@@ -647,7 +674,7 @@ export function useMcpMenu({
             label: server.display_name,
             url: server.url,
             displayName: server.display_name,
-            enabled: server.is_enabled,
+            enabled: checked(server),
             existing: server,
             hint: server.probe_error ?? undefined,
           }),
@@ -690,7 +717,7 @@ export function useMcpMenu({
         label: server.display_name,
         url: server.url,
         displayName: server.display_name,
-        enabled: server.is_enabled && mcpEnabledForChat,
+        enabled: checked(server),
         existing: server,
         hint: server.probe_error ?? undefined,
         icon: (

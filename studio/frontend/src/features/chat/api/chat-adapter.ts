@@ -2662,7 +2662,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
     ],
     mcp_enabled: mcpEnabledForChat,
-    ...mcpServerScope(threadId),
+    ...mcpServerScope(threadId, state.mcpChatServerIds),
     ...(sessionId ? { session_id: sessionId } : {}),
     // Top level, not in rag_scope: archived threads add search_conversation regardless of RAG.
     ...threadField,
@@ -2789,9 +2789,18 @@ export async function resolveChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
 }
 
-/** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
-function mcpServerScope(threadId: string | null | undefined): { mcp_server_ids?: string[] } {
-  const ids = assistantMcpServerIds(threadId);
+/** The backend independently intersects this selection with the saved project. */
+export function mcpServerScope(
+  threadId: string | null | undefined,
+  selected?: string[],
+  imageServer?: string | null,
+  mcpPillOn = true,
+): { mcp_server_ids?: string[] } {
+  const assistant = assistantMcpServerIds(threadId);
+  // Create image can turn on MCP for one turn. Keep unrelated apps off in that case.
+  const scoped = mcpPillOn ? selected : [];
+  const requested = scoped && imageServer ? [...new Set([...scoped, imageServer])] : scoped;
+  const ids = assistant && requested ? requested.filter((id) => assistant.includes(id)) : requested ?? assistant;
   return ids ? { mcp_server_ids: ids } : {};
 }
 
@@ -7634,7 +7643,7 @@ export function createOpenAIStreamAdapter(
                       ...hostedCodeToolsForThisTurn,
                     ],
                     mcp_enabled: mcpEnabledForChat,
-                    ...mcpServerScope(resolvedThreadId),
+                    ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
                     permission_mode: permissionMode,
                     sandbox_level: runtime.sandboxLevel,
                     ...(permissionMode === "auto" || permissionMode === "off"
@@ -7874,7 +7883,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                   ],
                   mcp_enabled: mcpEnabledForChat,
-                  ...mcpServerScope(resolvedThreadId),
+                  ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
                   ...(ragEnabled || projectRagEnabled
                     ? {
                         rag_scope: {

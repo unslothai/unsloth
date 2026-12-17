@@ -1080,6 +1080,11 @@ function readThreadScopedSettings(
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
   settings.codexFastMode = false;
+  if (state.mcpChatServerIds) {
+    // The draft's app choices must never turn on the installation-wide MCP default.
+    settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+    delete settings.mcpChatServerIds;
+  }
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
   for (const key of ["toolsEnabled", "codeToolsEnabled"] as const) {
@@ -2333,6 +2338,7 @@ function heldThreadScopedChanges(
       (edit.field === "reasoningEffort" ||
         // Chat switches already cleared the live speed; read the held value.
         edit.field === "codexFastMode" ||
+        edit.field === "mcpChatServerIds" ||
         isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
@@ -3144,6 +3150,9 @@ type ChatRuntimeStore = {
   // backend reads per call: web_search returns images for inline model output.
   searchImages: boolean;
   mcpEnabledForChat: boolean;
+  mcpChatServerIds?: string[];
+  selectMcpServers: (ids: string[]) => void;
+  includeMcpServer: (id: string) => void;
   ragEnabled: boolean;
   /** The files panel's X: hides the panel while retrieval stays on; turning RAG on or picking a source shows it again. */
   ragPanelHidden: boolean;
@@ -6232,9 +6241,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
-        // A draft's first send keeps its speed.
+        // Keep the draft selection and speed through its first send.
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
-          ? { codexFastMode: false }
+          ? { codexFastMode: false, mcpChatServerIds: undefined }
           : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
@@ -6253,6 +6262,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (threadId !== null && threadScopedSettingsThreadId === null &&
           threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
         heldFields.add("codexFastMode");
+      }
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
+        heldFields.add("mcpChatServerIds");
+        heldFields.add("mcpEnabledForChat");
       }
       const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
@@ -6304,7 +6318,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             captured[field] = hydratedDefaultsByHeldField.get(field);
           } else if (beforeWindow && field in beforeWindow) {
             captured[field] = beforeWindow[field];
-          } else {
+          } else if (field !== "mcpEnabledForChat" || !state.mcpChatServerIds) {
             delete captured[field];
           }
           hydratedDefaultsByHeldField.delete(field);
@@ -6372,6 +6386,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
+          continue;
+        }
+        if (key === "mcpChatServerIds") {
+          nextState.mcpChatServerIds = stored?.mcpChatServerIds;
+          if (stored?.mcpChatServerIds) applied[key] = stored.mcpChatServerIds;
           continue;
         }
         // Full access was accepted via a dialog, so a switch must not drop it.
@@ -6943,6 +6962,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveBool(CHAT_SEARCH_IMAGES_KEY, searchImages);
       return { searchImages };
     }),
+  includeMcpServer: (id) => {
+    const state = get();
+    if (state.mcpEnabledForChat && !state.mcpChatServerIds) return;
+    const ids = state.mcpEnabledForChat ? state.mcpChatServerIds ?? [] : [];
+    state.selectMcpServers([...new Set([...ids, id])]);
+  },
+  selectMcpServers: (ids) => {
+    const enabled = ids.length > 0;
+    if (enabled && !get().mcpEnabledForChat) saveCapPickedWithMcp(false);
+    captureThreadScopedEdit("mcpChatServerIds", null, ids);
+    captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
+    if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
+    set((state) => ({
+      ...pillChange(state, "mcpEnabledForChat", enabled),
+      mcpChatServerIds: ids,
+    }));
+  },
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
       saveBool(CHAT_MCP_ENABLED_KEY, mcpEnabledForChat);

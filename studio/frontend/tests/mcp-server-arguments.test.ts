@@ -411,18 +411,19 @@ test("dialog closure is blocked while a CRUD mutation is in flight", () => {
   );
 });
 
-test("composer applies mutation responses before releasing each preset", () => {
+test("composer applies new presets and keeps existing app choices local to the chat", () => {
+  assert.doesNotMatch(MCP_COMPOSER_BUTTON, /updateMcpServer\(/);
   assert.match(
     MCP_COMPOSER_BUTTON,
     /const applyServer = useCallback[\s\S]*setServers\(\(current\)[\s\S]*candidate\.id === server\.id/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /applyServer\(\s*await createMcpServer\([\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
+    /target = await createMcpServer\([\s\S]*applyServer\(target\)[\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /applyServer\(\s*await updateMcpServer\([\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
+    /store\.selectMcpServers\(\[\.\.\.ids\]\)[\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
@@ -430,11 +431,11 @@ test("composer applies mutation responses before releasing each preset", () => {
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /catch \{\s*if \(\s*listRefreshGenerationRef\.current === generation &&\s*hasLoadedServerSnapshotRef\.current\s*\) \{\s*setServersLoaded\(true\);/,
+    /catch \{\s*if \(\s*listRefreshGenerationRef\.current === generation &&\s*hasLoadedServerSnapshotRef\.current\s*\) \{\s*setProjectIds\(\[\]\);\s*setServersLoaded\(true\);/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /disabled=\{!serversLoaded \|\| pendingUrls\.has\(normalizeMcpUrl\(opts\.url\)\)\}/,
+    /disabled=\{excluded \|\| !serversLoaded \|\| pendingUrls\.has\(normalizeMcpUrl\(opts\.url\)\)\}/,
   );
 });
 
@@ -852,7 +853,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   );
   assert.match(
     composerRefresh,
-    /await listMcpServers\(\{\s*waitForPendingMutations,\s*minimumMutationEpoch,\s*\}\)/,
+    /await Promise\.all\(\[\s*listMcpServers\(\{\s*waitForPendingMutations,\s*minimumMutationEpoch,?\s*\}\)/,
   );
   // Project edits need a settled list so a just-disabled server is never preselected.
   assert.match(
@@ -951,7 +952,7 @@ test("Unsloth Studio is the first preset, any loopback port, and never a custom 
 
 test("an older Decision API settings response cannot replace a newer one", () => {
   const refresh = MCP_COMPOSER_BUTTON.match(
-    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[\],\n  \);/,
+    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[threadId, projectId\],\n  \);/,
   )?.[1];
   assert.ok(refresh);
   const settingsRequest = refresh.match(

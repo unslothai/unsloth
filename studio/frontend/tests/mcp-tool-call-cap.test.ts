@@ -246,3 +246,30 @@ test("turning MCP off and on again lifts a cap picked while it was on", async (t
   state().setMcpEnabledForChat(false);
   assert.equal(cap(runtime), 10);
 });
+
+test("the first app selected in a draft follows only the chat it creates", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  assert.equal(state().mcpEnabledForChat, true);
+  state().setActiveThreadId("draft", { draftMaterialized: true });
+  state().applyThreadScopedSettings("draft", null);
+  await runtime.awaitThreadScopedSettingsWrite("draft");
+  const saved = threadRows.rows.get("draft");
+  assert.deepEqual(saved?.mcpChatServerIds, ["telegram"]);
+  assert.equal(saved?.mcpEnabledForChat, true);
+  state().setActiveThreadId("other");
+  state().applyThreadScopedSettings("other", null);
+  assert.equal(state().mcpChatServerIds, undefined);
+  assert.equal(state().mcpEnabledForChat, false);
+  state().setActiveThreadId("draft");
+  state().applyThreadScopedSettings("draft", saved as never);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  state().selectMcpServers([]);
+  await runtime.awaitThreadScopedSettingsWrite("draft");
+  assert.deepEqual(threadRows.rows.get("draft")?.mcpChatServerIds, []);
+  state().includeMcpServer("blender");
+  assert.deepEqual(state().mcpChatServerIds, ["blender"]);
+  state().includeMcpServer("unity");
+  assert.deepEqual(state().mcpChatServerIds, ["blender", "unity"]);
+});

@@ -146,7 +146,9 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
       } else {
         const updated = await updateEditorMcp(editorId, { ...settings, is_enabled: action === "enable", consent });
         if (!mounted.current) return;
-        if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
+        if (updated.is_enabled && updated.server_id) {
+          useChatRuntimeStore.getState().includeMcpServer(updated.server_id);
+        }
         setConfig(updated);
         setMessage(updated.is_enabled
           ? `${copy.name} MCP enabled, and MCP is on in this chat. In other chats, turn on MCP from the + menu.`

@@ -107,7 +107,9 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
       } else {
         const updated = await updateBlenderMcp({ ...settings, is_enabled: action === "enable", consent });
         if (!mounted.current) return;
-        if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
+        if (updated.is_enabled && updated.server_id) {
+          useChatRuntimeStore.getState().includeMcpServer(updated.server_id);
+        }
         setConfig(updated);
         setMessage(updated.is_enabled
           ? updated.hosted

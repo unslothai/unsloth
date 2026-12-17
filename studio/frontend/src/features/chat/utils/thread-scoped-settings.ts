@@ -48,6 +48,7 @@ export interface ThreadScopedSettings
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   mcpEnabledForChat?: boolean;
+  mcpChatServerIds?: string[];
   permissionMode?: ThreadPermissionMode;
   /** Full access granted to this chat. Not a store field: the store reads and writes it itself. */
   fullAccess?: boolean;
@@ -142,6 +143,7 @@ const THREAD_SCOPED_STRING_KEYS = [
 ] as const satisfies readonly (keyof ThreadScopedSettings)[];
 
 export const THREAD_SCOPED_SETTING_KEYS = [
+  "mcpChatServerIds",
   ...THREAD_SCOPED_STRING_KEYS,
   ...THREAD_SCOPED_BOOLEAN_KEYS,
   ...(Object.keys(
@@ -232,6 +234,9 @@ export function sanitizeThreadScopedSettings(
   }
   for (const key of THREAD_SCOPED_STRING_KEYS) {
     if (typeof value[key] === "string") target[key] = value[key];
+  }
+  if (Array.isArray(value.mcpChatServerIds)) {
+    settings.mcpChatServerIds = value.mcpChatServerIds.filter((id): id is string => typeof id === "string");
   }
   if (value.seed === null) settings.seed = null;
   if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;

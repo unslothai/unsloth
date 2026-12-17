@@ -6,10 +6,11 @@ Open **Settings → Connectors** to add a catalog service such as Notion or GitH
 **Custom connector** for any remote MCP endpoint. Use **Manage MCP servers** in chat for
 local commands, multiple HTTP headers and JSON import.
 
-A connected service is on in every chat with MCP enabled; a project's explicit server
-selection still applies. Turning a service off, with its switch in Connectors or in the
-composer's **MCP** menu, blocks the whole server, including tools it adds later, in every
-chat that uses it. Connectors that need a sign-in or failed their last check are listed first.
+The switch in **Settings → Connectors** controls whether the service is available
+across chats. Use the composer's **MCP** menu to choose apps for the current chat.
+Choosing one app while MCP is off starts with that app alone. The project and
+assistant can further restrict the selection. Apps excluded by those settings appear
+as **Outside this chat**. Type an app name to search the full connector catalog.
 
 **From your other apps** lists remote servers already set up in Claude Code, Claude, Cursor
 or Codex on the computer running Studio. **Connect** copies one over; its address and any
