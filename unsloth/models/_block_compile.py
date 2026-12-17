@@ -4352,9 +4352,12 @@ def _checkpointing(forward, contract = None):
                 for name in cache_kwargs:
                     if kwargs.get(name) is not None:
                         kwargs[name] = None
-            return self._gradient_checkpointing_func(
-                functools.partial(forward, self, **kwargs), *args
-            )
+            fn = functools.partial(forward, self, **kwargs)
+            if "_unsloth_accelerate_onload" in self.__dict__:
+                # The replay calls forward, not the module, so the accelerate onload hooks would not run for it.
+                from ._accelerate_onload import onloaded_call
+                fn = onloaded_call(self, fn)
+            return self._gradient_checkpointing_func(fn, *args)
         return forward(self, *args, **kwargs)
 
     return forward_with_checkpointing

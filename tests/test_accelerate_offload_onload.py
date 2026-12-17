@@ -221,6 +221,55 @@ def test_offloaded_embedding_stays_with_its_own_hook():
     assert seen == ["meta"]
 
 
+class _CheckpointedLayer(_Layer):
+    gradient_checkpointing = True
+
+
+def test_checkpoint_replay_of_forward_onloads(monkeypatch):
+    # transformers >= 5.23: Unsloth's checkpoint wrapper replays forward itself, bypassing the module hooks.
+    import functools
+    import sys
+    import types
+
+    onload = _load_onload()
+    package = types.ModuleType("_onload_pkg")
+    package.__path__ = []
+    monkeypatch.setitem(sys.modules, "_onload_pkg", package)
+    monkeypatch.setitem(sys.modules, "_onload_pkg._accelerate_onload", onload)
+    tree = ast.parse((MODELS / "_block_compile.py").read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_checkpointing")
+    ns = {
+        "functools": functools,
+        "torch": torch,
+        "_CHECKPOINT_CACHE_KWARGS": (),
+        "__package__": "_onload_pkg",
+        "__name__": "_onload_pkg._block_compile",
+    }
+    exec(compile(ast.Module(body = [fn], type_ignores = []), "_block_compile", "exec"), ns)
+    torch.manual_seed(0)
+    model = _Model()
+    for layer in model.layers:
+        layer.__class__ = _CheckpointedLayer
+    _CheckpointedLayer.forward = ns["_checkpointing"](_Layer.forward, (False, ()))
+    monkeypatch.setattr(_CheckpointedLayer, "forward", _CheckpointedLayer.forward)
+    for layer in model.layers:
+        layer._gradient_checkpointing_func = functools.partial(
+            torch.utils.checkpoint.checkpoint, use_reentrant = True
+        )
+    x = torch.randn(2, 5, 16, requires_grad = True)
+    model.train()
+    model(x).square().mean().backward()
+    ref_grad = x.grad.clone()
+    x.grad = None
+    for p in model.parameters():
+        p.requires_grad_(False)
+    _offload(model, ["layers.2"])
+    onload.install_accelerate_onload(model)
+    model(x).square().mean().backward()
+    torch.testing.assert_close(x.grad, ref_grad)
+    assert model.layers[2].input_layernorm.weight.device.type == "meta"
+
+
 def _calls(tree, name):
     return [
         n

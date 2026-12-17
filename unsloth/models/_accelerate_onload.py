@@ -7,6 +7,7 @@ import torch
 
 __all__ = [
     "install_accelerate_onload",
+    "onloaded_call",
     "onload_offloaded",
     "release_offloaded",
 ]
@@ -90,6 +91,23 @@ def release_offloaded(held):
         else:
             hook.post_forward(module, None)
     held.clear()
+
+
+def onloaded_call(owner, fn):
+    """fn with owner's offloaded weights onloaded around it, for checkpoint replays that bypass the module hooks."""
+    modules = owner.__dict__.get(_MODULES)
+    if not modules:
+        return fn
+
+    def call(*args, **kwargs):
+        # Empty in the first forward (the pre-hook already onloaded); the backward replay onloads here.
+        held = _onload(modules)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            release_offloaded(held)
+
+    return call
 
 
 def _pre_hook(owner, args):
