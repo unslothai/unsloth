@@ -1615,9 +1615,6 @@ def _stream_plain_args_until(checked: int, text: str) -> int:
     return len(text)
 
 
-# Keep non-call prefixes (``<thinking>`` / ``[THINKING]``, non-tool DeepSeek ``<｜...｜>`` tokens,
-# and inactive-name ``NAME[ARGS]`` prose) on the incremental scan. Each used to mark the stream and
-# run the full strips on every later token. UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS=0 restores the old literals.
 _STREAM_NONCALL_MARKERS = (
     _STREAM_SCAN_FAST
     and os.environ.get("UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS", "1").strip() != "0"
@@ -1635,7 +1632,6 @@ _NONCALL_ARGS_OTHER = tuple(
     if s != "<function"
 )
 _PLAIN_ARGS_WORD_PREFIX_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
-# ``_first_sentinel`` literals, the bare Gemma ``call`` excluded; resolved once, not per token.
 _SENTINEL_FINDS = tuple(s for s in _STRIP_SENTINELS if s != _GEMMA_BARE_SENTINEL)
 _SENTINEL_FINDS_NARROW = tuple(
     _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
@@ -1644,10 +1640,7 @@ _SENTINEL_FINDS_NARROW = tuple(
 
 
 def _args_prefix_may_promote(start_idx: int, text: str, enabled_tool_names) -> bool:
-    """True if ``text[:start_idx]`` ends with a ``NAME`` (or ``[CALL_ID]`` id) that a strip arm may promote.
-
-    ``text[:start_idx]`` is immutable once ``[ARGS]`` arrives, so an unpromotable name never edits later.
-    """
+    """True if ``text[:start_idx]`` ends in a promotable name or ``[CALL_ID]`` id; that prefix is frozen once ``[ARGS]`` arrives, so False is final."""
     i = start_idx
     while i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_-"):
         i -= 1
@@ -1673,7 +1666,6 @@ def _stream_args_until(
     text: str,
     enabled_tool_names = None,
 ) -> int:
-    """Incremental ``[ARGS]`` check with non-call marker and inactive-name rehearsal filtering."""
     if not (_STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS):
         return _stream_plain_args_until(checked, text)
     if not checked and "[ARGS]" not in text:
