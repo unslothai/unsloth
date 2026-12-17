@@ -58,7 +58,7 @@ def test_host_staged_loaders_take_move_to_device():
 
 def _cuda():
     if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
+        pytest.skip(reason = "bitsandbytes 8-bit optimizer state is built on a CUDA device")
     return pytest.importorskip("bitsandbytes")
 
 
