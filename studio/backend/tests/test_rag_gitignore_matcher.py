@@ -165,6 +165,14 @@ def test_classes_consume_utf8_bytes_like_git(pattern, ignored):
     assert gitignore.is_ignored("dé/run-é.md", False, rules) is ignored
 
 
+def test_rules_split_on_newlines_only():
+    rules = tuple(gitignore.parse("Åsecrets.md\r\nkeep\u2028me\n", ""))
+    matcher = gitignore.Matcher(rules)
+    assert matcher.is_ignored("Åsecrets.md", False)
+    assert not matcher.is_ignored("secrets.md", False)
+    assert matcher.is_ignored("keep\u2028me", False)
+
+
 def test_unknown_posix_class_matches_nothing():
     rules = gitignore.parse("[!a[:unknown:]].md", "")
     assert not gitignore.Matcher(rules).is_ignored("b.md", False)

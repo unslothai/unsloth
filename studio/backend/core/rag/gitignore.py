@@ -164,7 +164,8 @@ def _translate(pattern: str) -> str | None:
 def parse(text: str, base: str) -> list[Rule]:
     rules: list[Rule] = []
     base = _byte_view(base)
-    for raw in _byte_view(text).splitlines():
+    # Git splits on "\n" only; splitlines() would also break at bytes like 0x85 in the byte view.
+    for raw in _byte_view(text).split("\n"):
         line = raw.rstrip("\r")
         stripped = line.rstrip(" ")
         if stripped.endswith("\\") and len(stripped) < len(line):
