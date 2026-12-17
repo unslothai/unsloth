@@ -3,23 +3,17 @@
 
 import json
 import os
-import socket
 import subprocess
 import sys
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _rendezvous_port import free_port  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(HERE, "_fsdp2_cpu_route_lora_worker.py")
 ROOT = os.path.realpath(os.path.dirname(HERE))
-
-
-def _port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _run(tmp_path, dist, bf16):
@@ -44,7 +38,7 @@ def _run(tmp_path, dist, bf16):
         "--nproc_per_node",
         "2",
         "--master_port",
-        str(_port()),
+        str(free_port()),
         WORKER,
     ]
     p = subprocess.run(cmd, env = env, capture_output = True, text = True, timeout = 900)
@@ -56,7 +50,9 @@ def _run(tmp_path, dist, bf16):
         )[-6000:]
     )
     res = (
-        json.load(open(out)) if os.path.exists(out) else {"status": "NO_RESULT", "log": log[-4000:]}
+        json.load(open(out, encoding = "utf-8"))
+        if os.path.exists(out)
+        else {"status": "NO_RESULT", "log": log[-4000:]}
     )
     return p.returncode, res
 
