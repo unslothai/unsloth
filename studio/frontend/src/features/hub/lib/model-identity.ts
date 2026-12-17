@@ -112,6 +112,26 @@ export function servedCheckpoint(
   return copy?.checkpoint ?? checkpoint;
 }
 
+/** Keeps a recovering quant's qualified copy, so requests still name it and not a sibling quant. */
+export function keepRecoveringCopies<
+  T extends { id: string; quant?: string | null; checkpoint?: string },
+>(
+  before: readonly T[],
+  after: readonly T[],
+  checkpoint: string,
+  variant: string | null | undefined,
+): readonly T[] {
+  const kept = before.filter(
+    (m) =>
+      m.checkpoint &&
+      m.quant &&
+      ggufVariantsMatch(m.quant, variant) &&
+      modelIdsMatch(withoutNamedQuant(m.checkpoint, m.quant), checkpoint) &&
+      !after.some((n) => n.checkpoint === m.checkpoint),
+  );
+  return kept.length ? [...after, ...kept] : after;
+}
+
 /** For long-lived runs: a quant loaded later beside this one would take the bare repo id. */
 export function pinnedCheckpoint(
   checkpoint: string,

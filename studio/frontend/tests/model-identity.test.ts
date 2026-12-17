@@ -10,12 +10,14 @@ import {
   isOllamaMlxModelId,
   isOllamaModelId,
   isStandaloneGgufPath,
+  keepRecoveringCopies,
   loadingModelId,
   modelDisplayName,
   modelIdsMatch,
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  servedCheckpoint,
 } from "../src/features/hub/lib/model-identity.ts";
 import {
   installLocalStorageFake,
@@ -499,4 +501,15 @@ test("loading status keeps a native GGUF label but shortens a local path", () =>
     loadingModelId("/cache/models--org--repo/snapshots/abc/" + label),
     "org/repo",
   );
+});
+
+test("a recovering quant keeps its qualified id, so a sibling quant does not serve it", () => {
+  const q4 = { id: "unsloth/repo-GGUF:Q4_K_M", quant: "Q4_K_M", checkpoint: "unsloth/repo-GGUF:Q4_K_M" };
+  const q8 = { id: "unsloth/repo-GGUF:Q8_0", quant: "Q8_0", checkpoint: "unsloth/repo-GGUF:Q8_0" };
+  const during = [q8];
+  assert.equal(servedCheckpoint(during, "unsloth/repo-GGUF", "Q4_K_M"), "unsloth/repo-GGUF");
+  const kept = keepRecoveringCopies([q4, q8], during, "unsloth/repo-GGUF", "Q4_K_M");
+  assert.equal(servedCheckpoint(kept, "unsloth/repo-GGUF", "Q4_K_M"), q4.checkpoint);
+  assert.equal(keepRecoveringCopies([q4, q8], [q4, q8], "unsloth/repo-GGUF", "Q4_K_M").length, 2);
+  assert.equal(keepRecoveringCopies([q4, q8], during, "unsloth/other-GGUF", "Q4_K_M"), during);
 });

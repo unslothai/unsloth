@@ -93,6 +93,7 @@ import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
   isOllamaModelId,
+  keepRecoveringCopies,
   loadingModelId,
   modelDisplayName,
   servedCheckpoint,
@@ -754,6 +755,7 @@ export async function syncInferenceStatusToStore(options?: {
 
     syncKeepModelsLoaded(statusRes.multi_model_mode);
     setModels(listRes.models.map(toChatModelRow));
+    const loadedBefore = useChatRuntimeStore.getState().loadedModels;
     publishLoadedModels(
       statusRes.serving ?? [],
       statusRes.active_model,
@@ -761,6 +763,20 @@ export async function syncInferenceStatusToStore(options?: {
       statusRes.serving_checkpoints,
       statusRes.serving_quants,
     );
+    const recovering = useChatRuntimeStore.getState();
+    if (
+      recovering.residentCheckpoint &&
+      statusRes.loading?.includes(loadingModelId(recovering.residentCheckpoint))
+    ) {
+      const kept = keepRecoveringCopies(
+        loadedBefore,
+        recovering.loadedModels,
+        recovering.residentCheckpoint,
+        recovering.activeGgufVariant,
+      );
+      if (kept !== recovering.loadedModels)
+        useChatRuntimeStore.setState({ loadedModels: [...kept] });
+    }
 
     const statusLoading = (statusRes.loading?.length ?? 0) > 0;
     // Adopting the outgoing model would set the checkpoint the observer needs empty.
