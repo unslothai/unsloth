@@ -344,3 +344,76 @@ test("remote slider holds and releases survive polling without model memory", as
   deliver(release);
   assert.equal(poll().params.temperature, 0.9);
 });
+
+test("returning the last slider to Default also releases earlier restored sliders", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, activePreset: "Default",
+    activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6, topP: 0.9 },
+  });
+  const receiver = useChatRuntimeStore.getState();
+  const events: string[] = [];
+  for (const [key, value, source] of [
+    ["temperature", 0.2, "modified"],
+    ["topP", 0.7, "modified"],
+    ["temperature", 0.6, "modified"],
+    ["topP", 0.9, "builtin-default"],
+  ] as const) {
+    const state = useChatRuntimeStore.getState();
+    state.setActivePresetSource(source, key);
+    state.setParams({ ...state.params, [key]: value });
+    events.push(localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!);
+  }
+  useChatRuntimeStore.setState(receiver);
+  for (const event of events.slice(0, 3)) deliver(event);
+  assert.deepEqual(useChatRuntimeStore.getState().presetEditedKeys, ["temperature", "topP"]);
+  deliver(events[3]);
+  assert.deepEqual(useChatRuntimeStore.getState().presetEditedKeys, []);
+  assert.equal(useChatRuntimeStore.getState().activePresetSource, "builtin-default");
+});
+
+test("a preset in a saved chat shares its Max Tokens hold without pinning its temperature", () => {
+  const state = useChatRuntimeStore.getState();
+  state.setActiveThreadId("preset-chat");
+  state.applyThreadScopedSettings("preset-chat", { temperature: 0.4 });
+  const sender = useChatRuntimeStore.getState();
+  sender.setParams({ ...sender.params, temperature: 0.2, maxTokens: 2048 }, {
+    fromPreset: true, pinsSampling: true,
+  });
+  const event = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+  sender.applyThreadScopedSettings(null, null);
+  sender.setActiveThreadId(null);
+  useChatRuntimeStore.setState({
+    activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...state.params, temperature: 0.6, maxTokens: 8192 },
+  });
+  deliver(event);
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.temperature, 0.6);
+  assert.equal(after.params.maxTokens, 2048);
+  assert.deepEqual(after.presetEditedKeys, ["maxTokens"]);
+});
+
+test("a pending chat edit and a newer received default both survive stale hydration", async () => {
+  const { beginThreadScopedPairing } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  useChatRuntimeStore.setState({
+    settingsHydrated: false, rememberParamsPerModel: false, paramsByModel: {},
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  settingsHttp.settings = { rememberParamsPerModel: false, inferenceParams: { temperature: 0.6 } };
+  settingsHttp.hold();
+  const hydrate = useChatRuntimeStore.getState().hydratePersistedSettings();
+  const state = useChatRuntimeStore.getState();
+  state.setActiveThreadId("pairing");
+  beginThreadScopedPairing("pairing");
+  state.setParams({ ...state.params, temperature: 1.2 });
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}' }));
+  settingsHttp.release?.();
+  await hydrate;
+  state.applyThreadScopedSettings("pairing", {});
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1.2);
+  state.setActiveThreadId("next");
+  state.applyThreadScopedSettings("next", {});
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+  state.applyThreadScopedSettings(null, null);
+});

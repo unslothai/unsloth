@@ -4025,22 +4025,26 @@ function persistParamEdit(
   const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
   // A load/status replay is not a user edit in another tab.
   if (fromModelDefaults && !defaults) return;
-  // A slider can return to Default, so send releases as well as held keys.
-  const samplingHolds = preset ? undefined : Object.fromEntries(
-    RECOMMENDED_SAMPLING_KEYS
-      .filter((key) => key in changedParams || (key === "minP" && "minPMode" in changedParams))
-      .map((key) => [
-        key,
-        state.activePresetSource === "custom" || state.presetEditedKeys.includes(key),
-      ]),
+  // Presets only share the keys that the current chat doesn't own. A
+  // return to Default releases every hold, including sliders restored earlier.
+  const shared = defaults ?? changedParams;
+  const sharedKeys = RECOMMENDED_SAMPLING_KEYS.filter(
+    (key) => key in shared || (key === "minP" && "minPMode" in shared),
   );
+  const samplingHolds = preset
+    ? keptKeysMap(sharedKeys, preset.pinsSampling)
+    : state.activePresetSource === "builtin-default" && sharedKeys.length
+      ? keptKeysMap(RECOMMENDED_SAMPLING_KEYS, false)
+      : Object.fromEntries(sharedKeys.map((key) => [
+          key,
+          state.activePresetSource === "custom" || state.presetEditedKeys.includes(key),
+        ]));
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
       key: CROSS_WINDOW_PARAMS_EDIT,
       raw: JSON.stringify({ ...changedParams, ...defaults }),
       forgetKeys: defaults && Object.keys(defaults),
-      pinsSampling: preset?.pinsSampling,
       samplingHolds,
       // A receiver may have a different context window, or no load at all.
       rememberedMaxTokens: rememberedChanges.maxTokens,
@@ -4105,10 +4109,11 @@ function getHydratedPresetState(
   // An edit made before hydration adds to the saved keys rather than replacing them.
   nextState.presetEditedKeys = sourceEditedLocally
     ? heldPresetEditedKeys(activePreset, state.activePresetSource, [
-        ...savedKeys,
+        ...savedKeys.filter((key) => !releasedBeforeHydration.has(key)),
         ...state.presetEditedKeys,
       ])
     : savedKeys;
+  releasedBeforeHydration.clear();
   // A model resident before hydration loaded under the placeholder source, so restoring a custom
   // preset here is its load under that preset.
   notePresetOnLoad(
@@ -4121,6 +4126,7 @@ function getHydratedPresetState(
 
 // Received edits have already been merged as canonical per-model patches.
 const receivedParamVersions = new Map<PersistedInferenceParamKey, number>();
+const releasedBeforeHydration = new Set<RecommendedSamplingKey>();
 
 function pickLocallyEditedParams(
   params: InferenceParams,
@@ -4259,7 +4265,9 @@ function getHydratedSettingsState(
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
     const value = settings.inferenceParams?.[key];
     if (value !== undefined && isHeldThreadScopedField(key)) {
-      hydratedDefaultsByHeldField.set(key, value);
+      if ((receivedParamVersions.get(key) ?? 0) <= versions.inferenceParams[key]) {
+        hydratedDefaultsByHeldField.set(key, value);
+      }
       continue;
     }
     if (
@@ -7458,7 +7466,6 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       checkpoint?: unknown;
       rememberedMaxTokens?: unknown;
       forgetKeys?: unknown;
-      pinsSampling?: unknown;
       samplingHolds?: unknown;
     };
     try {
@@ -7524,11 +7531,10 @@ function hasPinnedResearchConflict(): boolean {
 
 function adoptParamsFromAnotherWindow(
   raw: string,
-  { checkpoint, rememberedMaxTokens, forgetKeys, pinsSampling, samplingHolds }: {
+  { checkpoint, rememberedMaxTokens, forgetKeys, samplingHolds }: {
     checkpoint?: unknown;
     rememberedMaxTokens?: unknown;
     forgetKeys?: unknown;
-    pinsSampling?: unknown;
     samplingHolds?: unknown;
   },
 ): void {
@@ -7548,9 +7554,11 @@ function adoptParamsFromAnotherWindow(
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
     if (!(key in changed)) continue;
     (received as Record<string, unknown>)[key] = changed[key];
-    if (!live || (isThreadScopedParamKey(key) && openChatHolds(key))) continue;
+    if (!live) continue;
+    // Protect the installation default even when this chat owns the slider.
     const version = ++inferenceParamMutationVersions()[key];
     if (!state.settingsHydrated) receivedParamVersions.set(key, version);
+    if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
   if (live) noteThreadScopedDefaults(received);
@@ -7576,36 +7584,32 @@ function adoptParamsFromAnotherWindow(
   const presetKeys = Array.isArray(forgetKeys)
     ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key))
     : null;
-  if (live && presetKeys?.some(isThreadScopedParamKey) && typeof pinsSampling === "boolean") {
-    // The named preset may have just been created in the other window. Use
-    // edited Default to hold the same sampling without requiring its catalog.
-    activePresetMutationVersion += 1;
-    activePresetSourceMutationVersion += 1;
-    patch.activePreset = "Default";
-    patch.activePresetSource = pinsSampling ? "modified" : "builtin-default";
-    patch.presetEditedKeys = pinsSampling ? [...RECOMMENDED_SAMPLING_KEYS] : [];
-    presetForgottenKeys = [];
-  } else if (live && !presetKeys && isPlainObject(samplingHolds)) {
-    // Update just the edited sliders. Other tabs can hold different keys,
-    // and a chat can pin a value that was skipped by the live patch.
+  if (live && isPlainObject(samplingHolds)) {
+    // The policy also covers keys whose value did not move. The chat's own
+    // values stay in its snapshot and are restored on top of these defaults.
     const held = new Set(
       state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
     );
     let moved = false;
     for (const key of RECOMMENDED_SAMPLING_KEYS) {
-      if (!(key in adopted) && !(key === "minP" && "minPMode" in adopted)) continue;
       const hold = samplingHolds[key];
-      if (typeof hold !== "boolean" || hold === held.has(key)) continue;
+      if (typeof hold !== "boolean") continue;
+      if (!state.settingsHydrated) {
+        if (hold) releasedBeforeHydration.delete(key);
+        else releasedBeforeHydration.add(key);
+      }
+      if (hold !== held.has(key) || presetKeys || !state.settingsHydrated) moved = true;
       if (hold) held.add(key);
       else held.delete(key);
-      moved = true;
     }
     if (moved) {
+      // A newly saved preset may be missing from the receiving catalog.
       activePresetMutationVersion += 1;
       activePresetSourceMutationVersion += 1;
       patch.activePreset = "Default";
       patch.activePresetSource = held.size ? "modified" : "builtin-default";
       patch.presetEditedKeys = [...held];
+      presetForgottenKeys = [];
     }
   }
   if (modelId && state.rememberParamsPerModel && presetKeys) {
