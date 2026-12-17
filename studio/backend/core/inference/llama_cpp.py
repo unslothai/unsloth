@@ -6487,6 +6487,75 @@ def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int])
     return min(allowed) if allowed else None
 
 
+APPLE_FAST_CORES_ENV = "UNSLOTH_APPLE_FAST_CORES"
+
+
+def _apple_sysctl(name: str, as_str: bool = False):
+    try:
+        libc = ctypes.CDLL(None)
+        if as_str:
+            buf = ctypes.create_string_buffer(64)
+            size = ctypes.c_size_t(len(buf))
+            if libc.sysctlbyname(name.encode(), buf, ctypes.byref(size), None, 0) != 0:
+                return None
+            return buf.value.decode(errors = "replace")
+        value = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+            return None
+        return int(value.value) if value.value > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _argv_puts_moe_experts_on_cpu(argv: Iterable[str], env: Mapping[str, str]) -> bool:
+    args = [str(a) for a in argv]
+    if _args_put_experts_on_cpu(args, env):
+        return True
+    values = []
+    for i, raw in enumerate(args):
+        if _flag_name(raw) in {"-ot", "--override-tensor"}:
+            _, eq, inline = raw.partition("=")
+            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    values.append(str(env.get("LLAMA_ARG_OVERRIDE_TENSOR") or ""))
+    return any(
+        "exps" in part.rsplit("=", 1)[0] and _override_targets_host(part)
+        for value in values
+        for part in value.split(",")
+        if "=" in part
+    )
+
+
+def _apple_cpu_moe_threads(
+    argv: Iterable[str],
+    env: Mapping[str, str],
+    sysctl = None,
+) -> Optional[int]:
+    if sys.platform != "darwin" or str(env.get(APPLE_FAST_CORES_ENV, "")).strip() == "0":
+        return None
+    args = [str(arg) for arg in argv]
+    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+        return None
+    if not _argv_puts_moe_experts_on_cpu(args, env):
+        return None
+    read = sysctl or _apple_sysctl
+    if (read("hw.nperflevels") or 0) < 2:
+        return None
+    names = [
+        (read(f"hw.perflevel{level}.name", as_str = True) or "").strip().lower() for level in (0, 1)
+    ]
+    if names != ["super", "performance"]:
+        return None
+    super_cores = read("hw.perflevel0.physicalcpu") or 0
+    performance_cores = read("hw.perflevel1.physicalcpu") or 0
+    # Measured on M5 Max, CPU experts: 12 threads decode 4.8-6.2% faster than 6; 18 is 2-6% slower.
+    threads = super_cores + performance_cores // 2
+    if super_cores <= 0 or threads <= super_cores:
+        return None
+    cap = _studio_cpu_thread_cap(env)
+    return min(threads, cap) if cap else threads
+
+
 def _small_smt_host_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
     """Every logical CPU on an unrestricted host with at most 2 physical cores and SMT, where llama.cpp's physical-core
     default leaves the siblings idle; None elsewhere or with an explicit -C / --cpu-mask."""
@@ -43719,6 +43788,10 @@ class LlamaCppBackend:
                     # Manual placement empties gpus, so _detected_gpus is read too. Argv only: the spill
                     # planner reads n_threads.
                     launch_threads = _small_smt_host_threads(extra_args)
+                if launch_threads is None and not threads_overridden:
+                    launch_threads = _apple_cpu_moe_threads(
+                        [*cmd, *(str(a) for a in extra_args or ())], os.environ
+                    )
                 if not threads_overridden and launch_threads is not None and launch_threads > 0:
                     cmd.extend(["--threads", str(launch_threads)])
 
