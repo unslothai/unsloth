@@ -423,8 +423,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # test_ggu*, and test_aut*, test_fp8*, test_ada* in rest-2, split from rest at its 2100 s cap
-          # (2026-12-17). File roots as in rest-4; test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
+          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
           - shard: studio-install
             selection: >-
               tests/studio/install
