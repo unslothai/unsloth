@@ -1146,6 +1146,15 @@ class Page:
                     raise RuntimeError(
                         f"mode {mode['name']}: the blurred wallpaper never baked (live filter still on the artwork)"
                     ) from exc
+        if mode["set"].get("season") == "christmas":
+            # data-palette is set from localStorage before the app reads the clock, so check the clock.
+            clock = page.evaluate(
+                "() => { const n = new Date(); return [n.getMonth(), n.getDate()]; }"
+            )
+            if not (clock[0] == 11 or (clock[0] == 0 and clock[1] <= 6)):
+                raise RuntimeError(
+                    f"mode {mode['name']}: page clock {clock} is out of the Christmas phase"
+                )
         if mode.get("expect"):
             # A setting that did not reach the page would measure the default look and pass silently.
             want = list(mode["expect"])
