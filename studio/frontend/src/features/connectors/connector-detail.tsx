@@ -124,7 +124,7 @@ export function ConnectorDetail({
       <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex flex-wrap items-center gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border/60 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             <ConnectorLogo connectorId={entry?.id ?? null} name={server.display_name} className="size-6" />
           </span>
           <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
@@ -181,7 +181,7 @@ export function ConnectorDetail({
         )}
         <RemoteToolsPausedNotice />
         {(server.use_oauth || tokenRow || headers.length > 1) && (
-          <section className="flex flex-col divide-y divide-border/60 rounded-2xl border border-border/80 px-4 py-0.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+          <section className="flex flex-col divide-y divide-border/60 rounded-xl border border-border/80 px-4 py-0.5 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             {server.use_oauth ? (
               <FieldRow
                 label={t("settings.tabs.profile")}

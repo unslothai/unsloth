@@ -786,7 +786,7 @@ def test_known_revocation_removes_tools_from_chat_until_signed_in_again(
         assert not result.ok and result.sign_in_required and "Sign in" in result.error
     else:
         result = tools_module.execute_tool(prefix + "whoami", {}, timeout = 15)
-        assert "Sign in to this connector first" in result
+        assert "Sign in to this app first" in result
     assert time.monotonic() - started < 20
     assert _states() == {server_id: "signed_out"}
     assert advertised() == []

@@ -153,7 +153,7 @@ export interface ConnectorStatus extends ConnectionStatus {
   action?: "sign-in" | "reconnect" | "check";
 }
 
-const SIGN_IN_REQUIRED = /sign in to this connector/i;
+const SIGN_IN_REQUIRED = /sign in to this app/i;
 
 export function probeRequiresSignIn(probe: ConnectorProbe): boolean {
   return !probe.ok && (probe.signInRequired ?? SIGN_IN_REQUIRED.test(probe.error ?? ""));

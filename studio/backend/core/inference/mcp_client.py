@@ -865,7 +865,7 @@ class McpSignInRequired(RuntimeError):
     def __init__(self, message: str = ""):
         super().__init__(
             message
-            or "Sign in to this connector first: open Settings > Connectors and choose Sign in."
+            or "Sign in to this app first: open Settings > Connected apps and choose Sign in."
         )
 
 
@@ -1108,7 +1108,7 @@ async def _granted_tools(url, oauth):
     if tokens is None or not tokens.access_token:
         if not oauth.get("oauth_isolated"):
             _invalidate_oauth_catalog(oauth.get("oauth_server_id"), oauth.get("oauth_session"))
-        raise McpSignInRequired("Sign in before using this connector.")
+        raise McpSignInRequired("Sign in before using this app.")
     if url == mcp_connectors.get_connector("slack").url:
         if not mcp_connectors.slack_grant_matches(tokens.scope, oauth["oauth_scopes"]):
             raise McpSignInRequired("Slack permissions changed. Sign in again.")

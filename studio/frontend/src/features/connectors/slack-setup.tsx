@@ -34,7 +34,7 @@ export function SlackSetup({ groups, selected, onChange, personal, changed, call
     <div className="flex flex-col gap-4" data-slack-setup="">
       <section className="flex flex-col gap-2">
         <h2 className="text-sm font-semibold">{t("settings.connectors.slackAccess")}</h2>
-        <div className="divide-y divide-border/60 rounded-2xl border border-border/80 px-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+        <div className="divide-y divide-border/60 rounded-xl border border-border/80 px-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
           <div className="flex items-center justify-between gap-4 py-3 text-sm">
             {t("settings.connectors.slackPublic")}
             <HugeiconsIcon icon={Tick02Icon} aria-hidden className="me-2 size-4 shrink-0 text-muted-foreground" />

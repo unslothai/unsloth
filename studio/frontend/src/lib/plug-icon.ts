@@ -41,7 +41,7 @@ export const ConnectorPlugIcon: IconSvgElement = [
   [
     "path",
     {
-      d: "M14.81 14.85C16.66 16.72 20.63 15.08 20.88 13.21A8.96 8.96 0 1 0 16.46 19.77",
+      d: "M14.81 14.85C16.91 16.97 20.8 15.25 20.95 12.49A8.96 8.96 0 1 0 16.52 19.74",
       stroke: "currentColor",
       strokeLinecap: "round",
       strokeLinejoin: "round",
@@ -52,7 +52,7 @@ export const ConnectorPlugIcon: IconSvgElement = [
   [
     "path",
     {
-      d: "M14.04 15.43A1.63 1.63 0 0 1 15.56 15.38",
+      d: "M14.02 15.44A1.63 1.63 0 0 1 15.58 15.42",
       stroke: "currentColor",
       strokeLinecap: "round",
       strokeLinejoin: "round",
@@ -63,7 +63,7 @@ export const ConnectorPlugIcon: IconSvgElement = [
   [
     "path",
     {
-      d: "M15.64 13.6A1.5 1.5 0 0 0 17.07 15.66",
+      d: "M15.61 13.69A1.5 1.5 0 0 0 16.87 15.79",
       stroke: "currentColor",
       strokeLinecap: "round",
       strokeLinejoin: "round",

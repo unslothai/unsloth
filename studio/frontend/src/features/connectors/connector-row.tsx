@@ -13,7 +13,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { MoreHorizontalIcon, Wifi02Icon } from "@hugeicons/core-free-icons";
+import { Login03Icon, MoreHorizontalIcon, SlidersHorizontalIcon, Wifi02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ConnectorLogo } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
@@ -51,7 +51,7 @@ export function ConnectorRow({
         type="button"
         onClick={onOpen}
         aria-label={`${t("shell.search.footer.open")} ${server.display_name}`}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1.5 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1.5 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ConnectorLogo connectorId={connectorId} name={server.display_name} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -99,9 +99,13 @@ export function ConnectorRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4}>
-          <DropdownMenuItem onSelect={onOpen}>{t("settings.mcp.tools.choose")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={onOpen}>
+            <HugeiconsIcon icon={SlidersHorizontalIcon} />
+            {t("settings.mcp.tools.choose")}
+          </DropdownMenuItem>
           {needsSignIn ? (
             <DropdownMenuItem disabled={signingIn} onSelect={onSignIn}>
+              <HugeiconsIcon icon={Login03Icon} />
               {signInLabel}
             </DropdownMenuItem>
           ) : (

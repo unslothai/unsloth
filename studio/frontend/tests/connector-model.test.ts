@@ -111,7 +111,7 @@ test("status walks off, sign-in, failure and connected", () => {
     probe: {
       ok: false,
       toolCount: 0,
-      error: "Sign in to this connector first: open Settings > Connectors and choose Sign in.",
+      error: "Sign in to this app first: open Settings > Connected apps and choose Sign in.",
       checkedAt: 1,
     },
   });
@@ -173,7 +173,7 @@ test("URL checks do not need URL.canParse, which WebKit before 17 lacks", (conte
 test("explicit sign-in state takes precedence over provider error text", () => {
   const probe = { ok: false, toolCount: 0, error: "Access revoked", checkedAt: 1 };
   assert.equal(probeRequiresSignIn({ ...probe, signInRequired: true }), true);
-  assert.equal(probeRequiresSignIn({ ...probe, error: "Sign in to this connector", signInRequired: false }), false);
+  assert.equal(probeRequiresSignIn({ ...probe, error: "Sign in to this app", signInRequired: false }), false);
 });
 
 test("a server's sign-in key follows its provisional attempt while that attempt runs", () => {

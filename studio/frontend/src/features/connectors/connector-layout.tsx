@@ -24,29 +24,28 @@ export function SetupStep({ n, title, children, link }: {
   link?: { label: string; url: string };
 }) {
   return (
-    <li className="flex gap-3 py-4">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-        {n}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-sm font-medium">{title}</span>
-          {link && (
-            <Button
-              type="button" size="sm" variant="outline" className="ms-auto"
-              onClick={() => openExternalLink(link.url)}
-            >
-              {link.label}
-              <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
-            </Button>
-          )}
-        </div>
-        {children && (
-          <div className="flex min-w-0 flex-col items-stretch gap-2 text-xs leading-relaxed text-muted-foreground">
-            {children}
-          </div>
+    <li className="flex flex-col gap-2 py-4">
+      {/* Number, title and button share one centred row, so a button's height cannot push the title off the number. */}
+      <div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+          {n}
+        </span>
+        <span className="min-w-0 text-sm font-medium">{title}</span>
+        {link && (
+          <Button
+            type="button" size="sm" variant="outline" className="ms-auto"
+            onClick={() => openExternalLink(link.url)}
+          >
+            {link.label}
+            <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+          </Button>
         )}
       </div>
+      {children && (
+        <div className="flex min-w-0 flex-col items-stretch gap-2 ps-9 text-xs leading-relaxed text-muted-foreground">
+          {children}
+        </div>
+      )}
     </li>
   );
 }
@@ -105,7 +104,7 @@ export function ConnectorError({ children }: { children: ReactNode }) {
     <div
       role="alert"
       data-connector-error=""
-      className="flex items-start gap-2 rounded-xl bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
+      className="flex items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
     >
       <HugeiconsIcon icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
       {children}
