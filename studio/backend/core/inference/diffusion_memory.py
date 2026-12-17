@@ -10662,6 +10662,8 @@ class _GroupPinner:
         self.copied = 0
         # logical bytes served by a tied partner's pinned copy (``pinned`` still counts them, as the cap charged them)
         self.shared_bytes = 0
+        # checkpoint page-cache bytes dropped after their pinned copies replaced them (``_page_dropper``)
+        self.dropped = 0
         self.arena = None
         self.gguf_arena = None
         self.waited_s = 0.0
@@ -10839,6 +10841,23 @@ class _GroupPinner:
 
         return pin
 
+    def _page_dropper(self) -> Any:
+        """A dropper for the checkpoint pages this pin copies, or None: only where the page cache cannot hold the unread
+        sources beside the pins (``pin_drop_pages_wanted``), else the pin's growth evicts the sources it has not read
+        yet and re-reads them from disk."""
+        try:
+            from .diffusion_offload_prefetch import pin_drop_pages_wanted, source_page_dropper
+
+            need = sum(
+                int(src.nbytes) for group in self.groups for _t, src in self._unpinned(group)
+            )
+            budget = None if _pinned_memory_capped() else _pin_budget_mib()
+            if not pin_drop_pages_wanted(need, budget):
+                return None
+            return source_page_dropper()
+        except Exception:  # noqa: BLE001 - nothing dropped is the old behaviour
+            return None
+
     def _capped_groups(self) -> list:
         if self.byte_cap is None:
             return list(self.groups)
@@ -10918,6 +10937,7 @@ class _GroupPinner:
                 if self.byte_cap is None:
                     self.gguf_arena = _background_gguf_arena(self.groups)
             pin = self._tied_pin_sharer(arena)
+            dropper = self._page_dropper()
             if self.fast:
                 from concurrent.futures import ThreadPoolExecutor
 
@@ -10960,18 +10980,28 @@ class _GroupPinner:
                         for tensor, src in self._unpinned(group)
                     ]
                 cpu = group.cpu_param_dict
+                copied = []
                 for tensor, src, pinned in placed:
                     if cpu.get(tensor) is src:
                         cpu[tensor] = pinned
                         if tensor.device.type == "cpu" and tensor.data_ptr() == src.data_ptr():
                             tensor.data = pinned
                         self.pinned += src.nbytes
+                        if pinned is not src and pinned.data_ptr() != src.data_ptr():
+                            copied.append(src)
                 # Done before the epoch: a capture check that sees the new epoch must also see this group ready.
                 self._done[id(group)].set()
                 _bump_placement_epoch()
+                if dropper is not None and copied:
+                    try:
+                        self.dropped += dropper(copied)
+                    except Exception:  # noqa: BLE001 - the pages just stay cached
+                        pass
         except Exception as exc:  # noqa: BLE001 - diffusers pins what is left on each onload
             failed = exc
         finally:
+            if dropper is not None:
+                dropper.close()
             if pool is not None:
                 pool.shutdown(wait = True, cancel_futures = True)
             for event in self._done.values():
@@ -10997,6 +11027,10 @@ class _GroupPinner:
                     how = ""
                 if self.shared_bytes:
                     how += ", %.1f GiB of it shared by tied groups" % (self.shared_bytes / 2**30)
+                if self.dropped:
+                    how += ", %.1f GiB of copied checkpoint pages dropped from the page cache" % (
+                        self.dropped / 2**30
+                    )
                 self.logger.info(
                     "diffusion.memory: pinned %.1f GiB of %s host weights in the background in %.1f s "
                     "(onloads waited %.1f s%s)",

@@ -25,6 +25,8 @@ SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
 SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # "0": checkpoint pages a streamed member's pinned copies replaced stay mapped until their tensors die
 PIN_RELEASE_MAPPED_ENV = "UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED"
+# "0": a background pin leaves the checkpoint pages it copied in the page cache; "1": drops them on any Linux host
+PIN_DROP_PAGES_ENV = "UNSLOTH_DIFFUSION_PIN_DROP_PAGES"
 # Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
@@ -197,6 +199,170 @@ def mapped_source_releaser() -> Optional[_MappedSourceReleaser]:
     except Exception:  # noqa: BLE001 - nothing released is the old behaviour
         return None
     return _MappedSourceReleaser(files) if files else None
+
+
+def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
+    """Whether a background pin of ``need`` bytes should drop the checkpoint pages it copied from the page cache.
+
+    Only where the cache could not hold the unread sources beside the pins (as ``pin_release_mapped_needed``): there,
+    the pins' growth evicts the oldest cached pages, which are the sources the pin has not read yet, so every byte is
+    read from disk a second time (LTX-2.5 hosted int8 on a 52 GB L4 host: 22.6 GiB re-read in 73 s, the first render
+    waits 72 s). On a host with room, the cache is kept for the next load. Unknown budget keeps it too."""
+    import sys
+
+    raw = (os.environ.get(PIN_DROP_PAGES_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    if budget_mib is None or int(need) <= 0:
+        return False
+    return (int(budget_mib) << 20) - int(need) < int(need)
+
+
+class _SourcePageDropper:
+    """``drop(sources)``: MADV_DONTNEED then POSIX_FADV_DONTNEED the whole pages of each source tensor that lies on a
+    clean file mapping (read-only shared, or private with no copy-on-write page), so a page the pin has copied leaves
+    the page cache at once instead of an unread one. A later read of a source faults the same bytes back from the file.
+
+    MADV_DONTNEED rounds outward (a page shared with an uncopied neighbour is only unmapped: the mapping is clean, so
+    the neighbour faults the same cached bytes back). FADV_DONTNEED rounds inward, so it never drops a page a neighbour
+    still has to read (its fault would read around it from disk and re-cache the folio just dropped). FADV_DONTNEED
+    skips a folio that is still mapped or only partly in range, so each new span is re-advised within the run of
+    spans already dropped around it (up to ``_FOLIO_SLACK`` back and forward): a folio straddling two tensors leaves
+    once both are copied."""
+
+    _FOLIO_SLACK = 2 << 20
+
+    def __init__(self, mappings: list, madvise: Any, page: int):
+        import bisect
+
+        self._bisect = bisect.bisect_right
+        self._mappings = mappings
+        self._starts = [m[0] for m in mappings]
+        self._madvise = madvise
+        self._page = page
+        self._dropped: dict = {}
+        self._fds: dict = {}
+        self.advised = 0
+
+    def _fd(self, path: str) -> Optional[int]:
+        fd = self._fds.get(path)
+        if fd is None:
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError:
+                return None
+            self._fds[path] = fd
+        return fd
+
+    def __call__(self, sources: Sequence[Any]) -> int:
+        page = self._page
+        spans: dict = {}
+        for src in sources:
+            try:
+                ptr = int(src.data_ptr())
+                end = ptr + int(src.numel()) * int(src.element_size())
+            except Exception:  # noqa: BLE001 - not a plain tensor: left alone
+                continue
+            i = self._bisect(self._starts, ptr) - 1
+            if i < 0 or end > self._mappings[i][1]:
+                continue
+            lo = ptr // page * page
+            hi = min(-(-end // page) * page, self._mappings[i][1])
+            if hi > lo:
+                spans.setdefault(i, []).append((lo, hi, -(-ptr // page) * page, end // page * page))
+        advised = 0
+        for i, ranges in spans.items():
+            start, _end, offset, path = self._mappings[i]
+            fresh = [
+                (inner_lo, inner_hi)
+                for lo, hi, inner_lo, inner_hi in ranges
+                if self._madvise(lo, hi - lo) == 0 and inner_hi > inner_lo
+            ]
+            if not fresh:
+                continue
+            # runs of copied tensors (outward bounds, and inward bounds at the run's two ends): inside a run a page
+            # shared by two copied tensors is copied; at the ends it may still be read by an uncopied neighbour
+            merged = _merge_runs(self._dropped.get(i, []) + list(ranges))
+            self._dropped[i] = merged
+            fd = self._fd(path)
+            if fd is None:
+                continue
+            for lo, hi in _merge_spans(fresh):
+                # widen within the run holding it: a folio across a boundary inside the run is now wholly copied
+                run = next((r for r in merged if r[0] <= lo and hi <= r[1]), (lo, hi, lo, hi))
+                a = max(run[2], lo - self._FOLIO_SLACK)
+                b = min(run[3], hi + self._FOLIO_SLACK)
+                try:
+                    os.posix_fadvise(fd, offset + a - start, b - a, os.POSIX_FADV_DONTNEED)
+                    advised += hi - lo
+                except OSError:
+                    pass
+        self.advised += advised
+        return advised
+
+    def close(self) -> None:
+        for fd in self._fds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._fds.clear()
+
+
+def _merge_spans(spans: list) -> list:
+    out: list = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _merge_runs(runs: list) -> list:
+    """Merge (lo, hi, safe_lo, safe_hi) runs whose outward [lo, hi) overlap; the safe bounds come from the two ends."""
+    out: list = []
+    for lo, hi, safe_lo, safe_hi in sorted(runs):
+        if out and lo < out[-1][1]:
+            plo, phi, psafe_lo, psafe_hi = out[-1]
+            if hi > phi:
+                out[-1] = (plo, hi, psafe_lo, safe_hi)
+            else:
+                out[-1] = (plo, phi, psafe_lo, max(psafe_hi, safe_hi) if hi == phi else psafe_hi)
+        else:
+            out.append((lo, hi, safe_lo, safe_hi))
+    return out
+
+
+def source_page_dropper() -> Optional[_SourcePageDropper]:
+    """A ``_SourcePageDropper`` over this process's clean file mappings, or None (not Linux, no mapping, no libc)."""
+    import sys
+
+    if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
+        return None
+    try:
+        import ctypes
+        import ctypes.util
+        import mmap as _mmap
+
+        from .video_minimax_h3_te import _MADV_DONTNEED, _clean_file_mappings
+
+        mappings = _clean_file_mappings()
+        if not mappings:
+            return None
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except Exception:  # noqa: BLE001 - nothing dropped is the old behaviour
+        return None
+    return _SourcePageDropper(
+        mappings, lambda lo, n: madvise(lo, n, _MADV_DONTNEED), _mmap.PAGESIZE
+    )
 
 
 def seed_list_order_enabled() -> bool:
