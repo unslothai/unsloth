@@ -17,6 +17,17 @@ from . import diffusion_prequant_cache as _cache
 
 NATIVE_LAYOUT_VERSION = 1
 NATIVE_META_KEY = "unsloth_native_layers"
+# Resident ROCm RDNA int8 builds (quantised at load on the card) are cached and read back too. =0 rebuilds every load.
+RESIDENT_CACHE_ENV = "UNSLOTH_DIFFUSION_NATIVE_CACHE_RESIDENT"
+
+
+def resident_cache_enabled() -> bool:
+    return (os.environ.get(RESIDENT_CACHE_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def native_spec(

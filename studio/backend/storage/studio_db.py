@@ -398,6 +398,8 @@ def _memory_peak_values(memory_peaks: Optional[dict]) -> list[Optional[int]]:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
+    # Only takes effect on a new file, and only when set before WAL.
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         """
@@ -535,6 +537,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if "sandbox_working_folder" not in chat_project_cols:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
+        )
+    if "memory_mode" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'default'"
         )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
@@ -1019,7 +1025,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             project_id TEXT,
             web_search INTEGER NOT NULL DEFAULT 0,
             mcp_server_ids_json TEXT NOT NULL DEFAULT '[]',
-            thread_id TEXT
+            thread_id TEXT,
+            tools_json TEXT NOT NULL DEFAULT '[]',
+            skills_json TEXT,
+            access TEXT NOT NULL DEFAULT 'sandboxed',
+            sandbox_level TEXT NOT NULL DEFAULT 'high',
+            max_tool_calls INTEGER NOT NULL DEFAULT 50,
+            max_run_minutes INTEGER NOT NULL DEFAULT 30
         )
         """
     )
@@ -1052,6 +1064,36 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "tools_json" not in scheduled_task_cols:
+        # One unit: the column marks the migration done, so it can't land without the backfill.
+        conn.execute("SAVEPOINT scheduled_task_tools")
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN tools_json TEXT NOT NULL DEFAULT '[]'")
+        conn.execute(
+            "UPDATE scheduled_tasks SET tools_json = ? WHERE web_search = 1",
+            ('["web_search"]',),
+        )
+        conn.execute("RELEASE scheduled_task_tools")
+    if "skills_json" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN skills_json TEXT")
+    if "access" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN access TEXT NOT NULL DEFAULT 'sandboxed'"
+        )
+    if "sandbox_level" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN sandbox_level TEXT NOT NULL DEFAULT 'high'"
+        )
+    if "max_tool_calls" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN max_tool_calls INTEGER NOT NULL DEFAULT 50"
+        )
+    if "max_run_minutes" not in scheduled_task_cols:
+        conn.execute("SAVEPOINT scheduled_task_run_minutes")
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN max_run_minutes INTEGER NOT NULL DEFAULT 30"
+        )
+        conn.execute("UPDATE scheduled_tasks SET max_run_minutes = 360")
+        conn.execute("RELEASE scheduled_task_run_minutes")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run ON scheduled_tasks(next_run_at)"
     )
@@ -2503,6 +2545,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "workingFolderIdentity": identity or None,
         "workingFolderStableIdentity": stable_identity if anchor == identity else None,
         "sandboxWorkingFolder": bool(data.get("sandbox_working_folder")),
+        "memoryMode": data.get("memory_mode") or "default",
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
@@ -2980,20 +3023,45 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             "archived",
             "working_folder",
             "sandbox_working_folder",
+            "memory_mode",
             "created_at",
             "updated_at",
         )
     )
-    for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", "")):
-        conn.execute(
-            f"""
-            CREATE TRIGGER IF NOT EXISTS chat_history_revision_project_{event.lower()}
+    wanted = {
+        f"chat_history_revision_project_{event.lower()}": f"""
+            CREATE TRIGGER chat_history_revision_project_{event.lower()}
             AFTER {event} ON chat_projects {when}
             BEGIN
                 {everything}
             END
             """
-        )
+        for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", ""))
+    }
+    stored = dict(
+        conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE "
+            "'chat_history_revision_project_%'"
+        ).fetchall()
+    )
+    if all(
+        " ".join((stored.get(name) or "").split()) == " ".join(sql.split())
+        for name, sql in wanted.items()
+    ):
+        return
+    # Replaced, not created if missing, so an older column list goes; in one transaction like
+    # the inventory trigger, so an interrupted replace keeps the old ones.
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for name, sql in wanted.items():
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(sql)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 _chat_revision_probe: ContextVar[Optional[dict]] = ContextVar("chat_revision_probe", default = None)
@@ -3723,6 +3791,52 @@ def clear_chat_history_with_replay_status(
         conn.close()
 
 
+_RECLAIM_MIN_FREE_BYTES = 8 * 1024 * 1024
+_RECLAIM_CHUNK_PAGES = 4096
+_RECLAIM_BUSY_TIMEOUT_SECONDS = 1.0
+_RECLAIM_ACTIVE_WORK_SQL = """
+    SELECT 1 FROM chat_generation_runs WHERE status IN ('queued', 'running', 'cancelling')
+    UNION ALL SELECT 1 FROM research_runs WHERE status IN (
+        'planning', 'awaiting_approval', 'queued', 'running', 'paused', 'cancelling'
+    )
+    UNION ALL SELECT 1 FROM scheduled_task_runs WHERE status IN ('queued', 'running')
+    UNION ALL SELECT 1 FROM training_runs WHERE status = 'running'
+    LIMIT 1
+"""
+
+
+def reclaim_free_space() -> None:
+    try:
+        conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
+        try:
+            page_size, pages, free = (
+                conn.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("page_size", "page_count", "freelist_count")
+            )
+            if free * page_size < _RECLAIM_MIN_FREE_BYTES:
+                return
+            if conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+                for _ in range(0, free, _RECLAIM_CHUNK_PAGES):
+                    conn.execute(f"PRAGMA incremental_vacuum({_RECLAIM_CHUNK_PAGES})").fetchall()
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            else:
+                live_bytes = (pages - free) * page_size
+                # A full rewrite holds the writer lock past a live run's busy timeout.
+                if (
+                    free * 4 < pages
+                    or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
+                    or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
+                ):
+                    return
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        logger.info("Skipped reclaiming free space in studio.db: %s", exc)
+
+
 def count_chat_threads() -> int:
     conn = get_connection()
     try:
@@ -3788,8 +3902,8 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -3804,6 +3918,8 @@ def upsert_chat_project(
                 project.get("instructions") or "",
                 json.dumps(project.get("mcpServerIds")),
                 root_path,
+                # Insert only: a resave or reimport without the field must not reset it.
+                project.get("memoryMode") or "default",
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
@@ -3833,6 +3949,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
             "sandbox_working_folder",
             1 if patch.get("sandboxWorkingFolder") else 0,
         ),
+        "memoryMode": ("memory_mode", patch.get("memoryMode")),
         "createdAt": ("created_at", patch.get("createdAt")),
         "updatedAt": ("updated_at", patch.get("updatedAt")),
     }
@@ -4739,6 +4856,37 @@ def _reconcile_chat_message_uploads(
     return reconciled
 
 
+def _keep_stored_attachment_originals(
+    message: dict, stored_attachments_json: Optional[str]
+) -> dict:
+    """Keep a stored original on a same-id incoming attachment without one, so the sweep keeps the file."""
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list) or not stored_attachments_json:
+        return message
+    if '"original"' not in stored_attachments_json:
+        return message
+    stored = {
+        str(attachment["id"]): attachment["original"]
+        for attachment in _json_loads(stored_attachments_json, [])
+        if isinstance(attachment, dict)
+        and attachment.get("id")
+        and chat_originals.attachment_sha256(attachment) is not None
+    }
+    if not stored:
+        return message
+    kept = [
+        {**attachment, "original": stored[str(attachment.get("id"))]}
+        if isinstance(attachment, dict)
+        and chat_originals.attachment_sha256(attachment) is None
+        and str(attachment.get("id") or "") in stored
+        else attachment
+        for attachment in attachments
+    ]
+    if all(new is old for new, old in zip(kept, attachments)):
+        return message
+    return {**message, "attachments": kept}
+
+
 def _chat_attachment_metadata_text(value, fallback: Optional[str] = None) -> Optional[str]:
     """Keep untyped legacy/import metadata safe for SQLite binding."""
     if value is None:
@@ -5041,6 +5189,13 @@ def upsert_chat_message(
             message,
             *deletions.get(message["id"], (set(), 0)),
         )
+        if isinstance(reconciled.get("attachments"), list):
+            stored_attachments = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+                (message["threadId"], message["id"]),
+            ).fetchone()
+            if stored_attachments is not None:
+                reconciled = _keep_stored_attachment_originals(reconciled, stored_attachments[0])
         if allow_generation_edit and prior is not None and saved_revision:
             metadata = reconciled.get("metadata")
             if saved_revision >= _chat_message_revision(metadata):
@@ -5295,32 +5450,26 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        serialized_messages = [
-            (
-                original,
-                m,
-                json.dumps(m.get("content", [])),
-                json.dumps(m.get("attachments")) if m.get("attachments") is not None else None,
-            )
-            for original, m in zip(messages, reconciled_messages)
-        ]
         # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
         changed_rows = []
         accepted_ids = set()
-        for original, m, content_json, attachments_json in serialized_messages:
+        for original, m in zip(messages, reconciled_messages):
             message_id = m["id"]
+            prior = current_rows.get(message_id)
+            attachments = _keep_stored_attachment_originals(m, prior[3] if prior else None).get(
+                "attachments"
+            )
             values = (
                 m.get("parentId"),
                 m["role"],
-                content_json,
-                attachments_json,
+                json.dumps(m.get("content", [])),
+                json.dumps(attachments) if attachments is not None else None,
                 json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
                 int(m["createdAt"]),
             )
-            prior = current_rows.get(message_id)
             if prior == values:
                 accepted_ids.add(message_id)
                 continue

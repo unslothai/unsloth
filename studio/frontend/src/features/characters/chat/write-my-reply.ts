@@ -10,6 +10,7 @@ import { localCompactionFields, localSamplingFields } from "@/features/chat/util
 import { getLocale, translate } from "@/i18n";
 import { loadParticipants, promptHistoryOf, toPromptCharacter } from "../chat-runtime";
 import { buildImpersonationMessages, stripSpeakerPrefix } from "../prompt/build";
+import { characterPromptOptions } from "../preferences-store";
 import { useCharactersStore } from "../store";
 
 /** Writes the persona's next line with the loaded model, for the user to edit and send. */
@@ -24,6 +25,7 @@ export async function writeMyReply(threadId: string, messages: readonly ThreadMe
     persona: { name: persona.name, description: persona.description },
     scene: scene.settings,
     ...input,
+    options: characterPromptOptions(),
   });
   // A project chat's draft follows its instructions and AGENTS.md, as the reply does; imported late (cycle).
   const { projectInstructionsFor } = await import("@/features/chat/api/chat-adapter");

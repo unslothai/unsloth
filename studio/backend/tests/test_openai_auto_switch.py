@@ -296,6 +296,213 @@ def test_already_loaded_does_not_reload(monkeypatch):
     assert rec.calls == []
 
 
+def _picked_file(tmp_path, folder):
+    """A .gguf the picker loads by its file path, while a scan root lists its folder."""
+    weights = tmp_path / folder / "abliterated-Q6_K.gguf"
+    weights.parent.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    return weights
+
+
+def _gguf_lora_folder(folder):
+    (folder / "adapter.gguf").write_bytes(b"GGUF" + b"\0" * 64)
+    base = folder / "abliterated-Q6_K.gguf"
+    (folder / "unsloth_gguf_lora.json").write_text(
+        json.dumps({"lora_gguf": "adapter.gguf", "base_gguf": str(base)})
+    )
+
+
+def _stamped_adapter(folder):
+    import gguf
+    import numpy as np
+
+    writer = gguf.GGUFWriter(str(folder / "adapter.gguf"), arch = "qwen3")
+    writer.add_type("adapter")
+    writer.add_string("adapter.type", "lora")
+    writer.add_float32("adapter.lora.alpha", 16.0)
+    writer.add_string("adapter.unsloth.base_gguf", "abliterated-Q6_K.gguf")
+    writer.add_tensor("blk.0.attn_q.weight.lora_a", np.zeros(64, dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+@pytest.mark.parametrize("folder_row", [False, True])
+def test_folder_load_reads_the_picked_files_settings(monkeypatch, tmp_path, folder_row):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 6144, n_parallel = 1)
+    if folder_row:
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    backend, rec = _wired(
+        monkeypatch,
+        _FakeBackend(),
+        (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated"),
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [(c.model_path, c.max_seq_length, c.n_parallel) for c in rec.calls] == [
+        (str(weights.parent), 4096, None) if folder_row else (str(weights.parent), 6144, 1)
+    ]
+
+
+def test_the_shared_resolver_finds_the_picked_files_row(monkeypatch, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    folder, alias = str(weights.parent), "Qwen4-35B-A3b/abliterated"
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K") == (None, {})
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == str(weights)
+    assert settings.resolve_override_for_load(folder, alias, "IQ2_M") == (None, {})
+    other = weights.with_name("abliterated-IQ2_M.gguf")
+    other.write_bytes(weights.read_bytes())
+    settings.set_model_override(str(other), max_seq_length = 2048)
+    assert settings.resolve_override_for_load(folder, alias, "IQ2_M")[0] == str(other)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == str(weights)
+    settings.set_model_override(f"{alias}:Q6_K", max_seq_length = 4096)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == f"{alias}:Q6_K"
+
+
+def test_a_managed_account_does_not_read_the_owners_file_row_by_folder(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    managed = AccountContext("acct-2", "guest")
+    lookup = (str(weights.parent), None, "Q6_K")
+    assert run_as(managed, settings.resolve_override_for_load, *lookup) == (None, {})
+    assert settings.resolve_override_for_load(*lookup)[0] == str(weights)
+    settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    assert (
+        run_as(managed, settings.resolve_override_for_load, *lookup)[0] == f"{weights.parent}:Q6_K"
+    )
+
+
+def test_the_owner_chosen_check_reads_the_file_row_for_the_owner_only(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--mmproj", "/owner/p.gguf"])
+    lookup = (str(weights.parent), None, "Q6_K")
+    assert ("--mmproj", "/owner/p.gguf") in inference_route._owner_chosen_launch(*lookup)
+    managed = AccountContext("acct-2", "guest")
+    assert run_as(managed, inference_route._owner_chosen_launch, *lookup) == set()
+
+
+def test_a_partial_folder_save_keeps_what_its_loads_inherited(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"], load_mode = "mmap")
+    folder = f"{weights.parent}:Q6_K"
+    _put(folder, custom_context_length = 4096)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert key == folder
+    assert (resolved["llama_extra_args"], resolved["load_mode"]) == (["--keep", "16"], "mmap")
+
+
+@pytest.mark.parametrize("action", ["save", "forget"])
+@pytest.mark.parametrize("own_row", ["{folder}:Q6_K", "{folder}"])
+def test_a_folder_with_its_own_row_leaves_the_file_row_alone(
+    override_store, tmp_path, own_row, action
+):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    settings.set_model_override(own_row.format(folder = weights.parent), custom_context_length = 4096)
+    folder = f"{weights.parent}:Q6_K"
+    if action == "save":
+        _put(folder, custom_context_length = 8192)
+        saved = settings.get_model_override(folder)
+        assert saved["custom_context_length"] == 8192 and "llama_extra_args" not in saved
+    else:
+        _put(folder, remove = True)
+        assert settings.get_model_override(own_row.format(folder = weights.parent)) == {}
+    assert settings.get_model_override(str(weights))["llama_extra_args"] == ["--keep", "16"]
+
+
+def test_forgetting_the_folder_keeps_the_picked_files_row(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    removed = _put(f"{weights.parent}:Q6_K", remove = True)
+    assert settings.get_model_override(str(weights)) == {"max_seq_length": 6144}
+    assert str(weights) not in removed.removed_keys
+
+
+@pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget", "own_extra_args"])
+def test_a_folder_row_can_clear_the_picked_files_flags(override_store, tmp_path, cleared):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    folder = f"{weights.parent}:Q6_K"
+    if cleared != "reasoning_budget":
+        settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+        if cleared == "own_extra_args":
+            settings.set_model_override(folder, llama_extra_args = ["--keep", "8"])
+        _put(folder, llama_extra_args = [])
+    else:
+        settings.set_model_override(str(weights), reasoning_budget = 512)
+        _put(folder, reasoning_budget = -1, mirrors_reasoning_budget = True)
+        _put(folder, mirrors_reasoning_budget = True)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert key == folder
+    assert not resolved.get("llama_extra_args") and resolved.get("reasoning_budget", -1) == -1
+
+
+def test_a_path_qualified_selector_can_clear_the_picked_files_flags(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/distilled")
+    folder = weights.parent.parent
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    selector = "distilled/abliterated-Q6_K"
+    assert settings.resolve_override_for_load(str(folder), None, selector)[0] == str(weights)
+    _put(f"{folder}:{selector}", llama_extra_args = [])
+    key, resolved = settings.resolve_override_for_load(str(folder), None, selector)
+    assert key == f"{folder}:{selector}" and not resolved.get("llama_extra_args")
+
+
+@pytest.mark.parametrize("repo_row", ["org/M-GGUF:Q6_K", "org/M-GGUF"])
+def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(
+    override_store, tmp_path, repo_row
+):
+    snapshot = tmp_path / "models--org--M-GGUF" / "snapshots" / "abc"
+    weights = snapshot / "M-Q6_K.gguf"
+    snapshot.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(repo_row, llama_extra_args = ["--keep", "8"])
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    _put(f"{snapshot}:Q6_K", custom_context_length = 4096)
+    _, resolved = settings.resolve_override_for_load(str(snapshot), "org/M-GGUF", "Q6_K")
+    # The load read the repo row, so the dormant file row's flags must not be promoted.
+    assert resolved.get("llama_extra_args") != ["--keep", "16"]
+
+
+def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(override_store, tmp_path):
+    other = tmp_path / "M" / "Q6_K.gguf"
+    other.parent.mkdir()
+    other.write_bytes(b"GGUF" + b"\0" * 64)
+    standalone = tmp_path / "M:Q6_K.gguf"
+    standalone.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(str(other), llama_extra_args = ["--keep", "16"])
+    _put(str(standalone), custom_context_length = 4096)
+    assert "llama_extra_args" not in settings.get_model_override(str(standalone))
+
+
+@pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget"])
+def test_a_clear_under_a_bare_folder_row_keeps_reading_it(override_store, tmp_path, cleared):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights.parent), custom_context_length = 8192)
+    folder = f"{weights.parent}:Q6_K"
+    if cleared == "llama_extra_args":
+        settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+        _put(folder, llama_extra_args = [])
+    else:
+        settings.set_model_override(str(weights), reasoning_budget = 512)
+        _put(folder, reasoning_budget = -1, mirrors_reasoning_budget = True)
+        _put(folder, mirrors_reasoning_budget = True)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert (key, resolved.get("custom_context_length")) == (str(weights.parent), 8192)
+
+
+@pytest.mark.parametrize("make_lora", [_gguf_lora_folder, _stamped_adapter])
+def test_a_gguf_lora_folder_does_not_read_its_base_files_settings(monkeypatch, tmp_path, make_lora):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    make_lora(weights.parent)
+    assert settings.resolve_override_for_load(str(weights.parent), None, "Q6_K") == (None, {})
+
+
 _FAST_ALIAS = {"max_seq_length": 4096, "kv_cache_dtype": "q4_0", "speculative_type": "auto"}
 
 
@@ -557,6 +764,46 @@ def test_a_blank_alias_field_keeps_the_flags_a_reload_would_inherit(monkeypatch)
     assert rec.calls == []
 
 
+@pytest.mark.parametrize("pinned, reloads", [(False, True), (True, False)])
+def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch, pinned, reloads):
+    # Auto plans the same (f16, f16) pair as a pinned f16 but may have stepped the cache to q8_0.
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16" if pinned else None
+    )
+    alias = {**_FAST, "load_settings": {**_FAST_ALIAS, "kv_cache_dtype": "f16"}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [c.cache_type_kv for c in rec.calls] == (["f16"] if reloads else [])
+
+
+def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkeypatch):
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16"
+    )
+    alias = {**_FAST, "load_settings": {"max_seq_length": 4096}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [(c.max_seq_length, c.cache_type_kv) for c in rec.calls] == [(4096, None)]
+
+
+def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_pin(monkeypatch):
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    backend = rec.backend
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent("unsloth/a-gguf", n_ctx = 4096)
+    context_only = {"max_seq_length": 4096}
+    monkeypatch.setattr(settings, "get_model_override", lambda model_id: {})
+    assert inference_route._launched_with(backend, context_only) is True
+    saved_flags = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+    monkeypatch.setattr(
+        settings, "get_model_override", lambda model_id: {"llama_extra_args": saved_flags}
+    )
+    assert inference_route._launched_with(backend, context_only) is False
+    backend.requested_extra_args = saved_flags
+    assert inference_route._launched_with(backend, context_only) is True
+
+
 def _alias_request(
     path,
     alias = _FAST,
@@ -762,6 +1009,101 @@ def test_switch_off_refuses_an_audio_cpp_model_that_is_not_loaded(monkeypatch, a
     with pytest.raises(HTTPException) as excinfo:
         _as_chat_tools_key(account, _run_hook, AUDIO_CPP_MUSIC, **_MUSIC_RUN)
     assert excinfo.value.headers["X-Unsloth-Problem"].startswith(problem) and rec.calls == []
+
+
+@pytest.fixture
+def _asr_gguf(tmp_path, monkeypatch):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    repo = "someone/AudioCPP-Voxtral-GGUF"
+    gguf = _put(
+        _snapshot(tmp_path, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
+    assert acm.resolve(repo, network = False).task == "asr"
+    yield repo, str(gguf)
+    acm.forget()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_speech_to_text_model_named_on_a_chat_route_says_where_it_runs(
+    monkeypatch, _asr_gguf, enabled
+):
+    repo, gguf = _asr_gguf
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (gguf, "Q8_0", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    with pytest.raises(HTTPException) as excinfo:
+        _run_hook(repo)
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert "/v1/audio/transcriptions" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_spec_vouched_asr_repo_with_an_llm_header_says_where_it_runs(
+    tmp_path, monkeypatch, enabled
+):
+    """Jmica's Nemotron Transcribe decoder says nemotron_h_moe; only the runtime spec makes it audio.cpp."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    repo = "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF"
+    decoder, encoder = (
+        "nemotron-transcribe-30b-a4b-experts-IQ4_NL.gguf",
+        "mmproj-NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-Encoder-F16.gguf",
+    )
+    spec = {
+        "family": "nemotron_transcribe",
+        "category": "asr",
+        "tasks": ["asr"],
+        "package_defaults": {"download": {"kind": "huggingface_snapshot", "repo": repo}},
+        "packages": [
+            {"id": "iq4_nl", "default": True, "format": "gguf", "files": [decoder, encoder]}
+        ],
+    }
+    specs = {"nemotron_transcribe": spec}
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_specs", lambda: specs)
+    monkeypatch.setattr(acm, "runtime_spec", specs.get)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: family in specs or None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    monkeypatch.setattr(acm, "_vouched_cache", [])
+    acm.forget()
+    snap = _snapshot(tmp_path, repo)
+    gguf = _put(snap, decoder, _gguf_bytes(arch = "nemotron_h_moe", family = "nemotron_transcribe"))
+    _put(snap, encoder, _gguf_bytes(arch = "pee"))
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (str(gguf), "IQ4_NL", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    try:
+        with pytest.raises(HTTPException) as excinfo:
+            _run_hook(repo)
+    finally:
+        acm.forget()
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
 
 
 def test_known_unloaded_model_switches_once(monkeypatch):
@@ -7872,7 +8214,7 @@ def test_chat_names_undownloaded_model_404s_with_available_ids(monkeypatch):
     assert "unsloth/gemma-4-E4B-it-GGUF:UD-Q5_K_XL" in detail
     assert "org/A-GGUF, org/B-GGUF" in detail
     assert "GET /v1/models" in detail
-    assert "POST /inference/load" not in detail
+    assert "POST /models/load" not in detail
 
 
 def test_chat_undownloaded_model_with_empty_catalog(monkeypatch):
@@ -7950,7 +8292,7 @@ def test_chat_error_unchanged_when_auto_switch_off(monkeypatch):
     _wire_unloaded_chat(monkeypatch, enabled = False)
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 400
-    assert detail.startswith("No model loaded. Call POST /inference/load first.")
+    assert detail.startswith("No model loaded. Call POST /models/load first.")
     assert "Model auto-switch" in detail
 
 
@@ -7958,7 +8300,20 @@ def test_chat_error_unchanged_when_no_model_named(monkeypatch):
     _wire_unloaded_chat(monkeypatch, enabled = True)
     status, detail = _chat_error(_chat_request())
     assert status == 400
-    assert detail == "No model loaded. Call POST /inference/load first."
+    assert detail == "No model loaded. Call POST /models/load first."
+
+
+def test_no_model_loaded_hint_names_a_served_route(monkeypatch):
+    # The hint once named POST /inference/load, which no router serves; a POST there 405s.
+    import re
+
+    from routes.llama_compat import router as llama_compat_router
+
+    _wire_unloaded_chat(monkeypatch, enabled = True)
+    _, detail = _chat_error(_chat_request())
+    method, path = re.search(r"Call (POST) (/\S+) first\.", detail).groups()
+    served = {(m, route.path) for route in llama_compat_router.routes for m in route.methods}
+    assert (method, path) in served
 
 
 def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
@@ -7970,7 +8325,7 @@ def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
     monkeypatch.setattr(inference_route, "_openai_catalog_objects", _boom)
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 400
-    assert detail.startswith("No model loaded. Call POST /inference/load first.")
+    assert detail.startswith("No model loaded. Call POST /models/load first.")
 
 
 def test_chat_available_id_list_is_capped(monkeypatch):
@@ -14208,14 +14563,9 @@ def test_a_speech_switch_keeps_the_chat_model_loaded(monkeypatch, mode):
     assert backend.model_identifier == "org/A-GGUF"
 
 
-@pytest.mark.parametrize(
-    "mode,primary_speaks",
-    [("off", False), ("fit", True), ("always", True)],
-)
-def test_a_speech_switch_still_replaces_under_off_or_another_speech_model(
-    monkeypatch, mode, primary_speaks
-):
-    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks)
+@pytest.mark.parametrize("primary_speaks", [False, True])
+def test_a_speech_switch_still_replaces_under_off(monkeypatch, primary_speaks):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", primary_speaks)
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/B-GGUF", object(), "tester", require_speech = True
@@ -14233,16 +14583,29 @@ def test_a_chat_switch_keeps_a_loaded_speech_model(monkeypatch):
     assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
 
 
-@pytest.mark.parametrize("primary_speaks", [False, True])
-def test_a_chat_request_naming_a_speech_model_is_classified_by_its_target(
-    monkeypatch, primary_speaks
+@pytest.mark.parametrize(
+    "mode,primary_speaks,audio_type",
+    [
+        ("fit", False, None),
+        ("always", False, None),
+        ("fit", True, "snac"),
+        ("always", True, "snac"),
+    ],
+)
+def test_a_request_naming_another_model_loads_it_beside_under_multiple_models(
+    monkeypatch, mode, primary_speaks, audio_type
 ):
-    _backend, recorder, _slot, gated = _beside_case(monkeypatch, "fit", primary_speaks)
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks, audio_type)
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
-    if primary_speaks:
-        assert gated == [] and len(recorder.calls) == 1
-    else:
-        assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert backend.model_identifier == "org/A-GGUF"
+
+
+def test_a_request_naming_another_model_replaces_it_under_off(monkeypatch):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", False, None)
+    asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
+    assert gated == [] and len(recorder.calls) == 1
+    assert not recorder.calls[0].alongside
 
 
 def test_a_kept_slot_unloaded_before_it_is_reserved_refuses_the_request(monkeypatch):
@@ -14306,6 +14669,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     from contextlib import asynccontextmanager
     from starlette.requests import Request
     from core.scheduled_tasks import scheduler
+    from utils import multi_model_settings
 
     _reset_keepwarm()
     monkeypatch.setattr(kw, "_inflight", 1)
@@ -14314,7 +14678,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     loads = []
     backend, _ = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", None, "org/B-GGUF"))
     monkeypatch.setattr(kw, "attended_stamp", lambda: stamp[0])
-    monkeypatch.setattr(inference_route, "_switch_loads_beside", lambda *_: True)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
     monkeypatch.setattr(inference_route, "_raise_if_sidecar_swap_in_progress", lambda: None)
 
     @asynccontextmanager

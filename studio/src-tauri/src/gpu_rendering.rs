@@ -27,7 +27,7 @@ const UNSAFE_REASON: &str = "error71";
 const RECOMMENDED_WEBKIT: (u32, u32, u32) = (2, 54, 2);
 /// wry's default WebView2 arguments, which any explicit value replaces wholesale.
 #[cfg_attr(not(windows), allow(dead_code))]
-const WEBVIEW2_DEFAULT_ARGS: &str =
+pub const WEBVIEW2_DEFAULT_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 #[cfg_attr(not(windows), allow(dead_code))]
 const WEBVIEW2_DISABLE_GPU: &str = "--disable-gpu";
@@ -95,7 +95,7 @@ pub fn launch_setting(config_dir: Option<&Path>) -> GpuRendering {
 }
 
 /// Written to a temp file and renamed, so a crash never leaves half a file.
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent folder"))?;

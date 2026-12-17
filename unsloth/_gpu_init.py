@@ -28,6 +28,7 @@ from .import_fixes import (
     fix_torch_check_is_size,
     fix_torchao_torch_symbol_skew,
     fix_torchao_pytree_register_constant,
+    disable_unloadable_mslk,
     disable_torchao_if_torch_too_old,
     propagate_torchao_fix_to_subprocesses,
     check_fbgemm_gpu_version,
@@ -88,6 +89,8 @@ fix_bitsandbytes_rocm_arch_detection()
 fix_torchao_torch_symbol_skew()
 # Same skew for torchao 0.17+ on torch 2.6 (no pytree register_constant).
 fix_torchao_pytree_register_constant()
+# Before anything imports transformers -> torchao, which imports mslk unguarded.
+disable_unloadable_mslk()
 # Before unsloth_zoo and transformers (and vllm, below): real torchao on a torch without torch.distributed.
 from ._torchao_nodist import fix_torchao_without_torch_distributed
 
@@ -123,6 +126,7 @@ del patch_torch_missing_attribute_error
 del fix_torch_check_is_size
 del fix_torchao_torch_symbol_skew
 del fix_torchao_pytree_register_constant
+del disable_unloadable_mslk
 del disable_torchao_if_torch_too_old
 del propagate_torchao_fix_to_subprocesses
 del check_fbgemm_gpu_version
@@ -550,6 +554,7 @@ from .import_fixes import (
     patch_peft_weight_converter_compatibility,
     patch_peft_float8_adapter_upcast,
     patch_peft_shared_active_adapter,
+    patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
     patch_accelerate_recursively_apply,
@@ -566,7 +571,7 @@ fix_transformers_flash_attention_mrope_packed_sequence()
 fix_transformers_flash_attention_mrope_packed_rows()
 fix_transformers_chunked_mask_block_sequence_ids()
 fix_transformers_flex_mask_graph_breaks()
-# CVE-2026-4372 / 5241 / 9856 and the tokenizer_config.json vocab path traversal, no-ops once
+# Config and path-traversal patches; no-ops once
 # transformers carries the fix; before any config or tokenizer loads.
 fix_transformers_untrusted_config_fields()
 fix_transformers_chat_template_path_traversal()
@@ -661,6 +666,7 @@ fix_peft_transformers_weight_conversion_import()
 patch_peft_weight_converter_compatibility()
 patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
+patch_peft_lora_only_bias()
 # After peft is importable, so the already-bound is_torchao_available in peft.tuners.lora.torchao is
 # replaced too, not just import_utils'.
 fix_peft_stale_torchao_import_error()
@@ -729,6 +735,7 @@ del fix_peft_transformers_weight_conversion_import
 del patch_peft_weight_converter_compatibility
 del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
+del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
 del patch_accelerate_recursively_apply
@@ -973,11 +980,39 @@ def _define_kernels_against_triton_stub():
     except ImportError:
         return None
     import builtins
+    import functools
     import threading
     import types
 
     real_import = builtins.__import__
     lock = threading.Lock()
+
+    class _KernelWithoutTriton:
+        # The stub's jit returns a bare function, which `kernel[grid]` cannot subscript.
+        def __init__(self, fn):
+            functools.update_wrapper(self, fn)
+            self.fn = fn
+
+        def __call__(self, *args, **kwargs):
+            return self.fn(*args, **kwargs)
+
+        def __getitem__(self, grid):
+            package = "triton-windows" if sys.platform == "win32" else "triton"
+            raise RuntimeError(
+                f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` cannot run because "
+                f"`triton` is not installed. Install it with `pip install {package}` (Windows uses the "
+                "`triton-windows` package), then restart Python."
+            )
+
+    stub_jit = triton_stub.jit
+
+    def jit(fn = None, **kwargs):
+        if fn is None:
+            return lambda f: _KernelWithoutTriton(f)
+        return _KernelWithoutTriton(fn)
+
+    # Swapped only while `import unsloth` runs; remove() restores it.
+    triton_stub.jit = jit
 
     def _stub_module(name):
         # Unknown attributes of a stub module are no-ops, not submodules, so create missing ones explicitly.
@@ -1013,6 +1048,8 @@ def _define_kernels_against_triton_stub():
     def remove():
         if builtins.__import__ is _import:
             builtins.__import__ = real_import
+        if triton_stub.jit is jit:
+            triton_stub.jit = stub_jit
 
     return remove
 
@@ -1036,6 +1073,7 @@ from .dataprep.raw_text import RawTextDataLoader, TextPreprocessor
 from .dataprep import ebooks as _ebooks
 
 load_ebook_dataset = _ebooks.load_ebook_dataset
+from .dataprep.pretokenized import load_pretokenized_dataset
 from unsloth_zoo.rl_environments import (
     check_python_modules,
     create_locked_down_function,
@@ -1044,6 +1082,12 @@ from unsloth_zoo.rl_environments import (
     is_port_open,
     launch_openenv,
 )
+
+try:
+    from ._accelerate_amp_scope import install_accelerate_amp_scope
+    install_accelerate_amp_scope()
+except Exception:
+    pass
 
 # Skipped under UNSLOTH_ALLOW_CPU=1 (CPU-only CI): rebinding trl.SFTTrainer.__init__ changes
 # inspect.getsource() and corrupts downstream drift detectors.

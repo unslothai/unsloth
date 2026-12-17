@@ -81,7 +81,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
-from state.tool_policy import get_tool_policy
+from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
@@ -2552,7 +2552,7 @@ class ResearchSupervisor:
         # The routes refuse to start a run while tools are off; a durable run approved before a
         # restart under `--disable-tools` is still claimed here.
         if get_tool_policy() is False:
-            raise RuntimeError("Tools are disabled on this server")
+            raise RuntimeError(tools_off_message())
         # Completed steps on a queued run are ones a Retry kept (a fresh plan's steps are all pending).
         resuming = run.get("claimedFromStatus") == "running" or any(
             step.get("status") == "completed" for step in run.get("steps") or ()

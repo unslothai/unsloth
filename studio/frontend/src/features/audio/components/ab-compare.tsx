@@ -18,7 +18,7 @@ import {
 } from "./ab-compare-state";
 import { PlaybackTime, WaveformBarGlyphs } from "./waveform";
 import { computePeaks, formatSeconds } from "./waveform-peaks";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SEEK_STEP_SECONDS = 5;
 // Decoding holds every sample in memory; past this the bars stay flat.

@@ -38,7 +38,7 @@ _VISION_TYPES = ("qwen4_moe", "qwen4_moe_vision")
 _LM_MODULE = "mlx_lm.models.qwen4_moe"
 _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$")
 # Outside the language model (vision tower, MTP head): the layout checks skip them and conversions pass them through.
-_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "mtp.")
+_PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "model.vision_tower.", "mtp.")
 
 
 def _normalize_text_config(text_config: dict) -> dict:
@@ -339,8 +339,11 @@ def _from_mlx_lm_layout(model, weights):
     out, derived = {}, []
     for k, v in weights.items():
         if k.startswith(_PASSTHROUGH_PREFIXES):
-            # Not in mlx-lm's layout; mlx-vlm maps or drops these itself.
-            out[k] = v
+            # Mapped as mlx-vlm 0.8.5 maps them: converting first would hide them from it.
+            if k.startswith("mtp."):
+                out[k] = v
+            elif hasattr(model, "vision_tower"):
+                out[k.removeprefix("model.") if k.startswith("model.vision_tower.") else k] = v
             continue
         if k.endswith(_LM_FOLDED_NORMS):
             v = v.astype(mx.float32) - 1
@@ -487,9 +490,11 @@ _FUSED_DIR = Path(__file__).resolve().parents[2] / "vendor" / "omlx_qwen4_exp"
 _VLM_PACKAGES: dict = {}
 
 
-def fused_qwen4_enabled() -> bool:
-    """On by default; UNSLOTH_MLX_QWEN4_FUSED=0 keeps mlx-vlm's own qwen4_exp."""
-    return os.environ.get(FUSED_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+def fused_qwen4_enabled(default: bool = True) -> bool:
+    value = os.environ.get(FUSED_ENV)
+    if value is None:
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off")
 
 
 def _is_fused(module) -> bool:
@@ -824,20 +829,20 @@ def _keep_stock_only_modules() -> None:
             sys.modules.setdefault(name, module)
 
 
-def _patch_mlx_vlm() -> bool:
+def _patch_mlx_vlm(fused_default: bool = True) -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
     except Exception:  # noqa: BLE001
         return False
     has_native = _has_native_qwen4_moe()
-    if fused_qwen4_enabled():
+    if fused_qwen4_enabled(fused_default):
         try:
             _patch_vlm_mtp()
         except Exception as exc:  # noqa: BLE001
             _log_mtp_failure(exc)
         if has_native:
             _import_native_on_stock()
-    fused = fused_qwen4_enabled() and _select_vlm_qwen4_exp(True)
+    fused = fused_qwen4_enabled(fused_default) and _select_vlm_qwen4_exp(True)
     if fused and has_native:
         _keep_stock_only_modules()
     if not fused:
@@ -889,5 +894,5 @@ def _patch_mlx_vlm() -> bool:
     return True
 
 
-def patch_qwen4_moe() -> dict:
-    return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm()}
+def patch_qwen4_moe(fused_default: bool = True) -> dict:
+    return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm(fused_default)}

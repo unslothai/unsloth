@@ -38,6 +38,7 @@ _SHIPPED_MARK = ".unsloth_shipped"
 _DB_DIR = Path(__file__).resolve().parent / "rocm_miopen_db"
 _LOCK = threading.RLock()
 _UNSET = object()
+_STARTUP_OWNER = object()
 _STATE: dict = {"active": False, "path": None, "snapshot": _UNSET, "owners": set(), "db": None}
 
 
@@ -225,6 +226,23 @@ def _restore() -> None:
                 os.environ[USER_DB_ENV] = snap
     _STATE["owners"].clear()
     _STATE.update(active = False, path = None, snapshot = _UNSET, db = None)
+
+
+def seed_process(device: Any = None, logger: Any = None) -> bool:
+    """Seed ``MIOPEN_USER_DB_PATH`` once before the process's first conv runs (MIOpen reads it only once).
+    Holds a process-level claim so unloading an earlier pipeline does not drop the variable before a later
+    pipeline (e.g. Wan 2.2) loads; explicit ``uninstall()`` or ``UNSLOTH_DIFFUSION_ROCM_MIOPEN_DB=0`` still
+    restores it."""
+    ok, why = eligible(device)
+    if not ok:
+        if _STATE["active"] and disabled():
+            uninstall(None)
+        return False
+    with _LOCK:
+        if not _activate(why, logger):
+            return False
+        _STATE["owners"].add(_STARTUP_OWNER)
+    return True
 
 
 def install_for_pipe(

@@ -11,6 +11,7 @@ export {
 } from "./constants";
 export {
   addScanFolder,
+  checkCheckpointUpdate,
   listCachedDatasets,
   listCachedGguf,
   listCachedModels,

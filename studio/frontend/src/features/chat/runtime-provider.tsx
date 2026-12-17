@@ -5,6 +5,7 @@ import { readGenerationProgress } from "./lib/generation-progress";
 import { NewChatNonceContext } from "./query-draft";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { translate } from "@/i18n";
 import { isMcpToolOnly, mcpImageMappingsEnabled, projectMcpServers } from "./api/mcp-image";
 import { listMcpServers } from "./api/mcp-servers-api";
 import {
@@ -65,7 +66,10 @@ import {
 } from "./api/chat-api";
 import { forgetThreadReads } from "./api/thread-read-cache";
 import { compactionDividerCount } from "@/components/assistant-ui/message-derived";
-import { selectCodeToolNames } from "./api/code-tool-placement";
+import {
+  selectCodeToolNames,
+  selectedToolsRunInStudio as selectToolsRunInStudio,
+} from "./api/code-tool-placement";
 import { getResearchThreadState } from "./api/research-api";
 import {
   cancelChatGenerationRun,
@@ -91,6 +95,8 @@ import {
   type ChatAttachmentOriginal,
   persistAttachmentOriginals,
   reuseStagedUpload,
+  type SavedAttachmentOriginals,
+  savedAttachmentOriginals,
   withAttachmentOriginal,
 } from "./attachment-originals";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
@@ -120,6 +126,7 @@ import {
   convertedImageType,
   getChatImageSizeError,
   normalizeChatImage,
+  readChatImageDataURL,
 } from "./image-normalize";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import {
@@ -150,6 +157,7 @@ import {
   releaseHeldThreadScopedEdits,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { useCreateImageStore } from "./stores/create-image-store";
 import {
   ingestResearchUpdate,
   useResearchRunStore,
@@ -272,8 +280,8 @@ import {
   answeringCheckpoint,
   buildTitleRequest,
   fallbackTitleFromUserText,
+  requestTitle,
   titleCheckpoint,
-  titleFromStream,
 } from "./utils/chat-title";
 import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
@@ -448,7 +456,10 @@ async function mcpToolOnlyEnabled(): Promise<boolean | null> {
 
 class VisionImageAdapter implements AttachmentAdapter {
   accept = CHAT_IMAGE_ACCEPT;
-  private readonly converted = new Map<string, Promise<File | null>>();
+  private readonly prepared = new Map<
+    string,
+    Promise<{ file: File; image: string } | null>
+  >();
   private readonly toolOnlyIds = new Set<string>();
 
   async *add({
@@ -537,49 +548,50 @@ class VisionImageAdapter implements AttachmentAdapter {
       status: { type: "requires-action", reason: "composer-send" },
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
-    if (convertedImageType(picked) === null) {
-      yield attachment;
-      return;
-    }
+    // The composer clears the draft before awaiting send(), so read the photo now.
+    const prepared = normalizeChatImage(picked).then(async (file) => {
+      if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
+        throw new Error("The converted image is over the 10 MB limit for MCP tools.");
+      }
+      return { file, image: await readChatImageDataURL(file) };
+    });
+    // A draft switch can close the generator at the first yield, before the await below.
+    this.prepared.set(attachment.id, prepared.catch(() => null));
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
-    const conversion = normalizeChatImage(picked);
-    this.converted.set(
-      attachment.id,
-      conversion.catch(() => null),
-    );
-    let file: File;
     try {
-      file = await conversion;
+      const { file } = await prepared;
+      // Removed or sent while reading: yielding again would restore the chip.
+      if (!this.prepared.has(attachment.id)) return;
+      yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (!this.converted.has(attachment.id)) {
-        return;
-      }
-      toast.error(error instanceof Error ? error.message : String(error));
+      if (!this.prepared.delete(attachment.id)) return;
       this.toolOnlyIds.delete(attachment.id);
+      toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
-    if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
-      const reason =
-        "The converted image is over the 10 MB limit for MCP tools.";
-      this.toolOnlyIds.delete(attachment.id);
-      toast.error(reason);
-      throw new Error(reason);
-    }
-    // Removed while converting: yielding again would put it back.
-    if (!this.converted.has(attachment.id)) {
-      return;
-    }
-    yield { ...attachment, name: file.name, contentType: file.type, file };
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const conversion = this.converted.get(attachment.id);
-    this.converted.delete(attachment.id);
+    const prepared = this.prepared.get(attachment.id);
+    this.prepared.delete(attachment.id);
     this.toolOnlyIds.delete(attachment.id);
-    const file = conversion ? await conversion : attachment.file;
+    const result = await prepared;
+    if (!result) {
+      // The composer already cleared the draft; throwing here would lose the text too.
+      toast.error(`Could not read ${attachment.name}. The message was sent without it.`);
+      return {
+        id: attachment.id,
+        type: "image",
+        name: attachment.name,
+        contentType: attachment.contentType,
+        content: [],
+        status: { type: "complete" },
+      };
+    }
+    const { file, image } = result;
     const current = await mcpToolOnlyEnabled();
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
@@ -595,33 +607,16 @@ class VisionImageAdapter implements AttachmentAdapter {
       id: attachment.id,
       type: "image",
       ...toolOnly,
-      name: file?.name ?? attachment.name,
-      contentType: file?.type ?? attachment.contentType,
-      content: file
-        ? [
-            {
-              type: "image",
-              image: await this.fileToBase64DataURL(file),
-              ...toolOnly,
-            },
-          ]
-        : [],
+      name: file.name,
+      contentType: file.type,
+      content: [{ type: "image", image, ...toolOnly }],
       status: { type: "complete" },
     };
   }
 
   async remove(attachment: { id: string }): Promise<void> {
-    this.converted.delete(attachment.id);
+    this.prepared.delete(attachment.id);
     this.toolOnlyIds.delete(attachment.id);
-  }
-
-  private async fileToBase64DataURL(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(new Error("Failed to read image file"));
-      reader.readAsDataURL(file);
-    });
   }
 }
 
@@ -1252,6 +1247,53 @@ export function pythonToolRunsInStudio(
   }).local.includes("python");
 }
 
+export function selectedToolsRunInStudio(
+  state: Parameters<typeof codeToolsOn>[0] &
+    Pick<
+      ReturnType<typeof useChatRuntimeStore.getState>,
+      "toolsEnabled" | "deepResearchEnabled"
+    > = useChatRuntimeStore.getState(),
+): boolean {
+  const external = parseExternalModelId(state.params.checkpoint);
+  const provider = external
+    ? (loadConnectionsEnabled() ? loadExternalProviders() : []).find(
+        (p) => p.id === external.providerId,
+      )
+    : undefined;
+  return selectToolsRunInStudio({
+    toolsEnabled: state.toolsEnabled,
+    codeToolsEnabled: codeToolsOn(state),
+    deepResearchEnabled: state.deepResearchEnabled,
+    external: Boolean(external),
+    supportsStudioTools: Boolean(
+      external &&
+        provider &&
+        providerModelSupportsStudioTools(
+          provider.providerType,
+          external.modelId,
+        ) === true,
+    ),
+    hostedCodeExecutionForThisTurn: Boolean(
+      external &&
+        provider &&
+        providerSupportsBuiltinCodeExecution(
+          provider.providerType,
+          external.modelId,
+          provider.baseUrl,
+          provider.apiType,
+        ),
+    ),
+    providerHostsCodeExecution: Boolean(
+      provider &&
+        providerHostsCodeExecution(
+          provider.providerType,
+          provider.baseUrl,
+          provider.apiType,
+        ),
+    ),
+  });
+}
+
 function pythonToolOpensAttachments(): boolean {
   return pythonToolRunsInStudio() && !useChatRuntimeStore.getState().incognito;
 }
@@ -1389,8 +1431,8 @@ async function generateTitleWithModel(payload: {
       parts.join("\n"),
     );
     if (!request) return null;
-    return await titleFromStream(
-      streamChatCompletions(request, new AbortController().signal),
+    return await requestTitle(request, (attempt) =>
+      streamChatCompletions(attempt, new AbortController().signal),
     );
   } catch {
     return null;
@@ -1539,6 +1581,8 @@ function scheduleGenerationRecovery(
     let cursor = Number(metadata.generationSeq ?? 0);
     if (!Number.isSafeInteger(cursor) || cursor < 0) cursor = 0;
     const stored = generationRawContent(storedMessage.content);
+    const restartEmptyReplay = stored.raw.length === 0 && stored.carried.length === 0;
+    if (restartEmptyReplay) cursor = 0;
     const carried = stored.carried;
     // Keyed exactly as the live stream (toolConfirmationScopeId) so cards are the same.
     const toolRecovery = createGenerationToolRecovery(carried, runId, cursor, {
@@ -1803,6 +1847,7 @@ function scheduleGenerationRecovery(
             cursor = update.event.seq;
             if (update.event.type === "chunk") {
               const chunk = update.event.payload as {
+                _admissionStatus?: { state?: unknown; reason?: unknown };
                 _generationProgress?: unknown;
                 _reasoningDurationMs?: unknown;
                 usage?: {
@@ -1823,6 +1868,24 @@ function scheduleGenerationRecovery(
                 (chunk as { _toolEvent?: { type?: unknown } })._toolEvent?.type === "tool_end"
               ) {
                 useChatRuntimeStore.getState().clearLiveGenerationForThread(threadId);
+              }
+              if ("_admissionStatus" in chunk) {
+                if (caughtUp(update.run)) {
+                  const admissionStatus = chunk._admissionStatus ?? {};
+                  const store = useChatRuntimeStore.getState();
+                  if (admissionStatus.state === "waiting") {
+                    store.setToolStatus(
+                      threadId,
+                      admissionStatus.reason === "context_capacity"
+                        ? translate("settings.chat.admissionContextCapacity")
+                        : translate("settings.chat.admissionServingSlot"),
+                      serverCancel,
+                    );
+                  } else {
+                    store.setToolStatus(threadId, null, serverCancel);
+                  }
+                }
+                continue;
               }
               // Live figures only once caught up: a replayed backlog would flash every old sample.
               if ("_generationProgress" in chunk) {
@@ -1984,6 +2047,7 @@ function scheduleGenerationRecovery(
       if (seededApprovals) await seededApprovals.catch(() => {});
       toolRecovery.disarmAll();
       const store = useChatRuntimeStore.getState();
+      store.setToolStatus(threadId, null, serverCancel);
       store.setThreadRunning(threadId, false, { owner: serverCancel });
       store.clearThreadServerCancel(threadId, serverCancel);
     }
@@ -2099,7 +2163,7 @@ export async function persistTemporaryThread({
   threadId: string;
   modelType: ModelType;
   messages: readonly ExportedMessageRepositoryItem[];
-}): Promise<void> {
+}): Promise<SavedAttachmentOriginals> {
   unmarkThreadIncognito(threadId);
   try {
     const times = messages
@@ -2141,6 +2205,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    return savedAttachmentOriginals(records);
   } catch (error) {
     markThreadIncognito(threadId);
     throw error;
@@ -4006,8 +4071,9 @@ function ThreadContextUsageRecount({
   const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );
+  const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const promptSettings = useChatRuntimeStore((state) =>
-    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey),
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey, createImageEnabled),
   );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);

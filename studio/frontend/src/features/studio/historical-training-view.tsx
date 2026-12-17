@@ -18,7 +18,7 @@ import { type ReactElement, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { ProgressSection } from "./sections/progress-section";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type StudioT = ReturnType<typeof useT>;
 
@@ -102,6 +102,7 @@ function mapToViewData(
     trainingMethod: parseBackendTrainingMethod(
       detail.config?.training_type,
       detail.config?.load_in_4bit,
+      detail.config?.rl_method,
     ),
     isDecision: detail.config?.is_decision === true,
     lossHistory,

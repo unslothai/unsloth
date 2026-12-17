@@ -232,16 +232,23 @@ function ModeSelect({
   allGpuIds,
 }: { allGpuIds: readonly number[] }): ReactElement {
   const t = useT();
-  const { override, plan, capabilities, setOverrideMode, setOverrideSpec } =
-    useTrainingParallelStore(
-      useShallow((s) => ({
-        override: s.override,
-        plan: s.plan,
-        capabilities: s.capabilities,
-        setOverrideMode: s.setOverrideMode,
-        setOverrideSpec: s.setOverrideSpec,
-      })),
-    );
+  const {
+    override,
+    plan,
+    capabilities,
+    setOverrideMode,
+    setOverrideSpec,
+    setOverrideRowShardedEmbedding,
+  } = useTrainingParallelStore(
+    useShallow((s) => ({
+      override: s.override,
+      plan: s.plan,
+      capabilities: s.capabilities,
+      setOverrideMode: s.setOverrideMode,
+      setOverrideSpec: s.setOverrideSpec,
+      setOverrideRowShardedEmbedding: s.setOverrideRowShardedEmbedding,
+    })),
+  );
   const issue = overrideIssue(override, allGpuIds);
   const modeLabel = t(PARALLEL_MODE_LABEL_KEYS[override.mode]);
   const example = layoutExample((override.gpuIds ?? allGpuIds).length);
@@ -308,6 +315,25 @@ function ModeSelect({
             className="w-[calc(240px*var(--ui-space-scale,1))] font-mono"
           />
         </div>
+      )}
+      {override.mode === "fsdp2" && (
+        // biome-ignore lint/a11y/noLabelWithoutControl: the Checkbox inside is the control.
+        <label
+          className="flex min-h-9 cursor-pointer items-center justify-between gap-3"
+          title={t("studio.gpus.rowShardedEmbeddingHint")}
+        >
+          <span className="text-xs font-medium text-muted-foreground">
+            {t("studio.gpus.rowShardedEmbedding")}
+          </span>
+          <Checkbox
+            checked={override.rowShardedEmbedding === true}
+            onCheckedChange={(checked) =>
+              setOverrideRowShardedEmbedding(checked === true)
+            }
+            aria-label={t("studio.gpus.rowShardedEmbedding")}
+            data-testid="gpus-row-sharded-embedding"
+          />
+        </label>
       )}
       {issue && (
         <p

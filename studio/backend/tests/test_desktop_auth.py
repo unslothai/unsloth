@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -809,6 +810,11 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     preview_module.router = APIRouter()
     whisper_module = ModuleType("routes.whisper")
     whisper_module.router = APIRouter()
+    editor_preview_module = ModuleType("routes.editor_preview")
+    editor_preview_module.router = APIRouter()
+    editor_preview_module.FRAME_UPLOAD_PATH = re.compile(r"(?!)")
+    editor_preview_module.MAX_FRAME = 4 * 1024 * 1024
+    editor_preview_module.adapter_upload_allowed = lambda *args: False
     npu_module = ModuleType("routes.npu")
     npu_module.router = APIRouter()
     video_restyle_module = ModuleType("routes.video_restyle")
@@ -817,6 +823,10 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     profile_stats_module.router = APIRouter()
     accounts_module = ModuleType("routes.accounts")
     accounts_module.router = APIRouter()
+    system_live_module = ModuleType("routes.system_live")
+    system_live_module.router = APIRouter()
+    tool_tasks_module = ModuleType("routes.tool_tasks")
+    tool_tasks_module.router = APIRouter()
     library_module = ModuleType("routes.library")
     library_module.router = APIRouter()
     sandbox_capability_module = ModuleType("routes.sandbox_capability")
@@ -856,10 +866,13 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.scheduled_tasks", scheduled_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.preview", preview_module)
     monkeypatch.setitem(sys.modules, "routes.whisper", whisper_module)
+    monkeypatch.setitem(sys.modules, "routes.editor_preview", editor_preview_module)
     monkeypatch.setitem(sys.modules, "routes.npu", npu_module)
     monkeypatch.setitem(sys.modules, "routes.video_restyle", video_restyle_module)
     monkeypatch.setitem(sys.modules, "routes.profile_stats", profile_stats_module)
     monkeypatch.setitem(sys.modules, "routes.accounts", accounts_module)
+    monkeypatch.setitem(sys.modules, "routes.system_live", system_live_module)
+    monkeypatch.setitem(sys.modules, "routes.tool_tasks", tool_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
     monkeypatch.setitem(sys.modules, "routes.sandbox_capability", sandbox_capability_module)
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)

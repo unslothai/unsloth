@@ -54,3 +54,23 @@ export function codeToolCanRun(input: {
   if (names.hosted.length > 0) return true;
   return names.local.length > 0 && input.supportsStudioTools;
 }
+
+export function selectedToolsRunInStudio(input: {
+  toolsEnabled: boolean;
+  codeToolsEnabled: boolean;
+  deepResearchEnabled: boolean;
+  external: boolean;
+  supportsStudioTools: boolean;
+  hostedCodeExecutionForThisTurn: boolean;
+  providerHostsCodeExecution: boolean;
+}): boolean {
+  if (!input.external) {
+    return input.toolsEnabled || input.codeToolsEnabled || input.deepResearchEnabled;
+  }
+  if (!input.supportsStudioTools) return false;
+  return (
+    input.toolsEnabled ||
+    input.deepResearchEnabled ||
+    selectCodeToolNames(input).local.length > 0
+  );
+}

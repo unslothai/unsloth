@@ -71,8 +71,10 @@ test("only a deletable row that is not the selected table gets the trash button"
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(
     page,
-    /const deletable =\s*downloaded && t\.deletable === true && !sameEngramPrecision\(t\.precision, selected\);/,
+    /const deletable =\s*downloaded && e\.deletable === true && !sameEngramPrecision\(e\.precision, selected\);/,
   );
+  assert.match(page, /aria-keyshortcuts=\{deletable \? "Delete" : undefined\}/);
+  assert.match(page, /if \(ev\.key !== "Delete"\) return;[\s\S]{0,120}setPendingDelete\(e\);/);
   assert.match(page, /\{deletable && \(/);
   assert.match(page, /deleteEngramTable\(source\.repoId, pendingDelete\.precision\)/);
   assert.match(page, /\}, \[repoId, ggufVariant, hfToken, variantsVersion\]\);/);

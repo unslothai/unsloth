@@ -256,6 +256,9 @@ def plan_for_load(
         return None, None, None
     if not getattr(selection, "automatic", False):
         return None, None, None
+    if _rocm() and os.environ.get("GPU_DEVICE_ORDINAL", "").strip():
+        # It renumbers HIP devices after the masks, so no one mask entry names a card for the child.
+        return None, None, "one pipeline: GPU_DEVICE_ORDINAL renumbers the ROCm cards"
     if kept_loaded:
         return None, None, "one pipeline: Keep multiple models loaded shares the other cards"
     cards = tuple(int(o) for o in same_model(selection))
@@ -404,12 +407,137 @@ def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
     return moved
 
 
+def restore_split_onto_secondary(
+    pipe: Any, primary: Any, ordinal: int, moved: Sequence[str]
+) -> bool:
+    """Undo ``collapse_split_onto_primary`` once no replica uses the card; a failure returns the parts to the primary and raises."""
+    import torch
+
+    from . import diffusion_multigpu as mg
+
+    names = [str(n) for n in moved or ()]
+    if pipe is None or not names or mg.is_split(pipe):
+        return False
+    components = getattr(pipe, "components", {}) or {}
+    home = torch.device(f"cuda:{int(ordinal)}")
+    primary_dev = torch.device(str(primary))
+    from .diffusion_fast_load import fast_upload
+
+    touched = []
+    try:
+        for name in names:
+            module = components.get(name)
+            if isinstance(module, torch.nn.Module):
+                touched.append(module)
+                with fast_upload([module], home, logger = logger):
+                    module.to(home)
+        torch.cuda.synchronize(home)
+    except BaseException:
+        for module in touched:
+            try:
+                module.to(primary_dev)
+            except Exception as exc:  # noqa: BLE001 -- the original error is the one raised
+                logger.warning(
+                    "%s: %s not moved back to %s: %s",
+                    LOG_NAME,
+                    type(module).__name__,
+                    primary_dev,
+                    exc,
+                )
+        torch.cuda.empty_cache()
+        raise
+    # The parts already sit where the split wants them: this only puts the boundaries and the record back.
+    mg.place_split(
+        pipe, primary = primary_dev, secondary_ordinal = int(ordinal), names = names, logger = logger
+    )
+    return True
+
+
 def backend_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _rocm() -> bool:
+    try:
+        from .diffusion_multigpu import _rocm_torch
+        return bool(_rocm_torch())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def card_mask_env(ordinal: int) -> dict[str, str]:
+    """The visibility variables that pin a replica child to the parent's torch ordinal ``ordinal``.
+
+    CUDA: the parent's CUDA_VISIBLE_DEVICES entry. ROCm: HIP reads HIP_VISIBLE_DEVICES ahead of CUDA_VISIBLE_DEVICES,
+    so an inherited HIP mask would win over a narrowed CUDA one and every child would land on the parent's first card;
+    both are set to the entry of the mask HIP applies (HIP_VISIBLE_DEVICES, else CUDA_VISIBLE_DEVICES). Those index the
+    agents ROCR_VISIBLE_DEVICES leaves, which the child inherits unchanged (narrowing ROCr too hides the device)."""
+    if not _rocm():
+        return {"CUDA_VISIBLE_DEVICES": cuda_mask_entry(ordinal)}
+    hip = os.environ.get("HIP_VISIBLE_DEVICES")
+    # An empty HIP mask does not shadow CUDA's; clr keeps the first of a repeated entry (sd_cpp_backend._physical_index_of).
+    layer = hip if (hip or "").strip() else os.environ.get("CUDA_VISIBLE_DEVICES")
+    entries = list(dict.fromkeys(e.strip() for e in (layer or "").split(",") if e.strip()))
+    o = int(ordinal)
+    entry = entries[o] if 0 <= o < len(entries) else str(o)
+    return {"HIP_VISIBLE_DEVICES": entry, "CUDA_VISIBLE_DEVICES": entry}
+
+
+def replica_card_limit_mib(ordinal: int) -> Optional[int]:
+    """Free MiB of ``ordinal`` after the card reserve, without a context on it: nvidia-smi's rows, or on ROCm (which
+    nvidia-smi does not cover) the amdgpu DRM sysfs reading matched to the card by PCI address. None when unreadable
+    (Windows ROCm, a partitioned card), which keeps the load on one pipeline."""
+    from .sd_cpp_multigpu import CARD_RESERVE_MIB, card_limit_mib
+
+    limit = card_limit_mib(int(ordinal))
+    if limit is not None or not _rocm():
+        return limit
+    try:
+        import torch
+
+        from utils.hardware.hardware import rocm_linux_kernel_free_mib
+
+        from .diffusion_memory import _user_budget_reserve_mib
+
+        total = int(torch.cuda.get_device_properties(int(ordinal)).total_memory)
+        free = rocm_linux_kernel_free_mib(int(ordinal), total_bytes = total)
+        if free is None:
+            return None
+        reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total >> 20) or 0))
+        return max(0, int(free) - reserve)
+    except Exception:  # noqa: BLE001 -- unreadable: one pipeline
+        return None
+
+
 class ReplicaFailure(RuntimeError):
     """The replica itself failed (process exit, out of memory, a crash in its render): retried on another server."""
+
+
+REQUEST_ERRORS_ENV = "UNSLOTH_IMAGE_REPLICA_REQUEST_ERRORS"
+
+
+def request_errors_enabled() -> bool:
+    return (os.environ.get(REQUEST_ERRORS_ENV) or "").strip().lower() not in _OFF
+
+
+def _typed_request_error(name: str):
+    # The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
+    # Written-out imports, not importlib: scripts/lint_risky_loaders.py flags dynamic imports.
+    if name == "ImageActivationShortfallError":
+        from .diffusion_memory import ImageActivationShortfallError
+        return ImageActivationShortfallError
+    if name == "LoraReloadRequiredError":
+        from .diffusion_lora import LoraReloadRequiredError
+        return LoraReloadRequiredError
+    return None
+
+
+def _request_error(name: str, message: str) -> ValueError:
+    try:
+        cls = _typed_request_error(name)
+    except Exception:  # noqa: BLE001
+        cls = None
+    return cls(message) if cls is not None else ValueError(message)
 
 
 class ReplicaProcess:
@@ -433,7 +561,7 @@ class ReplicaProcess:
             env = get_hf_cache_paths().child_env()
         except Exception:  # noqa: BLE001 -- the parent's environment
             env = dict(os.environ)
-        env["CUDA_VISIBLE_DEVICES"] = cuda_mask_entry(self.ordinal)
+        env.update(card_mask_env(self.ordinal))
         env[REPLICAS_ENV] = MODE_OFF
         env[WORKER_ADDRESS_ENV] = f"{address[0]}:{address[1]}"
         env[WORKER_KEY_ENV] = key.hex()
@@ -581,10 +709,14 @@ class ReplicaProcess:
         if kind == "ok":
             return reply[1]
         name, message = (reply[1], reply[2]) if len(reply) >= 3 else ("RuntimeError", str(reply))
+        kinds = tuple(reply[3]) if len(reply) >= 4 and isinstance(reply[3], (list, tuple)) else ()
         from .diffusion_families import DIFFUSION_CANCELLED_MSG
 
         if name == "ValueError":
             raise ValueError(message)
+        if "ValueError" in kinds and request_errors_enabled():
+            # Refusals are not broken replicas: retiring the copy would serialise later requests on the primary.
+            raise _request_error(name, message)
         if DIFFUSION_CANCELLED_MSG in str(message) or name == "cancelled":
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
         raise ReplicaFailure(f"{name}: {message}")
@@ -664,11 +796,13 @@ class _PrimaryOwner:
         load_kwargs: Mapping[str, Any],
         free_card: Optional[Callable[[int], list[str]]] = None,
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
+        restore_card: Optional[Callable[[int, list[str]], Any]] = None,
     ) -> None:
         self._primary = primary
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
         self._track_cancel = track_cancel
+        self._restore_card = restore_card
         # Reserved before a retired server leaves its lane, so teardown waits for its card to be free.
         self._stopping_cond = threading.Condition()
         self._stopping: list[Any] = []
@@ -681,6 +815,7 @@ class _PrimaryOwner:
         server = ReplicaProcess(lane.ordinal)
         if not pool.publish_server(lane, server):
             raise RuntimeError("the load was unloaded before the replica started")
+        moved: list[str] = []
         if self._free_card is not None:
             with pool.hold_primary():
                 moved = self._free_card(lane.ordinal)
@@ -692,21 +827,51 @@ class _PrimaryOwner:
                     ", ".join(moved),
                     lane.ordinal,
                 )
-        need = pool.plan.need_mib
-        if need is not None:
-            from .sd_cpp_multigpu import card_limit_mib
-            limit = card_limit_mib(lane.ordinal)
-            if limit is None or int(need) > int(limit):
-                raise RuntimeError(
-                    f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
-                )
-        logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
-        started = time.monotonic()
-        info = server.start(self._load_kwargs, lambda: pool.closed)
+        try:
+            need = pool.plan.need_mib
+            if need is not None:
+                limit = replica_card_limit_mib(lane.ordinal)
+                if limit is None or int(need) > int(limit):
+                    raise RuntimeError(
+                        f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
+                    )
+            logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
+            started = time.monotonic()
+            info = server.start(self._load_kwargs, lambda: pool.closed)
+        except BaseException:
+            if moved:
+                self._restore_after_failed_start(pool, lane, server, moved)
+            raise
         pool.note_started(lane.ordinal, time.monotonic() - started, info)
         return ReplicaLaneBackend(
             server, lambda: pool.closed, pool.check_dispatch, self._track_cancel
         )
+
+    def _restore_after_failed_start(
+        self, pool: "ImageReplicaPool", lane: Any, server: Any, moved: list[str]
+    ) -> None:
+        if self._restore_card is None or pool.closed:
+            return
+        try:
+            # The child may still hold the card; it must be gone before the parts go back.
+            server.stop()
+            with pool.hold_primary():
+                self._restore_card(lane.ordinal, list(moved))
+            pool.note_collapsed(lane.ordinal, ())
+            logger.info(
+                "%s: %s moved back to cuda:%s (the replica did not start)",
+                LOG_NAME,
+                ", ".join(moved),
+                lane.ordinal,
+            )
+        except Exception as exc:  # noqa: BLE001 -- the collapsed placement keeps serving
+            logger.warning(
+                "%s: %s stay on the primary, cuda:%s not restored: %s",
+                LOG_NAME,
+                ", ".join(moved),
+                lane.ordinal,
+                exc,
+            )
 
     def _stop_server(self, server: Any) -> None:
         server.stop()
@@ -747,9 +912,13 @@ class ImageReplicaPool(ReplicaPool):
         token: int,
         free_card: Optional[Callable[[int], list[str]]] = None,
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
+        restore_card: Optional[Callable[[int, list[str]], Any]] = None,
     ) -> None:
         super().__init__(
-            _PrimaryOwner(primary, load_kwargs, free_card, track_cancel), state, plan, token
+            _PrimaryOwner(primary, load_kwargs, free_card, track_cancel, restore_card),
+            state,
+            plan,
+            token,
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
@@ -772,7 +941,10 @@ class ImageReplicaPool(ReplicaPool):
 
     def note_collapsed(self, ordinal: int, names: Sequence[str]) -> None:
         with self._cond:
-            self.collapsed[int(ordinal)] = list(names)
+            if names:
+                self.collapsed[int(ordinal)] = list(names)
+            else:
+                self.collapsed.pop(int(ordinal), None)
 
     def hold_primary(self) -> Any:
         """Wait for the running primary render to end; the ticket at the head keeps waiting requests behind it."""
@@ -816,12 +988,10 @@ class ImageReplicaPool(ReplicaPool):
         return server is not None and not server.is_alive()
 
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
-        from .sd_cpp_multigpu import card_limit_mib
-
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib
         # The card may still hold Automatic's companions; its memory is checked once they left (_start_replica).
-        if need is not None and card_limit_mib(lane.ordinal) is None:
+        if need is not None and replica_card_limit_mib(lane.ordinal) is None:
             return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")
         if host_room is not None and host_room < REPLICA_HOST_MIB:
             return ReplicaPrice(

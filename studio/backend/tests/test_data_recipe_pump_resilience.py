@@ -242,3 +242,24 @@ def test_normal_start_and_completed_events_still_apply(monkeypatch):
     assert m._job.analysis == {"rows": 3}
     assert [e.get("type") for e in emitted] == ["job.started", "job.completed"]
     assert retired and retired[0] is m._job
+
+
+def test_worker_error_is_logged_once_with_stack_and_key_is_retired(monkeypatch):
+    from core.data_recipe.jobs import manager
+
+    m = _manager_with_active_job()
+    failures, retired, events = [], [], []
+    monkeypatch.setattr(manager, "log_job_error", lambda *a, **kw: failures.append((a, kw)))
+    monkeypatch.setattr(m, "_retire_workflow_key", lambda job: retired.append(job.job_id))
+    monkeypatch.setattr(m, "_emit", lambda event: events.append(event["type"]))
+    m._proc._alive = False
+    err = {
+        "type": manager.EVENT_JOB_ERROR,
+        "error": "provider unavailable",
+        "stack": "worker trace",
+    }
+    m._mp_q = _ScriptedQueue([err, err])
+    m._pump_loop()
+    assert failures == [(("data recipe", err["error"], m._job.job_id), {"stack": "worker trace"})]
+    assert retired == [m._job.job_id]
+    assert events == [manager.EVENT_JOB_ERROR]

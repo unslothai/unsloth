@@ -464,3 +464,85 @@ def test_parent_mode_switch_with_a_kernelized_child_propagates(patched):
     with pytest.raises(ValueError, match = "could not verify publisher trust"):
         parent.train(False)
     assert parent.child._use_kernels and "_kernel_repo" in vars(parent.child.norm)
+
+
+def test_mode_switch_keeps_an_instance_forward_set_after_the_load(patched):
+    # transformers >= 5.24 kernelizes a default load; a trainer's train() re-kernelizes and kernelize's fallback pops
+    # every instance forward. One set after the load (Ulysses context parallel's Gated DeltaNet exchange) stays.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    wrapper = types.MethodType(lambda norm: "cp exchange", model.norm)
+    model.norm.forward = wrapper
+    hub_kernel = model.norm._old_forward
+    assert model.train(True) is model and model.resets == 0
+    assert vars(model.norm)["forward"] is wrapper
+    # The Hub kernel the switch rebound is not an override: it stays the switch's.
+    assert model.norm._old_forward is not hub_kernel and model.norm._old_forward() == "kernel"
+    assert vars(model.norm)["_kernel_repo"] == "kernels-community/rmsnorm"
+    # Not recorded as the layer's Hub kernel either, so later switches keep it too.
+    assert model.train(False).train(True) is model and vars(model.norm)["forward"] is wrapper
+
+
+def _with_kernelize(cls, kernelize):
+    """cls whose set_use_kernels runs kernelize(model, mode) behind the patched wrapper (the real helper)."""
+    helper = cls.set_use_kernels.__globals__["_set_use_kernels_or_skip"]
+
+    def set_use_kernels(
+        self,
+        use_kernels,
+        kernel_config = None,
+        mode = None,
+        device_map = None,
+    ):
+        if use_kernels:
+            self._use_kernels = True
+            kernelize(self, mode or "inference")
+
+    cls.set_use_kernels = lambda self, *a, **k: helper(set_use_kernels, self, a, k)
+    return cls
+
+
+def _kernel(norm, mode):
+    return types.MethodType(lambda norm: f"kernel {mode}", norm)
+
+
+def test_closure_override_on_a_kernel_forward_survives_every_switch(patched):
+    # Ulysses wraps the layer's forward in a closure; with no accelerate hook the Hub kernel sits in forward.
+    def kernelize(model, mode):
+        vars(model.norm).pop("_old_forward", None)
+        model.norm.forward = _kernel(model.norm, mode)
+        model.norm._kernel_repo = f"repo {mode}"
+
+    model = _with_kernelize(patched(None), kernelize).from_pretrained("repo")
+    kernel = model.norm.forward
+
+    def exchange(*args, **kwargs):
+        return "cp " + kernel()
+
+    model.norm.forward = exchange
+    for mode in (True, False, True, False):
+        assert model.train(mode) is model and vars(model.norm)["forward"] is exchange
+        # The marker of the kernel the override replaced is dropped: no later switch reads it as another kernelize.
+        assert "_kernel_repo" not in vars(model.norm)
+
+
+def test_kernel_behind_a_hook_follows_the_mode_and_a_kept_override_is_not_one(patched):
+    # Behind accelerate's hook kernelize binds _old_forward and leaves forward alone; training-only kernel.
+    def kernelize(model, mode):
+        if mode == "training":
+            model.norm._old_forward = _kernel(model.norm, mode)
+            model.norm._kernel_repo = "repo training"
+        else:
+            model.norm._old_forward = type(model.norm).forward.__get__(model.norm)
+            vars(model.norm).pop("_kernel_repo", None)
+
+    model = _with_kernelize(patched(None), kernelize).from_pretrained("repo")
+    override = types.MethodType(lambda norm: "hook " + norm._old_forward(), model.norm)
+    model.norm.forward = override
+    for mode, out in (
+        (True, "hook kernel training"),
+        (False, "hook torch"),
+        (True, "hook kernel training"),
+    ):
+        assert model.train(mode) is model and vars(model.norm)["forward"] is override
+        assert model.norm.forward() == out

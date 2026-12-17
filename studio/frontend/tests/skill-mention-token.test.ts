@@ -9,6 +9,7 @@ import {
   mentionableSkills,
   rankMentionSkills,
   replaceMentionToken,
+  skillMentionText,
 } from "../src/components/assistant-ui/skill-mention-token.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -52,18 +53,12 @@ test("replacing the token keeps one space after the mention and puts the caret p
   );
 });
 
-test("both composers replace the whole token", () => {
+test("the textarea picker replaces the whole token", () => {
   const mentions = readSrc("components/assistant-ui/skill-mention-token.ts");
   assert.match(mentions, /const tail = \/\^\[a-z0-9-\]\*\/i\.exec\(text\.slice\(caret\)\)/);
-  const popover = readSrc("components/assistant-ui/skill-mentions.tsx");
-  assert.match(popover, /const next = mentionTokenAt\(nextText, caret\);/);
-  assert.match(popover, /const next = replaceMentionToken\(text, range, directive\);/);
-  assert.match(
-    popover,
-    /registerSelectItemOverride\(\(item\) => \{\n\s*const input = document\.activeElement;\n\s*if \(!\(input instanceof HTMLTextAreaElement\)\) return false;/,
-  );
-  assert.match(popover, /aui\.composer\(\)\.setText\(next\.text\);\n\s*setCursorPosition\(next\.caret\);/);
-  assert.match(popover, /<MentionTokenReplacer \/>/);
+  const picker = readSrc("components/assistant-ui/skill-mentions.tsx");
+  assert.match(picker, /const next = mentionTokenAt\(nextText, caret\);/);
+  assert.match(picker, /const next = replaceMentionToken\(text, range, directive\);/);
 });
 
 const skill = (name: string, description = "", extra = {}) => ({
@@ -127,8 +122,16 @@ test("picking a suggestion inserts the exact token the send path resolves", () =
   assert.equal(next.caret, next.text.length);
 });
 
-test("both composers share the ranked filter", () => {
-  const popover = readSrc("components/assistant-ui/skill-mentions.tsx");
-  assert.equal(popover.match(/rankMentionSkills\(/g)?.length, 2);
-  assert.equal(popover.match(/mentionableSkills\(skills\)/g)?.length, 2);
+test("the textarea picker and the + menu share the ranked filter", () => {
+  for (const file of ["components/assistant-ui/skill-mentions.tsx", "components/assistant-ui/plus-menu-skills.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /rankMentionSkills\(/, file);
+    assert.match(src, /mentionableSkills\(/, file);
+  }
+});
+
+test("a skill picked in the + menu lands as @name, spaced off the draft", () => {
+  assert.equal(skillMentionText("", "calc"), "@calc ");
+  assert.equal(skillMentionText("use", "calc"), "use @calc ");
+  assert.equal(skillMentionText("use ", "calc"), "use @calc ");
 });

@@ -35,11 +35,15 @@ __all__ = [
 LONGCAT_LSA_MODEL_TYPE = "longcat_flash_lsa"
 _LONGCAT_LSA_ARCHITECTURES = ("LongcatCausalLM",)
 
-# Plain prefixes (no regex groups) so the mapping also runs backwards on save.
+# Plain prefixes; transformers 4's key_mapping and the save-side `_to_checkpoint_key` use these.
 _OE_RENAMES = (
     ("model.oe_embed_tokens", "model.ngram_embeddings.embedders."),
     ("model.oe_embed_proj", "model.ngram_embeddings.post_projs."),
 )
+# transformers 5's WeightRenaming form: the index is a capture group because 5.27 ends a pattern
+# that ends in a letter or digit on a name boundary (`oe_embed_tokens` no longer matches
+# `oe_embed_tokens7`). One group per side reverses on save (`embedders.(\d+)` back to the prefix).
+_OE_WEIGHT_RENAMES = tuple((source + r"(\d+)", target + r"\1") for source, target in _OE_RENAMES)
 
 
 def is_longcat_lsa_config_dict(config_dict) -> bool:
@@ -481,7 +485,7 @@ def _register_conversions():
         return
     renames = [
         WeightRenaming(source_patterns = source, target_patterns = target)
-        for source, target in _OE_RENAMES
+        for source, target in _OE_WEIGHT_RENAMES
     ]
     base = get_checkpoint_conversion_mapping("longcat_flash") or []
     register_checkpoint_conversion_mapping(
