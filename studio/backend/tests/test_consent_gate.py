@@ -597,6 +597,11 @@ class TestConsentGate:
         d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
         assert (d.blocked, d.block_cause) == (True, "critical_findings")
 
+        (copies / "modeling_backdoor.py").unlink()
+        (copies / "dangling.py").symlink_to(tmp_path / "gone.py")
+        d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
+        assert (d.blocked, d.block_cause) == (True, "unscannable")
+
     def test_declared_code_stays_code_even_when_the_repo_answers_404(self):
         d = self._gate_with_unreachable_repo(True, self._repo_not_found())
         assert d.has_remote_code is True and d.blocked is True
