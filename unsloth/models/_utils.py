@@ -448,17 +448,7 @@ def _unsloth_reset_stray_compile_cache(self):
     if model is None:
         return
     # The model may have moved (.to(), Trainer placement) since the load-time check.
-    try:
-        check_mixed_gpu_placement(
-            model,
-            live = True,
-            amp_bf16 = _trainer_amp_bf16(self),
-            replicas = _trainer_replicas(self),
-        )
-    except UnsupportedBf16PlacementError:
-        raise
-    except Exception:
-        pass
+    _unsloth_check_live_placement(self)
     # The detector hook can sit on any wrapper in the chain, and the probe may have run on a different one than self.model, so walk the chain.
     markers = []
     seen = False
@@ -2373,6 +2363,25 @@ def _trainer_replicas(trainer):
         return tuple(range(n_gpu)) if type(n_gpu) is int and n_gpu > 1 else ()
     except Exception:
         return ()
+
+
+def _unsloth_check_live_placement(trainer):
+    """check_mixed_gpu_placement as a Trainer runs it (train start, standalone evaluate / predict):
+    only a gfx10 bf16 placement escapes, anything else is swallowed."""
+    model = getattr(trainer, "model", None)
+    if model is None:
+        return
+    try:
+        check_mixed_gpu_placement(
+            model,
+            live = True,
+            amp_bf16 = _trainer_amp_bf16(trainer),
+            replicas = _trainer_replicas(trainer),
+        )
+    except UnsupportedBf16PlacementError:
+        raise
+    except Exception:
+        pass
 
 
 class UnsupportedBf16PlacementError(RuntimeError):

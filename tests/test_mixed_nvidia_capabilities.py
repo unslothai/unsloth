@@ -1198,3 +1198,45 @@ def test_an_automatic_dtype_inference_load_on_a_gfx10_card_gets_the_upcast_check
     ]
     assert guards
     assert all("_gpu_lacks_bf16" in ast.unparse(g.test) for g in guards)
+
+
+@pytest.mark.parametrize("is_in_train, raises", [(False, True), (True, False)])
+def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_train, raises):
+    """evaluate() / predict() before train(): bf16 autocast over a gfx10 shard must stop first."""
+    import ast
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    _check_placement(
+        monkeypatch, [(12, 0)] * 3, None, None, archs = R9700_AND_IGPU, device_type = "hip"
+    )
+    src_path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
+    tree = ast.parse(src_path.read_text())
+    found = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_wrap_full_eval_keeps_trainable_dtype"
+    ]
+    namespace = {"torch": torch, "logger": None}
+    exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
+    ran = []
+
+    class _Trainer:
+        def evaluation_loop(self, *a, **k):
+            ran.append(True)
+
+    namespace["_wrap_full_eval_keeps_trainable_dtype"](_Trainer)
+    trainer = _Trainer()
+    trainer.is_in_train = is_in_train
+    trainer.model = _ParamsOn("cuda:0", "cuda:2", dtype = torch.float32)
+    trainer.args = types.SimpleNamespace(
+        bf16 = True, n_gpu = 1, fp16_full_eval = False, bf16_full_eval = False
+    )
+    if raises:
+        with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+            trainer.evaluation_loop()
+        assert not ran
+    else:
+        trainer.evaluation_loop()
+        assert ran
