@@ -1636,6 +1636,19 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
     )
     assert managed_engine._windows_rows_matching_hip() is None
+    # Only the integrated Radeon agrees: stepping aside keeps the discrete default.
+    swapped_with_igpu = [
+        {"index": 0, "name": r9700},
+        {"index": 1, "name": "AMD Radeon RX 9070 XT"},
+        {"index": 2, "name": igpu, "unified_memory": True},
+    ]
+    monkeypatch.setattr(
+        hardware, "get_backend_visible_gpu_info", lambda: {"devices": swapped_with_igpu}
+    )
+    monkeypatch.setattr(
+        managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
+    )
+    assert managed_engine._windows_rows_matching_hip() is None
     pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])

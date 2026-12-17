@@ -168,8 +168,15 @@ def _windows_rows_matching_hip() -> set[int] | None:
         }
     except Exception:
         return None
-    # Refusing every id would leave the engine no GPU: its own check answers then.
-    return usable if usable and len(usable) < len(devices) else None
+    discrete = {
+        int(d["index"])
+        for d in devices
+        if not d.get("unified_memory") and not d.get("shared_memory")
+    }
+    # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
+    if not usable & discrete or len(usable) == len(devices):
+        return None
+    return usable
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
