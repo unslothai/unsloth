@@ -15,7 +15,8 @@ real approval gate and the real browser action slot. Test-only routes under /__t
 Script steps: {"reasoning": str}, {"text": str}, {"sleep": s},
 {"tool": name, "args": {...}, "result": str, "seconds": s}, {"browser": name, "args": {...}},
 {"send_file": path, "caption": str}, {"job_done": {...}}, {"call": tool, "args": {...}},
-{"write": path, "image": [w, h, colour]} or {"write": path, "text": str}.
+{"write": path, "image": [w, h, colour]} or {"write": path, "text": str},
+{"fail": code, "message": str}.
 
 Run it with the Studio venv's Python:
     UNSLOTH_STUDIO_HOME=$(mktemp -d) python tests/studio/claw_fake_studio.py --port 8851 \
@@ -155,6 +156,8 @@ async def scripted_turn(
                 await _tool_frames(emit, step["call"], step.get("args") or {}, result or "")
             elif "write" in step:
                 _write_workspace_file(step["write"], step.get("image"), step.get("text"))
+            elif "fail" in step:
+                raise TurnFailed(step["fail"], step.get("message", "the scripted turn failed"))
         await emit({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
     except TurnFailed as failure:
         await queue.put(None)

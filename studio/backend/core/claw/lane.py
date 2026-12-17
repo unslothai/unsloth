@@ -192,6 +192,7 @@ class ChatLane:
                     origins = origins,
                     durable = True,
                     kind = "turn",
+                    action = "retry",
                 )
                 claw.emit("error", f"Turn failed: {failure.code}: {failure.message}")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
@@ -209,6 +210,7 @@ class ChatLane:
                 origins = origins,
                 durable = True,
                 kind = "turn",
+                action = "retry",
             )
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
         except Exception as exc:
@@ -220,6 +222,7 @@ class ChatLane:
                 origins = origins,
                 durable = True,
                 kind = "turn",
+                action = "retry",
             )
             claw.emit("error", f"Turn crashed: {exc}")
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")

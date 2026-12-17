@@ -68,6 +68,7 @@ class Delivery:
         durable: bool = False,
         markdown: bool = False,
         kind: str = "info",
+        action: Optional[str] = None,
     ) -> None:
         """A system notice, never presented as the assistant's reply. The window always shows it;
         a push channel gets it when it is among `origins` (None: every bound one). A durable one
@@ -75,7 +76,7 @@ class Delivery:
         the failure cannot also lose the notice."""
         for channel in self.claw.channels:
             if not channel.pushes:
-                await channel.notice(text, markdown, kind)
+                await channel.notice(text, markdown, kind, action)
         targets = self.targets(origins)
         if durable:
             rows = [

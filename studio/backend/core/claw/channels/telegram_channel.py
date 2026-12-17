@@ -163,6 +163,7 @@ class TelegramChannel(Channel):
         text: str,
         markdown: bool = False,
         kind: str = "info",
+        action: Optional[str] = None,
     ) -> None:
         if self.client is None or self.owner_chat is None or not self.connected:
             return

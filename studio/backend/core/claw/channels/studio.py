@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 from core.claw import store
 from core.claw.channels.base import Channel
@@ -37,6 +37,7 @@ class StudioChannel(Channel):
         text: str,
         markdown: bool = False,
         kind: str = "info",
+        action: Optional[str] = None,
     ) -> None:
         text = text.removeprefix("[claw] ").strip()
         if not text:
@@ -47,6 +48,8 @@ class StudioChannel(Channel):
             "text": text,
             "markdown": markdown,
             "kind": kind,
+            # "retry": the window offers Retry, as Telegram users send /retry.
+            **({"action": action} if action else {}),
         }
         await asyncio.to_thread(_keep_notice, entry)
         self.claw.emit("studio_notice", notice = entry)

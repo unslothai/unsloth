@@ -359,6 +359,15 @@ def run(studio: Studio, page: Page, shot) -> None:
     to_bottom(page)
     shot("files")
 
+    # A failed turn offers Retry, which answers in place of the failed reply.
+    studio.script([{"text": "Starting."}, {"fail": "model_error", "message": "connection closed"}])
+    send(page, "Summarize the notes.")
+    page.get_by_role("button", name = "Retry").wait_for(timeout = 20_000)
+    studio.script([{"text": "The summary, on the second try."}])
+    page.get_by_role("button", name = "Retry").click()
+    page.get_by_text("The summary, on the second try.").wait_for(timeout = 20_000)
+    assert page.get_by_text("Starting.", exact = True).count() == 0, "the failed reply stayed"
+
     # A window opened while an approval waits shows that turn.
     studio.http("PATCH", "/api/claw/settings", {"approvals": {"mode": "all"}})
     studio.script(

@@ -34,6 +34,9 @@ export interface ClawNotice {
   at: number;
   text: string;
   markdown?: boolean;
+  kind?: string;
+  /** "retry": a failed turn the owner can send again. */
+  action?: "retry";
 }
 
 export interface ClawPairing {

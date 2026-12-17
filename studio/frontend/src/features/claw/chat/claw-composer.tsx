@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { dismissClawNotice, unqueueClawMessage } from "../api";
+import { dismissClawNotice, retryClaw, unqueueClawMessage } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import { useNow } from "../use-now";
 import { openApprovals } from "../events";
@@ -107,6 +107,19 @@ export function ClawComposerTop(): ReactElement | null {
       {notices.map((notice) => (
         <Card key={notice.id} tone="warning" onDismiss={() => dismissNotice(notice.id)}>
           <p className="whitespace-pre-wrap break-words">{notice.text}</p>
+          {notice.action === "retry" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onClick={() => {
+                dismissNotice(notice.id);
+                void retryClaw().catch(() => undefined);
+              }}
+            >
+              {t("claw.cards.retry")}
+            </Button>
+          ) : null}
         </Card>
       ))}
       {cards.map((card) => (

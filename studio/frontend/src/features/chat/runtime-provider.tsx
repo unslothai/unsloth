@@ -77,6 +77,7 @@ import {
   cancelChatGenerationRun,
   type ChatGenerationRun,
   getActiveChatGenerationRuns,
+  ChatGenerationApiError,
   ChatGenerationStalledError,
   followChatGenerationRun,
   isTerminalChatGenerationRun,
@@ -1755,6 +1756,24 @@ function scheduleGenerationRecovery(
       }
     };
 
+    const dropFromViews = () => {
+      for (const view of views) {
+        const listItem = view.threadListItem().getState();
+        if (listItem.remoteId !== threadId) continue;
+        try {
+          const exported = view.thread().export();
+          const dropped = exported.messages.find((item) => item.message.id === storedMessage.id);
+          if (!dropped) continue;
+          const messages = exported.messages.filter((item) => item !== dropped);
+          const headId =
+            exported.headId === storedMessage.id ? dropped.parentId : exported.headId;
+          view.thread().import({ ...exported, headId, messages });
+        } catch {
+          // Storage remains authoritative if the thread unmounted between awaits.
+        }
+      }
+    };
+
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
     const publish = async (run: ChatGenerationRun) => {
       const status = run.status;
@@ -1800,8 +1819,13 @@ function scheduleGenerationRecovery(
       const settled = nextMetadata.generationSettled === true;
       if (settled && serverWrites) {
         // The producer saved the reply with metadata the run's events do not carry (the claw's
-        // sent files): its row is the final word.
-        const saved = await getChatMessage(threadId, storedMessage.id).catch(() => null);
+        // sent files): its row is the final word. No row: it discarded a reply that failed
+        // before it had any, so this view drops what it streamed (a retry answers afresh).
+        const saved = await getChatMessage(threadId, storedMessage.id).catch(() => undefined);
+        if (saved === null) {
+          dropFromViews();
+          return;
+        }
         if (saved?.metadata) nextMetadata = { ...nextMetadata, ...saved.metadata };
       }
       await commit(
@@ -2079,6 +2103,14 @@ function scheduleGenerationRecovery(
           false,
         );
       }
+    } catch (error) {
+      if (serverWrites && error instanceof ChatGenerationApiError && error.status === 404) {
+        // The producer discarded a reply that failed before it had any (its row, and the run
+        // with it, are gone): drop what this view streamed; a retry answers afresh.
+        dropFromViews();
+        return;
+      }
+      throw error;
     } finally {
       useChatRuntimeStore.getState().clearLiveGenerationForThread(threadId);
       // EVERY exit, not just the terminal one: a permanent follower error (another tab deletes the
