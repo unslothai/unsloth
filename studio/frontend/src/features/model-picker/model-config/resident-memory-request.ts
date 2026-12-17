@@ -25,6 +25,7 @@ type ResidentState = Pick<
   | "loadedGpuIds"
   | "loadedSplitRatio"
   | "loadedLlamaExtraArgs"
+  | "loadedLoadMode"
   | "loadedCpuFallback"
   | "specFallbackReason"
   | "mmprojFallbackReason"
@@ -66,6 +67,7 @@ export function selectResidentEstimateSettings(state: ResidentState) {
     selectedGpuIds: state.loadedGpuIds,
     tensorSplit: state.loadedSplitRatio,
     llamaExtraArgs: state.loadedLlamaExtraArgs,
+    loadMode: state.loadedLoadMode,
   };
 }
 
