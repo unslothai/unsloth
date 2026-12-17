@@ -817,7 +817,7 @@ export function ConnectorsPage() {
                 <TooltipTrigger asChild={true}>
                   <Button
                     type="button" variant="ghost" size="sm"
-                    className="h-[calc(22px*var(--ui-space-scale,1))] gap-1 px-1.5 text-[13px] text-muted-foreground hover:text-foreground"
+                    className="h-[calc(22px*var(--ui-space-scale,1))] gap-1 px-1.5 text-ui-13 text-muted-foreground hover:text-foreground"
                     disabled={checkingAny}
                     onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
                   >

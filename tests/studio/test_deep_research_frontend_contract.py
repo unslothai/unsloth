@@ -283,15 +283,33 @@ def test_research_presentation_is_integrated() -> None:
     deep_research_update = store.split(
         "setDeepResearchEnabled: (deepResearchEnabled, options) =>", 1
     )[1].split("setResearchWebsitePolicy:", 1)[0]
-    assert re.search(
-        r"const\s+permissionMode\s*=\s*threadScopedOverride\(\s*[\"']permissionMode[\"']\s*\)"
-        r"\s*\?\?\s*loadPermissionMode\(\)",
+    # Since #24061 the setter (and cross-tab received edits) builds the state change through
+    # pillChange; accept the resolution inline in the setter or in that helper's enable branch.
+    resolution_sites = [deep_research_update]
+    if re.search(
+        r"pillChange\(\s*state\s*,\s*[\"']deepResearchEnabled[\"']\s*,\s*deepResearchEnabled\s*\)",
         deep_research_update,
-    ), (
+    ):
+        helper = store.split("\nfunction pillChange(", 1)[1].split("\n}\n", 1)[0]
+        enable_branch = re.search(
+            r"if\s*\(\s*deepResearchEnabled\s*\)\s*\{([\s\S]*?)\n  \}\n", helper
+        )
+        assert enable_branch, "pillChange has no deep research enable branch"
+        resolution_sites.append(enable_branch.group(1))
+    resolving = [
+        site
+        for site in resolution_sites
+        if re.search(
+            r"const\s+permissionMode\s*=\s*threadScopedOverride\(\s*[\"']permissionMode[\"']\s*\)"
+            r"\s*\?\?\s*loadPermissionMode\(\)",
+            site,
+        )
+    ]
+    assert resolving, (
         "toggling deep research must re-resolve permissionMode from the chat's own level "
         "falling back to the persisted global"
     )
-    assert "permissionMode," in deep_research_update
+    assert any("permissionMode," in site for site in resolving)
 
 
 def test_research_plan_and_status_contract() -> None:
