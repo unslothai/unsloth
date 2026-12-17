@@ -2079,8 +2079,22 @@ def test_mesh_builds_the_process_group_and_mesh_on_the_rank_device(
         (lambda kind: torch.device(kind, 1), 1),
         (lambda kind: {"": 1}, 1),
         (lambda kind: {"": f"{kind}:1"}, 1),
+        (lambda kind: kind, 3),
+        (lambda kind: torch.device(kind), 3),
+        (lambda kind: {"": kind}, 3),
     ],
-    ids = ["none", "auto", "int", "str", "device", "dict-int", "dict-str"],
+    ids = [
+        "none",
+        "auto",
+        "int",
+        "str",
+        "device",
+        "dict-int",
+        "dict-str",
+        "str-bare",
+        "device-bare",
+        "dict-bare",
+    ],
 )
 def test_load_device_honors_an_explicit_device_on_cuda_and_xpu(clean_env, kind, device_map, index):
     import types

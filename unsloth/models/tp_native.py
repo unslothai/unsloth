@@ -8008,17 +8008,21 @@ def _load_device(device_map, mesh):
     device_type = mesh.device_type
     if device_type not in _ACCELERATOR_TYPES:
         return torch.device(device_type)
+    device = None
     if isinstance(device_map, dict) and len(device_map) == 1:
         (value,) = device_map.values()
         if isinstance(value, int) or (isinstance(value, str) and value.startswith(device_type)):
-            return torch.device(value if isinstance(value, str) else f"{device_type}:{value}")
-    if isinstance(device_map, (int, torch.device)) or (
+            device = torch.device(value if isinstance(value, str) else f"{device_type}:{value}")
+    elif isinstance(device_map, (int, torch.device)) or (
         isinstance(device_map, str) and device_map.startswith(device_type)
     ):
-        return torch.device(
+        device = torch.device(
             f"{device_type}:{device_map}" if isinstance(device_map, int) else device_map
         )
-    return torch.device(device_type, getattr(torch, device_type).current_device())
+    # A bare "cuda" / "xpu" would leave hf_device_map {"": None}, which the Trainer cannot place.
+    if device is None or (device.type == device_type and device.index is None):
+        return torch.device(device_type, getattr(torch, device_type).current_device())
+    return device
 
 
 def _text_config_quantized(config):
