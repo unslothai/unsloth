@@ -27,8 +27,7 @@ VAE_FILE = "Qwen-Image-2.1-vae-BF16.safetensors"
 OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
 MEET_S = 1.5
 START_S = 2.0
-# Liveness bound for the first download to begin: a cold worker spends seconds in first-load imports before any
-# download starts, which is not what the overlap windows above measure.
+# Liveness bound only: overlap windows count from the first download, which cold-worker imports delay by seconds.
 FIRST_START_S = 60.0
 REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
 
@@ -223,7 +222,6 @@ def test_gguf_hosted_encoder_overlaps_and_cancel_preempts_before_evicting_reside
     )
 
     def cancel_when_both_running() -> None:
-        # Count the overlap window from the first download, not from the start of the load.
         first_started.wait(timeout = FIRST_START_S)
         try:
             started.wait(timeout = START_S)
