@@ -5,6 +5,7 @@
 install_cpu_training_defaults() so TRL <= 0.28 GRPOTrainer / RLOOTrainer / OnlineDPOTrainer
 import cleanly and receive _unsloth_cpu_reference when vLLM >= 0.12 is installed."""
 
+import importlib.metadata
 import importlib.util
 import os
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import textwrap
 from pathlib import Path
 import pytest
+from packaging.version import Version
 
 
 # A vLLM >= 0.12 shaped package: StructuredOutputsParams only, plus dist-info so TRL's
@@ -38,6 +40,11 @@ _FAKE_VLLM_FILES = {
 }
 
 
+# TRL after 0.28 no longer needs the guided decoding patch, and its own vLLM floor (0.23+) imports
+# modules a 0.12 shaped package never had: there the trainers are checked without a fake vLLM.
+_LAST_TRL_WITH_GUIDED_DECODING = Version("0.28.99")
+
+
 def _write_fake_vllm(root):
     for rel, body in _FAKE_VLLM_FILES.items():
         path = root / rel
@@ -61,7 +68,11 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
     env["MKL_NUM_THREADS"] = "1"
     env["TMPDIR"] = str(tmp_path)
     pypath = [str(repo_root)]
-    if importlib.util.find_spec("vllm") is None:
+    trl_version = Version(importlib.metadata.version("trl"))
+    use_fake_vllm = (
+        importlib.util.find_spec("vllm") is None and trl_version <= _LAST_TRL_WITH_GUIDED_DECODING
+    )
+    if use_fake_vllm:
         fake_root = tmp_path / "fake_vllm"
         _write_fake_vllm(fake_root)
         pypath.insert(0, str(fake_root))
@@ -73,8 +84,8 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
 
     code = (
         "import trl.import_utils as tiu\n"
-        "assert tiu.is_vllm_available(), 'vLLM not visible to TRL'\n"
-        "import unsloth\n"
+        + ("assert tiu.is_vllm_available(), 'vLLM not visible to TRL'\n" if use_fake_vllm else "")
+        + "import unsloth\n"
         "from trl import GRPOTrainer, RLOOTrainer\n"
         "try:\n"
         "    from trl import OnlineDPOTrainer\n"
