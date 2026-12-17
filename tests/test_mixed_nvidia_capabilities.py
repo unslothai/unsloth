@@ -1240,3 +1240,47 @@ def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_tra
     else:
         trainer.evaluation_loop()
         assert ran
+
+
+def test_full_eval_rechecks_the_placement_after_moving_the_model(monkeypatch):
+    """A CPU-loaded bf16 model that full eval moves onto the gfx10 card is refused before the loop."""
+    import ast
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    _check_placement(
+        monkeypatch, [(12, 0)] * 3, None, None, archs = R9700_AND_IGPU, device_type = "hip"
+    )
+    src_path = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
+    tree = ast.parse(src_path.read_text())
+    found = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_wrap_full_eval_keeps_trainable_dtype"
+    ]
+    model = torch.nn.Linear(1, 1)
+    moved = _ParamsOn("cuda:2", dtype = torch.bfloat16)
+
+    def _place_for_full_eval(m, device):
+        m.parameters = moved.parameters
+
+    namespace = {"torch": torch, "logger": None, "_place_for_full_eval": _place_for_full_eval}
+    exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
+    ran = []
+
+    class _Trainer:
+        def evaluation_loop(self, *a, **k):
+            ran.append(True)
+
+    namespace["_wrap_full_eval_keeps_trainable_dtype"](_Trainer)
+    trainer = _Trainer()
+    trainer.is_in_train = False
+    trainer.model = model
+    trainer.args = types.SimpleNamespace(
+        bf16 = False, n_gpu = 1, fp16_full_eval = False, bf16_full_eval = True, device = "cuda:2"
+    )
+    with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+        trainer.evaluation_loop()
+    assert not ran
+    assert trainer.args.bf16_full_eval is True
