@@ -100,6 +100,8 @@ _CLAUDE_PROMPT_TOKENS = 23_000
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
+# Auto mode checks each command with a ~32,400-token request (Claude Code 2.1.348) plus up to 2,112 of answer and the growing transcript.
+_CLAUDE_AUTO_MODE_TOKENS = 40_000
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
 _VIBE_PROMPT_TOKENS = 11_000
@@ -3722,10 +3724,19 @@ def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: st
 _DYNAMIC_SECTIONS_FLAG = "--exclude-dynamic-system-prompt-sections"
 
 
+def _claude_auto_mode_overflows(local_env: Optional[dict], user: Optional[dict] = None) -> bool:
+    permissions = (user or {}).get("permissions", {})
+    if not isinstance(permissions, dict) or {"defaultMode", "disableAutoMode"} & permissions.keys():
+        return False
+    window = int((local_env or {}).get("CLAUDE_CODE_MAX_CONTEXT_TOKENS") or 0)
+    return 0 < window < _CLAUDE_AUTO_MODE_TOKENS
+
+
 def _claude_settings_overlay(
     model_id: str,
     local_env: Optional[dict] = None,
     user: Optional[dict] = None,
+    keep_auto_mode: bool = False,
 ) -> str:
     # Command-tier pins beat user/project settings, which Claude applies after the process env.
     settings_env = {name: "" for name in _CLAUDE_ENV_UNSET}
@@ -3736,15 +3747,16 @@ def _claude_settings_overlay(
             "CLAUDE_CODE_SUBAGENT_MODEL": "inherit",
         }
     )
-    return json.dumps(
-        {
-            **(user or {}),
-            "env": {**(user or {}).get("env", {}), **settings_env},
-            "availableModels": [model_id],
-            # A user's apiKeyHelper would still run and send its cloud key to Unsloth as x-api-key.
-            "apiKeyHelper": "",
-        }
-    )
+    overlay = {
+        **(user or {}),
+        "env": {**(user or {}).get("env", {}), **settings_env},
+        "availableModels": [model_id],
+        # A user's apiKeyHelper would still run and send its cloud key to Unsloth as x-api-key.
+        "apiKeyHelper": "",
+    }
+    if not keep_auto_mode and _claude_auto_mode_overflows(local_env, user):
+        overlay["permissions"] = {**overlay.get("permissions", {}), "disableAutoMode": "disable"}
+    return json.dumps(overlay)
 
 
 def _forwarded_claude_settings(args: list) -> tuple:
@@ -3781,8 +3793,9 @@ def _write_claude_settings(
     model_id: str,
     local_env: dict,
     user: Optional[dict] = None,
+    keep_auto_mode: bool = False,
 ) -> Path:
-    overlay = _claude_settings_overlay(model_id, local_env, user)
+    overlay = _claude_settings_overlay(model_id, local_env, user, keep_auto_mode)
     digest = hashlib.sha256(overlay.encode("utf-8")).hexdigest()[:16]
     settings = path / f"settings-{digest}.json"
     _write_private_text(settings, overlay)
@@ -9230,8 +9243,18 @@ def claude(
     user_settings, args = _forwarded_claude_settings(ctx.args)
     if lean:
         args = ["--tools=" + ",".join(_CLAUDE_LEAN_TOOLS), *args]
+    keep_auto_mode = yolo or any(
+        arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions")
+        for arg in args[: args.index("--") if "--" in args else len(args)]
+    )
+    if not keep_auto_mode and _claude_auto_mode_overflows(env, user_settings):
+        typer.echo(
+            f"Auto mode is off: its safety check does not fit in {int(env['CLAUDE_CODE_MAX_CONTEXT_TOKENS']):,} "
+            "tokens of context, so Claude Code asks before running commands.",
+            err = True,
+        )
     with _session_config("claude", launch, persist = persist) as config:
-        settings = _write_claude_settings(config, model_id, env, user_settings)
+        settings = _write_claude_settings(config, model_id, env, user_settings, keep_auto_mode)
         command = _claude_local_command(
             model_id,
             _agent_config_path(settings, ["claude"]),
