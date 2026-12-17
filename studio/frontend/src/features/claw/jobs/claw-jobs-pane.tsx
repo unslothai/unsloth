@@ -64,6 +64,7 @@ import { useClawView } from "../chat/use-claw-view";
 import { onClawEffect, useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
+import { useNow } from "../use-now";
 
 const ROW_BUTTON =
   "flex h-8 items-center gap-1.5 rounded-full px-2.5 text-ui-13 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -355,12 +356,7 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
   const [expanded, setExpanded] = useState(false);
   const [runs, setRuns] = useState<ClawRun[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!job.running) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [job.running]);
+  const now = useNow(job.running ? 1000 : null);
   useEffect(() => {
     if (!expanded) return;
     getClawJobRuns(job.slug).then(

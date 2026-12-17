@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import { CheckmarkCircle02Icon, Copy01Icon, TelegramIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useState } from "react";
 import QRCode from "react-qr-code";
 import { toast } from "sonner";
 import {
@@ -32,6 +32,7 @@ import {
 } from "../api";
 import { refreshClawStatus, useClawStore } from "../store";
 import type { ClawPairing, ClawSettings, DeepPartial } from "../types";
+import { useNow } from "../use-now";
 import { SettingsRow, SettingsSection } from "./settings-ui";
 
 function Confirm({
@@ -83,13 +84,8 @@ export function TelegramPairingCard({
   onRetry: () => void;
 }): ReactElement {
   const t = useT();
-  const [now, setNow] = useState(() => Date.now());
+  const now = useNow(pairing.state === "waiting" ? 1000 : null);
   const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (pairing.state !== "waiting") return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [pairing.state]);
   const bot = pairing.bot_username ?? "";
   const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const message = `/pair ${pairing.code ?? ""}`;
