@@ -1717,4 +1717,7 @@ def test_assistant_mcp_servers_are_kept_trimmed_and_bounded(client):
     ).json()
     assert helper["assistant"]["mcpServers"] == ["srv-a", "srv-b"]
     too_many = {"mcpServers": [f"s{i}" for i in range(65)]}
-    assert client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code == 422
+    assert (
+        client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code
+        == 422
+    )
