@@ -14,7 +14,8 @@ real approval gate and the real browser action slot. Test-only routes under /__t
 
 Script steps: {"reasoning": str}, {"text": str}, {"sleep": s},
 {"tool": name, "args": {...}, "result": str, "seconds": s}, {"browser": name, "args": {...}},
-{"send_file": path, "caption": str}, {"job_done": {...}}.
+{"send_file": path, "caption": str}, {"job_done": {...}}, {"call": tool, "args": {...}},
+{"write": path, "image": [w, h, colour]} or {"write": path, "text": str}.
 
 Run it with the Studio venv's Python:
     UNSLOTH_STUDIO_HOME=$(mktemp -d) python tests/studio/claw_fake_studio.py --port 8851 \
@@ -43,6 +44,7 @@ from fastapi import APIRouter, Request  # noqa: E402
 
 TOKEN = "123456789:FAKE_token_for_the_claw_window_harness_xx"
 SCRIPTS: list[list[dict]] = []
+SCRIPTED_MODEL = "unsloth/Scripted-Model-GGUF"
 # The scripted model's state: "ready", "loading" or "none" (POST /__test__/claw/model).
 MODEL = {"state": "ready"}
 
@@ -86,8 +88,8 @@ async def scripted_turn(
         return TurnResult(
             content = "- (scripted) The owner and the claw talked.",
             reasoning = "",
-            model = "scripted",
-            checkpoint = "scripted",
+            model = SCRIPTED_MODEL,
+            checkpoint = SCRIPTED_MODEL,
             gguf_variant = None,
             provider = None,
             steps = [],
@@ -148,6 +150,11 @@ async def scripted_turn(
             elif "job_done" in step:
                 result = claw_tools.execute("job_done", step["job_done"])
                 await _tool_frames(emit, "job_done", step["job_done"], result)
+            elif "call" in step:
+                result = claw_tools.execute(step["call"], step.get("args") or {})
+                await _tool_frames(emit, step["call"], step.get("args") or {}, result or "")
+            elif "write" in step:
+                _write_workspace_file(step["write"], step.get("image"), step.get("text"))
         await emit({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
     except TurnFailed as failure:
         await queue.put(None)
@@ -163,8 +170,8 @@ async def scripted_turn(
     return TurnResult(
         content = content,
         reasoning = "",
-        model = "scripted",
-        checkpoint = "scripted",
+        model = SCRIPTED_MODEL,
+        checkpoint = SCRIPTED_MODEL,
         gguf_variant = None,
         provider = None,
         steps = steps.parts,
@@ -175,6 +182,27 @@ async def scripted_turn(
         finished_at = now_ms(),
         finish_reason = "stop",
     )
+
+
+def _write_workspace_file(relative: str, image, text) -> None:
+    """A file the turn "made": an image (width, height, colour) or text, in the workspace."""
+    from core.claw import workspace
+
+    target = Path(workspace.workspace_dir()) / relative
+    target.parent.mkdir(parents = True, exist_ok = True)
+    if image:
+        from PIL import Image, ImageDraw
+
+        width, height, colour = image
+        canvas = Image.new("RGB", (width, height), colour)
+        draw = ImageDraw.Draw(canvas)
+        for x in range(0, width, max(1, width // 12)):
+            draw.line(
+                [(x, height), (x + width // 12, height - (x * 7) % height)], fill = "white", width = 4
+            )
+        canvas.save(target)
+    else:
+        target.write_text(text or "")
 
 
 def _default_script(messages: list[dict], context) -> list[dict]:
@@ -397,7 +425,7 @@ def main() -> None:
             return {
                 "ready": MODEL["state"] == "ready",
                 "loading": MODEL["state"] == "loading",
-                "model": "unsloth/Scripted-Model-GGUF",
+                "model": SCRIPTED_MODEL,
                 "variant": "Q4_K_M",
                 "context": 65536,
                 "vision": True,
