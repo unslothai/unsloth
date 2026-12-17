@@ -1574,6 +1574,89 @@ def test_strata_prunes_only_recorded_links_whose_cached_file_is_gone(tmp_path, m
         assert sorted(p.name for p in folder.iterdir()) == ["notes.txt"]
 
 
+def _cached_build_launch(
+    tmp_path,
+    monkeypatch,
+    reader = "mmproj-BF16.gguf",
+):
+    from core.inference import engine_strata, model_cache_search
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    cache = tmp_path / "hub"
+    snapshot, first = _qwen4_snapshot(cache, "UD-IQ3_XXS", reader = reader)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    folder = cache / ".unsloth-strata" / "files" / "UD-IQ3_XXS"
+    return engine_strata, launch, f"UD-IQ3_XXS/{first.name}", snapshot, folder
+
+
+def test_strata_record_never_writes_through_a_planted_link(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    folder.mkdir(parents = True)
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_text("keep", encoding = "utf-8")
+    (folder / ".unsloth-sources.json").symlink_to(unrelated)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") == folder
+    assert unrelated.read_text(encoding = "utf-8") == "keep"
+    assert not (folder / ".unsloth-sources.json").is_symlink()
+
+
+def test_strata_records_only_the_files_it_placed(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    folder.mkdir(parents = True)
+    (folder / "mmproj-BF16.gguf").write_bytes(b"someone else's")
+    real_place = strata._place
+
+    def place(source, dest):
+        if dest.name.startswith("mmproj"):
+            raise OSError("link failed")
+        real_place(source, dest)
+
+    monkeypatch.setattr(strata, "_place", place)
+    # The build falls back to Strata's download, and the reader it never placed is not claimed.
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
+    assert "mmproj-BF16.gguf" not in strata._recorded_sources(folder)
+    assert not list(folder.glob("*.unsloth-link"))
+    shutil.rmtree(tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF")
+    strata.prune_cached_build_links(tmp_path / "hub")
+    assert (folder / "mmproj-BF16.gguf").read_bytes() == b"someone else's"
+
+
+def test_strata_keeps_the_record_of_a_link_it_could_not_remove(tmp_path, monkeypatch):
+    from core.inference import audio_cpp_files
+
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    strata._cached_build(launch, gguf_file, "UD-IQ3_XXS")
+    shutil.rmtree(tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF")
+    real_unlink = audio_cpp_files._unlink_link
+    # A file another program holds open on Windows cannot be removed yet.
+    monkeypatch.setattr(
+        audio_cpp_files,
+        "_unlink_link",
+        lambda path: None if path.name.startswith("mmproj") else real_unlink(path),
+    )
+    strata.prune_cached_build_links(tmp_path / "hub")
+    assert list(strata._recorded_sources(folder)) == ["mmproj-BF16.gguf"]
+    monkeypatch.setattr(audio_cpp_files, "_unlink_link", real_unlink)
+    strata.prune_cached_build_links(tmp_path / "hub")
+    assert not folder.exists()
+
+
+def test_strata_link_leaves_no_temporary_file_when_it_cannot_replace(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+
+    source, dest = tmp_path / "source.gguf", tmp_path / "dest.gguf"
+    source.write_bytes(b"x")
+
+    def refuse(*args):
+        raise OSError("in use")
+
+    monkeypatch.setattr(engine_strata.os, "replace", refuse)
+    with pytest.raises(OSError):
+        engine_strata._place(source, dest)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["source.gguf"]
+
+
 def test_strata_pruning_never_follows_a_link(tmp_path):
     from core.inference import engine_strata
 

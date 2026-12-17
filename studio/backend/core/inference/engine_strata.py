@@ -225,7 +225,11 @@ def _place(source: Path, dest: Path) -> None:
     except OSError:
         # Windows needs a privilege for symbolic links; a hard link needs the same volume.
         os.link(source, temporary)
-    os.replace(temporary, dest)
+    try:
+        os.replace(temporary, dest)
+    except OSError:
+        temporary.unlink(missing_ok = True)
+        raise
 
 
 # What Studio placed in a build's folder: {file name: the cached file it links to}.
@@ -247,11 +251,30 @@ def _recorded_sources(folder: Path) -> dict:
     }
 
 
-def _remove_placed(folder: Path, names) -> None:
+def _write_sources(folder: Path, sources: dict) -> None:
+    # Renamed into place, so a link planted at the record is replaced, never written through.
+    record = folder / _SOURCES
+    if not sources:
+        record.unlink(missing_ok = True)
+        return
+    temporary = folder / f"{_SOURCES}.tmp"
+    temporary.unlink(missing_ok = True)
+    temporary.write_text(json.dumps(sources), encoding = "utf-8")
+    os.replace(temporary, record)
+
+
+def _remove_placed(folder: Path, names) -> set:
+    """Removes these placed files and returns the names that are gone; a locked file stays recorded."""
     from .audio_cpp_files import _unlink_link
+
+    removed = set()
     for name in names:
-        if name not in ("", ".", "..", _SOURCES):
-            _unlink_link(folder / name)
+        if name in ("", ".", "..", _SOURCES):
+            continue
+        _unlink_link(folder / name)
+        if not os.path.lexists(folder / name):
+            removed.add(name)
+    return removed
 
 
 def prune_cached_build_links(hub_cache: Path) -> None:
@@ -271,8 +294,8 @@ def prune_cached_build_links(hub_cache: Path) -> None:
             sources = _recorded_sources(folder)
             if not sources or all(Path(source).is_file() for source in sources.values()):
                 continue
-            _remove_placed(folder, sources)
-            (folder / _SOURCES).unlink(missing_ok = True)
+            removed = _remove_placed(folder, sources)
+            _write_sources(folder, {n: s for n, s in sources.items() if n not in removed})
             if next(folder.iterdir(), None) is None:
                 folder.rmdir()
     except OSError as exc:
@@ -328,12 +351,17 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
             if _is_link(path):
                 _unlink_link(path)
         folder.mkdir(parents = True, exist_ok = True)
-        sources = {path.name: str(path.resolve(strict = True)) for path in files}
-        _remove_placed(folder, set(_recorded_sources(folder)) - set(sources))
-        # Recorded first, so a link placed before a failure is still pruned later.
-        (folder / _SOURCES).write_text(json.dumps(sources), encoding = "utf-8")
-        for name, source in sources.items():
-            _place(Path(source), folder / name)
+        wanted = {path.name: str(path.resolve(strict = True)) for path in files}
+        recorded = _recorded_sources(folder)
+        removed = _remove_placed(folder, set(recorded) - set(wanted))
+        placed = {name: source for name, source in recorded.items() if name not in removed}
+        try:
+            for name, source in wanted.items():
+                _place(Path(source), folder / name)
+                placed[name] = source
+        finally:
+            # Records only what is in the folder, so pruning never takes a file it did not place.
+            _write_sources(folder, placed)
         return folder
     except OSError as exc:
         # Strata reads the picture reader only beside the shards, so it downloads the build itself.
