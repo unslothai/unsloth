@@ -140,7 +140,7 @@ def test_converted_moe_regex_preserves_per_layer_targets(route):
         num_experts = 4,
         num_experts_per_tok = 2,
     )
-    # Both routes let PEFT convert a regex with no literal dots.
+    # \W separators, not dots: PEFT converts regexes with no literal dots.
     regex = (
         r"model\Wlayers\W(?:1\Wmlp\Wexperts\W(gate_proj|up_proj)"
         r"|2\Wmlp\Wexperts\Wdown_proj|1\Wmlp\Wgate|1\Wself_attn\Wq_proj)"

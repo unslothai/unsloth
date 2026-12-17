@@ -12113,7 +12113,6 @@ def _scope_moe_regex_parameters(
     path_prefix = "",
     inferred = False,
 ):
-    """A resolved suffix applies to every layer. Keep it only when the regex selected them all."""
     match = re.compile(pattern).fullmatch
     scoped = []
     for target in targets:
@@ -12126,7 +12125,7 @@ def _scope_moe_regex_parameters(
             prefix = path_prefix + name[: -len(target)]
             if match(path_prefix + name) or any(match(prefix + old) for old in aliases[target]):
                 selected.append(name)
-        # Generated family regexes can imply experts without naming any of their parameters.
+        # Family-generated regexes may imply experts without naming their parameters.
         if len(selected) == len(paths) or (inferred and not selected):
             scoped.append(target)
         else:
@@ -12219,7 +12218,6 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
-        # PEFT also reduces the pre-fusion expert and router paths to parameter suffixes.
         parameters = getattr(peft_config, "target_parameters", None)
         if scope_parameters and parameters:
             kind = getattr(getattr(model, "config", None), "model_type", None)
@@ -12232,8 +12230,7 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
                     before, parameters, [name for name, _ in model.named_parameters()], aliases
                 )
                 peft_config.target_parameters = set(scoped)
-                # A shared-only regex can remove a routed stack entirely. Undo PEFT's
-                # generated fused rank/alpha for that stack without losing user patterns.
+                # Shared-only regex can drop a routed stack: undo PEFT's fused rank/alpha for it, keep user patterns.
                 for target in parameters:
                     if len(aliases.get(target, ())) < 2 or any(
                         name == target or name.endswith("." + target) for name in scoped
