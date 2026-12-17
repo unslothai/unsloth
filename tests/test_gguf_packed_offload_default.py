@@ -333,3 +333,31 @@ def test_an_adapter_whose_base_fits_loads_as_before(tmp_path, card):
     kwargs = _kwargs(path, local_files_only = True)
     assert _call(_adapter(tmp_path, base), kwargs) is False
     assert "offload_layers" not in kwargs
+
+
+def test_a_hub_adapter_looks_up_its_base_without_the_adapter_revision(card, monkeypatch, tmp_path):
+    from unsloth import _gguf_load
+
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    calls = []
+
+    def lookup(model_name, gguf_file, hub_kwargs):
+        calls.append((model_name, hub_kwargs.get("revision"), hub_kwargs.get("token")))
+        if model_name != "org/base":
+            raise OSError("not in this repo")
+        return [str(path)]
+
+    monkeypatch.setattr(gp, "_gguf_local_paths", lookup)
+    monkeypatch.setattr(
+        _gguf_load, "adapter_base", lambda name, *a: "org/base" if name == "org/lora" else None
+    )
+    kwargs = _kwargs(path)
+    assert _call("org/lora", kwargs, token = "t", revision = "v1") is True
+    assert kwargs["offload_layers"] == "auto"
+    assert calls == [("org/lora", "v1", "t"), ("org/base", None, "t")]
+
+
+def test_a_folder_without_the_gguf_that_is_no_adapter_is_left_alone(tmp_path, card):
+    kwargs = _kwargs(tmp_path / "missing.gguf", local_files_only = True)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
