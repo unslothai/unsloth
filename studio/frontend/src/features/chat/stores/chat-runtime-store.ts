@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { SAVED_SAMPLING_KEYS } from "../lib/sampling-memory";
+import { SAVED_SAMPLING_KEYS, type SavedSampling } from "../lib/sampling-memory";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceEngineId,
@@ -4909,9 +4909,23 @@ function qwenMigrationExpectedAbsentPaths(
   return paths;
 }
 
+/** Undefined when the read failed: what the user saved is then unknown, so nothing may migrate. */
+async function savedSamplingForMigration(
+  checkpoint: string,
+): Promise<SavedSampling | null | undefined> {
+  try {
+    // On demand: a static import would join the startup bundle.
+    const { readSavedSampling } = await import("../api/model-sampling-defaults-api");
+    return await readSavedSampling(checkpoint);
+  } catch {
+    return undefined;
+  }
+}
+
 function applyLegacyQwenDefaultsAfterPresetChange(
   ownedGlobalCheckpoint: string | null,
   migrateOwnedGlobalAlongsideModelMemory: boolean,
+  savedSampling: SavedSampling | null,
 ): void {
   useChatRuntimeStore.setState((state) => {
     if (
@@ -4932,6 +4946,7 @@ function applyLegacyQwenDefaultsAfterPresetChange(
       qwenMigrationThinkingOn(localSettings, state),
       includeOwnedGlobal,
       migrateOwnedGlobalAlongsideModelMemory,
+      savedSampling,
     );
     if (!migration.patch) return state;
 
@@ -5041,7 +5056,11 @@ async function retryLegacyQwenDefaultsAfterPresetChange(
       return;
     }
     const checkpoint = state.params.checkpoint;
-    const confirmedRaw = await getChatSettings();
+    const [confirmedRaw, savedSampling] = await Promise.all([
+      getChatSettings(),
+      savedSamplingForMigration(checkpoint),
+    ]);
+    if (savedSampling === undefined) return;
     const confirmed = sanitizeChatSettings(confirmedRaw);
     const confirmedState = useChatRuntimeStore.getState();
     if (
@@ -5062,6 +5081,7 @@ async function retryLegacyQwenDefaultsAfterPresetChange(
       includeOwnedGlobal,
       migrateOwnedGlobalAlongsideModelMemory &&
         !qwenMigrationRemembersPerModel(confirmed, confirmedState),
+      savedSampling,
     );
     if (!migration.patch) return;
     if (qwenMigrationHasUnfenceableField(confirmedRaw, confirmed)) return;
@@ -5086,6 +5106,7 @@ async function retryLegacyQwenDefaultsAfterPresetChange(
         applyLegacyQwenDefaultsAfterPresetChange(
           ownedGlobalCheckpoint,
           migrateOwnedGlobalAlongsideModelMemory,
+          savedSampling,
         );
       } else if (
         migration.patch &&
@@ -5522,8 +5543,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         let checkpointMovedDuringConfirm = false;
         if (fromServer && migration.patch) {
           try {
+            const savedRead = savedSamplingForMigration(checkpoint);
             const confirmedRaw = await getChatSettings();
             confirmed = sanitizeChatSettings(confirmedRaw);
+            const savedSampling = await savedRead;
             const confirmedState = get();
             // A model switch or a debounced preset edit during the GET invalidates this migration.
             const presetSourceUnchanged =
@@ -5534,7 +5557,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               confirmedState.params.checkpoint !== checkpoint;
             migration =
               confirmedState.params.checkpoint === checkpoint &&
-              presetSourceUnchanged
+              presetSourceUnchanged &&
+              savedSampling !== undefined
                 ? migrateLegacyQwenDefaults(
                     confirmed,
                     checkpoint,
@@ -5551,6 +5575,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
                         hydrationVersions.scalarSettings
                           .rememberParamsPerModel,
                       ),
+                    savedSampling,
                   )
                 : unmigrated(confirmed);
             // migrateLegacyQwenDefaults returns its input when nothing migrates; keep the unsaved merge.
