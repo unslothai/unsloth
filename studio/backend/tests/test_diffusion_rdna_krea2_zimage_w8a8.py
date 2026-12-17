@@ -7,6 +7,7 @@ ROCm, the card's arch, the platform and the kernel / compile probes are monkeypa
 
 from __future__ import annotations
 
+import re
 import types
 
 import pytest
@@ -56,8 +57,12 @@ def gfx1151(monkeypatch, request):
 def test_explicit_int8_runs_w8a8_on_gfx1151(gfx1151, family):
     assert tq.rdna_explicit_int8_reason(_target(), family) is not None
     assert tq.rdna_explicit_w8a8_reason(_target(), family)
-    # AUTO is untouched: it keeps its own table (bf16 on gfx1151 for both)
-    assert tq.rdna_auto_w8a8_reason(_target(), family) is None
+    # AUTO: Z-Image reads the same hosted file on gfx1151; Krea-2 takes W8A8 only through its cached-build row
+    # (test_diffusion_rdna_auto_w8a8_krea2_cached.py)
+    if family == "z-image":
+        assert tq.rdna_auto_w8a8_reason(_target(), family) is not None
+    elif family not in tq.RDNA_AUTO_W8A8_CACHED_BUILD:
+        assert tq.rdna_auto_w8a8_reason(_target(), family) is None
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -115,7 +120,12 @@ def test_other_families_are_unchanged():
         "ltx-2.5",
     } == set(FAMILIES)
     for family in FAMILIES:
-        assert family not in tq._FAMILY_RDNA_AUTO_W8A8
+        assert (family in tq._FAMILY_RDNA_AUTO_W8A8) == (
+            family in tq.RDNA_AUTO_W8A8_CACHED_BUILD
+            or family in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+        )
+    # Z-Image's AUTO row is hosted-file only (gfx1151), never the quantise-at-load AUTO route
+    assert "z-image" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
 
 
 def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
@@ -148,8 +158,8 @@ def test_image_load_quantises_inside_the_card_scope():
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "diffusion.py").read_text(
         encoding = "utf-8"
     )
-    i = src.index("quant_device = rdna_w8a8_host_quant_device(")
-    block = src[i : i + 1200]
+    i = re.search(r"quant_device = \(?\s*rdna_w8a8_host_quant_device\(", src).start()
+    block = src[i : i + 2000]
     assert 'native_kwargs.get("act_int8")' in block
     assert "quantise_host_linears_on(quant_device)" in block
     assert block.index("quantise_host_linears_on(quant_device)") < block.index(

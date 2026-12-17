@@ -4746,10 +4746,35 @@ class TestAnthropicMessagesToolRouting:
         _drive(anthropic_messages(payload, request = None, current_subject = "t"))
         assert backend.calls[0][0] == "plain"
 
-    def test_disable_tools_policy_overrides_server_tool_alias(self, monkeypatch):
+    def test_disable_tools_policy_refuses_a_declared_server_tool(self, monkeypatch):
         backend = _mock_backend(monkeypatch)
         set_tool_policy(False)
         payload = _basic_payload(
+            tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}],
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert exc.value.status_code == 400
+        assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
+        assert backend.calls == []
+
+    def test_disable_tools_policy_keeps_a_request_opt_out_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            enable_tools = False,
+            tools = [{"type": "web_search_20250305", "name": "web_search"}],
+        )
+
+        _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert backend.calls[0][0] == "plain"
+
+    def test_disable_tools_policy_keeps_tool_choice_none_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            tool_choice = {"type": "none"},
             tools = [{"type": "web_search_20250305", "name": "web_search"}],
         )
 
@@ -7288,6 +7313,7 @@ class TestInProcessMessages:
             self._serve(monkeypatch, 0, **fields)
         sw = self.seen["switch"]
         assert sw["gguf_only"] is (reason is not None)
+        assert sw["managed_engine_ok"] is (reason is None)
         assert reason in sw["gguf_only_reason"] if reason else sw["gguf_only_reason"] is None
         assert (sw["image_preflight"] or {}).get("multiple") is multiple
 

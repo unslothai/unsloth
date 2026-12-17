@@ -227,13 +227,18 @@ def test_parse_accepts_cline_streamable_http_alias():
         {"url": "https://example.com/mcp", "timeout": 120},
         {"url": "https://example.com/mcp", "timeoutMs": 120000},
         {"url": "https://example.com/mcp", "timeoutSeconds": 120},
-        {"type": "sse", "url": "https://example.com/custom"},
     ],
 )
 def test_parse_rejects_unrepresentable_imports(server):
     entries, errors = parse_mcp_config({"servers": {"bad": server}})
     assert entries == []
     assert len(errors) == 1
+
+
+def test_an_sse_server_without_an_sse_address_is_imported():
+    server = {"type": "sse", "url": "https://example.com/custom"}
+    entries, errors = parse_mcp_config({"servers": {"legacy": server}})
+    assert [entry.url for entry in entries] == ["https://example.com/custom"] and not errors
 
 
 def test_servers_alias_key():

@@ -180,6 +180,31 @@ def test_quant_state_packed_layout_matches_bitsandbytes():
     assert out["roundtrip"] and out["nested"]
 
 
+def test_quant_state_nested_offset_keeps_its_dtype_under_a_bf16_default():
+    out = run(
+        """
+        shim.install()
+        import torch
+        from bitsandbytes import functional as F
+        torch.manual_seed(0)
+        x = torch.randn(8, 256, dtype = torch.bfloat16) * 3 + 0.37
+        q, st = F.quantize_4bit(x, blocksize = 64, quant_type = "nf4", compress_statistics = True)
+        packed = {"weight." + k: v for k, v in st.as_dict(packed = True).items()}
+        torch.set_default_dtype(torch.bfloat16)
+        back = F.QuantState.from_dict(packed, device = "cpu")
+        torch.set_default_dtype(torch.float32)
+        offset = float(st.offset)
+        print("OUT " + json.dumps({
+            "dtype": str(back.offset.dtype), "exact": float(back.offset) == offset,
+            "bf16_rounds": float(torch.tensor(offset, dtype = torch.bfloat16)) != offset,
+            "dequant": bool(torch.equal(F.dequantize_4bit(q, st), F.dequantize_4bit(q, back))),
+        }))
+        """
+    )
+    assert out["bf16_rounds"], out
+    assert out["dtype"] == "torch.float32" and out["exact"] and out["dequant"], out
+
+
 def test_quantize_codes_nibbles_and_odd_sizes():
     out = run(
         """
@@ -315,7 +340,8 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         errors = {}
         for label, make in (
             ("amsgrad", lambda: bnb.optim.AdamW8bit([p], amsgrad = True)),
-            ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 50)),
+            ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 101)),
+            ("clipping_ademamix", lambda: bnb.optim.optimizer.Optimizer2State("ademamix", [p], percentile_clipping = 50)),
             ("lamb", lambda: bnb.optim.LAMB8bit([p])),
             ("int8", lambda: bnb.nn.Linear8bitLt(4, 4)),
         ):
@@ -380,7 +406,10 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
     assert abs(out["moved"] - 0.1) < 1e-3 and out["fp16_moved"] > 0
     assert out["notices"] == 1 and out["sgd_notice"] == 1
     assert out["resumed_same"] and out["group_sizes"] == [1]
-    assert "amsgrad" in out["errors"]["amsgrad"] and "bitsandbytes" in out["errors"]["clipping"]
+    assert (
+        "amsgrad" in out["errors"]["amsgrad"] and "percentile_clipping" in out["errors"]["clipping"]
+    )
+    assert "bitsandbytes" in out["errors"]["clipping_ademamix"]
     assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lamb"]
     assert "8-bit state" in out["sgd_resume"]
     assert out["transposed"] == ["torch.uint8", True]

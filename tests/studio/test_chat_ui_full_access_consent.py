@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _en_catalog import en_string  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[1]
@@ -107,10 +111,16 @@ def test_the_full_access_dialog_is_built_from_those_parts(constant):
 def test_the_dialog_still_says_what_it_asks_consent_for():
     dialog = _full_access_dialog_source()
     title = re.search(r"<AlertDialogTitle\b[^>]*>(.*?)</AlertDialogTitle>", dialog, re.S)
-    assert title and "Full access" in title.group(
+    assert title and 't("permissionMenu.fullAccess.title")' in title.group(
         1
     ), "the consent title no longer names Full access"
-    assert "sandbox" in dialog, "the consent dialog no longer warns that the sandbox is turned off"
+    assert (
+        en_string("permissionMenu.fullAccess.title") == "Turn on Full access?"
+    ), "the consent title no longer names Full access"
+    assert (
+        't("permissionMenu.fullAccess.description")' in dialog
+        and "outside the sandbox, including:" in en_string("permissionMenu.fullAccess.description")
+    ), "the consent dialog no longer warns that the sandbox is turned off"
 
 
 def _pill_source() -> str:
@@ -118,7 +128,7 @@ def _pill_source() -> str:
     source = _read(_PERMISSION_SELECT)
     start = source.find("export function PermissionModeComposerPill")
     assert start != -1, f"{_PERMISSION_SELECT.name} no longer defines PermissionModeComposerPill"
-    label = source.find('aria-label="Permission level for tool calls"', start)
+    label = source.find('aria-label={t("permissionMenu.triggerLabel")}', start)
     assert label != -1, "the composer pill lost the aria-label the step finds it by"
     return source[source.rfind("<button", start, label) : source.find(">", label)]
 

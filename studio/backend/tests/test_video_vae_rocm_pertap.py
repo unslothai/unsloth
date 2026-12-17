@@ -287,7 +287,7 @@ def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, "AutoencoderKLLTX2Video", None)
     if cls is None:
-        pytest.skip("diffusers without AutoencoderKLLTX2Video")
+        pytest.skip(reason = "diffusers older than the LTX-2 VAE (no AutoencoderKLLTX2Video)")
     from core.inference.video_ltx2 import _VIDEO_VAE_CONFIG
 
     cfg = dict(_VIDEO_VAE_CONFIG)
@@ -302,7 +302,7 @@ def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
     try:
         vae = cls(**{k: v for k, v in cfg.items() if not k.startswith("_")}).eval()
     except TypeError as exc:
-        pytest.skip(f"diffusers LTX-2 VAE config drift: {exc}")
+        pytest.skip(reason = f"diffusers LTX-2 VAE constructor rejects the Studio config: {exc}")
     z = torch.randn(1, 8, 2, 2, 2)
     with torch.no_grad():
         ref = vae.decode(z, return_dict = False)[0]
@@ -383,3 +383,87 @@ def test_compiled_kill_switch_flip_does_not_recompile(monkeypatch, engage_on_cpu
         assert counter.frame_count == 1
     finally:
         torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("causal", [False, True])
+@pytest.mark.parametrize("length,chunk", [(1, 1), (5, 1), (5, 2), (5, 8)])
+def test_ltx_replicated_edges_match_padded_pertap(
+    engage_on_cpu, monkeypatch, causal, length, chunk
+):
+    from core.inference import diffusion_vae_noclone
+
+    class LTX2VideoCausalConv3d(torch.nn.Module):
+        kernel_size = (3, 3, 3)
+
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv3d(4, 4, 3, padding = (0, 1, 1), groups = 2)
+            self.stock = 0
+
+        def forward(
+            self,
+            hidden_states,
+            causal = True,
+        ):
+            self.stock += 1
+            left = 2 if causal else 1
+            return self.conv(F.pad(hidden_states, (0, 0, 0, 0, left, 2 - left), mode = "replicate"))
+
+    monkeypatch.setattr(P, "platform_applies", lambda torch: True)
+    monkeypatch.setattr(diffusion_vae_noclone, "_sha", lambda fn: "cccfd18730efcce3")
+    monkeypatch.setattr(P, "CHUNK_BYTES", chunk * 2 * 4 * 6 * 7 * 4)
+    vae = AutoencoderKLLTX2Video()
+    layer = vae.decoder = LTX2VideoCausalConv3d()
+    x = torch.randn(2, 4, length, 6, 7)
+    with torch.no_grad():
+        monkeypatch.setenv(P.LTX_EDGES_ENV, "0")
+        assert P.install(vae) == 1
+        ref = layer(x, causal)
+        monkeypatch.delenv(P.LTX_EDGES_ENV)
+        assert P.install(vae) == 1
+        assert torch.equal(layer(x, causal), ref)
+        assert layer.stock == 1 and P.pertap_calls(vae) == 2
+        seen = []
+        layer.conv.register_forward_pre_hook(lambda mod, args: seen.append(args[0].shape[2]))
+        assert torch.equal(layer(x, causal), ref)
+        assert layer.stock == 2 and seen == [length + 2]
+        assert P.ltx_edge_calls(vae) == 1
+
+
+@pytest.mark.parametrize("causal", [False, True])
+def test_ltx2_decoder_edges_bit_identical(monkeypatch, engage_on_cpu, causal):
+    """The real diffusers LTX-2 decoder: every causal conv reads its edge frames in place, output bit-identical."""
+    diffusers = pytest.importorskip("diffusers")
+    cls = getattr(diffusers, "AutoencoderKLLTX2Video", None)
+    if cls is None:
+        pytest.skip(reason = "diffusers older than the LTX-2 VAE (no AutoencoderKLLTX2Video)")
+    from core.inference.video_ltx2 import _VIDEO_VAE_CONFIG
+
+    cfg = dict(_VIDEO_VAE_CONFIG)
+    cfg.update(
+        block_out_channels = (8, 16, 32, 32),
+        decoder_block_out_channels = (8, 16, 16, 32),
+        layers_per_block = (1, 1, 1, 1, 1),
+        decoder_layers_per_block = (1, 1, 1, 1, 1),
+        latent_channels = 8,
+        decoder_causal = causal,
+    )
+    torch.manual_seed(0)
+    try:
+        vae = cls(**{k: v for k, v in cfg.items() if not k.startswith("_")}).eval()
+    except TypeError as exc:
+        pytest.skip(reason = f"diffusers LTX-2 VAE constructor rejects the Studio config: {exc}")
+    z = torch.randn(1, 8, 3, 2, 2)
+    _set_platform(monkeypatch, "win32", "7.14", "2.11.0+rocm7.14.0")
+    with torch.no_grad():
+        monkeypatch.setenv(P.LTX_EDGES_ENV, "0")
+        P.install(vae)
+        ref = vae.decode(z, return_dict = False)[0]
+        assert P.ltx_edge_calls(vae) == 0
+        monkeypatch.delenv(P.LTX_EDGES_ENV)
+        P.install(vae)
+        y = vae.decode(z, return_dict = False)[0]
+    layers = [m for m in vae.decoder.modules() if type(m).__name__ == "LTX2VideoCausalConv3d"]
+    assert layers and all("forward" in m.__dict__ for m in layers if m.kernel_size[0] == 3)
+    assert P.ltx_edge_calls(vae) == sum(m.kernel_size[0] == 3 for m in layers) > 0
+    assert torch.equal(y, ref)

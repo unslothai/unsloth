@@ -1331,7 +1331,7 @@ def _host(
         lambda *, reachable = True: None if vendors is None else set(vendors),
     )
     monkeypatch.setattr(amd_hw.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(amd_hw, "_rocm_tools_installed", lambda: rocm_tools)
+    monkeypatch.setattr(amd_hw, "_rocm_detectable", lambda: rocm_tools)
     monkeypatch.setattr(amd_hw, "amd_closed_nodes_block_the_runtime", lambda **k: nodes_block)
     monkeypatch.setattr(amd_hw, "amd_node_permission_hint", lambda **k: hint)
     return {option["backend"]: option for option in upd.get_backend_status()["options"]}
@@ -1344,7 +1344,7 @@ def test_rocm_on_an_amd_card_without_rocm_installed_says_install_rocm(monkeypatc
     assert rocm["available"] is False
     assert rocm["applies_to_host"] is True
     assert rocm["unavailable_reason"] == "rocm_not_installed"
-    assert "Install ROCm" in rocm["unavailable_hint"]
+    assert "install ROCm" in rocm["unavailable_hint"]
     # The resolver's own message still reaches the API.
     assert rocm["unavailable_detail"] == "no rocm prebuilt bundle attempts were available"
     assert options["cuda"]["applies_to_host"] is True
@@ -1396,7 +1396,7 @@ def test_unknown_gpus_keep_unavailable_gpu_backends_hidden(monkeypatch, tmp_path
 
 def test_the_rocm_blocker_is_linux_only(monkeypatch):
     monkeypatch.setattr(amd_hw.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(amd_hw, "_rocm_tools_installed", lambda: False)
+    monkeypatch.setattr(amd_hw, "_rocm_detectable", lambda: False)
 
     assert amd_hw.rocm_runtime_blocker() is None
 
@@ -1778,3 +1778,31 @@ def test_the_backend_route_passes_the_reuse_window_only_when_asked(monkeypatch):
         {"force_refresh": True, "max_age": None},
         {"force_refresh": True, "max_age": 120},
     ]
+
+
+@pytest.mark.parametrize(
+    ("tools", "opt_rocm", "kfd", "expected"),
+    [
+        ((), (), [], False),
+        (("amd-smi",), (), [], True),
+        ((), ("amd-smi",), [], True),
+        ((), ("rocminfo",), [], True),
+        ((), (), ["gfx1201"], True),
+        ((), (), None, False),
+    ],
+)
+def test_rocm_detectable_matches_what_the_resolver_accepts(
+    monkeypatch, tmp_path, tools, opt_rocm, kfd, expected
+):
+    for var in ("HIP_PATH", "ROCM_PATH"):
+        monkeypatch.delenv(var, raising = False)
+    monkeypatch.setattr(
+        amd_hw.shutil, "which", lambda name: f"/usr/bin/{name}" if name in tools else None
+    )
+    monkeypatch.setattr(
+        amd_hw.os,
+        "access",
+        lambda path, mode: any(path == f"/opt/rocm/bin/{name}" for name in opt_rocm),
+    )
+    monkeypatch.setattr(amd_hw, "amd_kfd_gpu_gfx_targets", lambda *a, **k: kfd)
+    assert amd_hw._rocm_detectable() is expected

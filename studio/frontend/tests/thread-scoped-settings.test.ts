@@ -17,10 +17,10 @@ import {
 test("a full snapshot survives the round trip", () => {
   const settings = sanitizeThreadScopedSettings({
     reasoningEnabled: true,
+    codexFastMode: true,
     reasoningEffort: "high",
     toolsEnabled: true,
     codeToolsEnabled: false,
-    imageToolsEnabled: false,
     webFetchToolsEnabled: true,
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
@@ -35,10 +35,10 @@ test("a full snapshot survives the round trip", () => {
 
   assert.deepEqual(settings, {
     reasoningEnabled: true,
+    codexFastMode: true,
     reasoningEffort: "high",
     toolsEnabled: true,
     codeToolsEnabled: false,
-    imageToolsEnabled: false,
     webFetchToolsEnabled: true,
     deepResearchEnabled: false,
     mcpEnabledForChat: false,

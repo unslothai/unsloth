@@ -288,8 +288,7 @@ TEMPLATE """
 {{ end }}{{ .Prompt }} [/INST]
 {{- end }} {{ .Response }}
 {{- if .Response }}</s>
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "[INST]"
 PARAMETER stop "[/INST]"
 PARAMETER stop "[PREFIX]"
@@ -633,8 +632,8 @@ TEMPLATE """{{ if .Messages }}
 {{- if .Tools }}
 
 You are a helpful assistant with tool calling capabilities. When you receive a tool call response, use the output to format an answer to the original use question.
-{{- end }}
 {{- end }}<|eot_id|>
+{{- end }}
 {{- range $i, $_ := .Messages }}
 {{- $last := eq (len (slice $.Messages $i)) 1 }}
 {{- if eq .Role "user" }}<|start_header_id|>user<|end_header_id|>
@@ -652,12 +651,12 @@ Respond in the format {"name": function name, "parameters": dictionary of argume
 {{ end }}
 {{- else if eq .Role "assistant" }}<|start_header_id|>assistant<|end_header_id|>
 {{- if .ToolCalls }}
-
-{{- range .ToolCalls }}{"name": "{{ .Function.Name }}", "parameters": {{ .Function.Arguments }}}{{ end }}
+{{ range .ToolCalls }}
+{"name": "{{ .Function.Name }}", "parameters": {{ .Function.Arguments }}}{{ end }}
 {{- else }}
 
-{{ .Content }}{{ if not $last }}<|eot_id|>{{ end }}
-{{- end }}
+{{ .Content }}
+{{- end }}{{ if not $last }}<|eot_id|>{{ end }}
 {{- else if eq .Role "tool" }}<|start_header_id|>ipython<|end_header_id|>
 
 {{ .Content }}<|eot_id|>{{ if $last }}<|start_header_id|>assistant<|end_header_id|>
@@ -772,8 +771,7 @@ TEMPLATE """<|start_header_id|>system<|end_header_id|>
 
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<|start_header_id|>"
 PARAMETER stop "<|end_header_id|>"
 PARAMETER stop "<|eot_id|>"
@@ -1107,8 +1105,7 @@ TEMPLATE """{{- $systemPromptAdded := false }}
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<end_of_turn>"
 PARAMETER top_k 64
 PARAMETER top_p 0.95
@@ -1419,12 +1416,11 @@ TEMPLATE """
 {{- if eq $msg.Role "user" }}{{ $lastUserIdx = $idx }}{{ end -}}
 {{- end }}
 {{- if or .System .Tools }}<|im_start|>system
-{{ if .System }}
-{{ .System }}
+{{ if .System }}{{ .System }}
 {{- end }}
-{{- if .Tools }}
+{{- if .Tools }}{{ if .System }}
 
-# Tools
+{{ end }}# Tools
 
 You may call one or more functions to assist with the user query.
 
@@ -1463,8 +1459,7 @@ For each function call, return a json object with function name and arguments wi
 {{ end }}
 {{- if and (ne .Role "assistant") $last }}<|im_start|>assistant
 {{ end }}
-{{- end }}
-"""
+{{- end }}"""
 '''
 
 OLLAMA_TEMPLATES["qwen3-instruct"] = qwen3_ollama

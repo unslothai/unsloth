@@ -5116,6 +5116,44 @@ def test_a_weightless_probe_never_runs_the_evaluations_its_model_asks_for(monkey
     assert mx.get_peak_memory() >= 2**28
 
 
+@_NEEDS_MLX
+@pytest.mark.parametrize("first_out", [0, 1])
+def test_evaluation_is_mlxs_own_once_the_last_weightless_forward_ends(first_out):
+    import threading
+
+    import mlx.core as mx
+
+    originals = (mx.eval, mx.async_eval)
+    opened = [threading.Event() for _ in range(2)]
+    release = [threading.Event() for _ in range(2)]
+    deferred = [None, None]
+
+    def probe(i):
+        with mm.weightless_forward():
+            opened[i].set()
+            release[i].wait(5)
+            before, weights = mx.get_active_memory(), mx.ones((64, 1024, 1024))
+            mx.eval(weights)
+            deferred[i] = mx.get_active_memory() - before < weights.nbytes
+
+    def wrapped():
+        return mx.eval is not originals[0] and mx.async_eval is not originals[1]
+
+    threads = [threading.Thread(target = probe, args = (i,)) for i in range(2)]
+    for thread, event in zip(threads, opened):
+        thread.start()
+        assert event.wait(5)
+    assert wrapped()
+    for i in (first_out, 1 - first_out):
+        release[i].set()
+        threads[i].join(5)
+        assert not threads[i].is_alive() and wrapped() is (i == first_out)
+    assert deferred == [True, True]
+    with pytest.raises(RuntimeError), mm.weightless_forward():
+        raise RuntimeError
+    assert mx.eval is originals[0] and mx.async_eval is originals[1]
+
+
 @pytest.mark.skipif(not _HAVE_MLX, reason = "resolves an mlx-vlm architecture")
 def test_a_text_model_only_mlx_vlm_builds_is_sized_on_mlx_vlm_and_served_as_text(monkeypatch):
     zoo, asked = _types.ModuleType("unsloth_zoo.mlx.loader"), []
@@ -5167,6 +5205,37 @@ class TestKvBytes:
         assert mm._declines_to_chunk(type("M", (), {"no_chunked_prefill": True}), object())
         assert mm._declines_to_chunk(object, type("T", (), {"no_chunked_prefill": True})())
         assert not mm._declines_to_chunk(object, object())
+
+    def test_a_policy_that_prefills_image_prompts_whole_declines_to_chunk(self):
+        class Gemma3:
+            def chunked_prefill_policy(
+                self,
+                *,
+                input_ids = None,
+                draft_model = None,
+                prefill_kwargs = None,
+                **kwargs,
+            ):
+                return not prefill_kwargs["has_image_tokens"]
+
+        class Always:
+            def chunked_prefill_policy(self, **kwargs):
+                return True
+
+        class Broken:
+            def chunked_prefill_policy(self, **kwargs):
+                raise RuntimeError("needs input_ids")
+
+        assert mm._declines_to_chunk(object, Gemma3())
+        assert mm._declines_to_chunk(object, type("W", (), {"language_model": Gemma3()})())
+        assert not mm._declines_to_chunk(object, Always())
+        assert not mm._declines_to_chunk(object, Broken())
+        assert mm._declines_to_chunk(object, type("W", (Always,), {"language_model": Gemma3()})())
+        token = mm._DROPS_VISION.set(True)
+        try:
+            assert not mm._declines_to_chunk(object, Gemma3())
+        finally:
+            mm._DROPS_VISION.reset(token)
 
     def test_a_cache_converted_before_prefill_is_never_charged_at_full_width(self):
         plan = [_GROWING, _RECURRENT]
@@ -6108,6 +6177,22 @@ class TestPricingALoad:
                 return mm.mlx_weight_bytes(str(tmp_path), dict(config, model_type = "toy"))
 
         assert [price(off) // mm._runtime_dtype().size for off in (False, True)] == [6240, 4160]
+        assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
+
+        class Drops(nn.Module):
+            def sanitize(self, weights):
+                return {
+                    k: v
+                    for k, v in weights.items()
+                    if hasattr(self, "vision_tower") or "vision" not in k
+                }
+
+        def dropping(*_):
+            model = Drops()
+            model.language_model, model.vision_tower = nn.Linear(64, 64), nn.Linear(64, 32)
+            return model
+
+        monkeypatch.setattr(mm, "_whole_model", dropping)
         assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
 
     def test_shards_that_name_nothing_the_architecture_has_are_not_priced_from_it(self, tmp_path):

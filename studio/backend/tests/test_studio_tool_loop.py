@@ -1034,6 +1034,28 @@ def test_usage_is_summed_into_one_chunk(executed):
     assert usages[0]["context_tokens"] == 27
 
 
+def test_timings_on_the_finish_chunk_reach_the_usage_summary(executed):
+    """Strata sends llama.cpp's timings on the finish chunk and usage on its own chunk after it."""
+    timings = {"predicted_n": 7, "predicted_ms": 70.0, "predicted_per_second": 100.0}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop", timings = timings),
+                _usage_line(20, 7),
+                _DONE,
+            ]
+        ]
+    )
+    summary = [
+        json.loads(line[6:])
+        for line in _run(transport)
+        if line.startswith("data: {") and '"usage"' in line
+    ]
+    assert len(summary) == 1
+    assert summary[0]["timings"] == timings
+
+
 def _usage_line(prompt, completion, **extra):
     usage = {
         "prompt_tokens": prompt,
@@ -2335,6 +2357,39 @@ def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):
     )
     _run(transport, tools = [search])
     assert transport.requests[1]["tools"] == [search, ping]
+
+
+def test_a_searched_mcp_tool_called_as_text_is_healed(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda args: [ping])
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping for name in names}
+    )
+    search_call = {
+        "index": 0,
+        "id": "search",
+        "function": {"name": "mcp_tool_search", "arguments": '{"query":"ping"}'},
+    }
+    transport = FakeTransport(
+        [
+            [_sse({"tool_calls": [search_call]}), _sse(finish = "tool_calls"), _DONE],
+            [
+                _sse(
+                    {
+                        "content": '<tool_call>{"name": "mcp__srv1__ping", "arguments": {}}</tool_call>'
+                    }
+                ),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [search])
+    assert [call["name"] for call in executed][-1] == "mcp__srv1__ping"
 
 
 def test_each_python_call_runs_with_the_analysis_its_own_classification_made(executed, monkeypatch):

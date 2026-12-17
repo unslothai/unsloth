@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import {
+  characterOutbound,
+  prepareCharacterCountRun,
+  prepareCharacterRun,
+  resolveCharacterTurn,
+} from "@/features/characters/chat-runtime";
+import { speakerModelRun } from "@/features/characters/speaker-model-run";
+import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
+import type { ModelStamp } from "../model-switch";
+import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
@@ -25,7 +36,8 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken, refreshSession } from "@/features/auth";
+import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
@@ -124,6 +136,7 @@ import {
 import {
   answerTextFromParts,
   extractSearchImages,
+  imageTitleNamesSubject,
   isSearchImageEntry,
   isSearchImagesToolResult,
   missingListSubjects,
@@ -159,6 +172,7 @@ import {
   ggufCompactionRequestFields,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
+import { localCompactionFields, localSamplingFields } from "../utils/local-request-fields";
 import { resolveModelCatalogEntry } from "../model-catalog";
 import { prepareComparePaneRun } from "../compare-run-ownership";
 import {
@@ -190,6 +204,12 @@ import {
   withPriorServerTimings,
   withPriorTiming,
 } from "../utils/continued-timing";
+import {
+  consumeServerTimingChunk,
+  createStreamTimingState,
+  resolveStreamServerTimings,
+  type StreamTimingChunk,
+} from "../utils/server-timings";
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
@@ -302,6 +322,23 @@ import {
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
+import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
+import { useCreateImageStore } from "../stores/create-image-store";
+import {
+  createImageGeneratorForTurn,
+  createImageModelReady,
+  localCreateImageSwapAllowed,
+} from "../create-image-ready";
+import {
+  createImageTurnTools,
+  ensureUnslothToolsServer,
+  withLocalCreateImage,
+} from "../create-image-mode";
+import {
+  createMcpServer,
+  listMcpServers,
+  updateMcpServer,
+} from "./mcp-servers-api";
 import { useGlobalSystemPromptStore } from "../stores/global-system-prompt-store";
 import { ragScopeContextLength } from "./rag-context-length";
 import {
@@ -324,6 +361,7 @@ import {
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
+  noteLoadedModelReasoningMode,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -340,6 +378,12 @@ import {
   replayMaxTokensCap,
 } from "../presets/preset-policy";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+  resolveReasoningEnabledOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
@@ -477,6 +521,7 @@ import {
   listGgufVariants,
   LoadModelError,
   loadModel,
+  newResumableStreamId,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
@@ -530,6 +575,33 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+/** A dropped connection no longer ends the server's reply, so Stop ends it by stream id. */
+function resumableLegacyStream(): { id: string; stop: () => void } {
+  const id = newResumableStreamId();
+  let refreshed = false;
+  const stop = async (attempt = 0): Promise<void> => {
+    try {
+      // Plain fetch, as for the legacy cancel: a 401 must not log the user out mid-stop.
+      const token = getAuthToken();
+      const response = await fetch(apiUrl(`/v1/chat/completions/resume/${id}`), {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        keepalive: true,
+      });
+      // A phone asleep past its token's lifetime still has to stop the reply.
+      if (response.status === 401 && !refreshed) {
+        refreshed = true;
+        if (await refreshSession()) return stop(attempt);
+      }
+      if (response.status < 500) return;
+    } catch {
+      // Offline: retry below.
+    }
+    if (attempt < 20) setTimeout(() => void stop(attempt + 1), Math.min(1_000 * 2 ** attempt, 30_000));
+  };
+  return { id, stop: () => void stop() };
+}
 
 /** Say what an automatic chat load unloaded to make room, e.g. the speech model read aloud uses. */
 function reportEvicted(loadResp: unknown): void {
@@ -911,14 +983,6 @@ async function updateStoredChatThreadEventually(
     if (updated) return;
     await wait(50);
   }
-}
-
-function estimateTokenCount(text: string): number | undefined {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return Math.max(1, Math.round(trimmed.length / 4));
 }
 
 function buildTiming(
@@ -1992,6 +2056,49 @@ function findLatestUserImageBase64(messages: RunMessages): string | undefined {
   return undefined;
 }
 
+// Replaces array entries, never message objects, so the saved chat can return to vision.
+function omitEarlierImages(messages: RunMessage[]): boolean {
+  let end = messages.length - 1;
+  while (end >= 0 && messages[end]?.role !== "user") end -= 1;
+  while (end > 0 && messages[end - 1]?.role !== "assistant") end -= 1;
+  let omitted = false;
+  const keep = (part: { type: string }) => {
+    if (part.type !== "image") return true;
+    omitted = true;
+    return false;
+  };
+  for (let i = 0; i < end; i += 1) {
+    const message = messages[i]!;
+    const content = message.content.filter(keep);
+    messages[i] = {
+      ...message,
+      // An emptied assistant is dropped by passthrough, leaving two user turns adjacent.
+      content:
+        content.length || !message.content.length
+          ? content
+          : [{ type: "text", text: "[image omitted: this model cannot view images]" }],
+      ...("attachments" in message && message.attachments
+        ? {
+            attachments: message.attachments.map((attachment) => ({
+              ...attachment,
+              content: attachment.content?.filter(keep),
+            })),
+          }
+        : {}),
+    } as RunMessage;
+  }
+  return omitted;
+}
+
+function hasImagePart(messages: RunMessages): boolean {
+  const image = (part: { type: string }) => part.type === "image";
+  return messages.some((raw) => {
+    const message = modelVisibleMessage(raw);
+    return message.content.some(image) ||
+      ("attachments" in message && message.attachments?.some((a) => a.content?.some(image)));
+  });
+}
+
 function extractAudioPartBase64(
   part: { type: string } | null | undefined,
 ): string | undefined {
@@ -2348,6 +2455,8 @@ export async function buildLocalTokenCountHistory(
 ): Promise<{
   messages: OpenAIChatMessage[];
   studio_tool_history?: true;
+  /** A character chat: its extras must ask for rolling compaction, as the reply does. */
+  rolling: boolean;
 }> {
   const runtimeState = useChatRuntimeStore.getState();
   const { params } = runtimeState;
@@ -2361,11 +2470,34 @@ export async function buildLocalTokenCountHistory(
     uncapped: compactingLlamaCppChat(runtimeState),
   });
   const survivingMessages = pruneOutboundHistory(messages, true);
-  const outboundMessages = survivingMessages
+  if (!localTargetReadsImages(runtimeState)) omitEarlierImages(survivingMessages);
+  // Counted as it would be sent, so a character chat's meter includes the cards.
+  const characterRun = await prepareCharacterCountRun(rawMessages, threadId, survivingMessages);
+  const outboundMessages = characterOutbound(characterRun, survivingMessages)
     .flatMap((message) => toOpenAIMessages(message, true))
     .filter((message): message is NonNullable<typeof message> =>
       Boolean(message),
     );
+  const combinedSystemPrompt = characterRun
+    ? await withProjectInstructions(threadId, characterRun.system, undefined, { agentsMd: true })
+    : await localCountChatInstructions(threadId, params);
+  if (combinedSystemPrompt) {
+    prependSystemPrompt(outboundMessages, combinedSystemPrompt);
+  }
+
+  return {
+    messages: outboundMessages as OpenAIChatMessage[],
+    ...studioToolHistoryRequestFieldsAfterReplay(
+      survivingMessages as unknown as ToolHistoryMessage[],
+    ),
+    rolling: characterRun != null,
+  };
+}
+
+async function localCountChatInstructions(
+  threadId: string | undefined,
+  params: { systemPrompt?: unknown; systemVariables?: unknown },
+): Promise<string> {
   const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
     typeof params.systemPrompt === "string"
@@ -2377,27 +2509,7 @@ export async function buildLocalTokenCountHistory(
           clock,
         )
       : "";
-  const projectId = await resolveProjectId(threadId);
-  const [projectInstructions, agentsMd] = await Promise.all([
-    resolveProjectInstructions(projectId),
-    resolveAgentsMd(projectId),
-  ]);
-  const combinedSystemPrompt = composeChatInstructions({
-    agentsMd,
-    projectInstructions,
-    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
-    systemPrompt: safeSystemPrompt,
-  });
-  if (combinedSystemPrompt) {
-    prependSystemPrompt(outboundMessages, combinedSystemPrompt);
-  }
-
-  return {
-    messages: outboundMessages as OpenAIChatMessage[],
-    ...studioToolHistoryRequestFieldsAfterReplay(
-      survivingMessages as unknown as ToolHistoryMessage[],
-    ),
-  };
+  return withProjectInstructions(threadId, safeSystemPrompt, undefined, { agentsMd: true, clock });
 }
 
 /** The reasoning fields a completion would send: llama-server falls back to load-time
@@ -2439,10 +2551,16 @@ export function buildLocalTokenCountReasoning(
   };
 }
 
+// Never for a temporary chat: discarding it deletes nothing, so its tasks would outlive their card.
+function offersBackgroundTasks(threadId: string | null | undefined): boolean {
+  return !!threadId && !isThreadIncognito(threadId);
+}
+
 /** The tool flags a completion would send, so the count includes the schemas and the action nudge. */
 export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
+  rolling = false,
 ): Promise<Record<string, unknown>> {
   const state = useChatRuntimeStore.getState();
   const {
@@ -2469,18 +2587,7 @@ export async function buildLocalTokenCountExtras(
   const threadField = {
     ...(threadId ? { thread_id: threadId } : {}),
     max_tokens: state.params.maxTokens,
-    ...ggufCompactionRequestFields({
-      isGguf: isServedByLlamaCpp({
-        loadedIsGguf: state.loadedIsGguf,
-        activeGgufVariant: state.activeGgufVariant,
-        activeNativePathToken: state.activeNativePathToken,
-        checkpoint: state.params.checkpoint,
-      }),
-      isMlx: state.loadedIsMlx === true,
-      isManagedEngine: state.loadedEngine !== "auto",
-      isNpu: isNpuModelId(state.params.checkpoint),
-      autoCompactEnabled: state.autoCompactEnabled,
-    }),
+    ...localCompactionFields(state, rolling),
   };
   if (!supportsTools) {
     return {
@@ -2508,7 +2615,10 @@ export async function buildLocalTokenCountExtras(
   );
   const browserTools = browserAgentToolsForTurn();
   const computerTools = computerUseToolsForTurn();
-  const localMediaTools = localMediaToolsForTurn(state);
+  const localMediaTools = localMediaToolsForTurn({
+    ...state,
+    createImageEnabled: useCreateImageStore.getState().enabled,
+  });
   if (
     !toolsEnabled &&
     !codeToolsEnabled &&
@@ -2538,6 +2648,7 @@ export async function buildLocalTokenCountExtras(
     sandbox_level: sandboxLevel,
     // Off suppresses the loop, and the relay renders no schemas or nudge: same zero.
     max_tool_calls_per_message: maxToolCallsPerMessage,
+    background_tool_calls: offersBackgroundTasks(threadId),
     // Full access changes tool descriptions and adds a nudge, so the count needs the flag.
     bypass_permissions: bypassPermissions,
     enabled_tools: [
@@ -2551,6 +2662,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
     ],
     mcp_enabled: mcpEnabledForChat,
+    ...mcpServerScope(threadId),
     ...(sessionId ? { session_id: sessionId } : {}),
     // Top level, not in rag_scope: archived threads add search_conversation regardless of RAG.
     ...threadField,
@@ -2674,18 +2786,63 @@ export async function resolveChatInstructions(
           clock,
         )
       : "";
+  return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
+}
+
+/** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
+function mcpServerScope(threadId: string | null | undefined): { mcp_server_ids?: string[] } {
+  const ids = assistantMcpServerIds(threadId);
+  return ids ? { mcp_server_ids: ids } : {};
+}
+
+function displayModelName(id: string | null | undefined): string | undefined {
+  if (!id) return undefined;
+  return id.split(/[\\/]/).filter(Boolean).pop() ?? id;
+}
+
+export function projectInstructionsFor(threadId: string, systemPrompt = ""): Promise<string> {
+  return withProjectInstructions(threadId, systemPrompt, undefined, { agentsMd: true });
+}
+
+type InstructionParts = Omit<Parameters<typeof composeChatInstructions>[0], "systemPrompt">;
+
+/** What a character chat's send puts ahead of its prompt, part by part (for View prompt). */
+export function characterInstructionParts(threadId: string): Promise<InstructionParts> {
+  return instructionParts(threadId, undefined, { agentsMd: true });
+}
+
+/** The thread's project instructions (and AGENTS.md when asked) ahead of a system prompt already resolved. */
+async function withProjectInstructions(
+  threadId: string | undefined,
+  systemPrompt: string,
+  readThreadRecord?: ThreadRecordReader,
+  // clock: the instant the system prompt was resolved with, so the global prompt matches it.
+  opts?: { agentsMd?: boolean; clock?: Date },
+): Promise<string> {
+  return composeChatInstructions({
+    ...(await instructionParts(threadId, readThreadRecord, opts)),
+    systemPrompt,
+  });
+}
+
+async function instructionParts(
+  threadId: string | undefined,
+  readThreadRecord?: ThreadRecordReader,
+  opts?: { agentsMd?: boolean; clock?: Date },
+): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
   const [projectInstructions, agentsMd] = await Promise.all([
     // Copies and exports need the saved instructions even when the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
-  return composeChatInstructions({
+  return {
     agentsMd,
     projectInstructions,
-    globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt(clock) : "",
-    systemPrompt: safeSystemPrompt,
-  });
+    globalSystemPrompt: opts?.agentsMd
+      ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
+      : "",
+  };
 }
 
 // Answered once per thread and reused, so sandbox, RAG scope and instructions never mix two projects.
@@ -3079,10 +3236,32 @@ type AutoLoadOptions = {
   abortSignal?: AbortSignal;
 };
 
+function autoLoadReasoningEnabled(
+  loadResp: LoadModelResponse,
+  modelId: string,
+  loadPath = modelId,
+  catalogId?: string,
+): boolean {
+  const supportsReasoning = loadResp.supports_reasoning ?? false;
+  return resolveReasoningEnabledOnLoad({
+    reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+    supportsReasoning,
+    supportsReasoningOff: reasoningCapsFromLoad(loadResp).supportsReasoningOff,
+    pinned:
+      pinnedReasoningEnabled(loadPath) ??
+      pinnedReasoningEnabled(modelId) ??
+      pinnedReasoningEnabled(catalogId),
+    reloadingSameModel: false,
+    previousEnabled: false,
+    reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
+  });
+}
+
 function withLoadRecommendedSampling(
   current: InferenceParams,
   loadResp: LoadModelResponse,
   modelId: string,
+  reasoningEnabled: boolean,
 ): InferenceParams {
   const { activePresetSource, presetEditedKeys, activeGgufVariant } = useChatRuntimeStore.getState();
   return {
@@ -3096,7 +3275,7 @@ function withLoadRecommendedSampling(
     }),
     ...(loadResp.supports_reasoning
       ? recommendedValuesForPick(
-          resolveQwenThinkingParams(modelId, true, loadResp.gguf_variant ?? activeGgufVariant),
+          resolveQwenThinkingParams(modelId, reasoningEnabled, loadResp.gguf_variant ?? activeGgufVariant),
           activePresetSource,
           presetEditedKeys,
         )
@@ -3939,6 +4118,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       await ensureGpuDeviceCache();
     }
     let isDiffusion = false;
+    // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+    let diffusionUnknown = false;
     if (
       candidate.kind === "gguf" &&
       (config.selectedGpuIds != null || config.tensorParallel === true)
@@ -3953,17 +4134,17 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         recordCandidateFailure(failureLabel, cancelled);
         throw cancelled;
       }
-      isDiffusion = (
-        await fetchGgufStagedMetadata({
-          model_path: modelPath,
-          gguf_variant: candidate.ggufVariant,
-          hf_token: preparedToken.token,
-        }).catch((error: unknown) => {
-          // Same authFetch as validate and load, so a dead backend throws here first.
-          recordCandidateFailure(failureLabel, error);
-          throw error;
-        })
-      ).isDiffusion;
+      const staged = await fetchGgufStagedMetadata({
+        model_path: modelPath,
+        gguf_variant: candidate.ggufVariant,
+        hf_token: preparedToken.token,
+      }).catch((error: unknown) => {
+        // Same authFetch as validate and load, so a dead backend throws here first.
+        recordCandidateFailure(failureLabel, error);
+        throw error;
+      });
+      isDiffusion = staged.isDiffusion;
+      diffusionUnknown = staged.diffusionUnknown;
     }
     // The override may live only on the server, and nothing is resident at startup to inherit;
     // sanitized into an explicit list /load validates strictly.
@@ -4012,6 +4193,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIds,
             config.selectedGpuIndexKind,
             isDiffusion,
+            candidate.kind === "gguf" && !diffusionUnknown,
           )
         : null;
     // Reconciled against the raw pick: a ratio only applies to the GPU set it was saved with.
@@ -4133,6 +4315,13 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       // Self-gates on is_gguf (skips diffusion), so persists only for a real GGUF load.
       persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
       const loadedModelId = loadResp.model || modelPath;
+      const reasoningEnabled = autoLoadReasoningEnabled(
+        loadResp,
+        loadedModelId,
+        modelPath,
+        candidate.id,
+      );
+      noteLoadedModelReasoningMode(loadedModelId, reasoningEnabled, true);
       // The identity stays the backend's; the pin is recorded alongside it so a later reload finds the same directory.
       useChatRuntimeStore.setState({
         activeLoadId: modelPath === candidate.id ? null : modelPath,
@@ -4154,7 +4343,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       );
       store.setParams(
         {
-          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId),
+          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId, reasoningEnabled),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -4194,7 +4383,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
-          reasoningEnabled: loadResp.supports_reasoning ?? false,
+          reasoningEnabled,
           ...reasoningCapsFromLoad(loadResp),
           supportsPreserveThinking:
             loadResp.supports_preserve_thinking ?? false,
@@ -4273,7 +4462,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
-          reasoningEnabled: loadResp.supports_reasoning ?? false,
+          reasoningEnabled,
           ...reasoningCapsFromLoad(loadResp),
           supportsPreserveThinking:
             loadResp.supports_preserve_thinking ?? false,
@@ -4526,6 +4715,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       const defaultGpuIds = reconcilePersistedGpuIds(
         rt.selectedGpuIds,
         rt.selectedGpuIndexKind,
+        false,
+        true,
       );
       const request: LoadModelRequest = {
         model_path: DEFAULT_CHAT_MODEL_REPO,
@@ -4587,6 +4778,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       applyAutoLoadRuntimeState(options, () => {
         saveSpeculativeType(specSettings.speculativeType);
         persistGpuMemoryModeOnLoad(loadResp, rt.gpuMemoryMode);
+        const reasoningEnabled = autoLoadReasoningEnabled(loadResp, DEFAULT_CHAT_MODEL_REPO);
+        noteLoadedModelReasoningMode(DEFAULT_CHAT_MODEL_REPO, reasoningEnabled, true);
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {
@@ -4602,6 +4795,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
               store.params,
               loadResp,
               DEFAULT_CHAT_MODEL_REPO,
+              reasoningEnabled,
             ),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
@@ -4626,7 +4820,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
-          reasoningEnabled: loadResp.supports_reasoning ?? false,
+          reasoningEnabled,
           ...reasoningCapsFromLoad(loadResp),
           supportsPreserveThinking:
             loadResp.supports_preserve_thinking ?? false,
@@ -4940,6 +5134,8 @@ export function createOpenAIStreamAdapter(
           ) ?? undefined
         );
       };
+      // The chat keeps its own pick when a speaker's model answers.
+      let speakerChatModel: { checkpoint: string; variant: string | null } | undefined;
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
@@ -4950,8 +5146,8 @@ export function createOpenAIStreamAdapter(
         runModelPersisted = true;
         await persistChatModelSelection(
           resolvedThreadId,
-          modelId,
-          modelGgufVariant,
+          speakerChatModel?.checkpoint ?? modelId,
+          speakerChatModel ? speakerChatModel.variant : modelGgufVariant,
           runModelIntent,
         );
       };
@@ -5480,6 +5676,22 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
+      // Before params are read: the speaker's model replaces the chat's for this turn.
+      const characterTurn = await resolveCharacterTurn({
+        threadId: resolvedThreadId,
+        messages: rawMessages,
+        runConfig,
+        revalidate: true,
+      });
+      let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
+      let speakerServedModel: string | undefined;
+      if (characterTurn && !options.pairId) {
+        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal);
+        runtime = speaking.runtime;
+        speakerModelMeta = speaking.meta;
+        speakerChatModel = speaking.chatModel;
+        speakerServedModel = speaking.served;
+      }
       const { params } = runtime;
       if (
         options.pairId &&
@@ -5498,8 +5710,7 @@ export function createOpenAIStreamAdapter(
       const {
         supportsTools,
         toolsEnabled,
-        imageToolsEnabled,
-        mcpEnabledForChat,
+        mcpEnabledForChat: mcpPillOn,
         confirmToolCalls,
         bypassPermissions,
         permissionMode,
@@ -5559,14 +5770,6 @@ export function createOpenAIStreamAdapter(
       const supportsStudioToolsForThisTurn = isExternalRequest
         ? externalUsesStudioTools
         : supportsTools;
-      const selectedModelSummary = runtime.models.find(
-        (model) => model.id === params.checkpoint,
-      );
-      const externalApiKey =
-        externalRouting.kind === "external" ? externalRouting.apiKey : "";
-      const externalModelId =
-        externalRouting.kind === "external" ? externalRouting.modelId : "";
-
       // Image-generation flag; computed first so Gemini image mode can suppress Search/Code.
       const hostedImageGenerationForThisTurn = Boolean(
         externalProvider &&
@@ -5578,15 +5781,84 @@ export function createOpenAIStreamAdapter(
             externalProvider.apiType,
           ),
       );
+      let createImageServerId: string | null = null;
+      let createImageGenerator: string | null = null;
+      // A hosted image model keeps its own image_generation. Deep Research runs its own tools, so it wins.
+      // A queued turn sent with Create image off stays off, and turning it off before the turn runs wins too.
+      let createImageEnabled =
+        (queuedRunSettings?.createImageEnabled ?? true) &&
+        useCreateImageStore.getState().enabled &&
+        !deepResearchArmed;
+      const createImageOn =
+        createImageEnabled &&
+        supportsStudioToolsForThisTurn &&
+        !hostedImageGenerationForThisTurn;
+      // Not forced, so with no image model the turn answers in text; a resident video model still renders.
+      let createImageModelMissing = false;
+      const createImageHasNoModel = () => {
+        createImageModelMissing = true;
+        if (runtime.localVideoModelReady) return;
+        toast.info("No image model is loaded for Create image", {
+          description: "This reply is text only. Pick one from + > Create image.",
+        });
+      };
+      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
+        createImageGenerator = await createImageGeneratorForTurn();
+        // An Eject during the read wins.
+        if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+        else if (!createImageGenerator) createImageHasNoModel();
+      } else if (createImageOn) {
+        if ((await createImageModelReady()) === false) {
+          // An Eject during the read wins here too, or a resident video model would still be offered.
+          if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
+          else createImageHasNoModel();
+        } else {
+          try {
+            createImageServerId = await ensureUnslothToolsServer({
+              list: () => listMcpServers(),
+              create: (payload) => createMcpServer(payload),
+              enable: (id) => updateMcpServer(id, { isEnabled: true }),
+            });
+          } catch (error) {
+            toast.error("Couldn't turn on the built-in MCP server for Create image", {
+              description: error instanceof Error ? error.message : String(error),
+            });
+            clearSelectedImageEditReference();
+            throw error;
+          }
+          // An Eject during the setup wins too.
+          if (!useCreateImageStore.getState().enabled) {
+            createImageEnabled = false;
+            createImageServerId = null;
+          }
+        }
+      }
+      const mcpEnabledForChat = mcpPillOn || createImageServerId !== null;
+      const selectedModelSummary = runtime.models.find(
+        (model) => model.id === params.checkpoint,
+      );
+      const externalApiKey =
+        externalRouting.kind === "external" ? externalRouting.apiKey : "";
+      const externalModelId =
+        externalRouting.kind === "external" ? externalRouting.modelId : "";
+
+      // An image edit renders on its own turn without turning the global switch on.
       const imageGenerationEnabledForThisTurn =
-        imageToolsEnabled && hostedImageGenerationForThisTurn;
-      // Otherwise the Images pill renders on the image or video model loaded in Unsloth.
-      const localMediaTools = localMediaToolsForTurn({
-        imageToolsEnabled,
+        (createImageEnabled || selectedImageEditReference !== null) &&
+        hostedImageGenerationForThisTurn &&
+        !deepResearchArmed;
+      // Otherwise Create image renders on the image or video model loaded in Unsloth.
+      const residentMediaTools = localMediaToolsForTurn({
+        createImageEnabled,
         supportsBuiltinImageGeneration: hostedImageGenerationForThisTurn,
         supportsTools: supportsStudioToolsForThisTurn,
         localImageModelReady: runtime.localImageModelReady,
         localVideoModelReady: runtime.localVideoModelReady,
+      });
+      const localMediaTools = createImageTurnTools(residentMediaTools, {
+        serverId: createImageServerId,
+        modelMissing: createImageModelMissing,
+        generator: createImageGenerator,
       });
       // Per-model Search/Code allowances live in providerSupportsBuiltin*; this flag only signals image-mode.
       const geminiImageModeForThisTurn =
@@ -5661,6 +5933,23 @@ export function createOpenAIStreamAdapter(
         !isExternalRequest &&
         runtime.models.find((model) => model.id === runtime.params.checkpoint)
           ?.isGguf === false;
+      const imageModelLoaded = !!params.checkpoint && !runtime.modelLoading;
+      const imageGateReason = getImageInputUnavailableReason({
+        activeModel: runtime.models.find((m) => m.id === params.checkpoint),
+        isExternalModel: isExternalRequest,
+        externalSupportsVision: providerModelSupportsVision(
+          externalProvider?.providerType,
+          externalSelection?.modelId,
+        ),
+        externalModelLabel: externalSelection?.modelId ?? null,
+        loadedIsMultimodal: runtime.loadedIsMultimodal,
+        modelLoaded: imageModelLoaded,
+        loadError: runtime.lastModelLoadError,
+        visionDisabledByUser: runtime.loadedVisionDisabledByUser,
+        mmprojFallbackReason: runtime.mmprojFallbackReason,
+      });
+      const dropEarlierImages =
+        imageGateReason !== null && (isExternalRequest || imageModelLoaded);
       // Bound before building the envelope so dropped content is never stringified or reparsed.
       const messages = boundMcpImageResults(rawMessages, {
         readsImages: targetReadsImages,
@@ -5675,6 +5964,16 @@ export function createOpenAIStreamAdapter(
         externalSelection?.modelId,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
+      const omittedImages = dropEarlierImages && omitEarlierImages(survivingMessages);
+      // A character chat sends its own prompt: the cast's cards, the persona and the scene.
+      const characterRun = await prepareCharacterRun({
+        threadId: resolvedThreadId,
+        messages: survivingMessages,
+        turn: characterTurn,
+        model: speakerModelMeta,
+        modelName: displayModelName(speakerModelMeta?.model ?? externalSelection?.modelId ?? params.checkpoint),
+      });
+      const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
       const isGgufForCompaction = isServedByLlamaCpp({
         loadedIsGguf: runtime.loadedIsGguf,
         activeGgufVariant: runtime.activeGgufVariant,
@@ -5696,7 +5995,8 @@ export function createOpenAIStreamAdapter(
           ? withSandboxAttachmentPaths(survivingMessages)
           : { messages: survivingMessages, sandboxAttachments: [] };
       // The backend Gemini translator rebuilds functionCall/functionResponse parts from these.
-      let outboundMessages = renderedMessages
+      // A character chat's turns carry the speaker names, notes and turn instructions.
+      let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {
           const serialized = toOpenAIMessages(
             message,
@@ -5810,6 +6110,9 @@ export function createOpenAIStreamAdapter(
         : null;
       // The run's messages stop at the user turn, so the partial is appended here for the backend to resume.
       if (continuation) {
+        const resumedPartial = characterRun
+          ? characterRun.prefill(continuation.partial)
+          : continuation.partial;
         const geminiReplayTurns =
           isGeminiApiProviderType(externalProvider?.providerType)
             ? continuation.geminiReplayTurns
@@ -5824,11 +6127,11 @@ export function createOpenAIStreamAdapter(
             content: continuationCompaction
               ? [
                   continuationCompaction,
-                  ...(continuation.partial
-                    ? [{ type: "text" as const, text: continuation.partial }]
+                  ...(resumedPartial
+                    ? [{ type: "text" as const, text: resumedPartial }]
                     : []),
                 ]
-              : continuation.partial,
+              : resumedPartial,
             ...(resumedThought ? { reasoning_content: resumedThought } : {}),
             ...(continuation.thoughtParts && continuation.thoughtParts.length > 0
               ? {
@@ -5854,13 +6157,18 @@ export function createOpenAIStreamAdapter(
         }
       }
 
-      const combinedSystemPrompt = await resolveChatInstructions(
-        resolvedThreadId,
-        params.systemPrompt,
-        params.systemVariables,
-        readThreadRecord,
-        { agentsMd: true },
-      );
+      // A character chat in a project still answers to the project's instructions and AGENTS.md.
+      const combinedSystemPrompt = characterRun
+        ? await withProjectInstructions(resolvedThreadId, characterRun.system, readThreadRecord, {
+            agentsMd: true,
+          })
+        : await resolveChatInstructions(
+            resolvedThreadId,
+            params.systemPrompt,
+            params.systemVariables,
+            readThreadRecord,
+            { agentsMd: true },
+          );
       if (combinedSystemPrompt) {
         prependSystemPrompt(outboundMessages, combinedSystemPrompt);
       }
@@ -5949,6 +6257,9 @@ export function createOpenAIStreamAdapter(
         targetMessages.unshift({ role: "system", content: text });
       }
 
+      const generationUserMessage = [...survivingMessages]
+        .reverse()
+        .find((message) => message.role === "user");
       // Scan post-prune history so a refused user turn's image/audio does not gate or mis-attribute the next turn.
       const imageBase64 = findLatestUserImageBase64(survivingMessages);
       // A clip staged since would switch a continuation onto the uncontinuable audio path.
@@ -5971,28 +6282,13 @@ export function createOpenAIStreamAdapter(
         clearSelectedImageEditReference();
         throw new Error(reason);
       };
-      // Block any image for a non-vision model; switching models requires a new chat.
-      if (imageBase64) {
-        const activeModel = runtime.models.find(
-          (m) => m.id === params.checkpoint,
-        );
-        const imageGateReason = getImageInputUnavailableReason({
-          activeModel,
-          isExternalModel: isExternalRequest,
-          externalSupportsVision: providerModelSupportsVision(
-            externalProvider?.providerType,
-            externalSelection?.modelId,
-          ),
-          externalModelLabel: externalSelection?.modelId ?? null,
-          loadedIsMultimodal: runtime.loadedIsMultimodal,
-          modelLoaded: !!params.checkpoint && !runtime.modelLoading,
-          loadError: runtime.lastModelLoadError,
-          visionDisabledByUser: runtime.loadedVisionDisabledByUser,
-          mmprojFallbackReason: runtime.mmprojFallbackReason,
-        });
+      if (imageBase64 || hasImagePart(survivingMessages)) {
         if (imageGateReason) {
           blockAttachmentRun(imageGateReason);
         }
+      }
+      if (omittedImages) {
+        toast.info("This model cannot see earlier images. They remain in your chat.");
       }
       // Media attached before a model loaded skipped the add-time check; recorded audio is not counted.
       const attachedMediaReason = attachedMediaUnavailableReason({
@@ -6070,9 +6366,6 @@ export function createOpenAIStreamAdapter(
         takeThreadCompactionRequest(resolvedThreadId) &&
         (isGgufForCompaction || isMlxForCompaction || isNpuForCompaction ||
           isCloudForCompaction);
-      const generationUserMessage = [...survivingMessages]
-        .reverse()
-        .find((message) => message.role === "user");
       // Names the turn whose file changes /rewind can undo; a continuation reuses its turn's prompt.
       // A temporary chat keeps no file history.
       const userMessageIdField = userMessageIdRequestField(
@@ -6147,6 +6440,16 @@ export function createOpenAIStreamAdapter(
             }
           : {}),
       });
+      // Before the audio branch, which returns early: its replies are captioned too.
+      const modelStamp: ModelStamp = {
+        modelId: params.checkpoint,
+        ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
+        ...((externalSelection?.modelId ?? selectedModelSummary?.name)
+          ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
+          : {}),
+        providerType: externalProvider?.providerType ?? "local",
+        ...(externalProvider?.name ? { providerName: externalProvider.name } : {}),
+      };
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
@@ -6154,8 +6457,11 @@ export function createOpenAIStreamAdapter(
         void persistRunModel(params.checkpoint, runtime.activeGgufVariant);
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
+          // Group rounds read the speaker and plan off the reply, audio ones included.
+          const audioMetadata = { metadata: { custom: { modelStamp, ...roleplayCustom } } };
           yield {
             content: [{ type: "text" as const, text: "Generating audio..." }],
+            ...audioMetadata,
           };
 
           const result = await generateAudio(
@@ -6175,6 +6481,8 @@ export function createOpenAIStreamAdapter(
               ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
             },
             runSignal,
+            // A speech model would read the user's line or a turn instruction aloud as the reply.
+            { requireText: Boolean(characterRun) },
           );
 
           const audioUrl = `data:audio/wav;base64,${result.audio.data}`;
@@ -6185,6 +6493,7 @@ export function createOpenAIStreamAdapter(
                 text: `<audio-player src="${audioUrl}" />`,
               },
             ],
+            ...audioMetadata,
           };
         } catch (err) {
           if (!runSignal.aborted) {
@@ -6367,6 +6676,7 @@ export function createOpenAIStreamAdapter(
       let quoteCut = false;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
+        modelStamp,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -6393,6 +6703,7 @@ export function createOpenAIStreamAdapter(
           ),
         },
         ...generationCustom(),
+        ...roleplayCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
       // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
@@ -6438,6 +6749,7 @@ export function createOpenAIStreamAdapter(
         provenance?: ToolCallProvenance;
       };
       const toolCallParts: PositionedToolCallPart[] = [];
+      const googleReviews = new Map<string, AbortController>();
       // Ids reserved for id-less calls; cards mint before joining toolCallParts, risking duplicates.
       const reservedToolCallIds = new Set<string>();
       // Provider-sent ids; a split marks all but the last card to keep late ids off claimed calls.
@@ -6938,10 +7250,7 @@ export function createOpenAIStreamAdapter(
       }> = [];
       // Stamped as custom.anthropicRefusal to drive the history prune.
       let anthropicRefusalSeen = false;
-      let serverMetadata: {
-        usage?: ServerUsage;
-        timings?: ServerTimings;
-      } | null = null;
+      const serverTimingState = createStreamTimingState<ServerUsage, ServerTimings>();
       // Gate on the captured checkpoint and thread so a late write from provider A cannot repaint
       // the bar after a switch to B. A first turn is adopted onto an id mid-run and autosave moves
       // activeThreadId with it, so read the adopted key, or the bar stays blank for life.
@@ -6974,7 +7283,6 @@ export function createOpenAIStreamAdapter(
       };
       // llama.cpp output count, including reasoning.
       let windowCount: number | null = null;
-      let liveServerTimings: ServerTimings | undefined;
       passSoFar = () => {
         const now = Date.now();
         return {
@@ -6989,7 +7297,9 @@ export function createOpenAIStreamAdapter(
           ...(firstTokenTime !== undefined ? { firstTokenTime } : {}),
           startedAt: streamStartTime,
           durationMs: now - streamStartTime,
-          ...(liveServerTimings ? { serverTimings: { ...liveServerTimings } as unknown as Record<string, number> } : {}),
+          ...(serverTimingState.liveServerTimings
+            ? { serverTimings: { ...serverTimingState.liveServerTimings } as unknown as Record<string, number> }
+            : {}),
         };
       };
 
@@ -7247,10 +7557,15 @@ export function createOpenAIStreamAdapter(
               externalSelection?.modelId,
               externalProvider?.maxOutputTokens,
               params.maxTokens,
+              externalProvider,
             );
             return {
               model: externalSelection.modelId,
               messages: outboundMessages,
+              // Unmarked Studio tool calls read as a client contract and hide search_conversation (#21920).
+              ...studioToolHistoryRequestFieldsAfterReplay(
+                survivingMessages as unknown as ToolHistoryMessage[],
+              ),
               ...(providerSupportsPreserveThinking(externalProvider?.providerType)
                 ? { preserve_thinking: runtime.preserveThinking }
                 : {}),
@@ -7319,6 +7634,7 @@ export function createOpenAIStreamAdapter(
                       ...hostedCodeToolsForThisTurn,
                     ],
                     mcp_enabled: mcpEnabledForChat,
+                    ...mcpServerScope(resolvedThreadId),
                     permission_mode: permissionMode,
                     sandbox_level: runtime.sandboxLevel,
                     ...(permissionMode === "auto" || permissionMode === "off"
@@ -7330,6 +7646,7 @@ export function createOpenAIStreamAdapter(
                       runtime.toolCallTimeout >= 9999
                         ? 9999
                         : runtime.toolCallTimeout * 60,
+                    background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                     // Self-hosted models often emit calls as text, so heal here too instead of the process default.
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // false, not omitted: omission follows UNSLOTH_TOOL_CALL_NUDGE, which the
@@ -7448,8 +7765,9 @@ export function createOpenAIStreamAdapter(
               isPromptCacheTtl(externalProvider.promptCacheTtl)
                 ? { prompt_cache_ttl: externalProvider.promptCacheTtl }
                 : {}),
-              // Anthropic fast mode (Opus 4.6 / 4.7 only); the backend drops it on unsupported models as a backstop.
-              ...(params.fastMode &&
+              ...((externalProvider.providerType === "openai_codex"
+                ? runtime.codexFastMode
+                : params.fastMode) &&
               providerSupportsFastMode(
                 externalProvider.providerType,
                 externalSelection.modelId,
@@ -7465,11 +7783,13 @@ export function createOpenAIStreamAdapter(
             !queuedRunSettings && !continuation,
           );
           return {
-            model: servedCheckpoint(
-              useChatRuntimeStore.getState().loadedModels,
-              params.checkpoint,
-              runtime.activeGgufVariant,
-            ),
+            model:
+              speakerServedModel ??
+              servedCheckpoint(
+                useChatRuntimeStore.getState().loadedModels,
+                params.checkpoint,
+                runtime.activeGgufVariant,
+              ),
             messages: outboundMessages,
             stream: true,
             ...(continuation ? { continue_final_message: true } : {}),
@@ -7484,15 +7804,11 @@ export function createOpenAIStreamAdapter(
               isManagedEngine: isManagedEngineForCompaction,
               isNpu: isNpuForCompaction,
               autoCompactEnabled: runtime.autoCompactEnabled,
+              rolling: characterRun != null,
               compactNow,
             }),
-            temperature: params.temperature,
-            top_p: params.topP,
+            ...localSamplingFields(params),
             max_tokens: params.maxTokens,
-            top_k: params.topK,
-            min_p: params.minP,
-            repetition_penalty: params.repetitionPenalty,
-            presence_penalty: params.presencePenalty,
             // Omit when unset (server draws a seed) or unread, so a stale GGUF pin is never sent.
             ...(params.seed == null ||
             !modelReadsSamplingSeed(activeModel, runtime.loadedEngine)
@@ -7558,6 +7874,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                   ],
                   mcp_enabled: mcpEnabledForChat,
+                  ...mcpServerScope(resolvedThreadId),
                   ...(ragEnabled || projectRagEnabled
                     ? {
                         rag_scope: {
@@ -7596,6 +7913,7 @@ export function createOpenAIStreamAdapter(
                     const mins = runtime.toolCallTimeout;
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
+                  background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                 }
               : // Explicit false keeps UI-off tools disabled; --enable-tools still overrides it
                 // and sees no exhaustive enabled_tools list, so it can supply the default catalog.
@@ -7612,6 +7930,16 @@ export function createOpenAIStreamAdapter(
                 retriedWithRefreshedKey,
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
+              if (createImageGenerator) {
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
+              } else if (createImageServerId !== null) {
+                requestPayload = { ...requestPayload, create_image_server: createImageServerId };
+              }
+              // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
+              // --enable-tools forces tools on: in character a reply says "I'll" all the time.
+              if (characterRun && !characterRun.assistant) {
+                requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
+              }
             } catch (error) {
               clearSelectedImageEditReference();
               throw error;
@@ -7655,6 +7983,7 @@ export function createOpenAIStreamAdapter(
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
                         requestPayload,
+                        ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,
                         ),
@@ -7698,7 +8027,11 @@ export function createOpenAIStreamAdapter(
 
             const kvCacheHint =
               !isExternalRequest &&
-              offersKvCacheHint(runtime.loadedIsGguf, runtime.loadedKvCacheDtype);
+              offersKvCacheHint(
+                runtime.loadedIsGguf,
+                // What is running: status reports the request, which is null for Auto even after a step to q8_0.
+                runtime.loadedEffectiveKvCacheDtype ?? runtime.loadedKvCacheDtype,
+              );
             const durableStream = async function* () {
               const lengthCheck = createReasoningOnlyLengthCheck({
                 cap: requestPayload.max_tokens ?? null,
@@ -7764,6 +8097,11 @@ export function createOpenAIStreamAdapter(
                     runSignal,
                     servedContextLength,
                     kvCacheHint,
+                    // Browser-panel tools run in this tab, so those turns still end with it.
+                    runtime.keepRunningWhenTabClosed === true &&
+                      !turnRequiresLegacyStream(requestPayload)
+                      ? { resumable: resumableLegacyStream() }
+                      : undefined,
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
@@ -7790,6 +8128,27 @@ export function createOpenAIStreamAdapter(
               const chunkModel = (chunk as { model?: unknown }).model;
               if (typeof chunkModel === "string" && chunkModel.length > 0) {
                 responseModelId = chunkModel;
+              }
+
+              const admissionStatus = (
+                chunk as unknown as {
+                  _admissionStatus?: { state?: unknown; reason?: unknown };
+                }
+              )._admissionStatus;
+              if (admissionStatus !== undefined) {
+                const threadKey = liveThreadKey(serverCancel);
+                if (admissionStatus.state === "waiting") {
+                  runtime.setToolStatus(
+                    threadKey,
+                    admissionStatus.reason === "context_capacity"
+                      ? translate("settings.chat.admissionContextCapacity")
+                      : translate("settings.chat.admissionServingSlot"),
+                    serverCancel,
+                  );
+                } else {
+                  runtime.setToolStatus(threadKey, null, serverCancel);
+                }
+                continue;
               }
 
               const toolStatusText = (
@@ -8093,6 +8452,30 @@ export function createOpenAIStreamAdapter(
                   };
                   continue;
                 }
+                if (toolEvent.type === "tool_output" && typeof toolEvent.google_approval === "string") {
+                  const callId = String(toolEvent.tool_call_id ?? "");
+                  const id = toolEvent.google_approval;
+                  const review = new AbortController();
+                  googleReviews.get(callId)?.abort();
+                  googleReviews.set(callId, review);
+                  const stop = () => review.abort();
+                  runSignal.addEventListener("abort", stop, { once: true });
+                  if (runSignal.aborted) stop();
+                  void import("@/features/connectors/google-approval")
+                    .then(({ reviewGoogleAction }) =>
+                      reviewGoogleAction(id, sandboxSessionId ?? "", review.signal, authEpoch),
+                    )
+                    .catch(() => {
+                      if (!review.signal.aborted && getAuthSessionEpoch() === authEpoch) {
+                        toast.error(translate("settings.connectors.failed"));
+                      }
+                    })
+                    .finally(() => {
+                      runSignal.removeEventListener("abort", stop);
+                      if (googleReviews.get(callId) === review) googleReviews.delete(callId);
+                    });
+                  continue;
+                }
                 if (toolEvent.type === "tool_output" && toolEvent.browser_action) {
                   // A browser tool asking this tab to act; it answers on its own request, so the stream never waits.
                   const request = toolEvent.browser_action;
@@ -8219,6 +8602,7 @@ export function createOpenAIStreamAdapter(
                 const toolProvenance = parseToolProvenance(
                   toolEvent.provenance,
                 );
+                if (toolEvent.type === "tool_start") noteMcpToolUse(toolEvent.tool_name);
                 if (toolEvent.type === "tool_start") {
                   const backendToolCallId =
                     (toolEvent.tool_call_id as string) || "";
@@ -8318,6 +8702,7 @@ export function createOpenAIStreamAdapter(
                   runtime.clearLiveGenerationForThread(liveThreadKey(serverCancel));
                   const backendToolCallId =
                     (toolEvent.tool_call_id as string) || "";
+                  googleReviews.get(backendToolCallId)?.abort();
                   const id = resolveToolPartId(backendToolCallId);
                   if (backendToolCallId) {
                     toolConfirmationIdsByBackendId.delete(backendToolCallId);
@@ -8510,15 +8895,12 @@ export function createOpenAIStreamAdapter(
                 | undefined;
               // Timings can arrive without usage.
               windowCount = windowEvidenceCount(chunkTimings) ?? windowCount;
-              if (chunkTimings && chunkTimings.diffusion !== true) liveServerTimings = chunkTimings;
+              consumeServerTimingChunk(
+                serverTimingState,
+                chunk as StreamTimingChunk<ServerUsage, ServerTimings>,
+              );
               // OpenAI usage may arrive in an empty trailing chunk or on the terminal Codex chunk.
-              if (chunk.usage) {
-                serverMetadata = {
-                  usage: chunk.usage,
-                  timings: chunkTimings,
-                };
-                if (chunk.choices?.length === 0) continue;
-              }
+              if (chunk.usage && chunk.choices?.length === 0) continue;
 
               totalChunks += 1;
               // Latched, not read off the last chunk: a provider can send the terminal reason ahead of its usage chunk.
@@ -9273,19 +9655,20 @@ export function createOpenAIStreamAdapter(
           return parseSourcesFromResult(searchResultText(tc.result));
         });
 
-        const meta = serverMetadata;
+        const meta = serverTimingState.serverMetadata;
+        const resolvedTimings = resolveStreamServerTimings(serverTimingState);
         const finalTokenCount =
           meta?.usage?.completion_tokens ?? estimateTokenCount(passText());
         const finalServerTimings = withPriorServerTimings(
-          meta?.timings,
+          resolvedTimings,
           priorTiming?.serverTimings,
         );
         const finalTokPerSec = finalServerTimings?.predicted_per_second;
-        const serverPromptEvalTime = meta?.timings?.prompt_ms;
+        const serverPromptEvalTime = resolvedTimings?.prompt_ms;
 
         // Prefer llama-server timings; fall back to provider usage envelope.
         const cachedTokens =
-          meta?.timings?.cache_n ??
+          resolvedTimings?.cache_n ??
           meta?.usage?.prompt_tokens_details?.cached_tokens ??
           meta?.usage?.cache_read_input_tokens ??
           0;
@@ -9379,8 +9762,9 @@ export function createOpenAIStreamAdapter(
                   text?: unknown;
                   images?: unknown;
                 };
+                // The model never asked for these, so an off-topic hit is dropped, not shown.
                 const webImages = Array.isArray(data.images)
-                  ? data.images.filter(isSearchImageEntry)
+                  ? data.images.filter(isSearchImageEntry).filter(imageTitleNamesSubject)
                   : [];
                 if (webImages.length > 0) {
                   const args = { image_queries: subjects };
@@ -9514,8 +9898,10 @@ export function createOpenAIStreamAdapter(
                   }
                 : undefined,
               responseDetails: buildResponseDetails(finishedAt),
+              modelStamp,
               timing: finalTiming,
               ...generationCustom(),
+              ...roleplayCustom,
             },
           },
         };
@@ -9689,12 +10075,14 @@ export function createOpenAIStreamAdapter(
                 timing: partialTiming,
                 resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
                 ...generationCustom(),
+                ...roleplayCustom,
               },
             },
           };
         }
         throw err;
       } finally {
+        for (const review of googleReviews.values()) review.abort();
         if (!keepMinPRecovery) minPRecoveryGuard?.dispose();
         // Release both ids unconditionally; a run left claimed after its stream died is never recovered.
         releaseLiveGenerationRun(cancelId);

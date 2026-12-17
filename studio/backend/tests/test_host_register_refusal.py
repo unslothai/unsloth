@@ -3,6 +3,8 @@
 
 """A refused cudaHostRegister must not leave its error pending for the thread's next kernel launch."""
 
+import sys
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -61,9 +63,46 @@ def test_the_resolver_asks_the_runtime_torch_runs_on(monkeypatch, tmp_path, hip,
     monkeypatch.setattr(torch, "__file__", str(tmp_path / "__init__.py"))
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(ctypes, "CDLL", _Lib)
+    # a real Windows host maps its own runtime: this case pins the torch\lib fallback
+    monkeypatch.setattr(hp, "_loaded_windows_modules", lambda prefix: [])
     assert hp._resolve_get_last_error() == want
     if platform == "win32":
         assert len(opened) == 1 and str(lib) in opened[0]
+
+
+@pytest.mark.parametrize("hip, dll", [("7.1", "amdhip64_7.dll"), (None, "cudart64_13.dll")])
+def test_windows_resolver_uses_the_runtime_dll_the_process_mapped(monkeypatch, tmp_path, hip, dll):
+    import ctypes
+    import sys
+
+    (tmp_path / "lib").mkdir()
+    mapped = str(tmp_path / "sdk" / "bin" / dll)
+    opened = []
+
+    class _Lib:
+        def __init__(self, path):
+            opened.append(path)
+
+        def __getattr__(self, name):
+            return name
+
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "CDLL", _Lib)
+    monkeypatch.setattr(
+        hp,
+        "_loaded_windows_modules",
+        lambda prefix: [mapped] if dll.startswith(prefix) else [],
+        raising = False,
+    )
+    assert hp._resolve_get_last_error() == ("hipGetLastError" if hip else "cudaGetLastError")
+    assert opened == [mapped]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "lists the real mapped DLLs on Windows")
+def test_windows_module_list_never_raises_off_windows():
+    assert hp._loaded_windows_modules("amdhip64") == []
 
 
 @pytest.mark.parametrize(

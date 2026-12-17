@@ -23,12 +23,21 @@ import test_tp_native_gloo as gloo  # noqa: E402
 _MAX_NORM = 0.05
 
 
-def _ignored_names(model, ignore_all = False):
+def _ignored_names(
+    model,
+    ignore_all = False,
+    ignore_tp = False,
+):
+    from torch.distributed.tensor import DTensor
     return [
         n
         for n, p in model.named_parameters()
         if p.requires_grad
-        and (ignore_all or ("layers.0." in n and ("q_proj" in n or "down_proj" in n)))
+        and (
+            ignore_all
+            or (ignore_tp and isinstance(p, DTensor))
+            or ("layers.0." in n and ("q_proj" in n or "down_proj" in n))
+        )
     ]
 
 
@@ -37,6 +46,8 @@ def _case_tp_fsdp2_ignored(
     world,
     tmp,
     ignore_all = False,
+    ignore_tp = False,
+    clip = "native",
 ):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -52,8 +63,13 @@ def _case_tp_fsdp2_ignored(
     model = build(LLAMA)
     ids = _batch(ref, bsz = 4)
     mine = ids[2 * dp : 2 * dp + 2]
+    if ignore_tp:
+        for m in (ref, model):
+            for n, p in m.named_parameters():
+                if n.endswith(("model.norm.weight", "lm_head.weight")):
+                    p.requires_grad_(True)
     tpn.apply_tensor_parallel(model, mesh["tp"])
-    names = _ignored_names(model, ignore_all)
+    names = _ignored_names(model, ignore_all, ignore_tp)
     by_name = dict(model.named_parameters())
     ignored = {by_name[n] for n in names}
     native.shard_model(
@@ -73,7 +89,15 @@ def _case_tp_fsdp2_ignored(
     for _ in range(3):
         model(input_ids = mine, labels = mine, use_cache = False).loss.backward()
         ref(input_ids = ids, labels = ids, use_cache = False).loss.backward()
-        norms.append(float(native.native_clip_grad_norm_(params, _MAX_NORM)))
+        clip_fn = tpn.tp_clip_grad_norm_ if clip == "tp" else native.native_clip_grad_norm_
+        norms.append(float(clip_fn(params, _MAX_NORM)))
+        meshes = sorted(
+            {
+                tuple(p.grad.device_mesh.mesh_dim_names)
+                for p in params
+                if isinstance(p.grad, DTensor)
+            }
+        )
         ref_norms.append(float(torch.nn.utils.clip_grad_norm_(ref_params, _MAX_NORM)))
         opt.step(), opt.zero_grad(set_to_none = True)
         ref_opt.step(), ref_opt.zero_grad(set_to_none = True)
@@ -90,6 +114,7 @@ def _case_tp_fsdp2_ignored(
         "ref": {n: ref_by_name[n].detach().clone() for n in kept_tp},
         "norms": norms,
         "ref_norms": ref_norms,
+        "meshes": meshes,
     }
 
 
@@ -174,6 +199,27 @@ def test_tp_param_in_ignored_params_is_averaged_over_dp(ignore_all):
                         assert torch.equal(la[n], lb[n]), f"dp replicas differ at step {step}: {n}"
     for res in results:
         assert res["norms"] == pytest.approx(res["ref_norms"], rel = 1e-5), (
+            res["norms"],
+            res["ref_norms"],
+        )
+        for n, ref in res["ref"].items():
+            torch.testing.assert_close(res["full"][n], ref, rtol = 1e-4, atol = 1e-6, msg = n)
+
+
+def test_tp_clip_grad_norm_mixed_1d_dp_and_tp_meshes_agrees_on_every_rank():
+    results = _spawn(4, ignore_tp = True, clip = "tp")
+    if results[0].get("unsupported"):
+        pytest.skip("torch < 2.7: no fully_shard(ignored_params)")
+    assert results[0]["meshes"] == [("dp",), ("tp",)], results[0]["meshes"]
+    for res in results:
+        print(f"dp {res['dp']} tp {res['tp']} norms {res['norms']} ref {res['ref_norms']}")
+    assert all(res["norms"] == results[0]["norms"] for res in results), [
+        (res["dp"], res["tp"], res["norms"]) for res in results
+    ]
+    for res in results:
+        assert res["norms"] == pytest.approx(res["ref_norms"], rel = 1e-4), (
+            res["dp"],
+            res["tp"],
             res["norms"],
             res["ref_norms"],
         )

@@ -332,3 +332,22 @@ def test_the_server_count_is_cached_and_given_up_on_when_unsupported(monkeypatch
     status[0] = 404
     assert backend.image_tokens(96, 64) is None and backend.image_tokens(128, 64) is None
     assert len(posts) == 4
+
+
+def test_a_clip_is_priced_at_what_the_server_adds_for_it(monkeypatch):
+    backend, status, bodies = llama_cpp.LlamaCppBackend(), [200], []
+
+    def post(url, json):
+        bodies.append(json["messages"][0]["content"])
+        reply = {"input_tokens": 20 + 221 * (len(json["messages"][0]["content"]) - 1)}
+        return types.SimpleNamespace(status_code = status[0], json = lambda: reply)
+
+    client = contextlib.nullcontext(types.SimpleNamespace(post = post))
+    monkeypatch.setattr(llama_cpp.httpx, "Client", lambda **_kwargs: client)
+    assert backend.audio_tokens("QUJD", "wav") == 221
+    assert bodies[-1][-1] == {
+        "type": "input_audio",
+        "input_audio": {"data": "QUJD", "format": "wav"},
+    }
+    status[0] = 404
+    assert backend.audio_tokens("QUJD", "wav") is None

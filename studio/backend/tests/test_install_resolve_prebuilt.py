@@ -1121,7 +1121,11 @@ def _detect_windows_host(
     captured = []
 
     def _fake_run_capture(command, **kwargs):
-        captured.append(command[0])
+        captured.append(
+            "powershell-arch"
+            if command[0] == "powershell" and "AMD|Radeon" in command[-1]
+            else command[0]
+        )
         if command[0] == "powershell":
             return SimpleNamespace(returncode = 0, stdout = powershell_stdout, stderr = "")
         return SimpleNamespace(returncode = 1, stdout = "", stderr = "")
@@ -1156,6 +1160,7 @@ def test_detect_host_registry_amd_skips_cim_probe(monkeypatch):
     assert host.has_amd_gpu_without_rocm is True
     assert host.has_intel_gpu is False
     assert "powershell" not in captured
+    assert captured.count("powershell-arch") == 1
 
 
 @pytest.mark.parametrize(
@@ -4345,3 +4350,144 @@ def test_krackan_point_windows_keeps_the_no_hip_cpu_tail(gfx, amd_vulkan_icd):
     )
     assert route.host.has_rocm is False
     assert route.rocm_fallback_host is None
+
+
+def _kfd_tree(
+    root,
+    *nodes,
+    closed = (),
+):
+    (root / "dri").mkdir(parents = True, exist_ok = True)
+    for idx, (vendor, version, *simd) in enumerate(((0, 0), *nodes)):
+        node = root / "nodes" / str(idx)
+        node.mkdir(parents = True)
+        minor = 127 + idx if idx else 0
+        (node / "properties").write_text(
+            f"cpu_cores_count 0\nsimd_count {simd[0] if simd else 64}\n"
+            f"gfx_target_version {version}\nvendor_id {vendor}\ndrm_render_minor {minor}\n",
+            encoding = "utf-8",
+        )
+        if idx and idx not in closed:
+            (root / "dri" / f"renderD{minor}").write_text("")
+    return root / "nodes"
+
+
+def _use_kfd(
+    monkeypatch,
+    root,
+    *nodes,
+    closed = (),
+):
+    tree = _kfd_tree(root, *nodes, closed = closed)
+    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", tree, raising = False)
+    monkeypatch.setattr(ilp, "_DRI_DIR", str(root / "dri"), raising = False)
+
+
+@pytest.fixture
+def toolless_linux_amd(monkeypatch, tmp_path):
+    for var in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(var, raising = False)
+    for var in [k for k in os.environ if k.startswith("HSA_OVERRIDE_GFX_VERSION")]:
+        monkeypatch.delenv(var, raising = False)
+    monkeypatch.setattr(ilp, "_rocm_torch_preferred", lambda: False)
+    _use_kfd(monkeypatch, tmp_path, (4098, 120001))
+    kfd = tmp_path / "kfd"
+    kfd.write_text("")
+    monkeypatch.setattr(ilp, "_KFD_DEVICE", str(kfd), raising = False)
+    return _host(is_linux = True, is_x86_64 = True, has_amd_gpu_without_rocm = True)
+
+
+def _route(host, backend):
+    return ilp.route_backend_request(
+        backend = backend, published_repo = FORK, published_release_tag = "pin", host = host
+    )
+
+
+def test_explicit_rocm_needs_no_rocm_tools_when_the_kernel_lists_the_gpu(toolless_linux_amd):
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.has_rocm is True
+    assert route.host.rocm_gfx_target == "gfx1201"
+    assert route.host.rocm_gfx_targets == ["gfx1201"]
+    assert route.persist_rocm_gfx == "gfx1201"
+
+
+def test_automatic_still_needs_the_rocm_tools(toolless_linux_amd):
+    route = _route(toolless_linux_amd, None)
+    assert route.host.has_rocm is False
+
+
+def test_explicit_rocm_stays_unavailable_when_dev_kfd_cannot_be_opened(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(ilp, "_KFD_DEVICE", str(tmp_path / "missing"))
+    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
+
+
+def test_explicit_rocm_prefers_the_discrete_card_over_a_leading_apu(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    _use_kfd(monkeypatch, tmp_path / "mixed", (4098, 100306), (4098, 120000))
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.rocm_gfx_targets == ["gfx1036", "gfx1200"]
+    assert route.host.rocm_gfx_target == "gfx1200"
+
+
+def test_explicit_rocm_drops_the_arch_a_mask_could_move(toolless_linux_amd, monkeypatch, tmp_path):
+    _use_kfd(monkeypatch, tmp_path / "two", (4098, 110000), (4098, 120001))
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1")
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.has_rocm is True
+    assert route.host.rocm_gfx_target is None
+
+
+@pytest.mark.parametrize("rocr", ["", "-1"])
+def test_explicit_rocm_stays_unavailable_under_an_all_hiding_rocr_mask(
+    toolless_linux_amd, monkeypatch, rocr
+):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", rocr)
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.has_rocm is False
+    assert route.persist_rocm_gfx is None
+
+
+def test_kfd_targets_skip_cpu_and_nvidia_nodes(tmp_path, monkeypatch):
+    _use_kfd(monkeypatch, tmp_path, (4318, 0), (4098, 90010), (4098, 110501))
+    assert ilp._kfd_rocm_gfx_targets() == ["gfx90a", "gfx1151"]
+
+
+def test_kfd_targets_skip_zero_simd_amd_nodes(tmp_path, monkeypatch):
+    _use_kfd(monkeypatch, tmp_path, (4098, 90010, 0), (4098, 120001))
+    assert ilp._kfd_rocm_gfx_targets() == ["gfx1201"]
+
+
+def test_explicit_rocm_stays_unavailable_without_an_amd_render_node(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(ilp, "_DRI_DIR", str(tmp_path / "no-dri"))
+    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
+
+
+def test_explicit_rocm_skips_a_gpu_whose_render_node_is_not_passed_through(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    _use_kfd(monkeypatch, tmp_path / "ct", (4098, 100306), (4098, 120000), closed = (2,))
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.rocm_gfx_targets == ["gfx1036"]
+    assert route.host.rocm_gfx_target == "gfx1036"
+
+
+def test_explicit_rocm_skips_a_render_node_a_device_cgroup_denies(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    denied = os.path.join(ilp._DRI_DIR, "renderD128")
+    real_open = os.open
+
+    def _open(path, flags, *args):
+        if os.fspath(path) == denied:
+            raise PermissionError(1, "Operation not permitted", path)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(ilp.os, "open", _open)
+    assert os.access(denied, os.R_OK | os.W_OK)
+    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False

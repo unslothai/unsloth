@@ -14,6 +14,7 @@ import {
   PinIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
 import type { HubFailure } from "@/features/hub/lib/network";
@@ -274,6 +275,7 @@ export function DownloadedList({
   compact = false,
   sort,
   onInventoryChange,
+  onConfigure,
   showFormatDots = true,
 }: {
   cachedRows: CachedInventoryRow[];
@@ -293,6 +295,7 @@ export function DownloadedList({
   compact?: boolean;
   sort: InventorySort;
   onInventoryChange?: () => void;
+  onConfigure?: (id: string) => void;
   showFormatDots?: boolean;
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
@@ -411,6 +414,7 @@ export function DownloadedList({
       showFormatDot={showFormatDots}
       onSelect={onSelect}
       onChange={onInventoryChange}
+      onConfigure={onConfigure}
     />
   );
 
@@ -474,7 +478,7 @@ export function DownloadedList({
         <>
           <div className="flex items-center gap-1.5 px-1 pb-2 pt-3 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
             <HugeiconsIcon
-              icon={PinIcon}
+              icon={PinSolidIcon}
               strokeWidth={1.75}
               className="size-3.5"
             />

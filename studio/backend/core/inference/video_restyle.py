@@ -22,7 +22,11 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
+from .video_frames import default_video_track
+
 logger = get_logger(__name__)
+
+_DEFAULT_TRACK_ENV = "UNSLOTH_COSMOS3_DEFAULT_VIDEO_TRACK"
 
 MODEL_ID = "nvidia/Cosmos3-Nano-Sim-Transfer"
 WIDTH = 832
@@ -123,6 +127,7 @@ def frames_from_video(
     import av
     from PIL import Image
 
+    from .video_cosmos3_timing import frame_interval
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     out: list[Any] = []
@@ -130,10 +135,10 @@ def frames_from_video(
         with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             rate = float(stream.average_rate or stream.guessed_rate or fps)
             first: Optional[float] = None
-            last = 0.0
+            last_end = 0.0
             prev = None
             fitted = None
 
@@ -149,17 +154,17 @@ def frames_from_video(
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
-                t -= first
+                t, duration = frame_interval(frame, t - first, rate)
                 while prev is not None and len(out) < limit and t > len(out) / fps + 1e-6:
                     out.append(keep())
                 if len(out) >= limit:
                     break
-                prev, fitted, last = frame, None, t
+                prev, fitted, last_end = frame, None, t + duration
             # The final frame is held for its own interval too, so a slow source keeps its last scene.
             while (
                 prev is not None
                 and len(out) < limit
-                and (not out or last + 1 / rate > len(out) / fps + 1e-6)
+                and (not out or last_end > len(out) / fps + 1e-6)
             ):
                 out.append(keep())
     except RestyleError:
@@ -180,7 +185,7 @@ def video_seconds(data: bytes) -> Optional[float]:
         with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
             if container.duration:
                 return container.duration / 1_000_000
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             if stream.duration and stream.time_base:
                 return float(stream.duration * stream.time_base)
     except Exception:  # noqa: BLE001

@@ -6,6 +6,11 @@ Imports transformers lazily so the CPU route avoids the GPU model stack."""
 
 import functools
 import inspect
+import logging
+import os
+
+# The logger models/_utils.py warns through, looked up by name without importing unsloth_zoo.
+logger = logging.getLogger("unsloth_zoo.log")
 
 
 def _skip_aware_flag(cls):
@@ -28,6 +33,23 @@ def _skip_aware_flag(cls):
 
     cls.gradient_checkpointing = property(_get, _set)
     cls._unsloth_skip_aware = True
+
+
+def _gc_keep_layers_env():
+    value = os.environ.get("UNSLOTH_GC_KEEP_LAYERS", "").strip().lower()
+    if value == "":
+        return None
+    if value == "0":
+        return 0
+    if value in ("auto", "max"):
+        return value
+    try:
+        return max(0, int(value))
+    except ValueError:
+        logger.warning(
+            f"Unsloth: UNSLOTH_GC_KEEP_LAYERS = {value!r} is not K, max or auto; ignored."
+        )
+        return 0
 
 
 def _apply_every_n_layers(model, every_n_layers):
