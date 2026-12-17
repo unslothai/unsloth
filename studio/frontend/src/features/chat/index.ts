@@ -102,6 +102,7 @@ export {
   useInComparePane,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
+export { syncShownThreadScroll, syncThreadScroll } from "./thread-scroll-flag";
 export {
   CHAT_RAG_CAPTION_KEY,
   CHAT_RAG_OCR_KEY,

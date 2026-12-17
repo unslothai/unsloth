@@ -3,10 +3,20 @@
 
 import "@/i18n/en/surfaces";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { type ReactElement, type ReactNode, Suspense, lazy, useEffect, useMemo } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  Suspense,
+  lazy,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserPanelAvailable } from "@/features/browser";
+import { syncShownThreadScroll, syncThreadScroll } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ClawBrowserHost } from "../browser/claw-browser-host";
@@ -49,6 +59,12 @@ export function ClawStage({
   const { pane } = useClawView();
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
+  const chatColumn = useRef<HTMLDivElement>(null);
+  const chatTab = pane === "chat";
+  // The header fade follows what this window shows: a tab pane resets it on mount, Chat restores it.
+  useLayoutEffect(() => {
+    if (chatTab) syncShownThreadScroll(chatColumn.current);
+  }, [chatTab]);
   const value = useMemo<ClawThread | null>(() => {
     if (!threadId) return null;
     const current = threadId === status?.thread_id;
@@ -68,14 +84,13 @@ export function ClawStage({
       </div>
     );
   }
-  const chatTab = pane === "chat";
   const setup = status !== null && !status.configured && !status.running;
   return (
     <ClawThreadContext.Provider value={value}>
       <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col" data-claw-stage={pane}>
         {/* The claw's browser tools run in this window's browser panel while it can show one. */}
         {panelAvailable && status?.running ? <ClawBrowserHost /> : null}
-        <div className={cn("relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col", !chatTab && "hidden")}>
+        <div ref={chatColumn} className={cn("relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col", !chatTab && "hidden")}>
           {status === null ? (
             <div className={cn("flex flex-1 items-center justify-center", CLAW_PANE_TOP)}>
               {unavailable ? (
@@ -104,7 +119,11 @@ export function ClawStage({
           )}
         </div>
         {chatTab ? null : (
-          <div className={cn("flex min-h-0 flex-1 basis-0 flex-col overflow-y-auto", CLAW_PANE_TOP)}>
+          <div
+            ref={syncThreadScroll}
+            data-header-fade-scroller=""
+            className={cn("flex min-h-0 flex-1 basis-0 flex-col overflow-y-auto", CLAW_PANE_TOP)}
+          >
             <Suspense
               fallback={
                 <div className="flex flex-1 items-center justify-center">
