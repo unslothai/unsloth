@@ -49,21 +49,27 @@ function Card({
           : "border-border/70 bg-background",
       )}
     >
-      <HugeiconsIcon
-        icon={tone === "warning" ? Alert02Icon : InformationCircleIcon}
-        strokeWidth={1.75}
-        className="mt-0.5 size-4 shrink-0 opacity-70"
-      />
+      {/* The icon and the dismiss button each sit in a box one text line tall: centered on a
+          single line, and on the first line of a longer card. */}
+      <span className="flex h-[1lh] shrink-0 items-center">
+        <HugeiconsIcon
+          icon={tone === "warning" ? Alert02Icon : InformationCircleIcon}
+          strokeWidth={1.75}
+          className="size-4 opacity-70"
+        />
+      </span>
       <div className="min-w-0 flex-1">{children}</div>
       {onDismiss ? (
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label={t("claw.cards.dismiss")}
-          className="-mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
-        </button>
+        <span className="flex h-[1lh] shrink-0 items-center">
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={t("claw.cards.dismiss")}
+            className="-mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+          </button>
+        </span>
       ) : null}
     </div>
   );
@@ -107,7 +113,11 @@ export function ClawComposerTop(): ReactElement | null {
     void dismissClawNotice(id).catch(() => undefined);
   };
   return (
-    <div className="mb-2 flex flex-col gap-1.5 px-1" data-claw-composer-top="">
+    // The composer's own column, as Chat's banner above it uses, so the cards line up with it.
+    <div
+      className="mx-auto mb-2 flex w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))] flex-col gap-1.5"
+      data-claw-composer-top=""
+    >
       {notices.map((notice) => (
         <Card key={notice.id} tone="warning" onDismiss={() => dismissNotice(notice.id)}>
           <p className="whitespace-pre-wrap break-words">{notice.text}</p>
