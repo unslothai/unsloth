@@ -5227,9 +5227,8 @@ class TestVulkanPreferredAmdBesideNvidiaUnderRocmTorch:
             host = self._host(gfx, **overrides),
         )
 
-    @pytest.mark.parametrize(
-        "gfx", ["gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1010", "gfx90c"]
-    )
+    # Not gfx1010 / gfx90c: no HIP build runs those, so Vulkan stays their fallback (as on Windows).
+    @pytest.mark.parametrize("gfx", ["gfx1150", "gfx1151", "gfx1152", "gfx1153"])
     def test_rocm_torch_beside_an_nvidia_card_is_not_routed_to_vulkan(self, gfx, monkeypatch):
         monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "_rocm_torch_preferred", lambda: True)
         route = self._route(
@@ -5243,8 +5242,7 @@ class TestVulkanPreferredAmdBesideNvidiaUnderRocmTorch:
         assert not route.host.vulkan_routed
         assert route.persist_llama_backend is None
 
-    @pytest.mark.parametrize("gfx", ["gfx1152", "gfx1010"])
-    def test_a_leftover_nvidia_smi_without_a_card_keeps_vulkan(self, gfx):
+    def test_a_leftover_nvidia_smi_without_a_card_keeps_vulkan(self):
         # nvidia-smi on PATH lists no GPU here: no compute caps, so nothing for Vulkan to reach.
-        route = self._route(gfx, nvidia_smi = "/usr/bin/nvidia-smi")
+        route = self._route("gfx1152", nvidia_smi = "/usr/bin/nvidia-smi")
         assert route.host.vulkan_routed

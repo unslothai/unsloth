@@ -10726,8 +10726,6 @@ def _should_auto_vulkan_for_amd_linux(host: HostInfo) -> bool:
         return False
     if not (host.is_linux and host.has_rocm and not host.has_physical_nvidia):
         return False
-    if host.physical_compute_caps or host.compute_caps:
-        return False
     if _hip_visible_device_mask_set() or _vulkan_visible_device_mask_set():
         return False
     if os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
