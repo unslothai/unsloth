@@ -1563,6 +1563,11 @@ function withoutActiveThreadParams(
   state: ChatRuntimeStore,
   params: InferenceParams,
 ): InferenceParams {
+  // A served-window clamp, like a chat override, is display-only. Keep
+  // the received limit when another slider or a switch captures this model.
+  if (receivedTokenLimit?.checkpoint === params.checkpoint && isExternalModelId(params.checkpoint)) {
+    params = { ...params, maxTokens: receivedTokenLimit.value };
+  }
   if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
     return params;
   }
@@ -7899,6 +7904,7 @@ function adoptParamsFromAnotherWindow(
   if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
   if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
+  const displayCap = windowSize ?? externalDisplayCap(checkpoint);
   const maxIntent = !Array.isArray(forgetKeys) && rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
   if (live && holds?.maxTokens === false) receivedTokenLimit = null;
   else if (live && typeof received.maxTokens === "number") {
@@ -7907,8 +7913,8 @@ function adoptParamsFromAnotherWindow(
       value: maxIntent ? REMEMBERED_MAX_TOKENS_MAX : received.maxTokens,
     };
   }
-  if (windowSize !== null && typeof adopted.maxTokens === "number") {
-    adopted.maxTokens = maxIntent ? windowSize : Math.min(adopted.maxTokens, windowSize);
+  if (displayCap !== null && typeof adopted.maxTokens === "number") {
+    adopted.maxTokens = maxIntent ? displayCap : Math.min(adopted.maxTokens, displayCap);
   }
   // A later defaults replay reads per-model memory before the live sliders.
   // Merge only the received keys, without going through a persisting setter.
@@ -8061,6 +8067,22 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
   }
 }
 
+// Match the settings panel's ceiling before it can interpret a received cap
+// as an oversized user edit. A pending listing has no reliable ceiling yet.
+function externalDisplayCap(checkpoint: string): number | null {
+  const selection = parseExternalModelId(checkpoint);
+  if (!selection) return null;
+  const provider = useExternalProvidersStore.getState().providers.find(
+    (candidate) => candidate.id === selection.providerId,
+  );
+  if (!provider || externalServedWindowPending(
+    provider.providerType, selection.modelId, provider.maxOutputTokens, provider,
+  )) return null;
+  return getExternalMaxOutputTokens(
+    provider.providerType, selection.modelId, provider.maxOutputTokens, provider,
+  );
+}
+
 function externalAtMax(checkpoint: string, maxTokens: number): boolean {
   const selection = parseExternalModelId(checkpoint);
   const provider = selection
@@ -8109,6 +8131,18 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
       window,
     );
   const current = state.params.maxTokens;
+  // A fixed choice clamped to the old window is indistinguishable from
+  // Max on the slider. Reproject the original value without persisting it.
+  const received = liveReceivedLimit(state, capAt(change.next));
+  if (received !== undefined) {
+    if (received !== current) {
+      useChatRuntimeStore.setState({
+        params: { ...state.params, maxTokens: received },
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      });
+    }
+    return;
+  }
   // First read: only the old top was Max; anything above it was chosen.
   const atMax =
     (change.previous === null ? current === capAt(null) : current >= capAt(change.previous)) &&
@@ -8157,6 +8191,7 @@ function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeSto
       served,
     );
   const maxTokens = capAt(window);
+  if (liveReceivedLimit(state, maxTokens) !== undefined) return;
   if (state.params.maxTokens === capAt(null) && maxTokens !== state.params.maxTokens) {
     state.setParams({ ...state.params, maxTokens }, { persist: false });
   }

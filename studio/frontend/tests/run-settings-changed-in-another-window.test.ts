@@ -1057,3 +1057,50 @@ test("a slider edit during initial settings load is announced and outranks delay
   assert.equal(useChatRuntimeStore.getState().paramsByModel[MODEL]?.temperature, 0.8);
   assert.ok(settingsHttp.puts.some((put) => (put.inferenceParams as {temperature?: number})?.temperature === 0.8));
 });
+
+test("external window changes project a received limit without echoing the smaller cap", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { learnServedWindows } = await import("../src/features/chat/served-windows.ts");
+  const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const model = "Qwen/Qwen3-32B";
+  for (const remember of [true, false]) {
+    const connection = { id: "external-cap-" + remember, baseUrl: "http://gpu:8000/v1" };
+    const checkpoint = buildExternalModelId(connection.id, model);
+    useExternalProvidersStore.setState({ providers: [{
+      ...connection, providerType: "vllm", name: "vLLM", models: [model], createdAt: 0, updatedAt: 0,
+    }] });
+    const learn = (context_length: number) => learnServedWindows(connection, [{ id: model, context_length }]);
+    learn(8192);
+    useChatRuntimeStore.setState({
+      rememberParamsPerModel: remember, paramsByModel: {}, receivedPreset: null,
+      activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+      params: { ...useChatRuntimeStore.getState().params, checkpoint, maxTokens: 4096 },
+    });
+    await flushPendingChatSettings();
+    settingsHttp.puts.length = 0;
+    const before = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+    deliver(JSON.stringify({
+      key: "inferenceParams", checkpoint, raw: '{"maxTokens":16384}',
+      rememberedMaxTokens: 16384, samplingHolds: { maxTokens: true },
+    }));
+    assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
+    learn(32768);
+    assert.equal(useChatRuntimeStore.getState().params.maxTokens, 16384);
+    learn(4096);
+    assert.equal(useChatRuntimeStore.getState().params.maxTokens, 4096);
+    learn(65536);
+    assert.equal(useChatRuntimeStore.getState().params.maxTokens, 16384);
+    assert.equal(useChatRuntimeStore.getState().paramsByModel[checkpoint]?.maxTokens, remember ? 16384 : undefined);
+    await flushPendingChatSettings();
+    assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), before);
+    assert.equal(settingsHttp.puts.length, 0);
+    learn(8192);
+    const clamped = useChatRuntimeStore.getState();
+    clamped.setParams({ ...clamped.params, topP: remember ? 0.81 : 0.82 });
+    learn(32768);
+    assert.equal(useChatRuntimeStore.getState().params.maxTokens, 16384);
+    if (remember) assert.equal(useChatRuntimeStore.getState().paramsByModel[checkpoint]?.maxTokens, 16384);
+  }
+  useExternalProvidersStore.setState({ providers: [] });
+});
