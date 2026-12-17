@@ -72,7 +72,18 @@ def test_include_dir_matches_triton_build():
     """Same lookup as triton.runtime.build._build, including Debian's posix_local mapping."""
     import sysconfig
 
-    scheme = sysconfig.get_default_scheme()
+    default_scheme = getattr(sysconfig, "get_default_scheme", None) or sysconfig._get_default_scheme
+    scheme = default_scheme()
     if scheme == "posix_local":
         scheme = "posix_prefix"
     assert import_fixes._python_include_dir() == sysconfig.get_paths(scheme = scheme)["include"]
+
+
+def test_include_dir_without_the_public_scheme_api(monkeypatch):
+    """Python 3.9 has only sysconfig._get_default_scheme; the lookup must not fail there."""
+    import sysconfig
+
+    private = getattr(sysconfig, "_get_default_scheme", None) or sysconfig.get_default_scheme
+    monkeypatch.delattr(sysconfig, "get_default_scheme", raising = False)
+    monkeypatch.setattr(sysconfig, "_get_default_scheme", private, raising = False)
+    assert import_fixes._python_include_dir()

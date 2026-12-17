@@ -8172,7 +8172,9 @@ def check_triton_py_ssize_t_clean():
 
 def _python_include_dir():
     """The directory triton's driver build (triton.runtime.build._build) adds to find Python.h."""
-    scheme = sysconfig.get_default_scheme()
+    # get_default_scheme is public from Python 3.10; 3.9 has only the private name.
+    default_scheme = getattr(sysconfig, "get_default_scheme", None) or sysconfig._get_default_scheme
+    scheme = default_scheme()
     # Debian's custom scheme, mapped the same way triton maps it.
     if scheme == "posix_local":
         scheme = "posix_prefix"
