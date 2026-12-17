@@ -28,6 +28,7 @@ import { useT } from "@/i18n";
 import { getCachedModelPath, revealCachedModel } from "@/features/chat";
 import {
   formatFootprintBytes,
+  pinCoversId,
   pinKey,
   usePinnedModelsStore,
 } from "@/features/model-picker";
@@ -48,8 +49,8 @@ import {
   HelpCircleIcon,
   InformationCircleIcon,
   MoreVerticalIcon,
-  PinIcon,
-  PinOffIcon,
+  StarIcon,
+  StarOffIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -421,7 +422,11 @@ export function QuantOptionsMenu({
 }) {
   const pinnedKeys = usePinnedModelsStore((s) => s.pinned);
   const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
-  const pinned = pinnedKeys.includes(pinKey(repoId, quant));
+  const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
+  // A quant is its own favorite, as in the chat picker; a whole repo acts as its Hub row does.
+  const pinned = quant
+    ? pinnedKeys.includes(pinKey(repoId, quant))
+    : pinCoversId(pinnedKeys, repoId);
   const deviceType = usePlatformStore((s) => s.deviceType);
   const revealLabel =
     deviceType === "mac" ? "Reveal in Finder" : "Reveal in Folder";
@@ -479,15 +484,19 @@ export function QuantOptionsMenu({
           <DropdownMenuItem
             onSelect={(e) => {
               e.stopPropagation();
-              togglePinned(repoId, quant);
+              if (quant) {
+                togglePinned(repoId, quant);
+              } else {
+                toggleRepoPinned(repoId);
+              }
             }}
           >
             <HugeiconsIcon
-              icon={pinned ? PinOffIcon : PinIcon}
+              icon={pinned ? StarOffIcon : StarIcon}
               strokeWidth={1.75}
               className="size-icon"
             />
-            <span>{pinned ? "Unpin" : "Pin"}</span>
+            <span>{pinned ? "Remove favorite" : "Favorite"}</span>
           </DropdownMenuItem>
         )}
         {downloaded && (
@@ -1344,7 +1353,6 @@ export function GgufDownloadCard({
                 !runPending
               }
               onDelete={(q) => q && handleDeleteVariant(q)}
-              showPin={false}
               buttonClassName="ml-0.5 size-7"
               iconClassName="size-4"
             />

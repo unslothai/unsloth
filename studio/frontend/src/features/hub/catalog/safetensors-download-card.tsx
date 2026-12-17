@@ -347,8 +347,7 @@ export function SafetensorsDownloadCard({
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {/* Same 3-dots menu as GGUF, at repo level (no quant); pinning is
-                omitted here. Managed HF-cache repos only. */}
+            {/* Same 3-dots menu as GGUF, at repo level (no quant). Managed HF-cache repos only. */}
             {(isDownloaded ||
               ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
               !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
@@ -358,7 +357,6 @@ export function SafetensorsDownloadCard({
                 downloaded={isDownloaded}
                 canDelete={canDelete}
                 onDelete={() => setDeleteRepoOpen(true)}
-                showPin={false}
                 buttonClassName="ml-0.5 size-7"
                 iconClassName="size-4"
               />

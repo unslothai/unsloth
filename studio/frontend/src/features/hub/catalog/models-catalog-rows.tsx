@@ -776,8 +776,8 @@ export const InventoryRow = memo(function InventoryRow({
   const pinMenu = pinId
     ? {
         pinned: rowPinned,
-        pinLabel: "Pin",
-        unpinLabel: "Unpin",
+        pinLabel: "Favorite",
+        unpinLabel: "Remove favorite",
         onToggle: () => toggleRepoPinned(pinId),
       }
     : undefined;
