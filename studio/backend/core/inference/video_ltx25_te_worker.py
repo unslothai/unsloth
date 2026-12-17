@@ -782,15 +782,10 @@ def _to_device(tensor: Any, device: Any) -> Any:
     return tensor.to(device, copy = True, non_blocking = pinned)
 
 
-# ROCm copies a pageable host source to the card in place: with the host short of memory, reclaim of that source's
-# file-backed pages stalls the copy (RX 9060 XT, 15 GiB host: one 64 MiB chunk of the encoder file took 45 s, then a
-# copy never finished; through the server the worker died with SIGSEGV), while the same bytes copied from anonymous
-# memory moved 12 GB in 17 s. On a short host mapped weights are therefore read into a small anonymous buffer first, a
-# chunk at a time. A host with room for the encoder twice above the floor keeps the direct copy (faster: R9700, 121 GB
-# host, warm encode 1.1-1.4 s direct vs 1.8-1.9 s through the buffer). ``0`` turns it off, ``1`` uses it on any host.
+# ROCm's direct copy from file-backed host pages stalls when the host is short of memory (RX 9060 XT, 15 GiB host),
+# so on a short host mapped weights go through a small anonymous buffer; a roomy host keeps the faster direct copy.
 ROCM_BOUNCE_ENV = "UNSLOTH_LTX25_TE_ROCM_BOUNCE"
 _BOUNCE_BYTES = 64 << 20
-# Whether this encode reads mapped weights through the buffer, and the bytes it moved (``bounced_mib``).
 _BOUNCE = {"on": False}
 _BOUNCED = {"bytes": 0}
 
@@ -807,8 +802,7 @@ def _bounce_for_encode(model: Any, device: Any) -> bool:
     ):
         return True
     try:
-        # Every host tensor the onload copies, mapped ones included (``_owned_tensors`` leaves shared mappings out).
-        # Twice: MemAvailable counts the encoder's own cached file pages (and the DiT's) as free.
+        # Mapped tensors included (``_owned_tensors`` skips them). Two copies: MemAvailable counts cached file pages as free.
         return not _host_fits(_onload_host_tensors(model), copies = 2, floor_only = True)
     except Exception:  # noqa: BLE001
         return True
@@ -845,7 +839,6 @@ def _rocm_bounce_wanted(device: Any) -> bool:
 
 
 def _file_backed_spans(maps_path: str = "/proc/self/maps") -> list:
-    """Sorted ``(start, end)`` of every file-backed mapping; [] when unreadable."""
     spans = []
     try:
         with open(maps_path, "r", encoding = "utf-8", errors = "replace") as fh:
@@ -868,7 +861,6 @@ def _in_spans(spans: list, address: int) -> bool:
 
 
 def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
-    """``tensor.to(device)`` for a contiguous host tensor, read through ``bounce`` (anonymous, uint8) a chunk at a time."""
     import torch
 
     out = torch.empty_like(tensor, device = device)
@@ -879,7 +871,7 @@ def _bounced_to_device(tensor: Any, device: Any, bounce: Any) -> Any:
         part = src[start : start + step]
         stage = bounce[: part.numel()]
         stage.copy_(part)
-        # A pageable source: the copy returns once the card has the bytes, so the buffer is free for the next chunk.
+        # Pageable source: the copy returns once the card has the bytes, so the buffer is reusable.
         dst[start : start + part.numel()].copy_(stage)
     _BOUNCED["bytes"] += src.numel()
     return out
@@ -1241,7 +1233,6 @@ class _Onload:
         self.moved: dict = {}
         # id(tensor) -> (host data_ptr, device copy); a moved host storage falls back to a plain copy.
         self.ready = ready or {}
-        # ROCm only: file-backed spans, and the anonymous buffer mapped sources are read through.
         self._spans: Optional[list] = None
         self._bounce: Any = None
 

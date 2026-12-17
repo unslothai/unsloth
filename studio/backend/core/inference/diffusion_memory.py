@@ -6274,16 +6274,13 @@ def _resident_copy_staged() -> bool:
 
 
 def _gguf_parameter(src: Any) -> bool:
-    """diffusers' ``GGUFParameter``: its ops (``detach``, ``clone``, ``to``) rewrap the result with the same quant type."""
     return type(src).__name__ == "GGUFParameter" and hasattr(src, "quant_type")
 
 
 def _resident_device_copy(src: Any, device: Any) -> Any:
     """``src.to(device)``; on ROCm a pageable source goes through a transient clone. ROCm keeps the host pages of a
     pageable copy locked while their mapping lives, and resident groups keep their checkpoint-mapping host tensors,
-    so later ``pin_memory`` calls fail while MemAvailable still counts those pages (MADV_DONTNEED does not unlock).
-    A copy straight from file-backed pages also stalls when the host is short of memory (an RX 9060 XT on a 15 GiB
-    host hung in a GGUF group's copy), so GGUF weights take the clone as well."""
+    so later ``pin_memory`` calls fail (MADV_DONTNEED does not unlock); GGUF file-page copies also stall on a short host."""
     import torch
 
     if (

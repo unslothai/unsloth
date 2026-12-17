@@ -168,7 +168,6 @@ def test_a_wrapper_rollback_leaves_the_host_copy_alone(monkeypatch):
 
 
 def test_gguf_weights_copy_through_a_clone_on_rocm_and_keep_their_quant_type(monkeypatch):
-    # A copy straight from a GGUF checkpoint's file pages stalled on an RX 9060 XT with the host short of memory.
     GGUFParameter = pytest.importorskip("diffusers.quantizers.gguf.utils").GGUFParameter
     gguf = pytest.importorskip("gguf")
     quant = gguf.GGMLQuantizationType.Q8_0

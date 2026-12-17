@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On ROCm the LTX-2.5 encoder worker reads file-mapped host weights into a small anonymous buffer before each copy to
-the card: a copy straight from file-backed pages stalls under host memory pressure (RX 9060 XT, 15 GiB host: the worker
-hung or died with SIGSEGV). Copies stay bit-identical; anonymous, pinned and CUDA sources keep the plain copy, and so
-does a host that holds the encoder above the floor; ``UNSLOTH_LTX25_TE_ROCM_BOUNCE=0`` turns it off, ``=1`` forces it. The card is modelled by the CPU (the routing is what is under test)."""
+"""Routing of the LTX-2.5 encoder worker's ROCm bounce buffer; the CPU stands in for the card, so only routing is tested."""
 
 from __future__ import annotations
 
@@ -19,7 +16,6 @@ from core.inference import video_ltx25_te_worker as worker
 
 @pytest.fixture
 def mapped(tmp_path):
-    """A float32 / bf16 / int8 tensor each, views of a read-only file mapping (as the shared-mapping loader leaves them)."""
     gen = torch.Generator().manual_seed(0)
     tensors = {
         "f32": torch.randn(37, 129, generator = gen),
@@ -30,7 +26,7 @@ def mapped(tmp_path):
     path = tmp_path / "weights.bin"
     path.write_bytes(blob)
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # torch: a read-only numpy array; nothing here writes it
+        warnings.simplefilter("ignore")
         base = torch.from_numpy(np.memmap(path, dtype = np.uint8, mode = "r"))
     views, offset = {}, 0
     for name, t in tensors.items():
@@ -41,9 +37,7 @@ def mapped(tmp_path):
 
 
 def _rocm(monkeypatch, on = True):
-    # What ``_run_encode`` decides per encode (a ROCm card on a short host).
     monkeypatch.setitem(worker._BOUNCE, "on", on)
-    # A small buffer, so every tensor crosses several chunks.
     monkeypatch.setattr(worker, "_BOUNCE_BYTES", 1000)
 
 
@@ -77,13 +71,11 @@ def test_anonymous_and_non_rocm_sources_keep_the_plain_copy(monkeypatch, mapped)
     seen = []
     real = worker._to_device
     monkeypatch.setattr(worker, "_to_device", lambda t, d: seen.append(t) or real(t, d))
-    # Anonymous memory on ROCm: no buffer.
     _rocm(monkeypatch)
     worker._BOUNCED["bytes"] = 0
     owned = {n: t.clone() for n, t in views.items()}
     worker._Onload("cpu").add([_module(owned)])
     assert worker._BOUNCED["bytes"] == 0 and len(seen) == len(owned)
-    # Mapped memory when the encode decided against the buffer (CUDA, a roomy host, the kill switch).
     _rocm(monkeypatch, on = False)
     seen.clear()
     worker._Onload("cpu").add([_module(views)])
@@ -124,7 +116,7 @@ def test_file_backed_spans_read_proc_maps(tmp_path):
 def test_short_hosts_only_and_the_env_override(monkeypatch):
     model = torch.nn.Linear(64, 64)
     need = sum(p.numel() * p.element_size() for p in model.parameters())
-    # Shared-mapped weights are not "owned" (``_owned_tensors`` skips them), but the onload still copies them.
+    # Shared-mapped weights are skipped by ``_owned_tensors`` but the onload still copies them.
     monkeypatch.setattr(worker, "_owned_tensors", lambda model: [])
     reserve = 1 << 20
     headroom = {"available": 0}
@@ -133,11 +125,9 @@ def test_short_hosts_only_and_the_env_override(monkeypatch):
     )
     monkeypatch.delenv(worker.ROCM_BOUNCE_ENV, raising = False)
     monkeypatch.setattr(worker, "_rocm_bounce_wanted", lambda device: True)
-    # Room for the encoder once above the floor is not enough: MemAvailable counts its own cached file pages
-    # (RX 9060 XT after a CPU encode: the direct copy stalled again).
+    # Under two copies above the floor still bounces (MemAvailable counts cached file pages as free); two copies go direct.
     headroom["available"] = reserve + need * 3 // 2
     assert worker._bounce_for_encode(model, "cuda") is True
-    # Room for it twice: the direct copy (R9700, 121 GB host).
     headroom["available"] = reserve + need * 2
     assert worker._bounce_for_encode(model, "cuda") is False
     monkeypatch.setenv(worker.ROCM_BOUNCE_ENV, "1")
