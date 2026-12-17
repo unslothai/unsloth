@@ -39,11 +39,15 @@ export function clawMessagePlaces(
       send.inboundId ? [[send.inboundId, send.clientId] as const] : [],
     ),
   );
+  const ownSends = new Set(pendingSends.map((send) => send.clientId));
   const waiting: ClawWaiting[] = busy
     ? (status?.queue ?? [])
         .filter((item) => !hidden.has(item.inbound_id))
         .map((item) => ({
-          id: clientIds.get(item.inbound_id) ?? item.inbound_id,
+          // The claw's queue can list a send before the send itself returns its id.
+          id:
+            clientIds.get(item.inbound_id) ??
+            (item.client_id && ownSends.has(item.client_id) ? item.client_id : item.inbound_id),
           inboundId: item.inbound_id,
           channel: item.channel,
           text: item.text,
@@ -51,9 +55,11 @@ export function clawMessagePlaces(
         }))
     : [];
   const listed = new Set(waiting.map((item) => item.inboundId));
+  const listedSends = new Set(waiting.map((item) => item.id));
   const answering: PendingSend[] = [];
   for (const send of pendingSends) {
     if (send.inboundId && listed.has(send.inboundId)) continue;
+    if (listedSends.has(send.clientId)) continue;
     // Sent behind a running reply and not taken yet: it waits, before the claw has it too.
     if (busy && send.queued && !send.saved) {
       waiting.push({

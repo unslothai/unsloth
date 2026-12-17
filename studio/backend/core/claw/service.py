@@ -147,6 +147,11 @@ class ClawService:
             {
                 "inbound_id": row["id"],
                 "channel": row["channel"],
+                # The window's own id for a message it sent, so it shows that message once
+                # even before its send returns.
+                "client_id": row["key"].removeprefix("studio:")
+                if row["channel"] == "studio" and row["key"].startswith("studio:")
+                else None,
                 "text": row["text"][:300],
                 "files": len(row["files"]),
                 "created_at": row["createdAt"],

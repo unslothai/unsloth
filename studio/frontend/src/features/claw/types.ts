@@ -24,6 +24,8 @@ export interface ClawApproval {
 export interface ClawQueued {
   inbound_id: string;
   channel: ClawChannel;
+  /** The id this window sent a message with; null for Telegram (absent from older servers). */
+  client_id?: string | null;
   text: string;
   files: number;
   created_at: number;

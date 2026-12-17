@@ -136,6 +136,7 @@ def set_state(key: str, value: Any) -> None:
 def _inbound_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
+        "key": row["update_key"],
         "channel": row["channel"],
         "chatId": row["chat_id"],
         "messageId": row["message_id"],

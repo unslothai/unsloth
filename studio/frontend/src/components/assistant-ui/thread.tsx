@@ -87,6 +87,7 @@ import {
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
+import { preloadPromptQueueList } from "@/components/assistant-ui/prompt-queue-list-loader";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -2442,14 +2443,17 @@ export const Thread: FC<{
       const distance = viewportEl
         ? viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight
         : Number.POSITIVE_INFINITY;
-      const runOwnsBottom =
-        aui.thread().getState().isRunning ||
-        performance.now() - runStartAtRef.current < RUN_SHRINK_WINDOW_MS;
+      // A send's own shrink (its chips clearing) goes with the send's scroll.
+      const justSent = performance.now() - runStartAtRef.current < RUN_SHRINK_WINDOW_MS;
+      // Mid-reply (a queued prompt removed, say), a shrink at the bottom moved the conversation
+      // down, and the reply's follow lifted it back when it went on: the blank stays instead,
+      // until the next send or a scroll that cannot clamp releases it.
+      const midReply = aui.thread().getState().isRunning && !justSent;
       // At the bottom the shrink only drops blank spacer, so apply it now.
       if (
-        runOwnsBottom ||
         distance >= applied - desired ||
-        autoScrollContext.getIsAtBottom()
+        justSent ||
+        (!midReply && autoScrollContext.getIsAtBottom())
       ) {
         applySpacerPx(desired);
       }
@@ -2849,6 +2853,11 @@ const ThreadComposerDock: FC<{
   );
   const clawQueueLength = useClawPromptQueue()?.items.length ?? 0;
   const queueVisible = localQueueVisible || clawQueueLength > 0;
+  // A prompt sent now is queued: its list is ready before it shows.
+  const replyRunning = useAuiState(({ thread }) => thread.isRunning);
+  useEffect(() => {
+    if (replyRunning) preloadPromptQueueList();
+  }, [replyRunning]);
   const dockRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = dockRef.current;
