@@ -32,6 +32,7 @@ export {
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
 export { ModelDefaultsPanel } from "./components/model-defaults-panel";
+export { fetchTemplateReasoningSupport } from "./api/templates";
 export {
   SidebarFailedLoadConfig,
   SidebarModelConfig,

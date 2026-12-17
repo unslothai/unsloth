@@ -38,7 +38,7 @@ import { cn, formatCompact } from "@/lib/utils";
 import {
   Download01Icon,
   FavouriteIcon,
-  PackageIcon,
+  HardDriveIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -86,7 +86,7 @@ function CachedSizeChip(props: {
   const interactive = useContext(CatalogRowInteractiveContext);
   if (!interactive) {
     return (
-      <StatChip icon={PackageIcon} value={formatBytes(props.totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={formatBytes(props.totalBytes)} />
     );
   }
   return <CachedSizeChipLive {...props} />;
@@ -153,7 +153,7 @@ function CachedSizeChipLive({
       className="pointer-events-auto hub-modal-pe-guard"
       onClick={(e) => e.stopPropagation()}
     >
-      <StatChip icon={PackageIcon} value={formatBytes(totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={formatBytes(totalBytes)} />
     </span>
   );
 
@@ -194,7 +194,7 @@ function CachedSizeChipLive({
                 <span className="min-w-0 truncate">{row.label}</span>
                 <span className="ml-auto">
                   <StatChip
-                    icon={PackageIcon}
+                    icon={HardDriveIcon}
                     value={formatBytes(row.size_bytes)}
                     className="text-ui-11 text-(--tooltip-muted)"
                   />

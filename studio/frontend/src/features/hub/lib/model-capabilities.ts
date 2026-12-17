@@ -176,15 +176,6 @@ const CODE_TAGS = new Set([
   "programming",
 ]);
 
-const CONVERSATIONAL_TAGS = new Set([
-  "conversational",
-  "chat",
-  "chatbot",
-  "text-generation-inference",
-]);
-
-const CONVERSATIONAL_ID_RE = /(?:^|[-_/])conversational(?:[-_/]|$)/;
-
 const COMMON_LANGUAGE_TAGS = new Set([
   "en",
   "fr",
@@ -291,9 +282,6 @@ export function detectCapabilities(
     )
   ) {
     out.push({ key: "code", label: "Code" });
-  }
-  if (hasAny(CONVERSATIONAL_TAGS) || CONVERSATIONAL_ID_RE.test(lowerId)) {
-    out.push({ key: "conversational", label: "Conversational" });
   }
   if (
     hasAny(EMBEDDING_TAGS) ||

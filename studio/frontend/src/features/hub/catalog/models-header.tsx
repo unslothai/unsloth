@@ -10,7 +10,7 @@ import { ChipIcon } from "@/lib/hugeicons-derived";
 import {
   CpuIcon,
   Database02Icon,
-  PackageIcon,
+  HardDriveIcon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -105,7 +105,7 @@ export function ModelsHeader({
         <TransportToggle />
         {isDataset ? null : <DownloadLocationPicker />}
         <StatPill
-          icon={PackageIcon}
+          icon={HardDriveIcon}
           label="Cache"
           value={String(cachedCount)}
         />

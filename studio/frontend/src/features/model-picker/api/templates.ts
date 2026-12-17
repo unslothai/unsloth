@@ -80,3 +80,19 @@ export async function fetchDefaultChatTemplate(
   }>(response);
   return data.chat_template ?? null;
 }
+
+/** Whether the model's chat template can think, as a load would report it; null when unreadable. */
+export async function fetchTemplateReasoningSupport(
+  modelName: string,
+  hfToken?: string | null,
+  signal?: AbortSignal,
+): Promise<boolean | null> {
+  const response = await authFetch(
+    `/api/picker/chat-template/${encodeURIComponent(modelName)}`,
+    { headers: hubTokenHeader(hfToken), signal },
+  );
+  const data = await parseJsonOrThrow<{ supports_reasoning?: boolean | null }>(
+    response,
+  );
+  return data.supports_reasoning ?? null;
+}
