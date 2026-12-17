@@ -13513,6 +13513,7 @@ class _AutoCheckpointSkip:
         self.optimizers = []
         self.fresh_grads = None
         self.grad_bytes = None
+        self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
 
@@ -13856,7 +13857,27 @@ class _AutoCheckpointSkip:
             self.grad_bytes = self._fresh_grad_bytes(device)
         if device is not None:
             self.step_peak = torch.cuda.max_memory_allocated(device)
+            self.offloaded_bytes = self._smart_offloaded_bytes(device)
         self.stepped = True
+
+    @staticmethod
+    def _smart_offloaded_bytes(device):
+        import sys
+
+        zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+        if zoo_gc is None or device is None:
+            return 0
+        try:
+            index = device.index if device.index is not None else torch.cuda.current_device()
+            generation = zoo_gc.OFFLOAD_GENERATION
+            # Zoo meta per offloaded input: (generation, device, slot, bytes, ...).
+            return sum(
+                int(meta[3])
+                for meta in list(zoo_gc.OFFLOAD_SLOT_META)
+                if meta is not None and meta[0] == generation and meta[1] == index
+            )
+        except Exception:
+            return 0
 
     def _fresh_grad_bytes(self, device):
         return sum(
@@ -13958,6 +13979,11 @@ class _AutoCheckpointSkip:
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
         # Persistent grads from the first backward are in the peak too; only the rest grows with length.
         step_bytes = max(0, peak - allocated_start)
+        # Count offloaded checkpoint inputs as resident, or kept layers spend the saved bytes and the peak rises.
+        offloaded = self.offloaded_bytes
+        if offloaded is None:
+            offloaded = self._smart_offloaded_bytes(device)
+        step_bytes += offloaded
         grad_bytes = (
             self.grad_bytes if self.grad_bytes is not None else self._fresh_grad_bytes(device)
         )
