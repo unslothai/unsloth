@@ -350,18 +350,28 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
         for path in (folder.parent, folder):
             if _is_link(path):
                 _unlink_link(path)
+                if _is_link(path):
+                    raise OSError(f"cannot remove the link at {path.name}")
         folder.mkdir(parents = True, exist_ok = True)
         wanted = {path.name: str(path.resolve(strict = True)) for path in files}
         recorded = _recorded_sources(folder)
         removed = _remove_placed(folder, set(recorded) - set(wanted))
         placed = {name: source for name, source in recorded.items() if name not in removed}
+        new = set()
         try:
             for name, source in wanted.items():
                 _place(Path(source), folder / name)
+                if name not in placed:
+                    new.add(name)
                 placed[name] = source
         finally:
             # Records only what is in the folder, so pruning never takes a file it did not place.
-            _write_sources(folder, placed)
+            try:
+                _write_sources(folder, placed)
+            except OSError:
+                # Unrecorded links would never be pruned, so this call's own go.
+                _remove_placed(folder, new)
+                raise
         return folder
     except OSError as exc:
         # Strata reads the picture reader only beside the shards, so it downloads the build itself.

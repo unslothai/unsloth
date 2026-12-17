@@ -1642,6 +1642,30 @@ def test_strata_keeps_the_record_of_a_link_it_could_not_remove(tmp_path, monkeyp
     assert not folder.exists()
 
 
+def test_strata_falls_back_when_a_planted_link_cannot_be_removed(tmp_path, monkeypatch):
+    from core.inference import audio_cpp_files
+
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    folder.parent.mkdir(parents = True)
+    folder.symlink_to(elsewhere, target_is_directory = True)
+    monkeypatch.setattr(audio_cpp_files, "_unlink_link", lambda path: None)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_strata_removes_its_new_links_when_the_record_cannot_be_saved(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+
+    def full_disk(folder, sources):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(strata, "_write_sources", full_disk)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
+    assert list(folder.iterdir()) == []
+
+
 def test_strata_link_leaves_no_temporary_file_when_it_cannot_replace(tmp_path, monkeypatch):
     from core.inference import engine_strata
 
