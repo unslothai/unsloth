@@ -35,7 +35,7 @@ def _apply_kernel(
     if DECAY:
         # Rounded to the weight dtype first, as the separate in-place multiply stores it.
         p = (p * decay).to(P.dtype.element_ty).to(tl.float32)
-    # fma like the foreach add; enable_fp_fusion=False keeps a float32 decay multiply from being contracted into it.
+    # fma like the foreach add; enable_fp_fusion=False stops the decay multiply fusing into it.
     tl.store(pp, tl.fma(o, alpha, p).to(P.dtype.element_ty), mask = mask)
 
 

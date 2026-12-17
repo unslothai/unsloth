@@ -790,7 +790,6 @@ _FUSED_APPLY_ENV = "UNSLOTH_MUON_FUSED_APPLY"
 _FUSED_APPLY_CALLS = {"triton": 0}
 _FUSED_APPLY_BROKEN = []
 _FUSED_APPLY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
-# Below this many elements per weight, one foreach launch beats a launch per weight.
 _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 

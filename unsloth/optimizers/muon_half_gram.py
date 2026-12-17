@@ -240,7 +240,6 @@ _KAPPA_SATURATION = 1.25  # bound on the iterate's spectral norm once a singular
 
 
 def _unscale(Y, kappa, dtype):
-    """Y.to(dtype) * (1 / _GRAM_SCALE) / kappa, one rounding; the float32 scale keeps the multiply out of float16."""
     scale = ((1.0 / _GRAM_SCALE) / kappa).to(torch.float32)
     if scale.dim() == 0:
         scale = scale.reshape(1)  # a 0-dim tensor would not promote the float16 operand
