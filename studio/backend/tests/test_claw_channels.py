@@ -211,10 +211,6 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     assert await _until(lambda: service.lane.mirror is not None)
     service.lane.request_stop()
     assert await _until(lambda: _inbound_statuses() == ["done"])
-    # Posted just after the message is marked done.
-    assert await _until(
-        lambda: [n["text"] for n in service.status()["notices"]][-1:] == ["Reply stopped."]
-    )
     reply = _thread_messages()[-1]
     assert reply["metadata"]["generationStatus"] == "cancelled"
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
@@ -224,6 +220,27 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
         "<b>You, in Unsloth Studio:</b>\n<blockquote>write a long answer</blockquote>",
         "[claw] Stopped.",
     ]
+    # The window marks the kept reply stopped in the thread, so no card repeats it.
+    assert service.status()["notices"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_window_turn_stopped_before_its_reply_gets_a_card(claw, monkeypatch):
+    service, script, fake = claw
+    from core.claw import lane
+    from core.claw.engine import TurnFailed
+
+    monkeypatch.setattr(lane, "RETRY_DELAYS_S", (60,))
+    script.reply = lambda messages, context, thread: TurnFailed("connection", "reset")
+    await _window(service, "hello")
+    # The failed attempt's reply is dropped; the lane waits to retry with none open.
+    assert await _until(lambda: script.calls and service.lane.mirror is None)
+    service.lane.request_stop()
+    assert await _until(
+        lambda: [n["text"] for n in service.status()["notices"]] == ["Reply stopped."]
+    )
+    out = await _sent(fake, 0, predicate = lambda o: "[claw] Stopped." in _texts(o))
+    assert _texts(out)[-1] == "[claw] Stopped."
 
 
 @pytest_asyncio.fixture()

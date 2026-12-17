@@ -197,7 +197,12 @@ class ChatLane:
                     )
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
                 await claw.delivery.notify(
-                    "[claw] Stopped.", origins = reach, kind = "turn", window_text = "Reply stopped."
+                    "[claw] Stopped.",
+                    origins = reach,
+                    kind = "turn",
+                    # The window marks a kept reply stopped in the thread, as Chat does; a card
+                    # would repeat it. Stopped before a reply opened, the card is all it shows.
+                    window_text = "" if self.mirror is not None else "Reply stopped.",
                 )
                 claw.emit("notice", "Turn cancelled.")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "cancelled")
