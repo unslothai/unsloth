@@ -162,7 +162,6 @@ def test_picker_hides_the_resident_file_but_keeps_other_quants(studio, monkeypat
     assert "independent file" in result.output
     assert [load["model_path"] for load in studio["loads"]] == [other]
 
-    # Status cannot distinguish revisions. Keep the explicit path selectable.
     snapshots.append(tmp_path / "cache" / "snapshots" / "older")
     assert cached not in chatmod._resident_targets(LOADED, "Q4_K_M")
 

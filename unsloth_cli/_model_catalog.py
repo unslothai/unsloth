@@ -561,7 +561,6 @@ def _cached_snapshot(cache_path: Path) -> Optional[Path]:
 
 
 def resident_config_target(model: str) -> str:
-    """Read the active adapter locally while Studio still receives its resident ID."""
     from unsloth_cli.commands.start import _is_hub_model_id
 
     if not _is_hub_model_id(model):

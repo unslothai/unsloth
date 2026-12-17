@@ -1249,7 +1249,6 @@ def _path_key(path: str) -> str:
 
 
 def _local_load_path(model: str, quant: Optional[str]) -> str:
-    """A shared directory gets a routing suffix only while two quants are served."""
     if quant:
         base = model.removesuffix(f":{quant}")
         if base != model and _is_local(base) and not os.path.exists(model):
@@ -1268,7 +1267,6 @@ def _served_label(served: tuple) -> str:
 def chat_resident(status: Optional[dict]) -> Optional[str]:
     if not status or status.get("yours") is False:
         return None
-    # Studio exposes only a display label for a GGUF opened through a native file picker.
     return status.get("model_identifier") or (
         status.get("active_model") if status.get("is_gguf") else None
     )
@@ -1421,8 +1419,6 @@ class HttpChatBackend:
             )
             else None
         )
-        # The guard and chat use the scoped key. Load the base path or repo
-        # with a separate variant, even if /load echoes only the repo ID.
         if resident_variant:
             payload["gguf_variant"] = resident_variant
             if expected_resident:
@@ -1475,7 +1471,6 @@ class HttpChatBackend:
                 self._watched = (self._model_id, serving)
 
     def _picker_status(self) -> Optional[dict]:
-        """An empty primary may still have a kept model. Ask its slot for load settings."""
         status = self._inference_status()
         if (
             status
@@ -1593,7 +1588,6 @@ class HttpChatBackend:
         if system_prompt:
             msgs = [{"role": "system", "content": system_prompt}, *msgs]
         body = {
-            # Omitting model uses the primary slot without asking Studio to resolve a display label.
             **(
                 {"expected_native_load_id": self._native_resident[0]}
                 if self._native_resident

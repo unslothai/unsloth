@@ -2568,7 +2568,6 @@ def test_native_picker_turn_keeps_the_selected_extra_slot(backends, monkeypatch)
         assert extra not in model_slots.eviction_victims(None, 1)
         with pytest.raises(HTTPException):
             inf._raise_or_cancel_slot_generations(extra, force = False)
-        # The stream's tracker takes over before the admission tracker exits.
         producer = inf._TrackedCancel(event)
         producer.__enter__()
         return inf.get_llama_cpp_backend()

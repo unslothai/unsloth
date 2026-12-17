@@ -12016,8 +12016,6 @@ def _loaded_satisfies(requested: str) -> bool:
                 # The tag itself is the whole name, so a quant suffix on top of it names nothing.
                 return still_tagged and not looks_like_quant(variant)
             return _ollama_request_is_resident(requested, llama_backend)
-        # Status scopes duplicate local directories by build. split_model_ref
-        # deliberately leaves a slash-qualified local suffix in the path.
         build = getattr(llama_backend, "hf_variant", None)
         if (
             identifier
@@ -20758,8 +20756,7 @@ async def load_model_gated(
             replaced_token = _replaced_primary_sink.set(replaced_slots)
             # Check after waiting: another account's accepted load may now be resident.
             if request.expected_resident is not None:
-                # Read the same account-visible identity as the picker, after waiting for the
-                # load gate. Keep status routing local to its task.
+                # Run status in its own task so its routing context cannot leak into this request.
                 current = await asyncio.create_task(get_status(current_subject))
                 if (
                     isinstance(current, InferenceStatusResponse)
@@ -20767,7 +20764,6 @@ async def load_model_gated(
                     and not current.model_identifier
                     and current.serving_checkpoints
                 ):
-                    # Mirror the picker when the primary was unloaded but a kept slot remains.
                     current = await asyncio.create_task(
                         get_status(current_subject, model = current.serving_checkpoints[0])
                     )
@@ -36576,13 +36572,11 @@ async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
         return
     from core.inference.llama_keepwarm import inference_lifecycle_gate
 
-    # Load and unload check the active registry under this gate. Bridge the interval
-    # until the producer registers its own stream, using the same cancellation event.
+    # Keep the event tracked after the gate releases, until the producer's stream takes over.
     with ExitStack() as stack:
         async with inference_lifecycle_gate():
             backend = get_llama_cpp_backend()
             if not backend.is_loaded and not _auto_switch_opted_out(request):
-                # Native turns omit the model name. Route by the selected load, not its label.
                 for slot in model_slots.visible():
                     if getattr(
                         slot.llama, "_native_load_id", None

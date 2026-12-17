@@ -161,7 +161,6 @@ def _drain_available_stdin() -> None:
 
 
 def _resident_targets(loaded: str, quant: str) -> set[str]:
-    """Include the cached file only when the Hub id and quant identify one revision."""
     targets = {loaded}
     if not quant:
         return targets
@@ -174,8 +173,7 @@ def _resident_targets(loaded: str, quant: str) -> set[str]:
         from hub.utils.gguf import list_local_gguf_variants
         from hub.utils.gguf_sources import gguf_cache_snapshots
 
-        # Two cache roots can hold the same revision. A different revision or
-        # checkpoint is a real choice, even if the picker labels are identical.
+        # Key by revision: one revision in two cache roots is one match; two revisions are a real choice.
         matches = {}
         for snapshot in gguf_cache_snapshots(repo):
             variants, _ = list_local_gguf_variants(str(snapshot))
@@ -186,7 +184,6 @@ def _resident_targets(loaded: str, quant: str) -> set[str]:
         if len(matches) == 1:
             targets.update(next(iter(matches.values())))
     except (ImportError, OSError, ValueError, RuntimeError):
-        # An unavailable cache should never prevent attaching to a live model.
         pass
     return targets
 
@@ -205,8 +202,7 @@ def _pick_model(console, status: Optional[dict] = None) -> str:
     current = ModelEntry("Loaded in Unsloth", name, quant, loaded)
     targets = _resident_targets(loaded, quant)
     alternatives = [row for row in list_chat_models() if row.model not in targets]
-    # is_diffusion identifies DiffusionGemma, which can chat. Keep the switch
-    # confirmation and resident guard even when the current model cannot chat.
+    # is_diffusion marks DiffusionGemma, which can chat, so it is not excluded here.
     if not (
         status.get("is_audio")
         or status.get("audio_type") == "whisper"
@@ -415,7 +411,6 @@ def chat(
                     "Pass its path explicitly or omit --image-generator."
                 )
                 raise typer.Exit(code = 1)
-            # A native file lease cannot be replayed by the CLI to reload different settings.
             if any(
                 ctx.get_parameter_source(option).name == "COMMANDLINE"
                 for option in (
@@ -449,7 +444,6 @@ def chat(
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
     npu_path = None if attach_native else npu_model_path(model)
     if warm_gguf:
-        # Studio can serve a gated GGUF even when the CLI cannot read its Hub metadata.
         model_config = SimpleNamespace(
             display_name = model, is_gguf = True, is_lora = False, unresolved = True
         )
