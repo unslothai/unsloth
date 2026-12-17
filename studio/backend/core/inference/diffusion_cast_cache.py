@@ -629,8 +629,7 @@ def render_turn(
     wait: Optional[Any] = None,
     give_up: Optional[Any] = None,
 ) -> Any:
-    """MPS has one Metal queue for every thread: a copy encoded beside a render aborts the process, so each host
-    copy holds the render's ``lock``. ``give_up()`` raises: a teardown holds that lock while it waits for this write."""
+    """One Metal queue for MPS: copies hold the render's ``lock`` (overlap aborts); ``give_up()`` breaks a teardown deadlock."""
     from contextlib import contextmanager
 
     @contextmanager
