@@ -152,26 +152,27 @@ def _windows_amd_adapter_names() -> list[str] | None:
 def _windows_rows_matching_hip() -> set[int] | None:
     """GPU ids a self-masking engine can take on native Windows ROCm, None when every id can.
 
-    Strata checks --gpu N against Windows's adapter list but runs HIP device N. Where the two name
-    different cards, its support and memory checks read one card and the model starts on another."""
+    Strata checks --gpu N against Windows's adapter list but runs HIP device N, so an id where the
+    two name different cards passes its checks on one card and starts on another."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
         return None
     from utils.hardware import hardware
 
+    def key(name):
+        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        usable = {
+            int(device["index"])
+            for device in devices
+            if not 0 <= int(device["index"]) < len(names)
+            or key(names[int(device["index"])]) == key(device.get("name"))
+        }
     except Exception:
         return None
-    # ROCm and Windows space the same name differently ("RX6500 XT", "RX 6500 XT").
-    key = lambda name: re.sub(r"[^a-z0-9]", "", str(name or "").lower())
-    usable = {
-        int(device["index"])
-        for device in devices
-        if not 0 <= int(device["index"]) < len(names)
-        or key(names[int(device["index"])]) == key(device.get("name"))
-    }
-    # With no id both sides agree on, refusing would leave the engine no GPU: its own check answers.
+    # Refusing every id would leave the engine no GPU: its own check answers then.
     return usable if usable and len(usable) < len(devices) else None
 
 
@@ -218,6 +219,19 @@ def validate_load(engine: str, request) -> list[int]:
     gpu_ids = resolve_requested_gpu_ids(gpu_ids) if gpu_ids else resolve_requested_gpu_ids(None)[:1]
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
+    server = SERVER_ENGINES.get(engine)
+    if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
+        # Before the support checks below, so they read the card the engine will run on.
+        usable = _windows_rows_matching_hip()
+        if usable and not request.gpu_ids:
+            gpu_ids = [i for i in resolve_requested_gpu_ids(None) if i in usable][:1] or gpu_ids
+        elif usable and not usable.issuperset(gpu_ids):
+            refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
+            raise ValueError(
+                f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
+                f"GPUs in a different order than ROCm, and {server.name} would start on "
+                f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
+            )
     from . import wsl_host
 
     if len(gpu_ids) > 1 and wsl_host.active() and profile(engine)["platform"] == "rocm":
@@ -246,23 +260,7 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine, checked)
         if reason:
             raise ValueError(f"GPU {gpu_id}: {reason}")
-    server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask:
-        if profile(engine)["platform"] == "rocm":
-            # None off Windows: the adapter list is read only there.
-            usable = _windows_rows_matching_hip()
-            if usable and not request.gpu_ids:
-                # The first GPU can be one the engine reads as the integrated Radeon.
-                gpu_ids = [
-                    gpu_id for gpu_id in resolve_requested_gpu_ids(None) if gpu_id in usable
-                ][:1] or gpu_ids
-            elif usable and not usable.issuperset(gpu_ids):
-                refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
-                raise ValueError(
-                    f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
-                    f"GPUs in a different order than ROCm, and {server.name} would start on "
-                    f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
-                )
         # Refused here, before the resident model is unloaded.
         _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
     info = installed(engine)

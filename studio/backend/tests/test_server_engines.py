@@ -1587,7 +1587,10 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         raise Reached
 
     monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
-    monkeypatch.setattr(managed_engine, "support_reason", lambda *a: None)
+    checked = []
+    monkeypatch.setattr(
+        managed_engine, "support_reason", lambda engine, *ids: checked.extend(ids) or None
+    )
     # True on every Windows host, where Strata still runs natively.
     monkeypatch.setattr(wsl_host, "active", lambda: True)
     monkeypatch.setattr(
@@ -1600,13 +1603,17 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     with pytest.raises(Reached):
         managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [1]))
     assert seen == [[1], [1]]
+    # The support check reads the card the engine will start on, not the replaced default.
+    assert checked == [1, 1]
     for refused in (0, 2):
         with pytest.raises(
             ValueError, match = f"cannot run on GPU {refused} on this PC.*Select GPU 1"
         ):
             managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [refused]))
 
-    # Same order on both sides, one adapter, or no answer from Windows: every id stays usable.
+    # Same order on both sides (Windows adds a trademark mark ROCm leaves out), one adapter, or no
+    # answer from Windows: every id stays usable.
+    devices[2] = {**devices[2], "name": "AMD Radeon Graphics"}
     for names in ([r9700, r9700, igpu], [r9700], None):
         monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
         assert managed_engine._windows_rows_matching_hip() is None
