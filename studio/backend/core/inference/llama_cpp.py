@@ -7460,6 +7460,8 @@ def _metal_build_has_indexed_bias_fa(binary: Optional[str] = None) -> bool:
 
 _METAL_FA_INDEXED_BIAS_ENV = "GGML_METAL_FA_INDEXED_BIAS"
 _C_ATOI_RE = re.compile(r"\s*([+-]?\d+)")
+# #626 Metal builds have no dense f32 bias; UNSLOTH_METAL_INKLING_INDEXED_FIT=0 restores the dense estimate.
+_METAL_INKLING_INDEXED_FIT_ENV = "UNSLOTH_METAL_INKLING_INDEXED_FIT"
 
 
 def _metal_indexed_bias_fa_killed(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -13994,6 +13996,7 @@ class LlamaCppBackend:
         self._qsa_kv_rows_ids: frozenset = frozenset()
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
+        self._inkling2_metal_indexed: Optional[bool] = None
         self._resumes_thoughts: bool = True
         # Architecture-aware KV fields for 5-path estimation
         self._kv_key_length: Optional[int] = None
@@ -16394,6 +16397,16 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001
             logger.debug("GPU vendor probe failed: %s", exc)
             return False
+
+    def _inkling2_metal_indexed_priced(self, flash_attn: bool) -> bool:
+        if not flash_attn or self._inkling2_banded().backend != "metal":
+            return False
+        if _metal_indexed_bias_fa_killed() or _moe_switch(_METAL_INKLING_INDEXED_FIT_ENV) == "off":
+            return False
+        indexed = getattr(self, "_inkling2_metal_indexed", None)
+        if indexed is None:
+            indexed = self._inkling2_metal_indexed = _metal_build_has_indexed_bias_fa()
+        return bool(indexed)
 
     def _inkling2_banded(self) -> "_Inkling2BandedSupport":
         support = getattr(self, "_inkling2_banded_support", _INKLING2_BANDED_LEGACY)
@@ -27435,6 +27448,8 @@ class LlamaCppBackend:
     # 48 KiB for mixed K/V types), whatever the slots, K/V type or context.
     _INKLING2_BANDED_POS_MASK_BYTES = 2
     _INKLING2_BANDED_POS_BYTES_PER_UB = 160 * 1024
+    # Metal indexed-bias FA (#626): bytes per cell per ub token.
+    _INKLING2_METAL_INDEXED_BYTES = 32
 
     def _compute_activation_width(self) -> int:
         """Widest dense, expert or recurrent block plus per-layer embeddings, floored at 12 * n_embd."""
@@ -27904,6 +27919,11 @@ class LlamaCppBackend:
                     )
                 reserve, regrown, fixed = banded
                 return int(max(reserve, regrown) + fixed)
+            if self._inkling2_metal_indexed_priced(flash_attn):
+                return int(
+                    (self._INKLING2_METAL_INDEXED_BYTES * ub + split_extra) * n_ctx
+                    + self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
+                )
             per_tok = (
                 mask_rate
                 + split_extra
@@ -35002,6 +35022,10 @@ class LlamaCppBackend:
                 self._qsa_kv_rows_ids = frozenset()
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
+                self._inkling2_metal_indexed = (
+                    self._inkling2_banded_support.backend == "metal"
+                    and _metal_build_has_indexed_bias_fa(binary)
+                )
             self._resumes_thoughts = self.resumes_thoughts(binary)
 
             # Outside self._lock so /unload, /cancel, /status aren't blocked.
