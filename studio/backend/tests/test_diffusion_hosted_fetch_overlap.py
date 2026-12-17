@@ -27,7 +27,7 @@ VAE_FILE = "Qwen-Image-2.1-vae-BF16.safetensors"
 OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
 MEET_S = 1.5
 START_S = 2.0
-# Liveness bound only: overlap windows count from the first download, which cold-worker imports delay by seconds.
+# Liveness bound only; cold-worker imports delay the first download by seconds.
 FIRST_START_S = 60.0
 REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
 
