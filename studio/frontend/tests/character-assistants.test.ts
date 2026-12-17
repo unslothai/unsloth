@@ -220,3 +220,17 @@ test("an assistant limited to some MCP servers sends only those with its chats",
     { emoji: "", starters: [], mcpTools: true, mcpServers: ["a"] },
   );
 });
+
+test("saving the settings page keeps a preferred model unless the model picker changes it", async () => {
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync(new URL("../src/features/characters/pages/assistant-settings-page.tsx", import.meta.url), "utf8");
+  assert.match(page, /cleanAssistant\(draft\.assistant\)/);
+  assert.doesNotMatch(page, /preferredModel: preferredModelOf\(draft\.model\)/);
+  assert.match(page, /preferredModel: preferredModelOf\(model\)/);
+});
+
+test("the new-assistant defaults hide the per-assistant MCP server picker", async () => {
+  const { readFileSync } = await import("node:fs");
+  const tab = readFileSync(new URL("../src/features/settings/tabs/assistants-tab.tsx", import.meta.url), "utf8");
+  assert.match(tab, /<AssistantToolSettings \{\.\.\.editor\} mcpPicker=\{false\} \/>/);
+});

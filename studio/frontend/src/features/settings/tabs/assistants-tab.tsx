@@ -132,7 +132,7 @@ export function AssistantsTab() {
       >
         <AssistantSettingsLayout.Provider value="settings">
           <div className="flex flex-col" data-testid="new-assistant-defaults">
-            <AssistantToolSettings {...editor} />
+            <AssistantToolSettings {...editor} mcpPicker={false} />
             <ThinkingPicker {...editor} />
           </div>
         </AssistantSettingsLayout.Provider>

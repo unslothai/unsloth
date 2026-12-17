@@ -89,7 +89,7 @@ export function AssistantDefaultsEditor(props: SettingsProps) {
   );
 }
 
-export function AssistantToolSettings(props: SettingsProps) {
+export function AssistantToolSettings({ mcpPicker = true, ...props }: SettingsProps & { mcpPicker?: boolean }) {
   const t = useT();
   const { assistant } = props;
   const { set } = useAssistantSetters(props);
@@ -106,7 +106,7 @@ export function AssistantToolSettings(props: SettingsProps) {
         on={Boolean(assistant.codeTools)} onToggle={(codeTools) => set({ codeTools })} />
       <Row icon={rowIcon(McpServerIcon)} label={t("characters.assistants.mcpTools")} hint={t("characters.assistants.mcpToolsHint")}
         on={Boolean(assistant.mcpTools)} onToggle={(mcpTools) => set({ mcpTools })}>
-        {assistant.mcpTools ? <McpServerPicker {...props} /> : null}
+        {assistant.mcpTools && mcpPicker ? <McpServerPicker {...props} /> : null}
       </Row>
     </div>
   );

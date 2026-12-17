@@ -101,7 +101,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const save = async () => {
     setSaving(true);
     try {
-      const assistant = cleanAssistant({ ...draft.assistant, preferredModel: preferredModelOf(draft.model) });
+      const assistant = cleanAssistant(draft.assistant);
       const updated = await updateCharacter(
         character.id,
         draft.model ? { assistant, model: draft.model } : { assistant, clear: ["model"] },
@@ -156,7 +156,9 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
               <div className="w-64">
                 <SpeakerModelEditor
                   model={speakerModelOf({ model: draft.model, assistant: draft.assistant })?.model}
-                  onChange={(model) => setDraft({ ...draft, model })}
+                  onChange={(model) =>
+                    setDraft({ model, assistant: { ...draft.assistant, preferredModel: preferredModelOf(model) } })
+                  }
                   showHint={false}
                 />
               </div>
