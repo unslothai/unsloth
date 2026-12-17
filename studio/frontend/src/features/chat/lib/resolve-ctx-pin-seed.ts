@@ -15,7 +15,7 @@ const CLEAR: CtxPinSeed = {
  *  Exception: Manual with Auto layers sends 0 for Auto, so a positive echo is a pin. */
 export function resolveCtxPinSeed(options: {
   incoming: number | null | undefined;
-  /** Non-GGUF statuses report incoming too; this flag keeps them out of the pin. */
+  /** Non-GGUF statuses report incoming too; this flag keeps them out of the pin. True on Strata. */
   isGguf: boolean;
   /** Unpinned MLX sends 0, so a positive echo is a pin. */
   isMlx?: boolean;

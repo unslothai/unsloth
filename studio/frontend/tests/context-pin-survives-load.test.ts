@@ -233,7 +233,7 @@ test("the clamp that stops a manual reload resizing is not a user pin", () => {
 test("the three in-app writers pin what the user asked for, not what they sent", () => {
   assert.match(
     RUNTIME,
-    /const keepCustomCtx = resolveExplicitCtxPin\(\s*\n\s*loadResponse\.is_gguf \|\| targetIsMlx \? explicitCtxPin : null,\s*\n\s*\);/,
+    /const keepCustomCtx = resolveExplicitCtxPin\(\s*\n\s*loadResponse\.is_gguf \|\| targetIsMlx \|\| isGgufEngine\(loadResponse\.engine\)\s*\?\s*explicitCtxPin\s*:\s*null,\s*\n\s*\);/,
   );
   assert.match(
     RUNTIME,

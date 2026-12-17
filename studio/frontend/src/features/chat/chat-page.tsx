@@ -3394,7 +3394,7 @@ export function ChatPage({
   });
   const {
     checkpoint: runtimeCheckpoint,
-    isGguf: runtimeModelIsGguf,
+    isGgufModel: runtimeModelIsGguf,
     config: activeModelConfig,
   } = useActiveModelConfig();
   const activeModelIsGguf =

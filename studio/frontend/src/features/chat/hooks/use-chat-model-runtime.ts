@@ -6,6 +6,7 @@ import {
   engineDisplayName,
   engineForModel,
   ggufOnManagedEngine,
+  isGgufEngine,
   loadPathForEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
@@ -1670,7 +1671,8 @@ export function useChatModelRuntime() {
             resolveContextLength: (customContextLength) => {
               const live = useChatRuntimeStore.getState();
               const platform = usePlatformStore.getState();
-              const residentIsGguf = status.is_gguf ?? false;
+              const residentIsGguf =
+                (status.is_gguf ?? false) || isGgufEngine(status.engine);
               return resolveLoadMaxSeqLength({
                 modelId,
                 ggufVariant,
@@ -2835,7 +2837,9 @@ export function useChatModelRuntime() {
                   : clearedServerTuningState();
             // Keep the user's pin so an Auto load stays Auto; MLX pins the same way.
             const keepCustomCtx = resolveExplicitCtxPin(
-              loadResponse.is_gguf || targetIsMlx ? explicitCtxPin : null,
+              loadResponse.is_gguf || targetIsMlx || isGgufEngine(loadResponse.engine)
+                ? explicitCtxPin
+                : null,
             );
             const reasoningAlwaysOn = loadResponse.reasoning_always_on ?? false;
             const reasoningStyle = loadResponse.reasoning_style ?? "enable_thinking";
