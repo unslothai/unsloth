@@ -10452,14 +10452,11 @@ _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
 
-# LLAMA_QSA_POOL_RESERVE_UNSHARED (unslothai/llama.cpp, on by default): libllama reserves a unified cache's QSA pool
-# list once (cache cells / ratio) instead of once per slot. Priced once whenever the bundled libllama carries it, unless
-# Studio's own environment, which every llama-server child inherits, sets it to 0; otherwise the per-slot price stays.
+# unslothai/llama.cpp reserves QSA pools once per unified cache; Studio's env (inherited by llama-server) =0 opts out.
 _QSA_POOL_RESERVE_UNSHARED_ENV = "LLAMA_QSA_POOL_RESERVE_UNSHARED"
 
 
 def _qsa_pool_reserve_unshared(binary: Optional[str] = None) -> bool:
-    """Whether the launch's QSA pool reserve covers one sequence: libllama carries it and =0 does not turn it off."""
     if str(os.environ.get(_QSA_POOL_RESERVE_UNSHARED_ENV) or "").strip() == "0":
         return False
     try:
@@ -27284,7 +27281,7 @@ class LlamaCppBackend:
         # A non-unified cache sizes one stream's pools and stays under this; Studio launches unified.
         slots = max(1, int(n_parallel))
         if slots > 1 and _qsa_pool_reserve_unshared():
-            # LLAMA_QSA_POOL_RESERVE_UNSHARED (default on): the unified reserve holds the pools of the cache once.
+            # The unified reserve holds the pools of the cache once.
             slots = 1
         extra = slots * per_slot + self._QSA_CTX_COMPUTE_SLACK_PER_CELL
         if not flash_attn:

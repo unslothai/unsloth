@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_QSA_POOL_RESERVE_UNSHARED (default on): libllama reserves a unified cache's Qwen4 QSA pool list once, not once
-per slot. Studio prices the per-slot scorer scratch once when the bundled libllama reads it, unless the switch is 0."""
-
 from __future__ import annotations
 
 import sys
@@ -67,7 +64,6 @@ def test_on_prices_the_pools_once(_lib, monkeypatch, ub, value):
     monkeypatch.setenv(_ENV, "0")
     four = b._qsa_compute_bytes_per_cell(ub, n_parallel = 4)
     assert four - one == 3 * _per_slot(ub)
-    # 1M cells x 4 slots: the saving the plan can spend (ub 512 ~2.6 GiB, ub 2048 ~9.2 GiB).
     saved_gib = (four - one) * 1048576 / 1024**3
     assert (2.5 if ub == 512 else 9.0) < saved_gib < (2.8 if ub == 512 else 9.5)
 
