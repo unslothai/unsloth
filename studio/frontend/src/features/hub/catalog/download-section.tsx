@@ -145,6 +145,7 @@ export function DownloadSection({
         repoId={repoId}
         onRun={onRunPrecision}
         onConfigure={onConfigurePrecision}
+        configureIntent={foldersOnly ? configureIntent : undefined}
         runPending={runPending}
         cachePath={cachePath}
         activeQuant={activeQuant}

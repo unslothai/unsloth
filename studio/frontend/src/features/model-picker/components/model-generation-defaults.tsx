@@ -38,7 +38,8 @@ import {
 } from "@/features/chat/types/runtime";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
 const SLIDER_TRACK = "mr-[calc(16px*var(--ui-space-scale,1))]";
@@ -69,11 +70,16 @@ export function ModelGenerationDefaults({
   const t = useT();
   const promptId = useId();
   const seedId = useId();
-  const remembered = useChatRuntimeStore((state) =>
-    checkpointIds
-      .map((id) => state.paramsByModel[id])
-      .find((entry) => entry !== undefined),
+  const rememberedEntries = useChatRuntimeStore(
+    useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
+  // Per field, the id Chat loads first: a partial entry must not hide another alias's fields.
+  const remembered = useMemo(() => {
+    const present = rememberedEntries.filter((entry) => entry !== undefined);
+    return present.length > 0
+      ? (Object.assign({}, ...[...present].reverse()) as PersistedInferenceParams)
+      : undefined;
+  }, [rememberedEntries]);
   const rememberParamsPerModel = useChatRuntimeStore(
     (state) => state.rememberParamsPerModel,
   );
@@ -83,6 +89,7 @@ export function ModelGenerationDefaults({
 
   // undefined until read: a save before then would null unseen fields.
   const [saved, setSaved] = useState<SavedSampling | null | undefined>();
+  const [recommended, setRecommended] = useState<Sampling>(RECOMMENDED);
   const [busy, setBusy] = useState(false);
   // Only touched fields are written.
   const [sampling, setSampling] = useState<SavedSampling>({});
@@ -108,6 +115,21 @@ export function ModelGenerationDefaults({
     setSeed(null);
     setMinPMode(null);
     setReadFailed(false);
+    setRecommended(RECOMMENDED);
+    readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
+      .then((read) => {
+        if (controller.signal.aborted) return;
+        const next = read.recommendFor(useChatRuntimeStore.getState().reasoningEnabled);
+        setRecommended((current) => {
+          const merged = { ...current };
+          for (const key of Object.keys(RECOMMENDED) as (keyof Sampling)[]) {
+            const v = next[key];
+            if (typeof v === "number") merged[key] = v;
+          }
+          return merged;
+        });
+      })
+      .catch(() => undefined);
     readSavedSampling(modelId, controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) setSaved(value);
@@ -120,7 +142,7 @@ export function ModelGenerationDefaults({
 
   const loaded = saved !== undefined;
   const value = (key: keyof Sampling): number =>
-    sampling[key] ?? saved?.[key] ?? RECOMMENDED[key];
+    sampling[key] ?? saved?.[key] ?? recommended[key];
   const touch = (key: keyof Sampling) => (next: number) =>
     setSampling((current) => ({ ...current, [key]: next }));
   const customMinP = minPMode
@@ -160,7 +182,8 @@ export function ModelGenerationDefaults({
       }
       const patch: PersistedInferenceParams = { ...sampling };
       if (minPMode === "server-default") {
-        patch.minP = undefined;
+        // Not minP: undefined, which the live params would take as the slider value; Auto ignores minP.
+        delete patch.minP;
         patch.minPMode = "server-default";
       } else if (sampling.minP !== undefined) {
         patch.minPMode = "custom";

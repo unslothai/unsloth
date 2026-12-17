@@ -172,3 +172,22 @@ test("resetting Hub sampling hands a model loaded in Chat its recommendation bac
     /\.returnForgottenSamplingToModel\(\s*live,\s*forgotten,\s*read\.recommendFor,?\s*\)/,
   );
 });
+
+test("the panel shows each model's own defaults and leaves Chat's live Min P numeric", () => {
+  const panel = read("features/model-picker/components/model-generation-defaults.tsx");
+  // A partial alias entry must not hide another alias's prompt or seed.
+  assert.match(panel, /Object\.assign\(\{\}, \.\.\.\[\.\.\.present\]\.reverse\(\)\)/);
+  // Unset sliders show the model's recommendation, not the global defaults.
+  assert.match(panel, /sampling\[key\] \?\? saved\?\.\[key\] \?\? recommended\[key\]/);
+  assert.match(panel, /read\.recommendFor\(useChatRuntimeStore\.getState\(\)\.reasoningEnabled\)/);
+  // Auto clears the mode, never the live slider value.
+  assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
+  assert.doesNotMatch(panel, /patch\.minP = undefined/);
+});
+
+test("a row's Edit default config reaches the precision card of a folders-only MLX repo", () => {
+  const section = read("features/hub/catalog/download-section.tsx");
+  const mlx = read("features/hub/catalog/mlx-precision-card.tsx");
+  assert.match(section, /configureIntent=\{foldersOnly \? configureIntent : undefined\}/);
+  assert.match(mlx, /useConfigureIntent\(\s*configureIntent,/);
+});
