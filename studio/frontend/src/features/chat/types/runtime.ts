@@ -30,7 +30,6 @@ export interface InferenceParams {
   checkpoint: string;
   /** Only enable for repos you trust. */
   trustRemoteCode?: boolean;
-  /** Fast mode for supported Anthropic models. Codex speed belongs to the chat. */
   fastMode?: boolean;
   /** `null` leaves the backend to draw its own seed per request. */
   seed?: number | null;

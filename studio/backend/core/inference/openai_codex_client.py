@@ -366,7 +366,6 @@ def _normalize_subscription_model(item: Any) -> dict[str, Any] | None:
         if isinstance(level, dict) and isinstance(level.get("effort"), str)
     ]
     tiers, speeds = item.get("service_tiers"), item.get("additional_speed_tiers")
-    # Codex CLI sends priority only to models whose catalog entry offers it.
     fast = (
         isinstance(tiers, list)
         and any(isinstance(tier, dict) and tier.get("id") == "priority" for tier in tiers)
@@ -510,7 +509,6 @@ async def subscription_usage(provider_id: str) -> list[dict]:
         response.raise_for_status()
         limits = response.json().get("rate_limit")
 
-    # Only expose quota metrics. The upstream response also contains account details.
     windows = []
     for key in ("primary_window", "secondary_window"):
         window = limits.get(key) if isinstance(limits, dict) else None

@@ -1079,7 +1079,6 @@ function readThreadScopedSettings(
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
-  // A draft's speed belongs to its first message, never to the next chat.
   settings.codexFastMode = false;
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
@@ -6242,7 +6241,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
-      // The first send gives the pending chat a row under the same id.
       if (threadId !== null && threadScopedSettingsThreadId === null &&
           threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
         heldFields.add("codexFastMode");
