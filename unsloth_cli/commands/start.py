@@ -7536,33 +7536,41 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
     }
     if not saved:
         return set()
-    # A resolved path loses intermediate links, including links through other
-    # stores. Keep custom layouts together instead of rewriting their targets.
-    for folder in (source, home):
-        for name in _HERMES_USER_FILES:
-            path = folder / name
-            if folder == home and name not in saved:
-                # A matching inode can still be reached through a saved sibling.
-                if (path.is_symlink() or _is_junction(path)) and _hermes_link_target(
-                    path
-                ) != source / name:
-                    return saved
-                continue
-            linked = path.is_symlink() or _is_junction(path)
-            if linked and folder == home and len(saved) == 1:
-                # The external store may itself refer back through this alias.
-                # Inspect its contents without following further directory links.
-                path = path.resolve(strict = False)
-            elif linked:
-                if folder == source and path.is_symlink() and path.is_file():
-                    # A direct file link outside the saved home is independent.
-                    # Intermediate links may still depend on a saved directory.
-                    dest = _hermes_link_target(path)
-                    if dest == path.resolve() and not dest.is_relative_to(home.resolve()):
-                        continue
+    # Follow independent native directory links once. A path through an
+    # intermediate alias can depend on the saved layout even when its final
+    # referent is outside it, so leave those layouts alone.
+    root = home.resolve()
+    pending = [source / name for name in _HERMES_USER_FILES]
+    visited = set()
+    while pending:
+        path = pending.pop()
+        if path.is_symlink() or _is_junction(path):
+            dest = path.resolve(strict = False)
+            if (
+                dest != Path(os.path.abspath(_hermes_link_target(path)))
+                or dest.is_relative_to(root)
+                or root.is_relative_to(dest)
+            ):
                 return saved
-            if any(child.is_symlink() or _is_junction(child) for child in path.rglob("*")):
+            path = dest
+        if path.is_dir() and path not in visited:
+            visited.add(path)
+            pending.extend(path.iterdir())
+    for name in _HERMES_USER_FILES:
+        path = home / name
+        linked = path.is_symlink() or _is_junction(path)
+        if name not in saved:
+            # A matching inode can still be reached through a saved sibling.
+            if linked and _hermes_link_target(path) != source / name:
                 return saved
+            continue
+        if linked:
+            if len(saved) != 1:
+                return saved
+            # The external store may itself refer back through this alias.
+            path = path.resolve(strict = False)
+        if any(child.is_symlink() or _is_junction(child) for child in path.rglob("*")):
+            return saved
     return set()
 
 

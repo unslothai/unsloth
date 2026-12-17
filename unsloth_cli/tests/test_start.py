@@ -8564,15 +8564,16 @@ def test_hermes_failed_profile_refresh_preserves_manifest(fake_studio, tmp_path,
     assert start._hermes_session_home(home, root / "profiles" / "work") == home
 
 
-@pytest.mark.parametrize("linked_soul", [True, False])
-def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch, linked_soul):
+@pytest.mark.parametrize("alias", [None, "SOUL.md", "memories", "skills", "skills/personal"])
+def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch, alias):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
-    if linked_soul:
-        soul = user / "SOUL.md"
-        soul.rename(user / "personality")
+    if alias:
+        path = user / alias
+        external = tmp_path / "external"
+        path.rename(external)
         try:
-            soul.symlink_to("personality")
+            path.symlink_to(external, target_is_directory = external.is_dir())
         except OSError:
             pytest.skip("needs symlink privilege")
     junctions = []
