@@ -732,7 +732,7 @@ export function ConnectorsPage() {
         </Button>
       </div>
       {matches.length > 0 && (
-        <section className="flex flex-col gap-6 pt-3" data-settings-label={t("settings.connectors.yours")}>
+        <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.yours")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <AppSectionHeading title={t("settings.connectors.yours")} />
             {checkable.length > 0 && (
@@ -747,7 +747,7 @@ export function ConnectorsPage() {
               </Button>
             )}
           </div>
-          <div className="-mx-3 grid grid-cols-1 gap-x-8 @min-[570px]:grid-cols-2">
+          <div className="-mx-3 grid grid-cols-1 gap-x-6 @min-[570px]:grid-cols-2">
             {matches.map((server) => {
               const entry = entryFor(server);
               return (

@@ -24,9 +24,10 @@ function Tile({ id, label, description, onClick }: {
   return (
     <button type="button" onClick={onClick} data-connector-tile={id} className={APP_ROW_CLASS}>
       <AppIcon connectorId={id} name={label} />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[15px] font-medium text-foreground">{label}</span>
-        <span className="truncate text-sm text-muted-foreground">{description}</span>
+      {/* Two 20px lines beside the 40px icon keep every row at 72px. */}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-[15px] leading-5 font-medium text-foreground">{label}</span>
+        <span className="truncate text-sm leading-5 text-muted-foreground">{description}</span>
       </span>
       <HugeiconsIcon
         icon={id === GOOGLE_WORKSPACE_ID ? ChevronRightStandardIcon : PlusSignIcon}
@@ -88,9 +89,9 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
       })),
     ];
     return (
-      <section key={group.id} data-settings-label={title} className="flex flex-col gap-6 pt-3">
+      <section key={group.id} data-settings-label={title} className="flex flex-col gap-3 pt-3">
         <AppSectionHeading title={title} />
-        <div className="-mx-3 grid grid-cols-1 gap-x-8 @min-[570px]:grid-cols-2">
+        <div className="-mx-3 grid grid-cols-1 gap-x-6 @min-[570px]:grid-cols-2">
           {tiles.map((tile) => (
             <Tile key={tile.id} {...tile} />
           ))}

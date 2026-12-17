@@ -318,6 +318,12 @@ const TABS: TabDef[] = [
     icon: ShieldCogIcon,
   },
   {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: ConnectorPlugIcon,
+    badgeKey: "shell.navigation.newBadge",
+  },
+  {
     id: "api-keys",
     labelKey: "settings.tabs.apiKeys",
     icon: ApiIcon,
@@ -356,12 +362,6 @@ const TABS: TabDef[] = [
     id: "computer-use",
     labelKey: "computerUse.settings.title",
     icon: Cursor02Icon,
-  },
-  {
-    id: "connectors",
-    labelKey: "settings.tabs.connectors",
-    icon: ConnectorPlugIcon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "characters",
@@ -408,14 +408,13 @@ export const SETTINGS_NAV_GROUPS: {
       "voice",
       "browser",
       "computer-use",
-      "connectors",
       "characters",
       "keyboard-shortcuts",
     ],
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "agents"],
+    ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",

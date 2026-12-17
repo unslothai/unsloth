@@ -55,8 +55,8 @@ export function ConnectorRow({
         className="flex min-w-0 flex-1 items-center gap-4 rounded-xl py-4 ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <AppIcon connectorId={connectorId} name={server.display_name} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[15px] font-medium" title={server.display_name}>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[15px] leading-5 font-medium" title={server.display_name}>
             {server.display_name}
           </span>
           <ConnectionStatusLine status={line} className="flex-wrap overflow-hidden [overflow-wrap:anywhere]" />
@@ -92,7 +92,7 @@ export function ConnectorRow({
             type="button"
             size="icon-sm"
             variant="ghost"
-            className="size-9 rounded-lg text-muted-foreground hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
+            className="size-9 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] data-[state=open]:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]"
             disabled={busy}
             aria-label={`${t("library.menu.moreActions")} · ${server.display_name}`}
           >
