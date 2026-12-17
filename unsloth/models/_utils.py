@@ -17676,7 +17676,6 @@ def _peft_targets(target_modules, name):
     return any(name == t or name.endswith("." + t) for t in target_modules or ())
 
 
-# add_new_tokens' recipe for the rows it grew, kept in the tokenizer for _replay_added_rows.
 ADDED_ROWS_KEY = "unsloth_gguf_added_rows"
 
 

@@ -754,8 +754,8 @@ def _resize_vocab(model, new_size):
 
 
 def _replay_added_rows(model, gguf_load = False):
-    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only the trained ones on a GGUF base."""
-    # gguf_load: _remember_gguf_load runs only after from_pretrained returns, so the flag is passed in.
+    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only trained ones on a GGUF base."""
+    # gguf_load: _remember_gguf_load runs after from_pretrained returns, so callers pass the flag.
     if not gguf_load and "_unsloth_added_rows" not in getattr(model, "__dict__", {}):
         return False
     from ._utils import ADDED_ROWS_KEY, saved_tokenizer
@@ -776,7 +776,6 @@ def _replay_added_rows(model, gguf_load = False):
         out_rows = _output_vocab_rows(output) if output is not None else base
     except Exception:
         return False
-    # patch_model_and_tokenizer may already have grown the input table (and a tied head) to len(tokenizer).
     if rows not in (base, len(tokenizer)) or out_rows not in (base, rows):
         return False
     size, previous = base, None
@@ -811,7 +810,6 @@ def _replay_added_rows(model, gguf_load = False):
     if previous != len(tokenizer):
         return False
     if rows != base or out_rows != base:
-        # Drop the rows the load grew so the trained-token mean matches the one add_new_tokens saw.
         _resize_vocab(model, base)
     for _, start, end, multiple, pieces, alpha in history:
         _initialize_added_rows(model, start, end, multiple, pieces, alpha)

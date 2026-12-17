@@ -67,7 +67,6 @@ def _train_and_save(
     from unsloth import add_new_tokens
     from unsloth.models import _utils
 
-    # Mirrors what FastLanguageModel/FastModel.get_peft_model call after wrapping the model.
     record_added_rows = getattr(_utils, "record_added_rows", lambda *args: None)
 
     tok = _tokenizer(tmp_path / "base_tok")
@@ -101,7 +100,6 @@ def _reopen(pristine, adapter, tied, gguf, ids):
     tok = transformers.AutoTokenizer.from_pretrained(adapter)
     base = _base(tied)
     base.load_state_dict(pristine)
-    # gguf = False: row tracking is set only after from_pretrained returns; the replay gets the flag as gguf_load.
     model = _as_loaded(base, tok, gguf = False)
     if len(tok) > VOCAB:
         _patch_growth(model, len(tok))
@@ -142,7 +140,6 @@ def test_ordinary_base_records_nothing(tmp_path):
 
 @pytest.mark.parametrize("add, indices", [(False, True), (True, False)])
 def test_gguf_without_sparse_rows_is_a_no_op(tmp_path, add, indices):
-    # No added tokens or no trainable_token_indices: no record, and a stale one is dropped.
     pristine, adapter, ids, logits = _train_and_save(
         tmp_path, False, gguf = True, add = add, indices = indices, stale = True
     )
