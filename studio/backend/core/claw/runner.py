@@ -92,7 +92,7 @@ class JobRunner:
 
         claw = self.claw
         kind = job["kind"]
-        context, cancel, mirror = None, threading.Event(), None
+        context, cancel, mirror, thread_id = None, threading.Event(), None, None
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
         parts: list[dict] = []
         # Everything after the run is claimed is inside the try: any failure finishes the run as
@@ -247,6 +247,13 @@ class JobRunner:
                 )
             except Exception:
                 logger.exception("claw: could not settle the live run of %s", job["slug"])
+        if thread_id is not None and context is not None and context.mcp:
+            # MCP sessions are kept per thread, and nothing uses this run's thread again.
+            from core.inference.tools import close_mcp_thread_sessions
+            try:
+                await asyncio.to_thread(close_mcp_thread_sessions, thread_id)
+            except Exception:
+                logger.exception("claw: could not close the MCP sessions of %s", job["slug"])
         files = context.files if context is not None else []
         await self.settle_job(job, run, status, outcome, message, error_code, error, files)
 
@@ -283,6 +290,8 @@ class JobRunner:
         if left < MIN_NUDGE_S:
             raise TurnFailed("timeout", "No time left in this run.")
         kind = "heartbeat" if job["kind"] == "heartbeat" else "job"
+        # The heartbeat's approvals follow its own policy, not that of jobs.
+        origin = "heartbeat" if kind == "heartbeat" else f"job:{job['slug']}"
         # The run's approval policy, bounded by what is left of its time.
         claw.cancel_event(kind, time_left_s = left, event = cancel)
         model = claw.models.turn_model(job.get("model"))
@@ -308,7 +317,7 @@ class JobRunner:
                 **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,
-            on_event = claw.turn_events(mirror, f"job:{job['slug']}", thread_id, [], []),
+            on_event = claw.turn_events(mirror, origin, thread_id, [], []),
             confirmation_rule = claw.confirmation_rule(kind),
             private_attrs = claw.mcp_attrs(context),
         )
@@ -377,7 +386,8 @@ class JobRunner:
                     await asyncio.to_thread(claw.persist_config)
                     resume = "/heartbeat on"
                 await alert(
-                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. {resume} to try again."
+                    f"[claw] Job {job['slug']} failed 5 times in a row and was paused. "
+                    f"{resume} to try again."
                 )
         else:
             if int(fresh.get("consecutiveFailures") or 0) > 0:
@@ -433,7 +443,11 @@ class JobRunner:
             claw.lane.wake.set()
         where = "sent to Telegram" if entries else "in the Claw window" if delivered else ""
         delivery = where or "not delivered"
-        line = f"{time.strftime('%Y-%m-%d %H:%M')} {status} {outcome or error_code} delivered={int(delivered)} {(message or error or '').replace(chr(10), ' ')[:200]}"
+        said = (message or error or "").replace(chr(10), " ")[:200]
+        line = (
+            f"{time.strftime('%Y-%m-%d %H:%M')} {status} {outcome or error_code} "
+            f"delivered={int(delivered)} {said}"
+        )
         await asyncio.to_thread(workspace.log_job_run, job["slug"], line)
         claw.emit(
             "job_run",

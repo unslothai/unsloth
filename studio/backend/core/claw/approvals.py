@@ -103,7 +103,8 @@ def trusted_prefixes(server_ids: list[str]) -> tuple[str, ...]:
 
 
 def summarize(tool: str, arguments: Any) -> str:
-    """One plain line about a call, for a phone: the command, the code's start, the URL, the path."""
+    """One plain line about a call, for a phone: the command, the code's start, the URL, or the
+    path."""
     args = arguments if isinstance(arguments, dict) else {}
     if tool == "terminal":
         text = str(args.get("command") or args.get("cmd") or "")
@@ -324,6 +325,10 @@ class ApprovalBroker:
             return "done"
         if request.host_access and by != "studio" and decision == "allow":
             return "studio_only"
+        if request.answering is not None:
+            # Answered already; the run has not confirmed it yet. A late answer must not take
+            # over who the outcome names.
+            return "stale"
         request.answering = by
         resolved = await asyncio.to_thread(
             run_as,

@@ -10,6 +10,7 @@ goes away, the actions it held fail at once instead of waiting out their timeout
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TYPE_CHECKING, Optional
 
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 LEASE_S = 30.0
+# How often a registered host's lease is checked, so a window that vanished without saying so
+# lets its actions go within this, not at the next look at the hosts.
+WATCH_S = 1.0
 # The tools Chat offers with its browser toggle on (features/browser/agent/tools.ts
 # BROWSER_AGENT_TOOLS); tests check the two lists match.
 CLAW_BROWSER_TOOLS = (
@@ -49,6 +53,7 @@ class BrowserHosts:
         self._hosts: dict[str, float] = {}
         # host id -> {action id: session id}
         self._held: dict[str, dict[str, str]] = {}
+        self._watch: Optional[asyncio.Task] = None
 
     def register(self, host_id: str) -> dict:
         """A Claw window registers (and later renews) itself; the newest live one hosts."""
@@ -57,7 +62,14 @@ class BrowserHosts:
         self._hosts[host_id] = time.monotonic()
         if fresh:
             self.claw.emit("browser_host", live = True)
+        if self._watch is None or self._watch.done():
+            self._watch = self.claw.spawn(self._watch_leases(), "claw-browser-leases")
         return {"lease_s": int(LEASE_S)}
+
+    async def _watch_leases(self) -> None:
+        while self._hosts:
+            await asyncio.sleep(WATCH_S)
+            self.live()
 
     def unregister(self, host_id: str) -> None:
         if self._hosts.pop(host_id, None) is not None:

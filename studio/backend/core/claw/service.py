@@ -152,7 +152,7 @@ class ClawService:
             for row in store.queued_inbound(self.telegram_binding())
         ]
 
-    def spawn(self, coroutine: Any, name: str) -> None:
+    def spawn(self, coroutine: Any, name: str) -> asyncio.Task:
         task = asyncio.create_task(coroutine, name = name)
         self._background.add(task)
 
@@ -162,6 +162,7 @@ class ClawService:
                 logger.error("claw: %s failed: %r", name, finished.exception())
 
         task.add_done_callback(done)
+        return task
 
     # Channels
 
