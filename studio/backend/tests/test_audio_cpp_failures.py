@@ -46,6 +46,12 @@ def _model(sizes = (8, 4, 3, 2, 1), current = 0) -> AudioCppModel:
         ("Could not load eSpeak-ng; install the shared library", None, "espeak_missing"),
         ("eSpeak-ng failed to initialize; check its data directory", None, "espeak_missing"),
         ("eSpeak data package missing phontab", None, "espeak_missing"),
+        (
+            "cuFFT is not supported in this audio.cpp build, so this model's codec cannot run on"
+            " CUDA. Run it on the CPU instead.",
+            "cuda",
+            "cufft_unsupported",
+        ),
         ("unsupported model family hint: fish_drama3", None, "family_unknown_to_runtime"),
         ("no registered model loader can load: /m/x.gguf", None, "family_unknown_to_runtime"),
         ("CUDA backend requested but registry 'CUDA' has no device 0", "cuda", "gpu_unavailable"),
@@ -489,3 +495,17 @@ def test_oom_lists_smaller_variants_and_offload_options(monkeypatch):
         is af.AudioCppFailure.from_payload(None)
         is None
     )
+
+
+def test_cufft_unsupported_is_a_clear_refusal():
+    failure = af.classify_audio_cpp_failure(
+        "error: cuFFT is not supported in this audio.cpp build, so this model's codec cannot run"
+        " on CUDA. Run it on the CPU instead.",
+        backend = "cuda",
+        model = _model(),
+        runtime_status = 500,
+    )
+    assert failure.code == "cufft_unsupported" and failure.status == 400
+    assert "Model M" in failure.message and "Details:" not in failure.message
+    assert "Set the audio device to CPU" in failure.message
+    assert af.AudioCppFailure.from_payload(failure.payload()) == failure

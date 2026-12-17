@@ -215,6 +215,9 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
                 "force_reload": False,
                 "alongside": False,
                 "load_request_id": None,
+                # One-shot admission checks: a replay targets the slot the swap emptied.
+                "expected_resident": None,
+                "require_idle": False,
             }
         ),
         extra = {"transformers": True, "user_loaded": user_initiated},

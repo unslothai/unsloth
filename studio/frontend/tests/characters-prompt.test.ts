@@ -996,3 +996,11 @@ test("swapping the name macros turns a card's self-description into a persona's"
     "{{user}} guides {{char}}; {{user}} waves at {{char}}.",
   );
 });
+
+test("assistant prompts fill in the model, the date and time together, and the language", () => {
+  const now = new Date(2026, 0, 2, 15, 4);
+  const ctx = { char: "Tutor", user: "Pat", now, model: "Qwen3-8B-GGUF" };
+  assert.equal(applyMacros("{{model}} / {{model_name}} / {{username}}", ctx), "Qwen3-8B-GGUF / Qwen3-8B-GGUF / Pat");
+  assert.equal(applyMacros("{{datetime}}", ctx), `${applyMacros("{{date}}", ctx)} ${applyMacros("{{time}}", ctx)}`);
+  assert.equal(applyMacros("[{{model}}]", { char: "Tutor", user: "Pat" }), "[]");
+});

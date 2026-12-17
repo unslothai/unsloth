@@ -303,6 +303,85 @@ class GRPOSettings(BaseModel):
         return value
 
 
+PREFERENCE_METHODS = ("dpo", "orpo", "kto")
+PREFERENCE_TRAINING_TYPES = {"DPO": "dpo", "ORPO": "orpo", "KTO": "kto"}
+
+
+class PreferenceSettings(BaseModel):
+    """DPO / ORPO / KTO on paired (or, for KTO, labelled) responses. Unset optional fields keep TRL's defaults
+    and auto-detect the dataset columns."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    prompt_column: Optional[str] = Field(
+        None,
+        max_length = 256,
+        description = "Column holding the prompt (text or chat messages). Unset picks prompt / question / "
+        "instruction / query / input, or the shared turns of chat-message chosen / rejected values",
+    )
+    chosen_column: Optional[str] = Field(
+        None, max_length = 256, description = "DPO / ORPO (and paired KTO): the preferred response"
+    )
+    rejected_column: Optional[str] = Field(
+        None, max_length = 256, description = "DPO / ORPO (and paired KTO): the dispreferred response"
+    )
+    completion_column: Optional[str] = Field(
+        None, max_length = 256, description = "KTO: the response, with a true / false label column"
+    )
+    label_column: Optional[str] = Field(
+        None, max_length = 256, description = "KTO: true marks a desirable completion"
+    )
+    system_prompt: Optional[str] = Field(
+        None, max_length = 8000, description = "System message put before every prompt"
+    )
+    beta: Optional[float] = Field(
+        None,
+        gt = 0,
+        le = 10,
+        allow_inf_nan = False,
+        description = "DPO / KTO: strength of the pull towards the reference model; ORPO: weight of the "
+        "odds-ratio term. Unset keeps TRL's default (0.1)",
+    )
+    loss_type: Optional[Literal["sigmoid", "ipo", "hinge", "kto", "apo_zero_unpaired"]] = Field(
+        None,
+        description = "DPO: sigmoid / ipo / hinge; KTO: kto / apo_zero_unpaired. Unset keeps TRL's default",
+    )
+    desirable_weight: Optional[float] = Field(
+        None, gt = 0, le = 100, allow_inf_nan = False, description = "KTO: weight of desirable rows"
+    )
+    undesirable_weight: Optional[float] = Field(
+        None, gt = 0, le = 100, allow_inf_nan = False, description = "KTO: weight of undesirable rows"
+    )
+    max_prompt_length: Optional[int] = Field(
+        None,
+        ge = 8,
+        le = 131072,
+        description = "Prompt tokens kept where the installed TRL supports it; unset uses half of max_seq_length",
+    )
+
+    @field_validator(
+        "prompt_column",
+        "chosen_column",
+        "rejected_column",
+        "completion_column",
+        "label_column",
+        "system_prompt",
+        mode = "before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator(
+        "beta", "desirable_weight", "undesirable_weight", "max_prompt_length", mode = "before"
+    )
+    @classmethod
+    def _reject_booleans(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be a number, not a boolean")
+        return value
+
+
 class TrainingStartRequest(BaseModel):
     """Request schema for starting training"""
 
@@ -325,15 +404,18 @@ class TrainingStartRequest(BaseModel):
     )
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = Field(
         ...,
-        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'. 'GRPO' is "
-        "also accepted: it is LoRA/QLoRA with rl_method 'grpo'",
+        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'. 'GRPO', "
+        "'DPO', 'ORPO' and 'KTO' are also accepted: each is LoRA/QLoRA with that rl_method",
     )
-    rl_method: Optional[Literal["grpo"]] = Field(
+    rl_method: Optional[Literal["grpo", "dpo", "orpo", "kto"]] = Field(
         None,
-        description = "Reinforcement learning objective trained on a LoRA adapter instead of supervised fine-tuning; "
-        "needs the grpo settings",
+        description = "Reinforcement learning or preference objective trained on a LoRA adapter instead of "
+        "supervised fine-tuning; grpo needs the grpo settings, dpo / orpo / kto take the optional preference settings",
     )
     grpo: Optional[GRPOSettings] = Field(None, description = "GRPO settings, with rl_method 'grpo'")
+    preference: Optional[PreferenceSettings] = Field(
+        None, description = "DPO / ORPO / KTO settings, with rl_method 'dpo', 'orpo' or 'kto'"
+    )
 
     @model_validator(mode = "before")
     @classmethod
@@ -347,6 +429,16 @@ class TrainingStartRequest(BaseModel):
                 )
             data["training_type"] = "LoRA/QLoRA"
             data["rl_method"] = "grpo"
+        elif isinstance(data, dict) and data.get("training_type") in PREFERENCE_TRAINING_TYPES:
+            data = dict(data)
+            method = PREFERENCE_TRAINING_TYPES[data["training_type"]]
+            if data.get("rl_method") not in (None, method):
+                raise ValueError(
+                    f"training_type {data['training_type']!r} conflicts with rl_method "
+                    + repr(data.get("rl_method"))
+                )
+            data["training_type"] = "LoRA/QLoRA"
+            data["rl_method"] = method
         return data
 
     hf_token: Optional[str] = Field(None, description = "HuggingFace token")
@@ -746,9 +838,15 @@ class TrainingStartRequest(BaseModel):
             "Global gradient norm clipping threshold. Unset keeps the training "
             "backend's own default; 0 turns global-norm clipping off, which on "
             "MLX leaves per-parameter clipping in force unless max_grad_leaf_norm "
-            "is also 0. Honored on MLX; the CUDA path trains with its own fixed "
-            "thresholds."
+            "is also 0."
         ),
+    )
+    # Unset keeps each optimizer's own default (MLX Lion's beta2 is 0.99, not AdamW's 0.999).
+    adam_beta1: Optional[float] = Field(
+        None, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta1"
+    )
+    adam_beta2: Optional[float] = Field(
+        None, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta2"
     )
     max_grad_value: Optional[float] = Field(
         None,
@@ -1172,10 +1270,15 @@ class TrainingStartRequest(BaseModel):
     def _validate_rl_method(self) -> "TrainingStartRequest":
         rl_method = getattr(self, "rl_method", None)
         grpo = getattr(self, "grpo", None)
+        preference = getattr(self, "preference", None)
+        if rl_method != "grpo" and grpo is not None:
+            raise ValueError("grpo settings need rl_method 'grpo' (or training_type 'GRPO').")
+        if rl_method not in PREFERENCE_METHODS and preference is not None:
+            raise ValueError("preference settings need rl_method 'dpo', 'orpo' or 'kto'.")
         if rl_method is None:
-            if grpo is not None:
-                raise ValueError("grpo settings need rl_method 'grpo' (or training_type 'GRPO').")
             return self
+        if rl_method in PREFERENCE_METHODS:
+            return self._validate_preference_method(rl_method, preference)
         if grpo is None:
             raise ValueError(
                 "rl_method 'grpo' needs the grpo settings, with at least one reward in grpo.rewards."
@@ -1190,6 +1293,54 @@ class TrainingStartRequest(BaseModel):
         self.train_on_completions = False
         if "learning_rate" not in self.model_fields_set:
             # Unsloth's GRPO notebooks; the SFT default 2e-4 is far too high for policy-gradient updates.
+            self.learning_rate = GRPO_DEFAULT_LEARNING_RATE
+        return self
+
+    def _validate_preference_method(
+        self, rl_method: str, preference: Optional[PreferenceSettings]
+    ) -> "TrainingStartRequest":
+        label = rl_method.upper()
+        if getattr(self, "training_type", None) != "LoRA/QLoRA":
+            raise ValueError(
+                f"{label} in Studio trains a LoRA adapter (the reference model is the base with the adapter "
+                f"turned off): use training_type {label!r} (or 'LoRA/QLoRA' with rl_method {rl_method!r}), "
+                "not Full Finetuning or Continued Pretraining."
+            )
+        if preference is None:
+            preference = PreferenceSettings()
+            self.preference = preference
+        loss_type = preference.loss_type
+        if loss_type is not None:
+            allowed = {"dpo": ("sigmoid", "ipo", "hinge"), "kto": ("kto", "apo_zero_unpaired")}.get(
+                rl_method, ()
+            )
+            if loss_type not in allowed:
+                raise ValueError(
+                    f"preference.loss_type {loss_type!r} is not a {label} loss"
+                    + (
+                        f"; use one of: {', '.join(allowed)}."
+                        if allowed
+                        else "; ORPO has a single loss."
+                    )
+                )
+        if rl_method != "kto" and (
+            preference.desirable_weight is not None or preference.undesirable_weight is not None
+        ):
+            raise ValueError(
+                "preference.desirable_weight and undesirable_weight apply only to KTO."
+            )
+        if rl_method != "kto" and (
+            preference.completion_column is not None or preference.label_column is not None
+        ):
+            raise ValueError(
+                "preference.completion_column and label_column apply only to KTO; DPO and ORPO read "
+                "chosen_column and rejected_column."
+            )
+        # Paired rows are tokenized by TRL: no packing, no completion masking.
+        self.packing = False
+        self.train_on_completions = False
+        if "learning_rate" not in self.model_fields_set:
+            # Unsloth's DPO / ORPO / KTO notebooks train at 5e-6 to 8e-6; the SFT default 2e-4 overshoots.
             self.learning_rate = GRPO_DEFAULT_LEARNING_RATE
         return self
 
@@ -1408,7 +1559,8 @@ class TrainingProgress(BaseModel):
     rl_metrics: Optional[Dict[str, Any]] = Field(
         None,
         description = "GRPO runs: reward, reward_std, kl, completion_length and per-reward means "
-        "(rewards) from the latest logged step",
+        "(rewards) from the latest logged step. DPO / ORPO / KTO runs: chosen_reward, rejected_reward, "
+        "reward_margin, reward_accuracy (and kl, log_odds_ratio, nll_loss where the method logs them)",
     )
 
 
@@ -1475,6 +1627,9 @@ class TrainingRunMetrics(BaseModel):
     eval_step_history: List[int] = Field(default_factory = list)
     final_epoch: Optional[float] = None
     final_num_tokens: Optional[int] = None
+    # GRPO / RL runs: one point per logged step (step, reward, reward_std, kl, completion_length,
+    # clipped_ratio, rewards: {name: mean}); empty for SFT runs.
+    rl_history: List[Dict[str, Any]] = Field(default_factory = list)
 
 
 class TrainingRunDetailResponse(BaseModel):

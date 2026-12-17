@@ -1103,12 +1103,11 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
                 settings.hardware_acceleration_policy(),
                 webkit2gtk::HardwareAccelerationPolicy::Never
             );
-            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
-                settings.set_enable_smooth_scrolling(false);
-            }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
-            if policy_never {
+            // 2.54+ keeps the policy at ALWAYS when only the variable turns compositing off (#23920).
+            if !linux_webkit::smooth_scrolling_enabled(policy_never) {
+                settings.set_enable_smooth_scrolling(false);
                 launch.note_compositing_off();
             }
             if policy_never && launch.note_cpu_painting() {

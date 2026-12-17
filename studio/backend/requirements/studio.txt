@@ -71,6 +71,8 @@ av>=12.3.0
 sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # HNSW (usearch + numkong) is optional: the backend installs the hash-pinned pair (hnsw_prebuilt.txt) on
 # demand through studio/install_hnsw_prebuilt.py, so a target with no wheel never fails this file.
+# Chat PDF export disables code ligatures while preserving the font tables.
+fonttools>=4.22
 # pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
 pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
 pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"

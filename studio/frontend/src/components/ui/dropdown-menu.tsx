@@ -44,9 +44,13 @@ function DropdownMenuContent({
   sideOffset = 0,
   collisionPadding,
   children,
+  outside,
   ref,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
+  /** Rendered after the scrolling viewport, for controls pinned to the panel. */
+  outside?: React.ReactNode;
+}) {
   const snappedRef = useSnappedPaddingRef(ref);
   return (
     <DropdownMenuPrimitive.Portal>
@@ -72,6 +76,7 @@ function DropdownMenuContent({
         >
           {children}
         </div>
+        {outside}
       </DropdownMenuPrimitive.Content>
     </DropdownMenuPrimitive.Portal>
   );

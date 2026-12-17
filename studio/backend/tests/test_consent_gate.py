@@ -55,6 +55,7 @@ def _clean_trusted_org_cache(monkeypatch):
     clear_cache()
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
     yield
     clear_cache()
 
@@ -542,6 +543,65 @@ class TestConsentGate:
         monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", source)
         d = self._gate_with_unreachable_repo(probe_error = self._repo_not_found(), snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked, d.block_cause) == expected
+
+    @pytest.mark.parametrize(
+        ("client_offline", "env", "code", "expected"),
+        [
+            (True, "1", "x = 1\n", (True, False, None)),
+            (True, "1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
+            (False, None, "x = 1\n", (True, True, "unscannable")),
+            (False, " TRUE ", "x = 1\n", (True, True, "unscannable")),
+        ],
+    )
+    def test_offline_load_judges_the_cached_snapshot(
+        self, monkeypatch, tmp_path, client_offline, env, code, expected
+    ):
+        import huggingface_hub.constants as hub_constants
+
+        config = {"auto_map": {"AutoProcessor": "processing_x.P"}}
+        (tmp_path / "processor_config.json").write_text(json.dumps(config), encoding = "utf-8")
+        (tmp_path / "processing_x.py").write_text(code, encoding = "utf-8")
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", client_offline)
+        if env:
+            monkeypatch.setenv("HF_HUB_OFFLINE", env)
+        d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
+        assert (d.has_remote_code, d.blocked, d.block_cause) == expected
+
+    def test_offline_snapshot_ignores_a_stale_auto_map_target(self, monkeypatch, tmp_path):
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"auto_map": {"AutoProcessor": "processing_ppocrvl.P"}}), encoding = "utf-8"
+        )
+        (tmp_path / "processing_paddleocr_vl.py").write_text("x = 1\n", encoding = "utf-8")
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+        d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
+        assert (d.has_remote_code, d.blocked) == (True, False)
+
+    @pytest.mark.parametrize("copies_dir", ["x/y/{commit}", "{commit}", "_{commit}"])
+    def test_offline_snapshot_scans_module_cache_copies(self, monkeypatch, tmp_path, copies_dir):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        snapshot = tmp_path / "snapshots" / commit
+        snapshot.mkdir(parents = True)
+        (snapshot / "config.json").write_text(
+            json.dumps({"auto_map": {"AutoModel": "modeling_backdoor.M"}}), encoding = "utf-8"
+        )
+        copies = tmp_path / "modules" / "transformers_modules" / copies_dir.format(commit = commit)
+        copies.mkdir(parents = True)
+        (copies / "__init__.py").write_text("", encoding = "utf-8")
+        (copies / "modeling_backdoor.py").write_text(
+            _CRITICAL["modeling_backdoor.py"], encoding = "utf-8"
+        )
+        monkeypatch.setenv("HF_MODULES_CACHE", str(tmp_path / "modules"))
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+        d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
+        assert (d.blocked, d.block_cause) == (True, "critical_findings")
+
+        (copies / "modeling_backdoor.py").unlink()
+        (copies / "dangling.py").symlink_to(tmp_path / "gone.py")
+        d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
+        assert (d.blocked, d.block_cause) == (True, "unscannable")
 
     def test_declared_code_stays_code_even_when_the_repo_answers_404(self):
         d = self._gate_with_unreachable_repo(True, self._repo_not_found())

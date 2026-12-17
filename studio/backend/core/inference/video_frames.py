@@ -16,6 +16,16 @@ _FINITE_SLICE_ELEMS = 16 << 20
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 
 
+def default_video_track(container: Any, switch: str) -> int:
+    videos = container.streams.video
+    if len(videos) > 1 and os.environ.get(switch, "1") != "0":
+        for index, stream in enumerate(videos):
+            flags = getattr(stream, "disposition", 0) or 0
+            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
+                return index
+    return 0
+
+
 def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
     """(F, C, H, W) float frames in [0, 1] -> CPU uint8 (F, H, W, C); None when the fast path does not apply.
     ``prepare(piece, start)`` maps each raw slice first, keeping float temporaries slice-sized."""

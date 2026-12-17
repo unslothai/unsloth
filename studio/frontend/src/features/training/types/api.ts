@@ -3,7 +3,10 @@
 
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
-import type { GrpoRewardOptions } from "@/config/training";
+import type {
+  GrpoRewardOptions,
+  PreferenceLossType,
+} from "@/config/training";
 import type {
   FullFinetuningPrecision,
   GgufInt8Base,
@@ -111,6 +114,23 @@ export interface TrainingStartRequest {
   /** Omitted unless the user turned drafter training on (requests stay byte-identical otherwise). */
   drafter?: DrafterTrainingRequest;
   grpo?: GrpoTrainingRequest;
+  /** DPO / ORPO / KTO runs only (training_type names the method). */
+  preference?: PreferenceTrainingRequest;
+}
+
+/** Unset (null) columns auto-detect; unset numbers keep TRL's defaults. */
+export interface PreferenceTrainingRequest {
+  prompt_column: string | null;
+  chosen_column: string | null;
+  rejected_column: string | null;
+  completion_column?: string | null;
+  label_column?: string | null;
+  system_prompt: string | null;
+  beta: number | null;
+  loss_type: PreferenceLossType | null;
+  desirable_weight?: number | null;
+  undesirable_weight?: number | null;
+  max_prompt_length?: number;
 }
 
 export interface GrpoRewardRequest extends GrpoRewardOptions {

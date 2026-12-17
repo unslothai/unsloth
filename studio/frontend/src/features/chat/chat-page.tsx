@@ -120,6 +120,7 @@ import {
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { useDocumentFlag } from "@/lib/document-flag";
+import { ggufOnManagedEngine } from "@/lib/managed-engine";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
@@ -196,7 +197,9 @@ import { createPortal } from "react-dom";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  batchCountChatMessages,
   notifyChatHistoryUpdated,
+  subscribeChatHistoryUpdated,
 } from "./api/chat-api";
 import { subscribeChatImageToolSettled } from "./api/chat-image-tool-events";
 import { codeToolCanRun } from "./api/code-tool-placement";
@@ -228,7 +231,7 @@ import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
 import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
-import { EditProjectDialog } from "./components/edit-project-dialog";
+import { EditProjectDialog } from "./components/lazy-project-dialogs";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
   buildExternalModelId,
@@ -2983,6 +2986,8 @@ function stagedEngramPrecision(selection: SelectedModelInput): string | null {
   if (!selection.ggufVariant) return null;
   const config =
     selection.config ?? resolveInitialConfig(selection.id, selection.ggufVariant).config;
+  // A managed engine never reads the table, so staging it would download it for nothing.
+  if (ggufOnManagedEngine(true, config.engine)) return null;
   return config.engramPrecision ?? null;
 }
 
@@ -3889,18 +3894,31 @@ export function ChatPage({
         ? `compare:${view.pairId}`
         : `project:${view.projectId}`;
 
-  // Per draft: a project reuses its route for successive drafts. A saved project chat keeps it on its thread route.
-  const nativeAttachmentTargetKey =
-    view.mode === "project"
-      ? `project:${view.projectId}:${projectNewThreadNonce}`
-      : view.mode === "single" && view.threadId
-        ? nativeAttachmentScopesByThread.current.get(view.threadId) ?? artifactViewKey
-        : artifactViewKey;
+  // Bare /chat has no nonce. Give each draft a private drop target and
+  // carry it over as soon as history assigns an ID, even before navigation.
+  const implicitDropTarget = useRef<string | null>(null);
+  if (view.mode === "single" && !search.thread && !view.newThreadNonce) {
+    if (!view.threadId) {
+      implicitDropTarget.current ??= `single:implicit:${createThreadNonce()}`;
+    } else if (implicitDropTarget.current) {
+      if (!nativeAttachmentScopesByThread.current.has(view.threadId)) {
+        nativeAttachmentScopesByThread.current.set(view.threadId, implicitDropTarget.current);
+      }
+      implicitDropTarget.current = null;
+    }
+  } else if (view.mode !== "compare") {
+    implicitDropTarget.current = null;
+  }
 
-  const attachmentScope =
-    view.mode === "single" && !search.thread && !search.new && !search.project
-      ? "single:implicit"
-      : nativeAttachmentTargetKey;
+  const nativeAttachmentTargetKey =
+    view.mode === "compare"
+      ? artifactViewKey
+      : view.mode === "project"
+        ? `project:${view.projectId}:${projectNewThreadNonce}`
+        : view.threadId
+          ? nativeAttachmentScopesByThread.current.get(view.threadId) ?? artifactViewKey
+          : implicitDropTarget.current ?? artifactViewKey;
+  const attachmentScope = nativeAttachmentTargetKey;
 
   // Kept mounted behind compare: unmounting detaches the runtime and the backend cancels the run.
   const keptBaseViewRef = useRef<{
@@ -3951,7 +3969,9 @@ export function ChatPage({
     previewScopeRef.current = editorPreviewScope(
       previewScopeRef.current,
       search.new,
-      search.thread ?? (search.new ? newChatThreadId : persistedActiveThreadId),
+      search.thread ??
+        (search.new ? newChatThreadId : persistedActiveThreadId) ??
+        (previewScopeRef.current?.threadId === activeThreadId ? activeThreadId : null),
       Boolean(search.thread),
     );
   }
@@ -3985,6 +4005,57 @@ export function ChatPage({
     projectChat.nonce === projectNewThreadNonce
       ? projectChat.threadId
       : null;
+  const unroutedThreadId =
+    view.mode === "project"
+      ? projectChatShownId
+      : view.mode === "single" && !search.thread
+        ? search.new
+          ? newChatShownId
+          : activeThreadId
+        : null;
+  useEffect(() => {
+    // Temporary export creates the row before attachments and messages are
+    // saved. Wait for saveTemporaryChat to clear incognito on success.
+    if (!active || incognito || !unroutedThreadId) return;
+    let routed = false;
+    const routeToThread = () => {
+      if (routed) return;
+      routed = true;
+      // Storage confirmed this ID even if it still has the assistant's local
+      // prefix. Keep the paired editor mounted when the URL becomes explicit.
+      if (previewScopeRef.current?.threadId === null) {
+        previewScopeRef.current = { ...previewScopeRef.current, threadId: unroutedThreadId };
+      }
+      // Native drops can finish registering after the URL changes. Keep this
+      // draft's unique target so both callbacks and the composer use it.
+      if (view.mode === "single" && !view.threadId) {
+        nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
+      }
+      navigate({
+        to: "/chat",
+        search: (prev) => ({ ...prev, new: undefined, thread: unroutedThreadId }),
+        replace: true,
+      });
+    };
+    // A code execution container can create a thread before the first send.
+    // Wait for a message write, including a save that finished before mount.
+    const unsubscribe = subscribeChatHistoryUpdated(({ savedMessageThreadId }) => {
+      if (savedMessageThreadId === unroutedThreadId) routeToThread();
+    });
+    void batchCountChatMessages([unroutedThreadId])
+      .then(async (counts) => {
+        if (routed) return;
+        const count = counts
+          ? counts.get(unroutedThreadId) ?? 0
+          : (await listStoredChatMessages(unroutedThreadId)).length;
+        if (count > 0) routeToThread();
+      })
+      .catch(() => undefined);
+    return () => {
+      routed = true;
+      unsubscribe();
+    };
+  }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(

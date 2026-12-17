@@ -331,6 +331,7 @@ export function ChartsContent({
     () =>
       rlChartRows(rlHistory, (point) => ({
         reward: point.reward,
+        eval_reward: point.eval_reward,
         ...Object.fromEntries(
           Object.entries(point.rewards ?? {}).map(([name, value]) => [
             `r_${name}`,
@@ -338,6 +339,10 @@ export function ChartsContent({
           ]),
         ),
       })),
+    [rlHistory],
+  );
+  const hasEvalReward = useMemo(
+    () => rlHistory.some((point) => typeof point.eval_reward === "number"),
     [rlHistory],
   );
   const klRows = useMemo(
@@ -348,6 +353,22 @@ export function ChartsContent({
     () =>
       rlChartRows(rlHistory, (point) => ({
         completion_length: point.completion_length,
+      })),
+    [rlHistory],
+  );
+  const preferenceRows = useMemo(
+    () =>
+      rlChartRows(rlHistory, (point) => ({
+        chosen_reward: point.chosen_reward,
+        rejected_reward: point.rejected_reward,
+        reward_margin: point.reward_margin,
+      })),
+    [rlHistory],
+  );
+  const accuracyRows = useMemo(
+    () =>
+      rlChartRows(rlHistory, (point) => ({
+        reward_accuracy: point.reward_accuracy,
       })),
     [rlHistory],
   );
@@ -402,11 +423,62 @@ export function ChartsContent({
           xAxisTicks={xAxisTicks}
           lines={[
             { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
+            ...(hasEvalReward
+              ? [
+                  {
+                    key: "eval_reward",
+                    label: t("studio.charts.grpoEvalReward"),
+                    color: "#f97316",
+                  },
+                ]
+              : []),
             ...rewardNames.map((name, index) => ({
               key: `r_${name}`,
               label: rewardLabel(name),
               color: REWARD_COLORS[index % REWARD_COLORS.length],
             })),
+          ]}
+        />
+      )}
+      {preferenceRows.length > 0 && (
+        <RlMetricsChartCard
+          testId="preference-reward-chart"
+          title={t("studio.charts.preferenceRewards")}
+          data={preferenceRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[
+            {
+              key: "chosen_reward",
+              label: t("studio.charts.preferenceChosen"),
+              color: "#10b981",
+            },
+            {
+              key: "rejected_reward",
+              label: t("studio.charts.preferenceRejected"),
+              color: "#ef4444",
+            },
+            {
+              key: "reward_margin",
+              label: t("studio.charts.preferenceMargin"),
+              color: "#0ea5e9",
+            },
+          ]}
+        />
+      )}
+      {accuracyRows.length > 0 && (
+        <RlMetricsChartCard
+          testId="preference-accuracy-chart"
+          title={t("studio.charts.preferenceAccuracy")}
+          data={accuracyRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[
+            {
+              key: "reward_accuracy",
+              label: t("studio.charts.preferenceAccuracy"),
+              color: "#f59e0b",
+            },
           ]}
         />
       )}

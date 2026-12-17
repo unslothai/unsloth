@@ -22,6 +22,7 @@ export type PersonalizationProfile = {
 export type PersonalizationAppearance = {
   theme: "light" | "dark" | "system";
   palette: ColorThemeId;
+  restorePalette?: ColorThemeId | null;
   language: string | null;
   customization: AppearanceCustomization;
 };

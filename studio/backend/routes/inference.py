@@ -5785,6 +5785,9 @@ class _TrackedCancel:
             self._slot = routed_slot.get()
             if self._slot is not None:
                 with model_slots.lock:
+                    # Admission and the stream can briefly track the same cancellation event.
+                    refs = self._slot.generation_refs
+                    refs[self.event] = refs.get(self.event, 0) + 1
                     self._slot.generations.add(self.event)
         if should_cancel:
             self.event.set()
@@ -5808,7 +5811,11 @@ class _TrackedCancel:
             self._active.__exit__(*exc)
         if self._slot is not None:
             with model_slots.lock:
-                self._slot.generations.discard(self.event)
+                refs = self._slot.generation_refs
+                refs[self.event] -= 1
+                if not refs[self.event]:
+                    del refs[self.event]
+                    self._slot.generations.discard(self.event)
             self._slot = None
         return False
 
@@ -6893,6 +6900,7 @@ async def _select_request_tools(
         ALL_TOOLS,
         apply_full_access_tool_descriptions,
         get_enabled_mcp_tools,
+        narrow_mcp_server_scope,
         set_mcp_project_scope,
         set_mcp_server_scope,
     )
@@ -7008,6 +7016,10 @@ async def _select_request_tools(
         scheduled_server_ids = getattr(payload, "_scheduled_mcp_server_ids", None)
         if scheduled_server_ids is None:
             await set_mcp_project_scope(getattr(payload, "session_id", None))
+            # Narrows any project scope, never widens it.
+            chat_server_ids = getattr(payload, "mcp_server_ids", None)
+            if chat_server_ids is not None:
+                narrow_mcp_server_scope(chat_server_ids)
         else:
             set_mcp_server_scope(scheduled_server_ids, allow_disabled = True)
         mcp_tools = await get_enabled_mcp_tools()
@@ -7453,7 +7465,11 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 # the old literal search. Kept out of the helper source the XML strip tests extract.
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
 from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
-from core.inference.tool_call_parser import _STREAM_PLAIN_ARGS, _stream_plain_args_until
+from core.inference.tool_call_parser import (
+    _STREAM_NAMED_CALL,
+    _STREAM_PLAIN_ARGS,
+    _stream_plain_args_until,
+)
 from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
 
 _TOOL_XML_RE = _re.compile(
@@ -7656,7 +7672,10 @@ _DISPLAY_SENTINEL_OVERLAP = max(len(sentinel) for sentinel in _DISPLAY_STRIP_SEN
 _DISPLAY_GEMMA_CALL_RE = _re.compile(r"call(?<!\wcall)\s*:")
 # A bare Gemma call can only edit the display once its opening brace arrives (the parser needs a name plus
 # ``{``). A match ending at the buffer end is kept pending across chunks, whitespace before the brace included.
-_DISPLAY_GEMMA_STREAM_RE = _re.compile(r"call(?<!\wcall)\s*:\s*(?:[\w.\-]+\s*)?(?=\{|\Z)")
+_DISPLAY_GEMMA_LEGACY_RE = _re.compile(r"call(?<!\wcall)\s*:\s*(?:[\w.\-]+\s*)?(?=\{|\Z)")
+# Nameless ``call: {`` (f-string placeholder) is never a bare call; matching it marks the turn and forces full re-scans.
+_DISPLAY_GEMMA_NAMED_RE = _re.compile(r"call(?<!\wcall)\s*:\s*(?:[\w.\-]+\s*(?=\{|\Z)|\Z)")
+_DISPLAY_GEMMA_STREAM_RE = _DISPLAY_GEMMA_NAMED_RE
 # A trailing ``call`` (or a prefix of one) that later text could still turn into ``call:``.
 _DISPLAY_GEMMA_TAIL_RE = _re.compile(r"(?<!\w)c(?:a(?:l(?:l\s*)?)?)?\Z")
 
@@ -8141,6 +8160,8 @@ def _strip_tool_xml(text: str, enabled_tool_names: Optional[set] = None) -> str:
 
 
 logger = get_logger(__name__)
+if not _STREAM_NAMED_CALL:
+    _DISPLAY_GEMMA_STREAM_RE = _DISPLAY_GEMMA_LEGACY_RE
 
 
 def _monitor_content_text(content) -> str:
@@ -9409,6 +9430,9 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         for name, value in model_override_load_kwargs(override, is_gguf = is_gguf).items()
         if name not in sent
     }
+    # Only llama.cpp reads a standalone Engram table; a sent one is still refused by the load.
+    if _engine_takes_gguf(sent.get("engine", fill.get("engine"))):
+        fill.pop("engram_precision", None)
     # A sent 4-bit choice is the engine precision (_managed_engine_request maps it only when none is set).
     if "load_in_4bit" in sent:
         fill.pop("engine_precision", None)
@@ -9826,7 +9850,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
 
 
 def _live_carveout_advice(llama_backend: LlamaCppBackend) -> Optional[dict]:
-    """Re-read here, not cleared on dismissal: the settings route holds no backend reference, and a resident reuse skips the launch-time gate."""
+    """The only dismissal gate: the backend keeps dismissed advice for Settings."""
     advice = getattr(llama_backend, "last_carveout_advice", None)
     if not advice:
         return None
@@ -9839,6 +9863,19 @@ def _live_carveout_advice(llama_backend: LlamaCppBackend) -> Optional[dict]:
         # once more is the safe side.
         pass
     return advice
+
+
+def resident_carveout_advice() -> Optional[dict]:
+    """Ignores dismissal, unlike _live_carveout_advice."""
+    backends = [slot.llama for slot in model_slots.visible()]
+    if not account_access.resident_hidden("chat", _loaded_slot_ident()):
+        backends.append(_llama_cpp_backend)
+    found = [
+        advice
+        for backend in backends
+        if backend.is_loaded and (advice := getattr(backend, "last_carveout_advice", None))
+    ]
+    return max(found, key = lambda advice: advice.get("needed_gb") or 0, default = None)
 
 
 def _gguf_load_response(
@@ -10331,6 +10368,45 @@ register_serving_backend(_llama_cpp_backend)
 def get_llama_cpp_backend() -> LlamaCppBackend:
     slot = routed_slot.get()
     return slot.llama if slot is not None else _llama_cpp_backend
+
+
+_CRASH_RELOAD_WAIT_S = 600.0
+
+
+async def _await_crash_reload(
+    request: Optional[Request] = None, cancel_id: Optional[str] = None
+) -> None:
+    llama_backend = get_llama_cpp_backend()
+    if getattr(llama_backend, "crash_reload_model", None) is None:
+        return
+    cancelled = getattr(getattr(request, "state", None), "generation_cancel_event", None)
+    # Not yet registered, so a keyed cancel is only stashed, and expires before a long reload ends.
+    cancel_key = _account_cancel_key(cancel_id) if cancel_id else None
+    # /audio/cancel stops an audio run through its own event.
+    audio_run = _AUDIO_RUN_CANCEL.get()
+    disconnected = getattr(request, "is_disconnected", None)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _CRASH_RELOAD_WAIT_S
+    # Keep the executor free for status and generation bookkeeping during a long reload.
+    while True:
+        if (cancelled is not None and cancelled.is_set()) or (
+            audio_run is not None and audio_run.is_set()
+        ):
+            raise HTTPException(status_code = 409, detail = "Generation cancelled")
+        if cancel_key is not None:
+            with _CANCEL_LOCK:
+                _prune_pending(time.monotonic())
+                stashed = _PENDING_CANCELS.pop(cancel_key, None) is not None
+            if stashed:
+                raise HTTPException(status_code = 409, detail = "Generation cancelled")
+        if disconnected is not None and await disconnected():
+            raise HTTPException(status_code = 499, detail = "Client disconnected")
+        if llama_backend.crash_reload_model is None:
+            return
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise HTTPException(status_code = 503, detail = "Model recovery timed out. Try again.")
+        await asyncio.sleep(min(0.1, remaining))
 
 
 def _worker_exited(slot: Optional[_ExtraSlot]) -> bool:
@@ -11118,6 +11194,40 @@ def _omit_tool_images(messages) -> None:
         )
 
 
+def _image_history_end(messages, is_user_turn = lambda m: m.role == "user") -> int:
+    # Trailing assistant or consecutive user messages stay in the current turn.
+    seen_prompt = False
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if is_user_turn(message):
+            seen_prompt = True
+        elif seen_prompt and message.role == "assistant":
+            return index + 1
+    return 0
+
+
+def _omit_image_history_requested(request) -> bool:
+    return getattr(request, "headers", {}).get("x-unsloth-omit-earlier-images") == "true"
+
+
+def _requires_image_input(messages, request) -> bool:
+    start = _image_history_end(messages) if _omit_image_history_requested(request) else 0
+    return _messages_have_image(m for m in messages[start:] if m.role != "tool")
+
+
+def _omit_earlier_turn_images(messages) -> bool:
+    omitted = False
+    for message in messages[: _image_history_end(messages)]:
+        if not _messages_have_image((message,)):
+            continue
+        # A note, not "": an emptied assistant is dropped later, leaving two user turns adjacent.
+        message.content = [
+            part for part in message.content if not isinstance(part, ImageContentPart)
+        ] or TOOL_RESULT_IMAGE_OMITTED
+        omitted = True
+    return omitted
+
+
 def _messages_have_remote_image(messages) -> bool:
     return any(
         isinstance(m.content, list)
@@ -11309,6 +11419,31 @@ def _anthropic_top_level_image_location(payload) -> Optional[str]:
                 if block.type == "image":
                     return f"messages.{ordinals[i] if i < len(ordinals) else i}.content.{j}.image"
     return None
+
+
+def _anthropic_asks(message) -> bool:
+    return message.role == "user" and not (
+        isinstance(message.content, list)
+        and message.content
+        and all(block.type == "tool_result" for block in message.content)
+    )
+
+
+def _anthropic_message_has_image(message) -> bool:
+    return isinstance(message.content, list) and any(b.type == "image" for b in message.content)
+
+
+def _anthropic_latest_turn_has_image(payload) -> bool:
+    turn = payload.messages[_image_history_end(payload.messages, _anthropic_asks) :]
+    return any(_anthropic_message_has_image(message) for message in turn)
+
+
+def _omit_anthropic_earlier_turn_images(messages) -> None:
+    for message in messages[: _image_history_end(messages, _anthropic_asks)]:
+        if _anthropic_message_has_image(message):
+            message.content = [
+                b for b in message.content if b.type != "image"
+            ] or TOOL_RESULT_IMAGE_OMITTED
 
 
 def _anthropic_local_image_payloads(payload) -> list[str]:
@@ -12021,6 +12156,15 @@ def _loaded_satisfies(requested: str) -> bool:
                 # The tag itself is the whole name, so a quant suffix on top of it names nothing.
                 return still_tagged and not looks_like_quant(variant)
             return _ollama_request_is_resident(requested, llama_backend)
+        build = getattr(llama_backend, "hf_variant", None)
+        if (
+            identifier
+            and build
+            and variant is None
+            and requested == f"{identifier}:{build}"
+            and _looks_like_local_path(identifier)
+        ):
+            return True
         if not _matches_any(requested, candidates) and not _matches_any(base, candidates):
             return False
         if variant and not looks_like_quant(variant):
@@ -12193,6 +12337,108 @@ def _same_local_build(base: Optional[str], resident: str, wanted: str) -> bool:
 def _blob_identity(identity: Optional[tuple]) -> Optional[tuple]:
     """A load identity reduced to (device, inode, size, mtime): link, hardlink and blob then match."""
     return tuple(part[-4:] for part in identity) if identity else None
+
+
+def _local_gguf_load_identity(
+    load_path: str,
+    variant: Optional[str],
+    companion_roots: tuple[str, ...],
+    alias_id: Optional[str],
+    resident: tuple[str, Optional[str], Optional[str], Optional[str], Any],
+    chat_template: Optional[str],
+) -> Optional[tuple]:
+    """What a load of this local GGUF would hand llama-server, as the resident records it:
+    the same weights, adapter and generation settings. Capacity and placement may differ."""
+    from core.inference.llama_cpp import (
+        _canonicalize_spec_mode,
+        _default_thinking_for_identifier,
+        _lora_file_identity,
+        detect_reasoning_flags,
+    )
+    from utils.inference.inference_config import resolve_effective_sampling
+    from utils.models import ModelConfig
+    from utils.models.model_config import _local_gguf_companion_search_root
+    from utils.openai_auto_switch_settings import (
+        model_override_load_kwargs,
+        resolve_override_for_load,
+    )
+
+    resident_id, resident_file, resident_variant, resident_alias, resident_intent = resident
+    if not _looks_like_local_path(load_path) or not os.path.exists(os.path.expanduser(load_path)):
+        return None
+    if resident_intent is None:
+        return None
+    try:
+        # As on the load route, a local path needs no Hub guard.
+        config = ModelConfig.from_identifier(
+            model_id = load_path,
+            hf_token = account_access.ambient_hf_token(),
+            gguf_variant = variant,
+            gguf_companion_roots = companion_roots or None,
+        )
+        if config is None or not config.is_gguf or not config.gguf_file or not resident_file:
+            return None
+        if _local_gguf_companion_search_root(
+            load_path, config.gguf_file
+        ) != _local_gguf_companion_search_root(resident_id, resident_file):
+            return None
+
+        def _drafter(path: Optional[str]):
+            # Every shard by inode, as for the weights: a split set can share only its first file.
+            return path and (LlamaCppBackend._gguf_load_source_identity(path) or path)
+
+        drafters = (config.gguf_mtp_file, config.gguf_dspark_file, config.gguf_dflash_file)
+        resident_drafters = (
+            resident_intent.mtp_draft_path,
+            resident_intent.dspark_draft_path,
+            resident_intent.dflash_draft_path,
+        )
+        if tuple(map(_drafter, drafters)) != tuple(map(_drafter, resident_drafters)):
+            return None
+        # A separate settings row always requires a fresh load, even for the same files.
+        key, override = resolve_override_for_load(load_path, alias_id, variant)
+        if key != resolve_override_for_load(resident_id, resident_alias, resident_variant)[0]:
+            return None
+        # The same template can launch with different reasoning defaults when only the
+        # picked filename names the model family or size.
+        if _default_thinking_for_identifier(load_path) != _default_thinking_for_identifier(
+            resident_id
+        ):
+            return None
+        if chat_template and detect_reasoning_flags(
+            chat_template, load_path, log_level = "debug"
+        ) != detect_reasoning_flags(chat_template, resident_id, log_level = "debug"):
+            return None
+        # Chat and completions fill omitted fields using the resident identifier. A folder
+        # can have its own sampling defaults even when it shares the file's launch settings.
+        for thinking in (None, False, True):
+            if resolve_effective_sampling(
+                load_path,
+                {},
+                fill_defaults = False,
+                thinking = thinking,
+                variant = variant or resident_variant,
+            ) != resolve_effective_sampling(
+                resident_id, {}, fill_defaults = False, thinking = thinking, variant = resident_variant
+            ):
+                return None
+        # A one-off Chat load may have cleared settings that the folder would restore.
+        launch = model_override_load_kwargs(override, is_gguf = True)
+        if any(
+            launch.get(k)
+            for k in ("engine", "llama_extra_args", "disable_vision", "chat_template_override")
+        ):
+            return None
+    except Exception:
+        return None
+    return (
+        LlamaCppBackend._gguf_load_source_identity(config.gguf_file, config.gguf_mmproj_file),
+        _lora_file_identity(config.gguf_lora_file),
+        (launch.get("engram_precision") or "").upper(),
+        launch.get("reasoning_budget", -1),
+        launch.get("reasoning_budget_message", ""),
+        _canonicalize_spec_mode(launch.get("speculative_type")) or "auto",
+    )
 
 
 def _ollama_public_id(ref: str) -> Optional[str]:
@@ -12949,6 +13195,7 @@ async def _maybe_auto_switch_model(
     npu_request_check: Optional[Callable[[Any], None]] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
     managed_engine_ok: bool = True,
+    cancel_id: Optional[str] = None,
 ) -> None:
     """Load a downloaded local model named by an OpenAI request when auto-switch is on.
 
@@ -12981,7 +13228,7 @@ async def _maybe_auto_switch_model(
     the chat route, the only one an NPU model serves; ``npu_request_check``
     refuses a request an NPU target would reject once loaded, given its catalog entry.
     """
-    # A text-only GGUF reads tool-result images as a note, so only audio or video needs its mmproj.
+    # Text-only GGUFs read tool-result images as a note, so only audio or video needs mmproj.
     gguf_requires_vision = (
         (require_audio_input or require_video) if tool_images_only else require_vision
     )
@@ -13007,6 +13254,17 @@ async def _maybe_auto_switch_model(
         routed = await _route_to_extra_slot(
             None if _auto_switch_opted_out(fastapi_request) else named_model
         )
+    # An unnamed audio request may already have a healthy worker beside the recovering primary.
+    if (
+        routed is None
+        and requested_model == _RELOAD_ONLY_MODEL
+        and (require_speech or require_audio_workflow)
+        and not _auto_switch_opted_out(fastapi_request)
+        and getattr(get_llama_cpp_backend(), "crash_reload_model", None) is not None
+    ):
+        await _route_to_kept_audio_model(require_audio_workflow or "speak")
+        routed = routed_slot.get()
+    await _await_crash_reload(fastapi_request, cancel_id)
     if account_access.managed_account():
         if named_model:
             await _require_named_model_access(named_model, fastapi_request)
@@ -13363,6 +13621,41 @@ async def _maybe_auto_switch_model(
             if ollama_target
             else True
         )
+        # Only the owner's resident, loaded and advertised under other names, needs the source
+        # comparison; a managed account keeps the reload and its access checks. A resident launched
+        # with more than its files (extra args, vision off, a template) is not what the folder loads.
+        probed_intent = getattr(backend, "last_load_intent", None)
+        probed_alias = getattr(backend, "_openai_advertised_id", None)
+        target_sources = (
+            await asyncio.to_thread(
+                _local_gguf_load_identity,
+                target_id,
+                variant,
+                gguf_companion_roots,
+                override_id,
+                (
+                    backend.model_identifier,
+                    getattr(backend, "_gguf_path", None),
+                    getattr(backend, "hf_variant", None),
+                    probed_alias,
+                    probed_intent,
+                ),
+                getattr(backend, "chat_template", None),
+            )
+            if target_is_gguf
+            and not ollama_target
+            and not account_access.managed_account()
+            and backend.is_loaded
+            and backend.model_identifier
+            and not getattr(backend, "requested_extra_args", None)
+            and not getattr(backend, "_disable_vision", False)
+            and not getattr(backend, "_chat_template_override", None)
+            and {
+                backend.model_identifier.lower(),
+                (probed_alias or "").lower(),
+            }.isdisjoint({target_id.lower(), override_id.lower()})
+            else None
+        )
 
         def _managed_engine_serves_target() -> bool:
             if (
@@ -13441,7 +13734,27 @@ async def _maybe_auto_switch_model(
                 if not ollama_same_system:
                     return False
             elif loaded_keys.isdisjoint({target_id.lower(), override_id.lower()}):
-                return False
+                # A picked .gguf and the folder another scan root lists are one model when the
+                # folder's load would hand llama-server the same files.
+                resident = (
+                    getattr(backend, "_gguf_load_identity", None),
+                    getattr(backend, "_gguf_lora_identity", None),
+                    # A one-off Engram swap changes the weights without changing any GGUF shard.
+                    (getattr(backend, "_engram_precision", None) or "").upper(),
+                    getattr(backend, "_requested_reasoning_budget", -1),
+                    getattr(backend, "_requested_reasoning_budget_message", ""),
+                    getattr(backend, "_requested_spec_mode", None) or "auto",
+                )
+                if (
+                    not target_sources
+                    or not target_sources[0]
+                    # A load can finish during the probe or while waiting for the swap gates.
+                    or backend.last_load_intent is not probed_intent
+                    or advertised != probed_alias
+                    or not _looks_like_local_path(backend.model_identifier)
+                    or resident != target_sources
+                ):
+                    return False
             loaded_companion_roots = tuple(
                 getattr(backend, "_openai_gguf_companion_roots", ()) or ()
             )
@@ -13461,6 +13774,10 @@ async def _maybe_auto_switch_model(
             if resolved is None or not override_id:
                 return
             serving = _serving_backend()
+            if target_sources and serving is backend and backend.last_load_intent is probed_intent:
+                # A later edit to the folder's sampling defaults must reach this alias even
+                # when the next request can skip the filesystem resolver.
+                serving._openai_reused_gguf = (probed_intent, override_id, target_id)
             if getattr(serving, "_openai_advertised_id", None) != override_id:
                 serving._openai_advertised_id = override_id
 
@@ -13767,6 +14084,9 @@ async def _maybe_auto_switch_model(
                                     replay.pop(name, None)
                             load_kwargs.update(replay)
                         load_kwargs.update(override_kwargs)
+                        if _engine_takes_gguf(load_kwargs.get("engine")):
+                            # Only llama.cpp reads a standalone Engram table; the load would refuse it.
+                            load_kwargs.pop("engram_precision", None)
                         if caller_hf_token:
                             load_kwargs["hf_token"] = caller_hf_token
                         if remote_code_fingerprint:
@@ -16180,6 +16500,7 @@ def _gguf_resident_file_gb(
             str(main),
             0,
             llama_extra_args,
+            tensor_parallel = tensor_parallel,
             model_identifier = getattr(config, "identifier", None),
             # Subtract the same runtime term added above.
             launch_required_ubatch = _launch_required_ubatch_for_config(
@@ -16190,6 +16511,7 @@ def _gguf_resident_file_gb(
         context_term_gb = _remote_gguf_compute_reserve_gb(
             llama_extra_args = llama_extra_args,
             max_seq_length = 0,
+            tensor_parallel = tensor_parallel,
             required_ubatch = _remote_required_ubatch(config, llama_extra_args, disable_vision),
         )
     files_gb = max(0.0, required_gb - context_term_gb)
@@ -16769,6 +17091,7 @@ def _gguf_memory_breakdown(
     selected_gpu_ids: Optional[list[int]] = None,
     n_cpu_moe: Optional[int] = None,
     layer_split: Optional[_ManualLayerSplit] = None,
+    load_mode: Optional[str] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     """None if nothing sizes. Files are cached; the KV and compute buffers are re-derived per call."""
     from core.inference.llama_server_args import (
@@ -17066,8 +17389,10 @@ def _gguf_memory_breakdown(
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
     lazy_table_bytes = lookup_table_bytes
+    _lt_file_bytes = None
     if engram_table_bytes is not None:
         delta = engram_table_bytes - lookup_table_bytes
+        _lt_file_bytes = max(0, LlamaCppBackend._get_gguf_size_bytes(gguf_path) + delta)
         weights_bytes += delta
         main_bytes += delta
         lookup_table_bytes = engram_table_bytes
@@ -17075,12 +17400,28 @@ def _gguf_memory_breakdown(
         lazy_table_bytes = lazy_read_bytes(
             _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
         )
+    _lt_paged = False
     if lazy_table_bytes:
-        lookup_table_on_disk = _lt_backend.lookup_tables_stream_by_default(
+        _lt_placement: list[str] = []
+        if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0:
+            _lt_placement = ["--gpu-layers", str(gpu_layers), "--fit", "off"]
+            _lt_moe = probe._resolve_cpu_moe_flag(
+                int(n_cpu_moe or 0), probe.n_moe_layers, probe._leading_dense_block_count or 0
+            )
+            if _lt_moe is not None:
+                _lt_placement += ["--n-cpu-moe", str(_lt_moe)]
+        # The probe, not the live backend: it read this GGUF.
+        lookup_table_on_disk, _lt_paged = probe.lookup_table_launch_placement(
+            gguf_path,
             _lt_extras,
             _lt_env,
             gpu_ids = selected_gpu_ids,
             tensor_parallel = tensor_parallel,
+            load_mode = load_mode,
+            file_bytes = _lt_file_bytes,
+            lazy_table_bytes = lazy_table_bytes if engram_table_bytes is not None else None,
+            placement_args = _lt_placement,
+            launch_reading = _lt_backend.launch_host_reading(),
         )
     if not lookup_table_on_disk and engram_table_bytes is None:
         try:
@@ -17260,7 +17601,12 @@ def _gguf_memory_breakdown(
                 )
             )
 
-        if not _lt_user and not _lt_override_moves_table() and _lt_resident_fits():
+        if (
+            not _lt_paged
+            and not _lt_user
+            and not _lt_override_moves_table()
+            and _lt_resident_fits()
+        ):
             lookup_table_on_disk = False
     if lookup_table_on_disk:
         weights_bytes = max(0, weights_bytes - lookup_table_bytes)
@@ -20751,6 +21097,30 @@ async def load_model_gated(
             sink_token = eviction_sink.set(evicted_slots)
             replaced_token = _replaced_primary_sink.set(replaced_slots)
             # Check after waiting: another account's accepted load may now be resident.
+            if request.expected_resident is not None:
+                # Run status in its own task so its routing context cannot leak into this request.
+                current = await asyncio.create_task(get_status(current_subject))
+                if (
+                    isinstance(current, InferenceStatusResponse)
+                    and not current.active_model
+                    and not current.model_identifier
+                    and current.serving_checkpoints
+                ):
+                    current = await asyncio.create_task(
+                        get_status(current_subject, model = current.serving_checkpoints[0])
+                    )
+                if (
+                    not isinstance(current, InferenceStatusResponse)
+                    or (
+                        current.model_identifier or current.native_load_id,
+                        current.gguf_variant,
+                    )
+                    != request.expected_resident
+                ):
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "The loaded model changed. Reopen the model picker and try again.",
+                    )
             if request.require_idle:
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
@@ -23044,6 +23414,7 @@ async def _load_model_impl(
             # Audio detection moved into load_model under _serial_load_lock (#5642).
             _gguf_audio = llama_backend._audio_type
             _gguf_is_audio = llama_backend._is_audio
+            llama_backend._native_load_id = uuid.uuid4().hex if native_grant_backed else None
             llama_backend._native_display_label = model_log_label if native_grant_backed else None
             llama_backend._native_grant_backed = bool(native_grant_backed)
             # Provenance is load-time; re-deriving per poll flips if the dir disappears.
@@ -24854,6 +25225,7 @@ async def estimate_memory(
             n_cpu_moe = request.n_cpu_moe,
             selected_gpu_ids = pinned_gpu_ids,
             layer_split = _manual_estimate_split(request, gguf_path),
+            load_mode = request.load_mode,
         )
         breakdown = price(n_ctx = request.n_ctx or 0)
         if breakdown is None:
@@ -25519,7 +25891,7 @@ def _sampling_defaults_for(model: str) -> dict:
         identifier = getattr(llama_backend, "model_identifier", None)
         names = {n for n in (identifier, _llama_public_model_id(llama_backend)) if n}
         if model in names or model.rsplit(":", 1)[0] in names:
-            model_id = identifier or model
+            model_id = _gguf_sampling_identifier(llama_backend, model) or model
             thinking = _sampling_thinking_mode(
                 llama_backend,
                 ChatCompletionRequest(messages = [{"role": "user", "content": "Hello!"}]),
@@ -26114,6 +26486,20 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     return _slot_model_objects(), checkpoints, quant
 
 
+def _status_is_embedding(llama_backend) -> bool:
+    # Unpooled GGUFs fall back to a header read; status is polled, so read once per file.
+    path = getattr(llama_backend, "_gguf_path", None)
+    cached = getattr(llama_backend, "_status_embedding", None)
+    if cached is not None and cached[0] == path:
+        return cached[1]
+    try:
+        value = bool(llama_backend.is_embedding_gguf)
+    except Exception:
+        value = False
+    llama_backend._status_embedding = (path, value)
+    return value
+
+
 async def _slot_status(current_subject: str):
     """Reports whichever backend (Unsloth or llama-server) is active."""
     on_primary = routed_slot.get() is None
@@ -26158,6 +26544,10 @@ async def _slot_status(current_subject: str):
                     (a for a in _pending_load_attempts.values() if visible_attempt(a)), None
                 )
                 _tracked_loading_id = _queued.model_path if _queued is not None else ""
+        if not _tracked_loading_id:
+            recovering = getattr(llama_backend, "crash_reload_model", None)
+            if recovering and not account_access.resident_hidden("chat", recovering):
+                _tracked_loading_id = recovering
         # The attempt holds what the client sent, which for an on-device model is a path.
         _tracked_loading_id = _loading_public_id(_tracked_loading_id) or ""
         _loading = [_tracked_loading_id] if _tracked_loading_id else []
@@ -26220,6 +26610,10 @@ async def _slot_status(current_subject: str):
             return InferenceStatusResponse(
                 active_model = _display_model_id,
                 model_identifier = _reported_model_identifier,
+                native_load_id = getattr(llama_backend, "_native_load_id", None)
+                if _native_grant_backed
+                else None,
+                is_embedding = _status_is_embedding(llama_backend),
                 is_gguf = True,
                 is_local_model = _loaded_is_local_model(
                     llama_backend, _native_grant_backed, _model_id
@@ -26697,7 +27091,7 @@ async def _generate_tts_wav(
         model_name = _llama_public_model_id(llama_backend)
         audio_type = getattr(llama_backend, "_audio_type", None)
         supported_audio_types = _GGUF_TTS_AUDIO_TYPES
-        _audio_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+        _audio_model_id = _gguf_sampling_identifier(llama_backend, requested_model) or model_name
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
@@ -32908,6 +33302,62 @@ def _clip_turn_tool_results(
     return True
 
 
+def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
+    from core.inference.llama_cpp import _with_sent_recall
+    resent = _with_sent_recall(conversation, thread_id)
+    return count(resent) if resent is not conversation else 0
+
+
+def _fresh_recall_floor() -> int:
+    from core.rag import config as rag_config
+    return max(
+        0, min(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS, rag_config.CHUNK_TOKENS * 3 // 2)
+    )
+
+
+def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) -> bool:
+    from core.inference.llama_cpp import _kept_recall_cap
+    if not sent or offered:
+        return sent > target
+    return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
+
+
+def _recall_budgets(
+    context_length: Optional[int],
+    max_tokens: Optional[int],
+    fitted_tokens: int,
+    sent_tokens: int,
+    ratio: Optional[float],
+    *,
+    keep_sent: bool,
+    reply_returns: bool,
+) -> dict[str, int]:
+    """Price a new passage alongside sent blocks and, separately, in their place."""
+    from core.inference.context_window import prompt_budget, retrieval_budget
+    from core.inference.llama_cpp import _effective_headroom_ratio
+    from core.rag import config as rag_config
+
+    if not context_length:
+        return {}
+    full_room = retrieval_budget(
+        context_length, max_tokens, fitted_tokens, reply_returns = reply_returns
+    )
+    if not keep_sent:
+        return {"recall_budget_tokens": full_room}
+    prompt_tokens = sent_tokens or fitted_tokens
+    target = prompt_budget(context_length, max_tokens)
+    room = min(full_room, max(0, target - prompt_tokens))
+    headroom = int(target * _effective_headroom_ratio(ratio))
+    reserve = max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
+    floor = _fresh_recall_floor() if sent_tokens else 0
+    return {
+        "recall_budget_tokens": min(
+            room, max(floor, reserve - (prompt_tokens - fitted_tokens), room - headroom)
+        ),
+        "replacement_budget_tokens": full_room,
+    }
+
+
 def _fit_external_context(
     messages: list[dict],
     payload,
@@ -32921,6 +33371,7 @@ def _fit_external_context(
     keep_ids: Optional[set[int]] = None,
     count_tokens: Optional[Callable[[list[dict]], int]] = None,
     unsummarised: Optional[list[dict]] = None,
+    summary_covered: int = 0,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """``branch`` is the client's request when ``messages`` is a tool loop's conversation: recall
     queries the user's turn, not a controller re-prompt, and still filters on the loop's turns.
@@ -32934,7 +33385,6 @@ def _fit_external_context(
         evicted_messages,
         fit_oversized_attachments,
         prompt_budget,
-        retrieval_budget,
     )
     from core.inference.llama_cpp import (
         _archive_and_recall,
@@ -32960,15 +33410,20 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    has_summary_branch = bool(summary_covered and unsummarised is not None)
+    sticky_branch = unsummarised if has_summary_branch else messages
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
         sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
             thread_id,
-            messages,
+            sticky_branch,
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
+            allow_summary_boundary = has_summary_branch,
         )
+        if has_summary_branch and sticky:
+            sticky = max(0, sticky - summary_covered)
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
         and not force_reset
@@ -32979,11 +33434,14 @@ def _fit_external_context(
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
         sticky, sticky_is_checkpoint, _ = _sticky_compaction_details(
             thread_id,
-            messages,
+            sticky_branch,
             context_policy = policy,
             can_reset = False,
             compaction_headroom_ratio = ratio,
+            allow_summary_boundary = has_summary_branch,
         )
+        if has_summary_branch and sticky:
+            sticky = max(0, sticky - summary_covered)
     anchors = (
         (_active_turn_anchors(messages, branch) or set()) if can_reset or replays_manual else set()
     ) | (keep_ids or set())
@@ -33004,24 +33462,50 @@ def _fit_external_context(
         anchors.add(id(messages[turn]))
     # A replay recalls inline only when search_conversation cannot reach the epoch this turn.
     recall_offered = can_reset and "search_conversation" in _catalog_names(tools)
-    fitted, truncation = _fit_with_instruction_pins(
-        messages,
-        anchor_ids = (anchors | cloud_compaction.request_reference_ids(messages, turn)) or None,
-        context_length = context_length,
-        max_tokens = max_tokens,
-        count_tokens = _count,
-        keeps_boundary = _keeps_compaction_boundary(thread_id),
-        recall_offered = recall_offered,
-        reserve_tokens = _conversation_recall_reserve(thread_id),
-        sticky_dropped = sticky,
-        sticky_is_checkpoint = sticky_is_checkpoint,
-        sticky_manual = sticky_manual,
-        checkpoint_source = branch,
-        force_reset = force_reset,
-        can_reset = can_reset,
-        estimate_message = estimate_message_tokens_without_unpriced_media,
-        **_compaction_fit_kwargs(policy, ratio),
-    )
+
+    def fit(sticky_dropped: int):
+        return _fit_with_instruction_pins(
+            messages,
+            anchor_ids = (anchors | cloud_compaction.request_reference_ids(messages, turn)) or None,
+            context_length = context_length,
+            max_tokens = max_tokens,
+            count_tokens = _count,
+            keeps_boundary = _keeps_compaction_boundary(thread_id),
+            recall_offered = recall_offered,
+            reserve_tokens = _conversation_recall_reserve(thread_id),
+            sticky_dropped = sticky_dropped,
+            sticky_is_checkpoint = sticky_is_checkpoint,
+            sticky_manual = sticky_manual,
+            checkpoint_source = branch,
+            force_reset = force_reset,
+            can_reset = can_reset,
+            estimate_message = estimate_message_tokens_without_unpriced_media,
+            **_compaction_fit_kwargs(policy, ratio),
+        )
+
+    def resent_tokens(fitted: list[dict], truncation: Optional[dict]) -> int:
+        if not (truncation and truncation.get("fits")):
+            return 0
+        return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
+
+    # Keep sent blocks while they fit: dropping one makes the provider re-read everything after it.
+    target = prompt_budget(context_length, max_tokens)
+    fitted, truncation = fit(sticky)
+    sent_tokens = resent_tokens(fitted, truncation)
+    if (
+        sticky
+        and not sticky_manual
+        and _recall_needs_compaction(
+            sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
+        )
+    ):
+        fitted, truncation = fit(0)
+        sent_tokens = resent_tokens(fitted, truncation)
+        if sent_tokens and not sticky_is_checkpoint:
+            # A fresh rolling fit can pick the very same cut when the plain turns are small.
+            fitted, truncation = fit(sticky + 1)
+            sent_tokens = resent_tokens(fitted, truncation)
+    keep_sent = sent_tokens <= target
     if truncation and _records_boundary(truncation):
         # From the fit, not the recalled list: inline recall swaps the latest user dict and the
         # anchor is matched by identity.
@@ -33051,13 +33535,17 @@ def _fit_external_context(
             style = "inline",
             force_recall = not recall_offered or bool(truncation.get("checkpoint_started", True)),
             recall_done = not truncation.get("fits", True),
-            recall_budget_tokens = retrieval_budget(
+            **_recall_budgets(
                 context_length,
                 max_tokens,
                 truncation.get("prompt_tokens_after") or 0,
+                sent_tokens,
+                ratio,
+                keep_sent = keep_sent,
                 reply_returns = tool_loop,
             ),
             count_tokens = _count,
+            keep_sent = keep_sent,
         )
         fitted = recall["conversation"]
         truncation = {**truncation, **recall["counts"]}
@@ -33148,7 +33636,14 @@ def _plan_external_compaction(
         else messages
     )
     plan.cut = plan.covered
-    over = plan.budget is not None and count(plan.current) > plan.budget
+    # Sent recall blocks go out again, so they count toward the next summary.
+    over = False
+    if plan.budget is not None:
+        sent_tokens = _sent_recall_tokens(plan.current, thread_id, count)
+        plain = count(plan.current)
+        over = plain > plan.budget or _recall_needs_compaction(
+            sent_tokens, plain, plan.budget, "search_conversation" in _catalog_names(tools)
+        )
     cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
     )
@@ -33193,7 +33688,6 @@ async def _finish_external_compaction(
     from core.inference.context_window import (
         estimate_message_tokens_without_unpriced_media,
         prompt_budget,
-        retrieval_budget,
     )
     from core.inference.llama_cpp import _archive_and_recall
 
@@ -33305,6 +33799,7 @@ async def _finish_external_compaction(
                 update = {"compaction_threshold": half, "context_window": None}
             )
     if fit_payload is not None:
+        summary_covered = plan.covered if plan.covered and plan.summary is not None else 0
         fitted, evicted, max_tokens = await asyncio.to_thread(
             _fit_external_context,
             current,
@@ -33314,17 +33809,19 @@ async def _finish_external_compaction(
             tool_loop = tool_loop,
             keep_ids = cloud_compaction.summary_turn_ids(current) | turn_ids,
             unsummarised = plan.messages,
+            summary_covered = summary_covered,
         )
         current = fitted
         if evicted and not plan.summarise:
             truncation = evicted
         elif evicted and evicted.get("dropped_messages"):
             truncation = {**evicted, "summary_failed": bool(summary_failed)}
-            if plan.covered and plan.summary is not None:
+            if summary_covered:
                 # Counted on the summarised prompt: the boundary is past the summary's own.
-                truncation["boundary_messages"] = plan.covered + int(
+                truncation["boundary_messages"] = summary_covered + int(
                     evicted.get("boundary_messages") or evicted["dropped_messages"]
                 )
+                truncation["summary_covered"] = summary_covered
         elif evicted:
             # Nothing could be dropped: the prompt is still too long, and any summary still stands.
             refusal = evicted
@@ -33350,6 +33847,8 @@ async def _finish_external_compaction(
         # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
+        sent_tokens = _sent_recall_tokens(current, thread_id, count)
+        keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,
             current,
@@ -33360,17 +33859,17 @@ async def _finish_external_compaction(
             style = "inline",
             force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
-            recall_budget_tokens = (
-                retrieval_budget(
-                    room_for,
-                    max_tokens,
-                    truncation["prompt_tokens_after"],
-                    reply_returns = tool_loop,
-                )
-                if room_for
-                else 0
+            **_recall_budgets(
+                room_for,
+                max_tokens,
+                truncation["prompt_tokens_after"],
+                sent_tokens,
+                _request_compaction_headroom_ratio(payload),
+                keep_sent = keep_sent,
+                reply_returns = tool_loop,
             ),
             count_tokens = count,
+            keep_sent = keep_sent,
         )
         current = recalled["conversation"]
         truncation.update(recalled["counts"])
@@ -33906,6 +34405,7 @@ async def _proxy_to_external_provider(
             client = OpenAICodexClient(
                 access_token,
                 account_id,
+                fast_mode = bool(payload.fast_mode) and (listed_model or {}).get("fast") is not False,
                 refresh_access = _refresh_codex_access,
             )
             try:
@@ -34875,7 +35375,9 @@ async def _proxy_to_external_provider(
 
                     def on_prompt(body):
                         nonlocal thought_closers
-                        thought_closers = thought_closers_for(body)
+                        # A flagged continuation resumes the partial, so no generation prompt opens a thought.
+                        if not body.get("continue_final_message"):
+                            thought_closers = thought_closers_for(body)
 
                     overrides["on_prompt"] = on_prompt
                 lines = client.stream_chat_completion(
@@ -36055,6 +36557,25 @@ def _client_sampling(payload) -> dict:
     }
 
 
+def _gguf_sampling_identifier(backend, requested: object) -> Optional[str]:
+    """Use the requested alias's sampling row only for the load that adopted it."""
+    identifier = getattr(backend, "model_identifier", None)
+    reused = getattr(backend, "_openai_reused_gguf", None)
+    # Raw /v1/completions treats a non-string model as omitted, just like auto-switch.
+    if not isinstance(requested, str) or not requested or not isinstance(reused, tuple):
+        return identifier
+    intent, alias, path = reused
+    if (
+        getattr(backend, "last_load_intent", None) is intent
+        and getattr(backend, "_openai_advertised_id", None) == alias
+    ):
+        from core.inference.openai_auto_download import split_model_ref
+        base, _ = split_model_ref(requested)
+        if _matches_any(base, (alias, path)):
+            return path
+    return identifier
+
+
 def _loaded_extra_args_sampling(model_id) -> dict:
     """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
     from utils.inference.inference_config import sampling_from_extra_args
@@ -36548,6 +37069,40 @@ async def _collect_chat_completion(lines, model: str):
     return JSONResponse(body)
 
 
+@asynccontextmanager
+async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
+    if expected is None:
+        yield
+        return
+    from core.inference.llama_keepwarm import inference_lifecycle_gate
+
+    # Keep the event tracked after the gate releases, until the producer's stream takes over.
+    with ExitStack() as stack:
+        async with inference_lifecycle_gate():
+            backend = get_llama_cpp_backend()
+            if not backend.is_loaded and not _auto_switch_opted_out(request):
+                for slot in model_slots.visible():
+                    if getattr(
+                        slot.llama, "_native_load_id", None
+                    ) == expected and model_slots.reserve(slot):
+                        routed_slot.set(slot)
+                        model_slots.mark_used(slot)
+                        backend = slot.llama
+                        break
+            if (
+                not backend.is_loaded
+                or not getattr(backend, "_native_grant_backed", False)
+                or getattr(backend, "_native_load_id", None) != expected
+            ):
+                raise HTTPException(
+                    status_code = 409, detail = "The loaded model changed. Run unsloth chat again."
+                )
+            event = _chat_cancel_event(request)
+            request.state.generation_cancel_event = event
+            stack.enter_context(_TrackedCancel(event))
+        yield
+
+
 @router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
 async def openai_chat_completions(
@@ -36579,13 +37134,14 @@ async def openai_chat_completions(
         )
     stream_id = _reserve_resumable_stream(request, collect, current_subject)
     try:
-        response = await produce_openai_chat_completions(
-            payload,
-            request,
-            current_subject,
-            cancel_on_disconnect = stream_id is None,
-            stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
-        )
+        async with _pin_native_chat_turn(request, payload.expected_native_load_id):
+            response = await produce_openai_chat_completions(
+                payload,
+                request,
+                current_subject,
+                cancel_on_disconnect = stream_id is None,
+                stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
+            )
     except BaseException:
         resumable_streams.release(stream_id)
         raise
@@ -36898,7 +37454,7 @@ async def produce_openai_chat_completions(
         _tool_images_only = (
             _needs_image
             and not payload.image_base64
-            and not _messages_have_image(m for m in payload.messages if m.role != "tool")
+            and not _requires_image_input(payload.messages, request)
         )
         # Video needs the projector too; its /props gate runs only after load, so refuse before any eviction.
         _needs_video = _request_has_video(payload)
@@ -36968,6 +37524,7 @@ async def produce_openai_chat_completions(
         tool_images_only = _tool_images_only,
         serves_npu = not _replayed_audio,
         npu_request_check = _npu_switch_check,
+        cancel_id = payload.cancel_id,
     )
     if _audio_preflight is not None:
         _predecoded_audio = _audio_preflight.get("decoded")
@@ -37773,7 +38330,7 @@ async def produce_openai_chat_completions(
     # Fill omitted fields from per-model recommended sampling and UNSLOTH_SAMPLING_* pins.
     # Placed after external-provider routing so only local backends are touched.
     _reco_model_id = (
-        getattr(llama_backend, "model_identifier", None)
+        _gguf_sampling_identifier(llama_backend, payload.model)
         if using_gguf
         else getattr(backend, "active_model_name", None)
     ) or model_name
@@ -37817,9 +38374,11 @@ async def produce_openai_chat_completions(
     _supports_tool_passthrough = getattr(
         llama_backend, "supports_tool_passthrough", llama_backend.supports_tools
     )
-    # Before the route split so both paths treat a tool-result image as a note on text-only GGUF.
+    # Before the route split so both paths drop earlier images the same way.
     if using_gguf and not llama_backend.is_vision:
         _omit_tool_images(payload.messages)
+        if _omit_image_history_requested(request) and _omit_earlier_turn_images(payload.messages):
+            _pre_parsed = None
     # Before the passthrough dispatch and the parse, so every later reader sees the fold.
     if using_gguf and _folds_studio_tool_history(payload, llama_backend):
         payload.messages = _folded_studio_tool_messages(payload.messages)
@@ -44485,7 +45044,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
     # Apply recommended sampling and any UNSLOTH_SAMPLING_* operator pin so /v1/completions honors the same pins as chat; otherwise it is a verbatim proxy
     _fill_recommended_sampling_completions(
         body,
-        getattr(llama_backend, "model_identifier", None),
+        _gguf_sampling_identifier(llama_backend, body.get("model")),
         getattr(llama_backend, "hf_variant", None),
     )
     is_stream = body.get("stream", False)
@@ -45568,12 +46127,30 @@ def _responses_function_call_name(
 
 def _responses_apply_patch_description(tool: dict) -> str:
     description = (
-        "Edit files by passing one complete patch in the input field. "
-        "Every added content line must start with +. Example:\n"
+        "Edit files by passing one complete patch in the input field. The patch always starts "
+        "with *** Begin Patch and ends with *** End Patch, with one or more file sections "
+        "between them. Example:\n"
         "*** Begin Patch\n"
-        "*** Add File: path/to/file.txt\n"
+        "*** Add File: path/to/new.py\n"
         "+first line\n"
-        "*** End Patch"
+        "*** Update File: path/to/app.py\n"
+        "@@ def greet(name):\n"
+        '     greeting = "Hello"\n'
+        "-    return greeting\n"
+        '+    return f"{greeting}, {name}"\n'
+        " \n"
+        " \n"
+        "@@ def main():\n"
+        "-    greet()\n"
+        '+    greet("world")\n'
+        "*** Delete File: path/to/old.py\n"
+        "*** End Patch\n\n"
+        "Add File: every line of the new file starts with +.\n"
+        "Update File: start each hunk with @@ and one unchanged line copied exactly from the file "
+        "just above the change (such as its def or class line), or a bare @@. Never put line "
+        "numbers (@@ -1,4 +1,5 @@) or a - or + line on the @@ line. After it, every line starts "
+        "with one character: a space for an unchanged line (a blank line is a single space), - "
+        "for a removed line, + for an added line."
     )
     format_spec = tool.get("format")
     if isinstance(format_spec, dict) and isinstance(format_spec.get("definition"), str):
@@ -46193,8 +46770,26 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
     turn_text: list[str] = []
     turn_calls: list[dict] = []
 
+    # Ministral ignores tool calls and results when checking user/assistant alternation.
+    active_user = None
+    context_only = False
+
+    def _append_user(content, *, context = False) -> None:
+        nonlocal active_user, context_only
+        if active_user is not None and (context or context_only):
+            merged = _merge_user_content(messages[active_user].content, content)
+            messages[active_user] = ChatMessage(role = "user", content = merged)
+            context_only = context_only and context
+        else:
+            active_user = len(messages)
+            context_only = context
+            messages.append(ChatMessage(role = "user", content = content))
+
     def _flush_assistant_turn() -> None:
+        nonlocal active_user
         if turn_text or turn_calls:
+            if not turn_calls:
+                active_user = None
             messages.append(
                 ChatMessage(
                     role = "assistant",
@@ -46235,6 +46830,18 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
         if isinstance(item, ResponsesFunctionCallOutputInputItem):
             # Flatten pure text arrays for template compatibility; image URL outputs stay multimodal parts.
             output = _responses_tool_output_content(item.output)
+            if item.call_id is None:
+                tag = f"external_{item.name or 'context'}"
+                if isinstance(output, str):
+                    output = f"<{tag}>{output}</{tag}>"
+                else:
+                    output = [
+                        TextContentPart(type = "text", text = f"<{tag}>"),
+                        *output,
+                        TextContentPart(type = "text", text = f"</{tag}>"),
+                    ]
+                _append_user(output, context = True)
+                continue
             messages.append(
                 ChatMessage(
                     role = "tool",
@@ -46305,7 +46912,7 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
             continue
 
         if isinstance(item.content, str):
-            messages.append(ChatMessage(role = item.role, content = item.content))
+            _append_user(item.content)
             continue
 
         # Attachments were refused above, so any part still here is one no local route can serve.
@@ -46325,9 +46932,9 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
         if parts:
             # Legacy templates reject multimodal arrays for some roles.
             if len(parts) == 1 and isinstance(parts[0], TextContentPart):
-                messages.append(ChatMessage(role = item.role, content = parts[0].text))
+                _append_user(parts[0].text)
             else:
-                messages.append(ChatMessage(role = item.role, content = parts))
+                _append_user(parts)
 
     _flush_assistant_turn()
     return _with_system(messages)
@@ -47707,6 +48314,8 @@ async def _responses_stream(
         # Direct pass-through bypasses the openai_chat_completions tool-image note and image gate.
         if not llama_backend.is_vision:
             _omit_tool_images(chat_req.messages)
+            if _omit_image_history_requested(request):
+                _omit_earlier_turn_images(chat_req.messages)
             if _messages_have_image(chat_req.messages):
                 raise HTTPException(
                     status_code = 400,
@@ -47736,7 +48345,7 @@ async def _responses_stream(
         # openai_chat_completions), so apply recommended sampling here too.
         _fill_recommended_sampling_openai(
             chat_req,
-            getattr(llama_backend, "model_identifier", None),
+            _gguf_sampling_identifier(llama_backend, chat_req.model),
             thinking = _sampling_thinking_mode(llama_backend, chat_req),
             variant = getattr(llama_backend, "hf_variant", None),
         )
@@ -48193,9 +48802,8 @@ async def openai_responses(
             _stream_chat_req = _build_chat_request(payload, messages, stream = True)
             _stream_parts = _extract_content_parts(_stream_chat_req.messages, keep_tool_images = True)
             _responses_has_image = _messages_have_image(messages)
-            # A text-only GGUF reads a tool result's image as a note, as in chat.
-            _tool_images_only = _responses_has_image and not _messages_have_image(
-                m for m in messages if m.role != "tool"
+            _tool_images_only = _responses_has_image and not _requires_image_input(
+                messages, request
             )
             from utils.hardware import DeviceType, get_device
 
@@ -49149,6 +49757,9 @@ async def _mlx_count_chat_tokens(
             )
 
             await set_mcp_project_scope(getattr(payload, "session_id", None))
+            if getattr(payload, "mcp_server_ids", None) is not None:
+                from core.inference.tools import narrow_mcp_server_scope
+                narrow_mcp_server_scope(payload.mcp_server_ids)
             set_mcp_listing_context_tokens(
                 _monitor_context_length(),
                 getattr(payload, "thread_id", None),
@@ -49656,6 +50267,9 @@ async def chat_count_tokens(
     Unlike the /v1 count endpoints this never auto-switches: ``model`` is informational. The
     caller is a background recount with no abort signal, so switching could drag the backend back
     to the model loaded when the count started, a reload the client's guards cannot undo."""
+    # Recovery can change both the visible resident and whether its slot is idle.
+    await _route_to_extra_slot(payload.model, touch = False)
+    await _await_crash_reload(request)
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -49663,7 +50277,6 @@ async def chat_count_tokens(
     # Admitted only while idle, not atomic by design; also blocks second-tab and /api runs the UI misses.
     from core.chat_memory import apply_to_request
 
-    await _route_to_extra_slot(payload.model, touch = False)
     if model_slots.routed_generation_count() > 0:
         raise HTTPException(
             status_code = 503,
@@ -49826,6 +50439,9 @@ async def chat_count_tokens(
         )
 
         await set_mcp_project_scope(getattr(payload, "session_id", None))
+        if getattr(payload, "mcp_server_ids", None) is not None:
+            from core.inference.tools import narrow_mcp_server_scope
+            narrow_mcp_server_scope(payload.mcp_server_ids)
         set_mcp_listing_context_tokens(
             getattr(llama_backend, "context_length", None),
             getattr(payload, "thread_id", None),
@@ -51331,6 +51947,7 @@ async def anthropic_messages(
             payload, request, current_subject, *connection
         )
     await _route_to_extra_slot(_switch_model_for_payload(payload))
+    await _await_crash_reload(request, payload.cancel_id)
     llama_backend = get_llama_cpp_backend()
 
     # Default-off parity: with no automatic load possible and nothing loaded, 503
@@ -51428,42 +52045,45 @@ async def anthropic_messages(
         _response_format is not None
         and anthropic_tool_choice_to_openai(payload.tool_choice) == "none"
     )
-    _server_tools_selected_pre = (
-        _selects_server_tools
-        and not _anthropic_top_level_image
-        and not _schema_disables_server_tools
-    )
-    selected_server_tools = []
-    if _server_tools_selected_pre:
-        from core.inference.tools import ALL_TOOLS as _ALL_TOOLS_PRE
-        selected_server_tools = _tools_for_search_images(
-            _select_anthropic_server_tools(
-                _ALL_TOOLS_PRE, requested_studio_tools, payload.enabled_tools
-            )
+
+    def _checked_server_tools(top_level_image: bool) -> list:
+        _server_tools_selected_pre = (
+            _selects_server_tools and not top_level_image and not _schema_disables_server_tools
         )
-    _server_tools_requested_pre = bool(selected_server_tools)
-    if _server_tools_requested_pre:
-        _perm_mode_pre = getattr(payload, "permission_mode", None)
-        _confirm_opt_out_pre = getattr(payload, "confirm_tool_calls", None) is False
-        _gated_tool_selected_pre = any(
-            tool["function"]["name"] not in _ANTHROPIC_UNPROMPTED_SAFE_TOOLS
-            for tool in selected_server_tools
-        )
-        # confirm_tool_calls=False opts out of the gate entirely, even under ask.
-        if not _confirm_opt_out_pre and (
-            _perm_mode_pre == "ask"
-            or (_perm_mode_pre in ("auto", None) and _gated_tool_selected_pre)
-        ):
-            raise HTTPException(
-                status_code = 400,
-                detail = anthropic_error_body(
-                    "permission_mode 'ask' has no confirmation channel for Anthropic "
-                    "Messages server tools, and 'auto' (or the omitted default) cannot "
-                    "gate a local 'terminal'/'python' tool here; set 'off' or 'full'.",
-                    status = 400,
-                    err_type = "invalid_request_error",
-                ),
+        selected_server_tools = []
+        if _server_tools_selected_pre:
+            from core.inference.tools import ALL_TOOLS as _ALL_TOOLS_PRE
+            selected_server_tools = _tools_for_search_images(
+                _select_anthropic_server_tools(
+                    _ALL_TOOLS_PRE, requested_studio_tools, payload.enabled_tools
+                )
             )
+        _server_tools_requested_pre = bool(selected_server_tools)
+        if _server_tools_requested_pre:
+            _perm_mode_pre = getattr(payload, "permission_mode", None)
+            _confirm_opt_out_pre = getattr(payload, "confirm_tool_calls", None) is False
+            _gated_tool_selected_pre = any(
+                tool["function"]["name"] not in _ANTHROPIC_UNPROMPTED_SAFE_TOOLS
+                for tool in selected_server_tools
+            )
+            # confirm_tool_calls=False opts out of the gate entirely, even under ask.
+            if not _confirm_opt_out_pre and (
+                _perm_mode_pre == "ask"
+                or (_perm_mode_pre in ("auto", None) and _gated_tool_selected_pre)
+            ):
+                raise HTTPException(
+                    status_code = 400,
+                    detail = anthropic_error_body(
+                        "permission_mode 'ask' has no confirmation channel for Anthropic "
+                        "Messages server tools, and 'auto' (or the omitted default) cannot "
+                        "gate a local 'terminal'/'python' tool here; set 'off' or 'full'.",
+                        status = 400,
+                        err_type = "invalid_request_error",
+                    ),
+                )
+        return selected_server_tools
+
+    selected_server_tools = _checked_server_tools(_anthropic_top_level_image)
 
     # What an in-process model cannot serve here is refused before a non-GGUF target loads.
     _chat_req_pre = ChatCompletionRequest(
@@ -51490,6 +52110,11 @@ async def anthropic_messages(
         request,
         current_subject,
         require_vision = _anthropic_top_level_image,
+        tool_images_only = (
+            _anthropic_top_level_image
+            and _omit_image_history_requested(request)
+            and not _anthropic_latest_turn_has_image(payload)
+        ),
         rejection_prefix = _anthropic_image_prefix,
         # The image normalization below can still 400 after this switch, so defer the claim:
         # the middleware claims on a 2xx, so a rejected request never strands a preview-owned
@@ -51499,6 +52124,7 @@ async def anthropic_messages(
         gguf_only_reason = _in_process_refusal,
         managed_engine_ok = _in_process_refusal is None,
         image_preflight = _anthropic_image_preflight,
+        cancel_id = payload.cancel_id,
     )
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded and _in_process_model_resident():
@@ -51530,11 +52156,18 @@ async def anthropic_messages(
     message_id = f"msg_{uuid.uuid4().hex[:24]}"
 
     if _anthropic_top_level_image and not llama_backend.is_vision:
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{_anthropic_image_prefix}"
-            "Image provided but current GGUF model does not support vision.",
-        )
+        if _omit_image_history_requested(request):
+            _omit_anthropic_earlier_turn_images(payload.messages)
+            _anthropic_has_image = _anthropic_request_has_image(payload)
+            _anthropic_top_level_image = _anthropic_request_has_image(payload, tool_results = False)
+            selected_server_tools = _checked_server_tools(_anthropic_top_level_image)
+        _image_location = _anthropic_top_level_image_location(payload)
+        if _image_location:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"{_image_location}: "
+                "Image provided but current GGUF model does not support vision.",
+            )
 
     # ── Translate Anthropic → OpenAI ──────────────────────────
     openai_messages = anthropic_messages_to_openai(
@@ -51572,7 +52205,7 @@ async def anthropic_messages(
     # Omitted (None) fields get model recommendations; UNSLOTH_SAMPLING_* pins win over client values.
     from utils.inference.inference_config import resolve_effective_sampling
 
-    _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_model_id = _gguf_sampling_identifier(llama_backend, payload.model) or model_name
     _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,
@@ -60146,6 +60779,20 @@ async def openai_image_generations(
                     param = "response_format",
                 ),
             )
+    # Gallery restore uses DiffusionGenerateRequest, which bounds the last derived seed too.
+    if (
+        body.seed is not None
+        and body.seed + body.n - 1 > 2**53 - 1
+        and os.environ.get("UNSLOTH_OPENAI_IMAGE_SEED_CHECK") != "0"
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body(
+                "seed + n - 1 must not exceed 2**53 - 1. Lower seed or n to keep each seed JSON-safe.",
+                status = 400,
+                param = "seed",
+            ),
+        )
     try:
         width, height = _openai_image_dims(body)
     except ValueError as exc:
