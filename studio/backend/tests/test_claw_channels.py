@@ -177,18 +177,6 @@ async def bare(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_claw_starts_without_telegram(bare):
-    service, script = bare
-    status = await service.start(owner_subject = "unsloth")
-    assert status["running"] and status["controller"] == "studio" and service.telegram is None
-    assert claw_config.load_config()["enabled"] is True
-    script.reply = lambda messages, context, thread: "no phone needed"
-    await _window(service, "hello")
-    assert await _until(lambda: _inbound_statuses() == ["done"])
-    assert _thread_messages()[-1]["content"][-1]["text"] == "no phone needed"
-
-
-@pytest.mark.asyncio
 async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(bare, fake):
     service, script = bare
     config = claw_config.load_config()

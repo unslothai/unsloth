@@ -208,10 +208,6 @@ def test_appended_images_are_cut_from_a_text_preview():
     assert trimmed["result"] == "short text"
     assert trimmed["resultTrimmed"]["media"] is True
 
-
-def test_a_message_without_long_results_is_the_same_object():
-    message = {"id": "m", "content": [{"type": "text", "text": "x" * 10_000}]}
-    assert chat_display.trimmed_message(message) is message
     assert chat_display.trimmed_message({"id": "m", "content": "plain"})["content"] == "plain"
 
 

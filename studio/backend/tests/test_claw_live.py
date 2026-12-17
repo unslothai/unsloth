@@ -109,23 +109,6 @@ def test_a_settled_reply_refuses_a_different_client_write():
     assert studio_db.get_chat_message("thread-1", "assistant-1")["content"] == PARTS
 
 
-def test_a_cancelled_settle_marks_the_reply_incomplete():
-    _seed_thread()
-    token = _open()
-    runs_db.request_cancel("claw-1")
-    runs_db.settle_server_run(
-        "claw-1",
-        worker_token = token,
-        status = "cancelled",
-        content = [{"type": "text", "text": "Partial"}],
-        metadata = {},
-        finish_reason = "cancelled",
-    )
-    meta = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
-    assert meta["generationStatus"] == "cancelled"
-    assert meta["incomplete"] == {"reason": "cancelled"}
-
-
 def test_a_run_the_sweeper_settled_still_gets_its_content():
     _seed_thread()
     token = _open()

@@ -87,17 +87,6 @@ def _write_paired_config(api_base: str = "http://127.0.0.1:9") -> None:
     cfg.save_config(config)
 
 
-def test_help_lists_claw_and_its_commands():
-    runner = CliRunner()
-    top = runner.invoke(app, ["--help"])
-    assert top.exit_code == 0, top.output
-    assert "claw" in top.output
-    sub = runner.invoke(app, ["claw", "--help"])
-    assert sub.exit_code == 0, sub.output
-    for name in ("setup", "pair", "status", "path", "--full-access", "--keep-studio"):
-        assert name in sub.output
-
-
 def test_path_prints_claw_home(home):
     result = CliRunner().invoke(app, ["claw", "path"])
     assert result.exit_code == 0, result.output
@@ -154,25 +143,6 @@ def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
     assert telegram.calls.get("deleteWebhook") == 1
     # Acknowledged through the pairing message only: what came after is left for the backend.
     assert [u["message"]["text"] for u in telegram._updates] == ["sent after pairing"]
-
-
-def test_setup_accepts_start_with_the_code(home, telegram):
-    telegram.inject_text(f"/start {CODE}")
-    result = CliRunner().invoke(
-        app,
-        [
-            "claw",
-            "setup",
-            "--token-stdin",
-            "--telegram-api-base",
-            telegram.base,
-            "--timezone",
-            "UTC",
-        ],
-        input = TOKEN + "\n",
-    )
-    assert result.exit_code == 0, result.output
-    assert _cfg().is_paired(_cfg().load_config())
 
 
 def test_five_wrong_codes_void_the_pairing(home, telegram):

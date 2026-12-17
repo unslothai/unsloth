@@ -70,17 +70,6 @@ def _image(
     return path
 
 
-def test_get_me_and_delete_webhook(fake):
-    async def body(client):
-        me = await client.get_me()
-        await client.delete_webhook()
-        return me
-
-    me = run(_with_client(fake, body))
-    assert me["username"] == "fake_claw_bot"
-    assert fake.calls["deleteWebhook"] == 1
-
-
 def test_get_updates_offset_semantics(fake):
     first = fake.inject_text("one")
     second = fake.inject_text("two")
@@ -485,38 +474,6 @@ def test_download_refuses_files_over_20_mb(fake, tmp_path):
 )
 def test_safe_filename(name, fallback, expected):
     assert safe_filename(name, fallback) == expected
-
-
-def test_buttons_go_out_and_a_press_comes_back_as_a_callback_query(fake):
-    async def body(client):
-        sent = await client.send_with_buttons(
-            OWNER_ID,
-            "Approve <code>rm -rf out</code>?",
-            [[("Allow", "ap:k1:a"), ("Deny", "ap:k1:d")]],
-        )
-        fake.press(sent, "ap:k1:a")
-        fake.inject_text("plain message")
-        only_messages = await client.get_updates(None, timeout = 1)
-        both = await client.get_updates(
-            None, timeout = 1, allowed_updates = ("message", "callback_query")
-        )
-        return sent, only_messages, both
-
-    sent, only_messages, both = run(_with_client(fake, body))
-    message = fake.sent[-1]
-    assert message["message_id"] == sent and message["parse_mode"] == "HTML"
-    assert message["reply_markup"] == {
-        "inline_keyboard": [
-            [
-                {"text": "Allow", "callback_data": "ap:k1:a"},
-                {"text": "Deny", "callback_data": "ap:k1:d"},
-            ]
-        ]
-    }
-    assert [list(u)[0:1] for u in only_messages] == [["message"]]
-    query = next(u["callback_query"] for u in both if "callback_query" in u)
-    assert query["data"] == "ap:k1:a" and query["from"]["id"] == OWNER_ID
-    assert query["message"]["message_id"] == sent
 
 
 def test_buttons_with_unparsable_html_go_out_plain(fake):

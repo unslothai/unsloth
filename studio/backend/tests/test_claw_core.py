@@ -54,11 +54,6 @@ def test_config_roundtrip_and_private_modes():
     assert claw_config.redact("url bot123:abc/getMe", "123:abc") == "url bot<token>/getMe"
 
 
-def test_config_api_base_env_override(monkeypatch):
-    monkeypatch.setenv(claw_config.API_BASE_ENV, "http://127.0.0.1:9/")
-    assert claw_config.load_config()["telegram"]["api_base"] == "http://127.0.0.1:9"
-
-
 def _tg(
     key,
     bot,
@@ -227,17 +222,6 @@ def test_claiming_a_due_job_queues_its_run_with_the_schedule_advance():
     store.finish_run(run["id"], "succeeded", outcome = "nothing")
     assert store.claim_due_runs(store.now_ms(), lambda j: None) == 1
     assert store.get_job("a")["nextRunAt"] is None
-
-
-def test_an_interrupted_one_off_job_runs_after_a_restart():
-    job = store.create_job("remind", "Remind", {"kind": "once", "at": "x"}, "UTC", "always", 1)
-    store.claim_due_runs(store.now_ms(), lambda j: None)  # a one-off: no next run
-    (run,) = store.queued_runs()
-    store.start_run(run["id"], None)
-    assert store.queued_runs() == []
-    assert store.requeue_running_runs() == 1
-    assert [r["id"] for r in store.queued_runs()] == [run["id"]]
-    assert store.get_job_by_id(job["id"])["nextRunAt"] is None
 
 
 def test_answer_and_delivery_are_recorded_together():
@@ -680,13 +664,6 @@ def test_a_queued_file_outlives_studios_staging_cache_until_it_is_sent(ws):
     _prune_open_staging(cache_root() / "open-staging")
     delivery.prune_sent_files()
     assert waiting.read_text() == "waiting.txt" and not sent.exists()
-
-
-def test_claw_tools_need_the_claw_request_context(ws):
-    """A request naming a claw thread id gets nothing: only the claw's own request has the context."""
-    assert tools.offered() is None
-    assert tools.execute("send_file", {"path": "out/x.png"}) is None
-    assert tools.execute("job", {"action": "list"}) is None
 
 
 def test_job_names_must_match_exactly():

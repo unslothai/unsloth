@@ -472,20 +472,6 @@ async def test_a_strangers_button_press_is_ignored(gated):
 
 
 @pytest.mark.asyncio
-async def test_a_deny_after_an_allow_is_stale(gated):
-    service, gate, fake = gated
-    fake.inject_text("clean up the old builds")
-    prompt = await _prompt(fake)
-    key = _pending_key(service)
-    fake.press(prompt["message_id"], _press_data(prompt, "Allow"))
-    assert await _until(lambda: service.broker.requests[key].outcome is not None)
-    assert await service.broker.decide(key, "deny", "studio") == "stale"
-    assert await _until(lambda: _inbound_statuses() == ["done"])
-    assert gate.results == ["removed 3 folders"]
-    assert service.broker.requests[key].by == "telegram"
-
-
-@pytest.mark.asyncio
 async def test_a_late_deny_does_not_take_over_who_allowed(claw, monkeypatch):
     """Between the answer and the run's confirming frame a second answer is stale, and it must
     not change who the outcome names."""

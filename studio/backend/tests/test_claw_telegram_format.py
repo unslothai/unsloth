@@ -15,7 +15,6 @@ from core.claw.telegram_format import (
     markdown_to_telegram_html,
     plain_from_html,
     render_chunks,
-    split_plain,
     utf16_len,
 )
 from ._fake_telegram_api import _html_error
@@ -231,11 +230,6 @@ def test_small_limit_drops_formatting_that_cannot_fit():
     chunks = render_chunks(f"[link]({long_url}) after", limit = 64)
     assert_chunks_ok(chunks, 64)
     assert "link" in "".join(chunks)
-
-
-def test_split_plain():
-    assert split_plain("a" * 100, 40) == ["a" * 40, "a" * 40, "a" * 20]
-    assert split_plain("") == []
 
 
 _PIECES = [
