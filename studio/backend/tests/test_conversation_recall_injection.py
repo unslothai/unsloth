@@ -2089,3 +2089,26 @@ def test_a_recall_too_big_to_keep_is_still_recognised_on_a_refit(sticky, monkeyp
         [*chat, {"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
     )
     assert "passage about question 1" not in _text(following[-3])
+
+
+def test_a_regenerated_turn_reuses_an_unkept_block_only_when_it_fits(sticky, monkeypatch):
+    sticky(_summarised(("user", "warm up")))
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 0)
+    chat = _summarised(("user", "warm up"), ("assistant", "ok"), ("user", "question 1"))
+
+    def send(budget):
+        return llama_cpp._archive_and_recall(
+            chat,
+            chat,
+            thread_id = THREAD,
+            style = "inline",
+            force_recall = True,
+            recall_done = False,
+            recall_budget_tokens = budget,
+            replacement_budget_tokens = budget,
+            keep_sent = True,
+            count_tokens = _chars,
+        )["conversation"]
+
+    assert "passage about question 1" in _text(send(100_000)[-1])
+    assert _text(send(10)[-1]) == "question 1"

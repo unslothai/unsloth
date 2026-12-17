@@ -2500,7 +2500,10 @@ def _archive_and_recall(
             found = None
             if newest is not None and newest not in pinned:
                 reused = blocks.get(keys[newest])
-                if reused is not None and (keep_sent or reused["cost"] <= room):
+                # An unkept block was not priced by the caller, so it must fit the room.
+                if reused is not None and (
+                    (keep_sent and reused.get("resend", True)) or reused["cost"] <= room
+                ):
                     found = (
                         _inject_recall(conversation, reused, "inline"),
                         reused,
