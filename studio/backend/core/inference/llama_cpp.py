@@ -172,6 +172,8 @@ from core.inference.llama_server_args import (
     extra_args_select_load_mode,
     fit_is_enabled_in,
     force_pageable_load,
+    OVERSIZED_KEEP_MLOCK_ENV,
+    oversized_lock_drop_enabled,
     load_mode_left_auto,
     memory_env_selects_load_mode,
     memory_state_satisfies_settings,
@@ -12482,6 +12484,11 @@ _PAGEABLE_OVERRIDE_NOTE = (
     "RAM up front and cannot complete at this size, so Unsloth loaded it with memory "
     "mapping instead."
 )
+# Keep model in memory page-locks the weights; past the RAM left that is an OOM kill, so the lock goes.
+_PAGEABLE_LOCK_DROPPED_NOTE = (
+    " Keep model in memory is on, but locking a model this large into RAM would make the "
+    "OS stop the load, so Unsloth loaded it memory-mapped without the lock."
+)
 # The override where nobody chose the mode (auto is none on an iGPU); lazy and fit flags are logged.
 _PAGEABLE_AUTO_OVERRIDE_NOTE = (
     " Unsloth turned on memory mapping, which llama.cpp leaves off by default on this "
@@ -23009,7 +23016,9 @@ class LlamaCppBackend:
         _mlock_now, _reserves_ram_now = resolve_effective_memory_state(
             original, env, auto_unmapped = auto_unmapped
         )
-        if not _reserves_ram_now:
+        # A page-lock larger than the RAM left is an OOM kill (mmap+mlock maps, yet locks every page).
+        _drop_lock = bool(_mlock_now) and oversized_lock_drop_enabled()
+        if not _reserves_ram_now and not _drop_lock:
             return original, None
         try:
             if not (oversized() if callable(oversized) else oversized):
@@ -23019,9 +23028,22 @@ class LlamaCppBackend:
             logger.debug("Could not price the load for a pageable override.", exc_info = True)
             return original, None
         from_auto = auto_unmapped and load_mode_left_auto(original, env)
-        paged, overridden = force_pageable_load(original, env, auto_unmapped = auto_unmapped)
+        paged, overridden = force_pageable_load(
+            original, env, auto_unmapped = auto_unmapped, drop_lock = _drop_lock
+        )
         if not overridden:
             return original, None
+        _lock_dropped = _drop_lock and not resolve_effective_memory_state(paged, env)[0]
+        if _lock_dropped:
+            # Skipped on purpose, so the reload hint must not ask for the lock back.
+            self._memory_mlock_applicable = False
+            logger.warning(
+                "Model Memory: not page-locking an oversized model (%s); locking it would "
+                "use more RAM than is available and the OS would kill the load, so it loads "
+                "memory-mapped and pageable instead (%s=1 keeps the lock).",
+                ", ".join(overridden),
+                OVERSIZED_KEEP_MLOCK_ENV,
+            )
         lazy: list = []
         if auto_unmapped and lazy_table_flags is not None:
             try:
@@ -23036,6 +23058,14 @@ class LlamaCppBackend:
             except Exception:  # noqa: BLE001 -- the mapping still applies without the margin
                 logger.debug("Fit headroom: could not read the launch's margin.", exc_info = True)
         paged = [*paged, *headroom]
+        if not _reserves_ram_now:
+            if lazy or headroom:
+                logger.info(
+                    "Pageable load:%s%s",
+                    f" Lookup tables: {' '.join(lazy)}." if lazy else "",
+                    f" GPU headroom: {' '.join(headroom)}." if headroom else "",
+                )
+            return paged, _PAGEABLE_LOCK_DROPPED_NOTE
         logger.warning(
             "Overriding the unmapped load mode (%s) for an oversized model: it would "
             "allocate the whole model in host RAM instead of paging it in.%s%s",
@@ -23044,6 +23074,8 @@ class LlamaCppBackend:
             f" GPU headroom: {' '.join(headroom)}." if headroom else "",
         )
         note = _PAGEABLE_AUTO_OVERRIDE_NOTE if from_auto else _PAGEABLE_OVERRIDE_NOTE
+        if _lock_dropped:
+            note += _PAGEABLE_LOCK_DROPPED_NOTE
         return paged, note
 
     @property
@@ -23109,6 +23141,9 @@ class LlamaCppBackend:
         elif host_msg:
             # The discrete guard never charged the projector, so its verdict stands.
             self._last_load_warning = host_msg + suffix
+        elif suffix == _PAGEABLE_LOCK_DROPPED_NOTE:
+            # Only the lock was dropped: no unmapped mode to report, and it still holds.
+            self._last_load_warning = suffix.strip()
         elif suffix.strip():
             self._last_load_warning = (
                 _PAGEABLE_AUTO_OVERRIDE_TEXT_ONLY_NOTICE
