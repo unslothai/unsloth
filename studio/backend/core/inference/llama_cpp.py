@@ -28152,7 +28152,12 @@ class LlamaCppBackend:
                         arch == "llama"
                         and general.get("general.name") == "Mistral Nemo Instruct 2407"
                         and general.get("general.organization") == "Unsloth"
-                        and (self._n_layers, self._embedding_length, self._n_heads, self._n_kv_heads)
+                        and (
+                            self._n_layers,
+                            self._embedding_length,
+                            self._n_heads,
+                            self._n_kv_heads,
+                        )
                         == (40, 5120, 32, 8)
                         and self._kv_key_length is None
                         and self._kv_value_length is None

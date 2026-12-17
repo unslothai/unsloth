@@ -28,7 +28,6 @@ NEMO_IDS = [
 
 def _resolve(model_id):
     from utils.inference.inference_config import load_inference_config
-
     return load_inference_config(model_id)
 
 

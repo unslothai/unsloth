@@ -59,14 +59,20 @@ def test_nemo_repair_matches_cache_estimate_and_resets_on_model_switch(tmp_path,
     probe._read_gguf_metadata(str(path))
     assert (probe._kv_key_length, probe._kv_value_length) == (128, 128)
     assert probe._nemo_head_flags(None) == [
-        "--override-kv", "llama.attention.key_length=int:128",
-        "--override-kv", "llama.attention.value_length=int:128",
-        "--override-kv", "llama.rope.dimension_count=int:128",
+        "--override-kv",
+        "llama.attention.key_length=int:128",
+        "--override-kv",
+        "llama.attention.value_length=int:128",
+        "--override-kv",
+        "llama.rope.dimension_count=int:128",
     ]
-    assert probe._nemo_head_flags([
-        "--override-kv=llama.attention.key_length=int:64",
-        "--override-kv", "other=int:1,llama.rope.dimension_count=int:64",
-    ]) == ["--override-kv", "llama.attention.value_length=int:128"]
+    assert probe._nemo_head_flags(
+        [
+            "--override-kv=llama.attention.key_length=int:64",
+            "--override-kv",
+            "other=int:1,llama.rope.dimension_count=int:64",
+        ]
+    ) == ["--override-kv", "llama.attention.value_length=int:128"]
     assert path.read_bytes() == _nemo()
     path.write_bytes(_nemo(**{"general.organization": "another publisher"}))
     probe._read_gguf_metadata(str(path))
@@ -74,14 +80,17 @@ def test_nemo_repair_matches_cache_estimate_and_resets_on_model_switch(tmp_path,
     assert probe._kv_key_length is None
 
 
-@pytest.mark.parametrize("changes", [
-    {"llama.attention.key_length": 128},
-    {"llama.attention.value_length": 128},
-    {"llama.rope.dimension_count": 128},
-    {"llama.attention.head_count": 40},
-    {"general.name": "Another model"},
-    {"wrong_projection": True},
-])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"llama.attention.key_length": 128},
+        {"llama.attention.value_length": 128},
+        {"llama.rope.dimension_count": 128},
+        {"llama.attention.head_count": 40},
+        {"general.name": "Another model"},
+        {"wrong_projection": True},
+    ],
+)
 def test_do_not_guess_from_filename_or_inconsistent_tensors(tmp_path, probe, changes):
     path = tmp_path / "Mistral-Nemo-Instruct-2407.Q4_K_M.gguf"
     path.write_bytes(_nemo(**changes))
