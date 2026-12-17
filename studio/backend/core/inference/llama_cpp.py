@@ -2221,6 +2221,7 @@ def _sticky_compaction_details(
     context_policy: Optional[str] = None,
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
+    allow_summary_boundary: bool = False,
 ) -> tuple[int, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
     whether the user asked for it (/compact), which replays even while the prompt fits.
@@ -2272,6 +2273,10 @@ def _sticky_compaction_details(
             # switch the opaque summary is deliberately withheld, so replaying its boundary here would discard the
             # original turns without retaining their summary.
             if truncation.get("summarized") is True:
+                return 0, False, False
+            # Post-summary eviction records full-transcript depth past a cloud summary; only a fit that
+            # still carries the summary may replay it.
+            if not allow_summary_boundary and truncation.get("summary_covered"):
                 return 0, False, False
             # A boundary is valid only under the fit that will consume it, and the two
             # directions fail differently.
