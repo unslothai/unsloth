@@ -41002,7 +41002,8 @@ class LlamaCppBackend:
                     _res_apu_cache: list = []
 
                     def _res_apu() -> bool:
-                        if _res_vk_uma_mode == "off":
+                        # No raise to admit (not a listed MoE, or its own switch off): skip the probes.
+                        if _res_vk_uma_mode == "off" or _res_ub_switch == "off":
                             return False
                         if not _res_apu_cache:
                             _res_apu_cache.append(
