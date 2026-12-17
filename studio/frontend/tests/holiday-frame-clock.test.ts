@@ -83,7 +83,7 @@ test("the holiday clock draws about 30 times a second and wakes the main thread 
     run(2000);
     stop();
     a();
-    // The every-frame loop drew on the first vsync at least 32.3 ms after the last draw.
+    // Draws land on the first vsync at least 32.3 ms after the last one.
     const expected = 2000 / (Math.ceil((1000 / 30 - 1) / vsync - 1e-9) * vsync);
     assert.ok(
       draws.length >= expected - 2 && draws.length <= expected + 1,
@@ -114,7 +114,7 @@ test("a move to a slower display recalibrates the wake-up", () => {
   vsync = 1000 / 144;
   run(1000);
   vsync = 1000 / 60;
-  // Past the 2 ms a 144 Hz calibration leaves, on 1 ms timestamps (a miss is exactly 50 ms).
+  // Past the half-vsync lead a 144 Hz calibration leaves, on 1 ms timestamps (a miss is exactly 50 ms).
   slack = 4;
   quantum = 1;
   draws.length = 0;

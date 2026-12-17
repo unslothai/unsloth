@@ -53,7 +53,7 @@ function tick(now: number): void {
       try {
         frame(now);
       } catch (err) {
-        // Reported, not thrown: one broken canvas must not stop the others or the clock.
+        // Rethrown async: one broken canvas must not stop the others or the clock.
         setTimeout(() => {
           throw err;
         });

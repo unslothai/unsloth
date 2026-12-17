@@ -1642,7 +1642,7 @@ export function AppSidebar() {
     const hidden = el.scrollHeight - el.scrollTop - el.clientHeight;
     const visible = String(hidden > parseFloat(getComputedStyle(el).paddingBottom) + 1);
     if (fade.dataset.visible !== visible) fade.dataset.visible = visible;
-    // Set on the list so the mask rules select it directly: a :has() on the sidebar restyles per DOM change.
+    // Set on the list, not the sidebar: a :has() there restyles per DOM change.
     if (el.dataset.footerFade !== visible) el.dataset.footerFade = visible;
   }, []);
   // The footer mounts after the scroller, so the first measure lands here.
