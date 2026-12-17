@@ -142,7 +142,6 @@ export function menuConnectors(
 const MENU_SUGGEST_UNTIL = 3;
 export const MENU_CONNECTOR_ROWS = 5;
 
-/** Most recently used first, then in the order added; capped unless searching. */
 export function rankMenuConnectors<T extends { server: McpServerConfig }>(
   rows: readonly T[],
   recent: readonly string[],
@@ -162,13 +161,11 @@ export function rankMenuConnectors<T extends { server: McpServerConfig }>(
 
 const MENU_DEFAULT_IDS = ["gmail", "google-drive", "google-calendar", "google-docs", "google-sheets", "slack", "discord"];
 
-/** Apps the + menu offers before they are added, so a new install has somewhere to start. */
 export function menuSuggestedConnectors(
   servers: readonly McpServerConfig[],
   catalog: readonly ConnectorEntry[],
   query = "",
 ): ConnectorEntry[] {
-  // Three apps in: they know where the rest are, so only search brings these back.
   if (!query && servers.filter(isRemoteServer).length >= MENU_SUGGEST_UNTIL) return [];
   const added = new Set(servers.flatMap((server) => connectorForServer(server, catalog)?.id ?? []));
   return MENU_DEFAULT_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter(

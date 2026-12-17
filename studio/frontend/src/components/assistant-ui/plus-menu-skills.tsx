@@ -42,7 +42,6 @@ export function usePlusSkillMatches(
   }, [searching, loading]);
   const recent = useRecentSkills();
   const matches = useMemo(() => {
-    // Skills that are off are found too: picking one turns it on.
     const usable = skills.filter((skill) => skill.valid && !skill.shadowed && skill.user_invocable !== false);
     if (query) return enabled ? rankMentionSkills(usable, query, MAX_SKILL_ROWS) : [];
     if (!browse) return [];

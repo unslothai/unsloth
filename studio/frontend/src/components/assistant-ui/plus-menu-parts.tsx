@@ -549,7 +549,6 @@ export function usePlusMenuSearch(
           "data-scrollable",
           viewport.scrollHeight > viewport.clientHeight + 1,
         );
-        // An overlay scrollbar takes no width, so the rows keep their full right padding.
         content.toggleAttribute(
           "data-scrollbar-space",
           viewport.offsetWidth > viewport.clientWidth,
