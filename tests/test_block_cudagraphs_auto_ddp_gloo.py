@@ -451,6 +451,11 @@ def _run_main(rank, res, bc):
         "one_shape_change",
         lengths = [16] * _STEPS if rank == 0 else [16, 16, 24] + [16] * 5,
     )
+    # Padded length buckets (64 and 80 tokens): the forward where graphs go on runs a bucket length the
+    # first probed pass did not have; like one process, graphs stay on (one graph set per bucket).
+    res["bucketed_switch"] = _scenario(
+        bc, rank, "bucketed_switch", steps = 12, lengths = [64] * 4 + [80, 64] * 4
+    )
 
     # Rank 1 is ready two forward passes later and runs behind inside each no_sync() window.
     def lag(i, stack, layer_cls):
@@ -629,6 +634,15 @@ def test_shape_change_on_one_rank_keeps_graphs_off_everywhere():
     assert s0["phase"] == "off" and s0["why"].startswith("rank 1"), s0
     for s in (s0, s1):
         assert _all_plain(s), s
+
+
+def test_bucketed_lengths_at_the_ddp_switch_keep_graphs_on():
+    r = _results()
+    s0, s1 = r[0]["bucketed_switch"], r[1]["bucketed_switch"]
+    for s in (s0, s1):
+        assert s["phase"] == "on" and s["why"] is None and s["off"] is None, s
+        assert _graphs_from(s) is not None, s
+    assert s0["steps"] == s1["steps"], (s0["steps"], s1["steps"])
 
 
 @pytest.mark.parametrize("name", ["late_veto", "late_outside_block", "late_context_parallel"])

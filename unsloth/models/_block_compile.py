@@ -2347,8 +2347,14 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             return "plain"
     if auto["phase"] == "on":
         if session:
-            if session["switching"] and tuple(hidden_states.shape) != auto["shape"]:
-                # The forward graphs went on in runs a shape the probe never saw on this rank.
+            shape = tuple(hidden_states.shape)
+            if (
+                session["switching"]
+                and shape != auto["shape"]
+                and not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"]))
+            ):
+                # The forward graphs went on in runs a shape the probe never saw on this rank;
+                # padded length buckets are fine, as in one process (the shape cap still holds).
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
         elif _AUTO_DDP and _auto_world() > 1:
