@@ -108,6 +108,11 @@ def test_a_model_that_fits_keeps_the_lock(tmp_path, monkeypatch):
         (60.0, 0.0, 40, True),  # fits the working set, not the RAM available
         (60.0, 0.0, 120, False),
         (217.0, 0.0, None, True),  # unreadable RAM: the working set alone decides
+        # Mac 0666: 280.7 GB UD-IQ2_XXS less 125.89 GB of lazy tables, 155 GB resident
+        (261.4, 117.2, 100, True),
+        # Under the working set and under the RAM available, but inside its 2 GiB headroom
+        (60.0, 0.0, 61, True),
+        (60.0, 0.0, 63, False),
     ],
 )
 def test_the_oversized_check(monkeypatch, gguf_gib, lazy_gib, avail_gib, want):
@@ -134,3 +139,12 @@ def test_kill_switch_keeps_the_lock(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_METAL_OVERSIZED_NO_MLOCK", "0")
     cmd, _backend = _launch(tmp_path, monkeypatch, gguf_gib = 217.0, lazy_gib = 103.0)
     assert _locked(cmd), cmd
+
+
+def test_mac_0666_iq2_xxs_loads_pageable(tmp_path, monkeypatch):
+    # 280.7 GB UD-IQ2_XXS, 125.89 GB of lookup tables read lazily, 3 GiB RAM left: kept mmap+mlock
+    # before, wiring 129.9 GB and cutting decode from 4.44 to 1.13 chunks/s.
+    cmd, backend = _launch(tmp_path, monkeypatch, gguf_gib = 261.4, lazy_gib = 117.2, avail_gib = 3)
+    assert not _locked(cmd), cmd
+    assert "mmap+mlock" not in cmd
+    assert llama_cpp_module._PAGEABLE_LOCK_DROPPED_NOTE.strip() in (backend.last_load_warning or "")
