@@ -7254,29 +7254,7 @@ def _is_hermes_link(path: Path, entry: Path) -> bool:
         return False
 
 
-def _adopt_hermes_entries(old: Path, entry: Path) -> None:
-    # Files learned in a saved home move to the user's home; the user's copy wins a clash.
-    if not os.path.lexists(entry):
-        if old.is_dir():
-            shutil.copytree(old, entry, symlinks = True)
-        else:
-            shutil.copy2(old, entry, follow_symlinks = False)
-    elif (
-        old.is_dir()
-        and entry.is_dir()
-        and not old.is_symlink()
-        and not (entry / "SKILL.md").exists()
-    ):
-        # Merge skill categories, never two versions of one skill.
-        for child in old.iterdir():
-            _adopt_hermes_entries(child, entry / child.name)
-
-
-def _link_hermes_user_files(
-    home: Path,
-    source: Path,
-    adopt: bool = True,
-) -> None:
+def _link_hermes_user_files(home: Path, source: Path) -> None:
     """Point the session's memories, skills and SOUL.md at the user's Hermes home so they are read and kept."""
     for name in _HERMES_USER_FILES:
         entry, target = source / name, home / name
@@ -7292,9 +7270,7 @@ def _link_hermes_user_files(
             if ours:
                 _remove_overlay_entry(target)
             elif os.path.lexists(target):
-                # A saved home from before this change hands what it learned to its own profile only.
-                if adopt:
-                    _adopt_hermes_entries(target, entry)
+                # A saved home from before this change: its profile is unknown, so keep it aside.
                 backup, n = target.with_name(f"{name}.unsloth-old"), 1
                 while os.path.lexists(backup):
                     backup, n = target.with_name(f"{name}.unsloth-old{n}"), n + 1
@@ -9859,7 +9835,6 @@ def hermes(
     with _session_config("hermes", launch, persist = persist) as home:
         # HERMES_HOME relocates hermes' whole home dir (config.yaml, sessions, state) like CODEX_HOME; only the user's memories, skills and SOUL.md are shared.
         with _locked_file(home / ".setup.lock"):
-            previous = _hermes_mcp_manifest(home)[0]
             write_hermes_config(
                 base,
                 entry,
@@ -9869,11 +9844,7 @@ def hermes(
             )
             found = _hermes_source_home(home)
             if found is not None:
-                source = found[0].resolve(strict = False)
-                adopt = (
-                    previous is None or _hermes_user_home(previous).resolve(strict = False) == source
-                )
-                _link_hermes_user_files(home, found[0], adopt)
+                _link_hermes_user_files(home, found[0])
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
