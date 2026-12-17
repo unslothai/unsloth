@@ -4,6 +4,7 @@
 """Client-side function-calling pass-through for /v1/responses; no running server or GPU is needed."""
 
 import os
+import re
 import sys
 import asyncio
 from types import SimpleNamespace
@@ -381,20 +382,14 @@ class TestToolsTranslation:
             ]
         )
 
+        description = out[0]["function"].pop("description")
+        assert description.startswith("Edit files by passing one complete patch")
+        assert description.endswith("\n\nThe input must match this Lark grammar:\n" + grammar)
         assert out == [
             {
                 "type": "function",
                 "function": {
                     "name": "apply_patch",
-                    "description": (
-                        "Edit files by passing one complete patch in the input field. "
-                        "Every added content line must start with +. Example:\n"
-                        "*** Begin Patch\n"
-                        "*** Add File: path/to/file.txt\n"
-                        "+first line\n"
-                        "*** End Patch\n\n"
-                        "The input must match this Lark grammar:\n" + grammar
-                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -410,6 +405,27 @@ class TestToolsTranslation:
                 },
             }
         ]
+
+    def test_codex_apply_patch_description_teaches_update_file_hunks(self):
+        out = _translate_responses_tools_to_chat(
+            [
+                {
+                    "type": "custom",
+                    "name": "apply_patch",
+                    "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"},
+                }
+            ]
+        )
+        lines = out[0]["function"]["description"].splitlines()
+        hunk = lines[lines.index("*** Update File: path/to/app.py") + 1]
+        assert hunk.startswith("@@ ") and not re.match(r"@@ -\d", hunk)
+        assert any(line.startswith(" ") for line in lines)
+        assert any(line.startswith("-") for line in lines)
+        assert "Never put line numbers" in out[0]["function"]["description"]
+        assert (
+            "starts with *** Begin Patch and ends with *** End Patch"
+            in out[0]["function"]["description"]
+        )
 
     def test_unrelated_custom_tools_stay_unsupported(self):
         assert (
