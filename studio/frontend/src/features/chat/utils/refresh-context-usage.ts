@@ -2,14 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ThreadMessage } from "@assistant-ui/react";
-import {
-  buildLocalTokenCountExtras,
-  buildLocalTokenCountHistory,
-  buildLocalTokenCountReasoning,
-  hasUncountableChatAudio,
-  hasUncountableChatVideo,
-  messagesContainImage,
-} from "../api/chat-adapter";
+import { buildLocalTokenCountReasoning } from "./token-count-reasoning";
 import { countChatInputTokens } from "../api/chat-api";
 import { getMcpServerMutationEpoch } from "../api/mcp-server-mutation-tracker";
 import { isExternalModelId } from "../external-providers";
@@ -291,6 +284,16 @@ export async function refreshContextUsage(
   let replayQueued = true;
   let inputsChanged = stale;
   try {
+    // Only a local recount needs the chat adapter and its GenUI request code.
+    const {
+      buildLocalTokenCountExtras,
+      buildLocalTokenCountHistory,
+      hasUncountableChatAudio,
+      hasUncountableChatVideo,
+      messagesContainImage,
+    } = await import("../api/chat-adapter");
+    if (stale()) return;
+
     // Exclude a captured null: New Chat keeps the old conversation mounted until the switch settles.
     const readOwnBranch = (): readonly ThreadMessage[] | null =>
       capturedThreadId != null &&

@@ -96,6 +96,7 @@ function harness() {
       import.meta.url,
     ),
     {
+      "./token-count-reasoning": { buildLocalTokenCountReasoning: () => world.reasoning },
       "../api/chat-adapter": {
         buildLocalTokenCountHistory: async (
           messages: readonly ThreadMessage[],
@@ -107,7 +108,6 @@ function harness() {
           };
         },
         buildLocalTokenCountExtras: async () => world.extras,
-        buildLocalTokenCountReasoning: () => world.reasoning,
         hasUncountableChatAudio: () => false,
         hasUncountableChatVideo: () => false,
         messagesContainImage: () => false,
