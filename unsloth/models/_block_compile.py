@@ -2342,12 +2342,15 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         why = _auto_ddp_call_reason(session, layer)
         if why is _NOT_OURS:
             return "plain"
+        if why is None and layer.training and _packed_kwargs(kwargs):
+            # Packed rows (graphable since length buckets) are measured in one process only.
+            why = "packed / padding-free rows under DDP"
         if why is not None:
             _auto_ddp_veto(auto, why)
             return "plain"
     if auto["phase"] == "on":
         if session:
-            shape = tuple(hidden_states.shape)
+            shape = _graph_key(hidden_states, kwargs)
             if (
                 session["switching"]
                 and shape != auto["shape"]

@@ -67,8 +67,9 @@ class _Stack(torch.nn.Module):
         self.__dict__["extra"] = None  # a block outside the module tree, not a submodule
 
     def forward(self, h):
+        kwargs = self.__dict__.get("block_kwargs") or {}
         for layer in self.layers:
-            h = layer(h)
+            h = layer(h, **kwargs)
         if self.__dict__["extra"] is not None:
             h = self.__dict__["extra"](h)
         return h
@@ -479,6 +480,13 @@ def _run_main(rank, res, bc):
     )
     bc._CUDAGRAPH_MAX_SHAPES = cap
 
+    # After graphs are on, rank 1 alone starts feeding packed rows (padding-free collator).
+    def packed(i, stack, layer_cls):
+        if rank == 1 and i == 6:
+            stack.__dict__["block_kwargs"] = {"packed_seq_lengths": torch.tensor([8, 8])}
+
+    res["late_packed"] = _scenario(bc, rank, "late_packed", steps = 12, before = packed)
+
     # After graphs are on, rank 1's forward also calls a block outside the DDP module.
     def outside(i, stack, layer_cls):
         if rank == 1 and i == 6:
@@ -645,7 +653,9 @@ def test_bucketed_lengths_at_the_ddp_switch_keep_graphs_on():
     assert s0["steps"] == s1["steps"], (s0["steps"], s1["steps"])
 
 
-@pytest.mark.parametrize("name", ["late_veto", "late_outside_block", "late_context_parallel"])
+@pytest.mark.parametrize(
+    "name", ["late_veto", "late_outside_block", "late_context_parallel", "late_packed"]
+)
 def test_late_veto_on_one_rank_turns_graphs_off_everywhere(name):
     r = _results()
     s0, s1 = r[0][name], r[1][name]
