@@ -1640,7 +1640,10 @@ _SENTINEL_FINDS_NARROW = tuple(
 
 
 def _args_prefix_may_promote(start_idx: int, text: str, enabled_tool_names) -> bool:
-    """True if ``text[:start_idx]`` ends in a promotable name or ``[CALL_ID]`` id; that prefix is frozen once ``[ARGS]`` arrives, so False is final."""
+    """True if ``text[:start_idx]`` ends with a ``NAME`` (or ``[CALL_ID]`` id) that a strip arm may promote.
+
+    ``text[:start_idx]`` is immutable once ``[ARGS]`` arrives, so an unpromotable name never edits later.
+    """
     i = start_idx
     while i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_-"):
         i -= 1
@@ -1666,6 +1669,7 @@ def _stream_args_until(
     text: str,
     enabled_tool_names = None,
 ) -> int:
+    """Incremental ``[ARGS]`` check with non-call marker and inactive-name rehearsal filtering."""
     if not (_STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS):
         return _stream_plain_args_until(checked, text)
     if not checked and "[ARGS]" not in text:
