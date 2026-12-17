@@ -139,3 +139,95 @@ def test_hipinfo_honours_an_all_hiding_rocr_mask(env, expected, monkeypatch):
         monkeypatch.setenv(var, value)
     out = hipinfo_listing(["gfx1151"])
     assert m._pick_rocm_gfx_target(out, hip_filtered = True) == expected
+
+
+def detect_driver_only(
+    monkeypatch,
+    adapters,
+    env = None,
+):
+    """Windows with the AMD driver but no HIP SDK: no hipinfo to run, only display adapter names."""
+    monkeypatch.setattr(m.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(m.platform, "machine", lambda: "AMD64")
+    for var in (
+        "CUDA_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "HIP_PATH",
+        "ROCM_PATH",
+        "UNSLOTH_ENABLE_AMD_SMI",
+        "UNSLOTH_ROCM_GFX_ARCH",
+    ):
+        monkeypatch.delenv(var, raising = False)
+    for var, value in (env or {}).items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(m.shutil, "which", lambda name: name if name == "powershell" else None)
+    monkeypatch.setattr(m, "nvidia_library_inventory", lambda *a, **k: None)
+    monkeypatch.setattr(m, "windows_amd_gpu_in_registry", lambda: True)
+    monkeypatch.setattr(m, "windows_intel_gpu_in_registry", lambda: False)
+    calls = []
+
+    def fake_run_capture(command, **kwargs):
+        calls.append(command)
+        if command[0] == "powershell" and "Win32_VideoController" in command[-1]:
+            out = "".join(f"{name}|{code}\n" for name, code in adapters)
+            return SimpleNamespace(returncode = 0, stdout = out, stderr = "")
+        return SimpleNamespace(returncode = 1, stdout = "", stderr = "")
+
+    monkeypatch.setattr(m, "run_capture", fake_run_capture)
+    return m.detect_host(), calls
+
+
+def test_driver_only_host_selects_rocm_from_the_gpu_name(monkeypatch):
+    host, _ = detect_driver_only(
+        monkeypatch, [("AMD Radeon RX 6500 XT", 0), ("AMD Radeon RX 5700", 0)]
+    )
+    assert (host.has_rocm, host.rocm_gfx_target) == (True, "gfx1034")
+    assert host.rocm_gfx_targets == ["gfx1034", "gfx1010"]
+    route = m.route_backend_request(
+        backend = "auto",
+        published_repo = "unslothai/llama.cpp",
+        published_release_tag = "",
+        host = host,
+    )
+    assert (route.persist_rocm_gfx, route.host.vulkan_routed) == ("gfx1034", False)
+
+
+def test_driver_only_host_prefers_the_discrete_card_over_the_igpu(monkeypatch):
+    host, _ = detect_driver_only(
+        monkeypatch, [("AMD Radeon 780M Graphics", 0), ("AMD Radeon RX 7900 XTX", 0)]
+    )
+    assert host.rocm_gfx_target == "gfx1100"
+
+
+def test_driver_only_host_skips_a_disabled_adapter(monkeypatch):
+    host, _ = detect_driver_only(
+        monkeypatch, [("AMD Radeon RX 7900 XTX", 0), ("AMD Radeon RX 6500 XT", 45)]
+    )
+    assert host.rocm_gfx_targets == ["gfx1100"]
+
+
+def test_driver_only_host_skips_an_unmapped_igpu_name(monkeypatch):
+    """Ryzen desktop iGPUs report the generic "AMD Radeon(TM) Graphics", which names no arch."""
+    host, _ = detect_driver_only(
+        monkeypatch,
+        [
+            ("AMD Radeon(TM) Graphics", 0),
+            ("AMD Radeon AI PRO R9700", 0),
+            ("AMD Radeon AI PRO R9700", 0),
+        ],
+    )
+    assert (host.rocm_gfx_target, host.rocm_gfx_targets) == ("gfx1201", ["gfx1201", "gfx1201"])
+
+
+def test_driver_only_host_with_no_known_name_stays_on_vulkan(monkeypatch):
+    host, _ = detect_driver_only(monkeypatch, [("AMD Radeon(TM) Graphics", 0)])
+    assert (host.has_rocm, host.has_amd_gpu_without_rocm) == (False, True)
+
+
+def test_driver_only_host_under_a_mask_does_not_guess_from_names(monkeypatch):
+    host, calls = detect_driver_only(
+        monkeypatch, [("AMD Radeon RX 7900 XTX", 0)], {"HIP_VISIBLE_DEVICES": "0"}
+    )
+    assert host.has_rocm is False
+    assert not any("AMD|Radeon" in c[-1] for c in calls)
