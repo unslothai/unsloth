@@ -6040,6 +6040,7 @@ class UnslothTrainer:
                 training_args.get("save_steps", 0),
                 training_args.get("save_total_limit", 2),
             )
+            config_args.update(_optimizer_overrides(training_args))
             max_steps = int(training_args.get("max_steps") or 0)
             if max_steps > 0:
                 del config_args["num_train_epochs"]
