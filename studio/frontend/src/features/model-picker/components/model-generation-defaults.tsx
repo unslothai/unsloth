@@ -21,7 +21,14 @@ import {
   writeSavedSampling,
 } from "@/features/chat/api/model-sampling-defaults-api";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  readRecommendedSampling,
+  statusServesModel,
+} from "@/features/chat/api/recommended-sampling";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import { REMEMBERED_MAX_TOKENS_MAX } from "@/features/chat/lib/per-model-params";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { resolveQwenThinkingParams } from "@/features/chat/utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
@@ -183,10 +190,32 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   const resetSampling = async () => {
     setBusy(true);
     try {
-      await writeSavedSampling(modelId, null);
+      const forgotten = saved ?? null;
       const store = useChatRuntimeStore.getState();
       store.beginForgetRememberedSampling(modelId);
-      store.forgetRememberedSamplingForModel(modelId, saved ?? null);
+      await writeSavedSampling(modelId, null);
+      // As Chat's sampling footer: the moved-value check needs this account's memory loaded.
+      await store.hydratePersistedSettings().catch(() => undefined);
+      useChatRuntimeStore
+        .getState()
+        .forgetRememberedSamplingForModel(modelId, forgotten);
+      // A model loaded in Chat would keep the saved sampling live; hand it the recommendation back.
+      if (forgotten) {
+        const read = await readRecommendedSampling(
+          modelId,
+          DEFAULT_INFERENCE_PARAMS,
+          resolveQwenThinkingParams,
+        ).catch(() => null);
+        if (read && statusServesModel(read.status, modelId)) {
+          await useChatRuntimeStore
+            .getState()
+            .returnForgottenSamplingToModel(
+              modelId,
+              forgotten,
+              read.recommendFor,
+            );
+        }
+      }
       setSaved(null);
       setSampling({});
       setMinPMode(null);

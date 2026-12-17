@@ -156,3 +156,15 @@ test("a failed read of saved sampling keeps the section locked instead of saving
   );
   assert.match(generation, /\}, \[modelId, readAttempt\]\);/);
 });
+
+test("resetting Hub sampling hands a model loaded in Chat its recommendation back", () => {
+  const generation = read(
+    "features/model-picker/components/model-generation-defaults.tsx",
+  );
+  // Forgetting the memory alone leaves the live sliders on the reset values.
+  assert.match(generation, /statusServesModel\(read\.status, modelId\)/);
+  assert.match(
+    generation,
+    /\.returnForgottenSamplingToModel\(\s*modelId,\s*forgotten,\s*read\.recommendFor,?\s*\)/,
+  );
+});
