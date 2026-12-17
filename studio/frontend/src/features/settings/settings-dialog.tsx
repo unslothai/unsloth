@@ -424,7 +424,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.assistants",
-    ids: ["assistants", "computer-use", "characters"],
+    ids: ["computer-use", "characters", "assistants"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",

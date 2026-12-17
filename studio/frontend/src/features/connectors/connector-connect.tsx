@@ -283,7 +283,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         }}
       >
         <div className="flex items-start gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             {entry ? (
               <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
             ) : (

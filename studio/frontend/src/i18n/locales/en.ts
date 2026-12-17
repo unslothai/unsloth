@@ -1784,7 +1784,7 @@ export const en = {
       chat: "Chat",
       personalization: "Personalization",
       characters: "Characters",
-      assistants: "Assistants",
+      assistants: "Your assistants",
       voice: "Voice",
       connections: "Connections",
       connectors: "Connected apps",
