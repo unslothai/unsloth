@@ -4000,6 +4000,7 @@ function rememberOutgoingModel(
 
 function persistParamEdit(
   changedParams: PersistedInferenceParams,
+  state: ChatRuntimeStore,
   paramsByModel: Record<string, PersistedInferenceParams> | null,
   modelId: string | undefined,
   fromModelDefaults: boolean,
@@ -4024,6 +4025,15 @@ function persistParamEdit(
   const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
   // A load/status replay is not a user edit in another tab.
   if (fromModelDefaults && !defaults) return;
+  // A slider can return to Default, so send releases as well as held keys.
+  const samplingHolds = preset ? undefined : Object.fromEntries(
+    RECOMMENDED_SAMPLING_KEYS
+      .filter((key) => key in changedParams || (key === "minP" && "minPMode" in changedParams))
+      .map((key) => [
+        key,
+        state.activePresetSource === "custom" || state.presetEditedKeys.includes(key),
+      ]),
+  );
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
@@ -4031,6 +4041,7 @@ function persistParamEdit(
       raw: JSON.stringify({ ...changedParams, ...defaults }),
       forgetKeys: defaults && Object.keys(defaults),
       pinsSampling: preset?.pinsSampling,
+      samplingHolds,
       // A receiver may have a different context window, or no load at all.
       rememberedMaxTokens: rememberedChanges.maxTokens,
       checkpoint: modelId,
@@ -5539,6 +5550,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (persistingGlobally) {
         persistParamEdit(
           sharedParams,
+          state,
           checkpointChanged || fromPreset ? null : paramsByModel,
           nextParams.checkpoint,
           fromModelDefaults,
@@ -7447,6 +7459,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       rememberedMaxTokens?: unknown;
       forgetKeys?: unknown;
       pinsSampling?: unknown;
+      samplingHolds?: unknown;
     };
     try {
       edit = JSON.parse(event.newValue);
@@ -7511,11 +7524,12 @@ function hasPinnedResearchConflict(): boolean {
 
 function adoptParamsFromAnotherWindow(
   raw: string,
-  { checkpoint, rememberedMaxTokens, forgetKeys, pinsSampling }: {
+  { checkpoint, rememberedMaxTokens, forgetKeys, pinsSampling, samplingHolds }: {
     checkpoint?: unknown;
     rememberedMaxTokens?: unknown;
     forgetKeys?: unknown;
     pinsSampling?: unknown;
+    samplingHolds?: unknown;
   },
 ): void {
   let changed: Record<string, unknown>;
@@ -7571,6 +7585,28 @@ function adoptParamsFromAnotherWindow(
     patch.activePresetSource = pinsSampling ? "modified" : "builtin-default";
     patch.presetEditedKeys = pinsSampling ? [...RECOMMENDED_SAMPLING_KEYS] : [];
     presetForgottenKeys = [];
+  } else if (live && !presetKeys && isPlainObject(samplingHolds)) {
+    // Update just the edited sliders. Other tabs can hold different keys,
+    // and a chat can pin a value that was skipped by the live patch.
+    const held = new Set(
+      state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
+    );
+    let moved = false;
+    for (const key of RECOMMENDED_SAMPLING_KEYS) {
+      if (!(key in adopted) && !(key === "minP" && "minPMode" in adopted)) continue;
+      const hold = samplingHolds[key];
+      if (typeof hold !== "boolean" || hold === held.has(key)) continue;
+      if (hold) held.add(key);
+      else held.delete(key);
+      moved = true;
+    }
+    if (moved) {
+      activePresetMutationVersion += 1;
+      activePresetSourceMutationVersion += 1;
+      patch.activePreset = "Default";
+      patch.activePresetSource = held.size ? "modified" : "builtin-default";
+      patch.presetEditedKeys = [...held];
+    }
   }
   if (modelId && state.rememberParamsPerModel && presetKeys) {
     const keys = new Set(presetKeys);

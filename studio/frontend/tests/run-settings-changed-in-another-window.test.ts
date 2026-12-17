@@ -303,3 +303,44 @@ test("remote custom sampling survives a status refresh until Default is selected
   assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
   assert.equal(useChatRuntimeStore.getState().activePresetSource, "builtin-default");
 });
+
+test("remote slider holds and releases survive polling without model memory", async () => {
+  const { mergeBackendRecommendedInference } = await import(
+    "../src/features/chat/presets/preset-policy.ts"
+  );
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  const receiver = useChatRuntimeStore.getState();
+  receiver.setActivePresetSource("modified", "temperature");
+  receiver.setParams({ ...receiver.params, temperature: 0.2 });
+  const edit = localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? null;
+  receiver.setActivePresetSource("builtin-default");
+  receiver.setParams(receiver.params);
+  const release = localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? null;
+  useChatRuntimeStore.setState(receiver);
+  const poll = () => {
+    const state = useChatRuntimeStore.getState();
+    state.setParams(
+      mergeBackendRecommendedInference({
+        current: state.params,
+        response: { inference: { temperature: 0.9, top_p: 0.7 }, is_gguf: true },
+        modelId: MODEL,
+        presetSource: state.activePresetSource,
+        presetEditedKeys: state.presetEditedKeys,
+        loadedContextLength: 8192,
+      }),
+      { fromModelDefaults: true, maxTokensCap: 8192 },
+    );
+    return useChatRuntimeStore.getState();
+  };
+  deliver(edit);
+  const after = poll();
+  assert.equal(after.params.temperature, 0.2);
+  assert.equal(after.params.topP, 0.7);
+  assert.deepEqual(after.paramsByModel, {});
+  deliver(release);
+  assert.equal(poll().params.temperature, 0.9);
+});
