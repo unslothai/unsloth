@@ -186,7 +186,7 @@ export function GrpoSection(): ReactElement | null {
           onChange={(event) =>
             setGrpo({ beta: nullableNumber(event.target.value) })
           }
-          className="w-28 font-mono"
+          className="w-40 font-mono"
         />
       </ParamsRow>
       <ParamsRow label={t("studio.params.grpoLossType")}>
@@ -238,7 +238,7 @@ export function GrpoSection(): ReactElement | null {
                   vllmGpuMemoryUtilization: nullableNumber(event.target.value),
                 })
               }
-              className="w-28 font-mono"
+              className="w-40 font-mono"
             />
           </ParamsRow>
           <ParamsRow label={t("studio.params.grpoImportanceSampling")}>
@@ -341,7 +341,7 @@ export function GrpoSection(): ReactElement | null {
                     tolerance: nullableNumber(event.target.value) ?? undefined,
                   })
                 }
-                className="w-28 font-mono"
+                className="w-40 font-mono"
               />
             )}
             {reward.type === "length_penalty" && (
@@ -358,7 +358,7 @@ export function GrpoSection(): ReactElement | null {
                       nullableNumber(event.target.value) ?? undefined,
                   })
                 }
-                className="w-28 font-mono"
+                className="w-40 font-mono"
               />
             )}
             <Button
