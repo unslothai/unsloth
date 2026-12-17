@@ -205,6 +205,13 @@ def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
     assert _score({"type": "numeric_match", "tolerance": 0.001}, completions, answers)[2] == 1.0
 
 
+def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
+    spec = {"type": "numeric_match"}
+    completions = ["The balance is -$5.", "-$1,250.50", "\u22125", "-\u20ac3", "$3-$5", "-$5"]
+    answers = ["-5", "-1250.5", "-5", "-3", "5", "5"]
+    assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+
+
 def test_exact_match_normalizes_case_space_and_markers():
     completions = ["<answer> Paris </answer>", "\\boxed{x^2}", "paris", "PARIS"]
     answers = ["paris", "x^2", "Paris.", "Paris"]

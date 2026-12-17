@@ -103,6 +103,8 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+# A minus written before the currency sign ("-$5"), unless it joins two numbers ("$3-$5").
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-\s*[$\u20ac\u00a3\u00a5]\s*$")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -172,6 +174,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
+    text = text.replace("\u2212", "-")
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -185,6 +188,8 @@ def parse_number(value: Any) -> Optional[float]:
         number = float(last.group().replace(",", ""))
     except ValueError:
         return None
+    if not last.group().startswith("-") and _MINUS_BEFORE_CURRENCY.search(text[: last.start()]):
+        number = -number
     return number if math.isfinite(number) else None
 
 
