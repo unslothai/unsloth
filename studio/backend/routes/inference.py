@@ -7925,7 +7925,6 @@ class _StreamingDisplayStrip:
                 if _STREAM_XML_TOOL_CALL.search(text, start) is not None:
                     return True
             elif sentinel == "</tool_call" and _STREAM_XML_PREFIX:
-                # Only the exact closer has a strip arm; </tool_calls> is prose.
                 if text.find("</tool_call>", start) >= 0:
                     return True
             elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:

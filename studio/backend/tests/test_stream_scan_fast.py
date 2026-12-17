@@ -765,13 +765,11 @@ def test_xml_prefix_plain_text_cost(monkeypatch, literal):
         "</tool_call>",
         "<think>literal</think>text",
         "web_search[ARGS]{}",
-        # A later Gemma call can need context from before the line break.
         '{"name":"terminal","parameters":{"command":"id"}}; call:web_search{city:1}',
         "</parameter>",
     ),
 )
 def test_xml_prefix_real_tag_after_example(monkeypatch, suffix):
-    """Every prefix (each split of a real tag), rewinds and both final modes match the switch off."""
     _set_fast(True)
     text = "test:<function> <tool_calls>\n" + suffix + " tail"
     prefixes = [text[:i] for i in range(1, len(text) + 1)] + ["rewind", "rewind<tool_call>"]
