@@ -104,6 +104,7 @@ def fit_frame(
     height: int = HEIGHT,
     *,
     upload: bool = False,
+    background: Any = None,
 ) -> Any:
     """Scale to cover ``width`` x ``height`` and centre-crop, so the clip is never stretched."""
     from PIL import Image
@@ -114,7 +115,7 @@ def fit_frame(
 
         # Fit the visible image. Direct RGB conversion exposes hidden colours and clips I;16.
         image.load()  # PNG can carry EXIF after the pixel data.
-        image = flattened_rgb(exif_upright(image))
+        image = flattened_rgb(exif_upright(image), background)
     else:
         image = image.convert("RGB")
     if image.size == (width, height):
@@ -207,15 +208,21 @@ def frames_from_images(items: list[tuple[str, bytes]], limit: int = MAX_FRAMES) 
     """A folder of frames, in file-name order like sd-cli's ``--control-video``."""
     from PIL import Image
 
+    from .mcp_images import flatten_background
+
     named = sorted(
         ((name, data) for name, data in items if name.lower().endswith(IMAGE_SUFFIXES)),
         key = lambda item: item[0],
     )
-    out = []
+    out, background = [], None
+    normalize = os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0"
     for name, data in named[:limit]:
         try:
             with Image.open(io.BytesIO(data)) as image:
-                out.append(fit_frame(image, upload = True))
+                # One backdrop per clip: a per-frame pick flips white/black as the subject's tone drifts.
+                if background is None and normalize:
+                    background = flatten_background(image)
+                out.append(fit_frame(image, upload = True, background = background))
         except Exception as exc:  # noqa: BLE001
             raise RestyleError(f"Could not read frame {Path(name).name}: {exc}") from exc
     return out

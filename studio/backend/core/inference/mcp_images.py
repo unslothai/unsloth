@@ -363,10 +363,8 @@ def png_payloads_per_result(
     return []
 
 
-def flattened_rgb(image, background = None):
-    """Composites alpha onto white (black for light ink), since convert('RGB') keeps the colour under it."""
-    from PIL import Image, ImageChops, ImageStat
-
+def _alpha_source(image):
+    """(image, alpha) with I;16 scaled to L; alpha is None when nothing shows through."""
     # Scale I;16 to 8-bit before RGB, which clips; I;16B/I;16L go via I since point() rejects them.
     if image.mode.startswith("I;16"):
         if image.mode != "I;16":
@@ -375,19 +373,40 @@ def flattened_rgb(image, background = None):
         # A 16-bit tRNS key would match the wrong 8-bit samples; drop it, as convert("RGB") did.
         image.info.pop("transparency", None)
     # "transparency" also keys a colour out of L / RGB PNGs (tRNS), not just P.
-    has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
-    if not has_alpha:
-        return image.convert("RGB")
+    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+        return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     alpha = rgba.getchannel("A")
     # Browser canvas exports are RGBA even when opaque; skip the composite (same pixels).
     if alpha.getextrema()[0] == 255:
+        return rgba, None
+    return rgba, alpha
+
+
+def _ink_background(rgba, alpha):
+    from PIL import ImageChops, ImageStat
+
+    # Alpha-weighted: light ink (dark-mode logos, white text) goes onto black, not white.
+    ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
+    light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
+    return (0, 0, 0) if light else (255, 255, 255)
+
+
+def flatten_background(image):
+    """The backdrop flattened_rgb would pick for *image*, or None when it is opaque."""
+    rgba, alpha = _alpha_source(image)
+    return None if alpha is None else _ink_background(rgba, alpha)
+
+
+def flattened_rgb(image, background = None):
+    """Composites alpha onto white (black for light ink), since convert('RGB') keeps the colour under it."""
+    from PIL import Image
+
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
         return rgba.convert("RGB")
     if background is None:
-        # Alpha-weighted: light ink (dark-mode logos, white text) goes onto black, not white.
-        ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
-        light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
-        background = (0, 0, 0) if light else (255, 255, 255)
+        background = _ink_background(rgba, alpha)
     canvas = Image.new("RGB", rgba.size, background)
     canvas.paste(rgba, mask = alpha)
     # Keep the profile, as the opaque paths do: LTX-2.5 converts tagged Start frames to sRGB.

@@ -143,6 +143,19 @@ def test_folder_canny_uses_visible_silhouette(monkeypatch, ink):
     assert not vr.control_frames(vr.frames_from_images(items[:1]))[0].any()
 
 
+def test_folder_keeps_one_backdrop_while_tone_drifts(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        g = 124 + i * 2  # Crosses mid-gray, where a per-image pick flips white/black.
+        image = Image.new("RGBA", (208, 120), (0, 0, 0, 0))
+        image.paste((g, g, g, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    assert {f.getpixel((0, 0)) for f in vr.frames_from_images(items)} == {(255, 255, 255)}
+
+
 def test_folder_scales_16bit_before_fit(monkeypatch):
     monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
     gray = np.full((120, 208), 32, dtype = np.uint8)
