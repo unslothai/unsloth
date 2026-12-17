@@ -69,6 +69,14 @@ export interface RlMetrics {
   completion_length?: number;
   clipped_ratio?: number;
   rewards?: Record<string, number>;
+  /** DPO / ORPO / KTO: implicit rewards of the chosen and rejected responses. */
+  chosen_reward?: number;
+  rejected_reward?: number;
+  reward_margin?: number;
+  /** Share of pairs whose chosen reward beats the rejected one (DPO, ORPO). */
+  reward_accuracy?: number;
+  log_odds_ratio?: number;
+  nll_loss?: number;
 }
 
 export interface RlMetricPoint extends RlMetrics {

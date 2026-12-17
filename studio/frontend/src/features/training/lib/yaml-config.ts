@@ -6,6 +6,7 @@ import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
 import { grpoRequestFrom } from "./grpo-config";
+import { preferenceRequestFrom } from "./preference-config";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
@@ -112,6 +113,10 @@ export function serializeConfigToYaml(
   }
   if (state.trainingMethod === "grpo") {
     training.grpo = grpoRequestFrom(state.grpo);
+  }
+  if (state.trainingMethod === "preference") {
+    training.preference_method = state.preference.method;
+    training.preference = preferenceRequestFrom(state.preference);
   }
 
   if (includeVisionImageSize) {

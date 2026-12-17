@@ -9,6 +9,10 @@ import {
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
 import { grpoRequestFrom } from "../lib/grpo-config";
+import {
+  PREFERENCE_TRAINING_TYPE,
+  preferenceRequestFrom,
+} from "../lib/preference-config";
 import type { TrainingStartRequest } from "../types/api";
 import type { TrainingConfigState } from "../types/config";
 
@@ -48,13 +52,14 @@ export function trainingLoadsIn4Bit(
   config: Pick<TrainingConfigState, "trainingMethod" | "selectedModel">,
 ): boolean {
   const isCpt = config.trainingMethod === "cpt";
-  const isGrpo = config.trainingMethod === "grpo";
+  const isGrpo =
+    config.trainingMethod === "grpo" || config.trainingMethod === "preference";
   const adapterMethod = config.trainingMethod !== "full";
   const isQloraMethod = config.trainingMethod === "qlora";
   const isFourBitModel = (config.selectedModel ?? "")
     .toLowerCase()
     .includes("4bit");
-  // CPT and GRPO follow the checkpoint: a pre-quantized 4-bit repo trains as QLoRA.
+  // CPT, GRPO and DPO / ORPO / KTO follow the checkpoint: a pre-quantized 4-bit repo trains as QLoRA.
   return (
     (adapterMethod && isQloraMethod) || ((isCpt || isGrpo) && isFourBitModel)
   );
@@ -77,8 +82,9 @@ export function offloadSupported(
 ): boolean {
   return (
     config.trainingMethod !== "full" &&
-    // GRPO generation is not planned around swapped layers.
+    // GRPO generation and preference pairs are not planned around swapped layers.
     config.trainingMethod !== "grpo" &&
+    config.trainingMethod !== "preference" &&
     !config.isEmbeddingModel &&
     (!config.isAudioModel || config.isVisionModel) &&
     config.modelType !== "embeddings" &&
@@ -199,6 +205,7 @@ export function lowPrecisionPayload(
 > {
   if (
     config.trainingMethod === "grpo" ||
+    config.trainingMethod === "preference" ||
     !lowPrecisionSupported(config, system, cpuTrainingHost)
   ) {
     return {
@@ -354,8 +361,9 @@ export function buildTrainingStartPayload(
       ? "lora"
       : config.trainingMethod;
   const isCpt = trainingMethod === "cpt";
-  // GRPO: prompt-only data, no evaluation, packing or completion masking.
-  const isGrpo = trainingMethod === "grpo";
+  // GRPO: prompt-only data; DPO / ORPO / KTO: paired rows. Neither evaluates, packs or masks completions.
+  const isPreference = trainingMethod === "preference";
+  const isGrpo = trainingMethod === "grpo" || isPreference;
   const adapterMethod = trainingMethod !== "full";
   const loraVariants = adapterMethod && !isDecision;
   const _selectedModelLower = (config.selectedModel ?? "").toLowerCase();
@@ -398,7 +406,9 @@ export function buildTrainingStartPayload(
   return {
     model_name: config.selectedModel ?? "",
     project_name: (config.projectName || "").trim() || null,
-    training_type: toBackendTrainingType(trainingMethod),
+    training_type: isPreference
+      ? PREFERENCE_TRAINING_TYPE[config.preference.method]
+      : toBackendTrainingType(trainingMethod),
     hf_token: hfToken,
     model_known_cached: config.modelKnownCached,
     model_local_path: config.modelKnownCached ? config.modelLocalPath : null,
@@ -520,7 +530,10 @@ export function buildTrainingStartPayload(
     ...(sendsDrafter(config, system, cpuTrainingHost)
       ? { drafter: drafterRequestFrom(config) }
       : {}),
-    ...(isGrpo ? { grpo: grpoRequestFrom(config.grpo) } : {}),
+    ...(trainingMethod === "grpo" ? { grpo: grpoRequestFrom(config.grpo) } : {}),
+    ...(isPreference
+      ? { preference: preferenceRequestFrom(config.preference) }
+      : {}),
   };
 }
 
