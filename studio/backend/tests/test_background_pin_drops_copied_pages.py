@@ -94,7 +94,9 @@ def _checkpoint(
     maps = [m for m in _file_mappings() if os.path.realpath(m[3]) == real]
     ptr = state["blocks.0.weight"].data_ptr()
     if not any(lo <= ptr < hi for lo, hi, _o, _p in maps):
-        pytest.skip("this safetensors build does not return mmap views")
+        pytest.skip(
+            reason = "this safetensors build returns copies, not mmap views; the page-cache check needs views"
+        )
     groups = []
     for key in sorted(state):
         weight = torch.nn.Parameter(state[key], requires_grad = False)
