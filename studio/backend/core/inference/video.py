@@ -53,6 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
+from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
 from .diffusion_int8_attention import resolve_policy as int8_attention_policy
 from .diffusion_int8_attention import resolved_entry as int8_resolved_entry
 from .diffusion_attention import (
@@ -8438,6 +8439,8 @@ class VideoBackend:
     @with_load_selection
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
+    # Shapes with no stored CUTLASS verdict start from the shipped pre-raced table (diffusion_int8_cutlass_preraced).
+    @preraced_video_load_scope
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
