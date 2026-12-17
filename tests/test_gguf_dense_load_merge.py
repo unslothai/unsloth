@@ -214,7 +214,6 @@ def test_non_peft_gguf_export_of_a_dense_gguf_load_writes_its_weights(tmp_path, 
 
 
 def test_dense_gguf_load_merged_config_names_its_class(tmp_path, monkeypatch):
-    # A config read from GGUF metadata has no architectures; llama.cpp's converter then refuses the merged folder.
     import json
 
     model = _dense_lora(tmp_path)
