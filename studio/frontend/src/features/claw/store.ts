@@ -13,6 +13,7 @@ import {
   type ClawEffect,
   type ClawEventState,
   type CommandCard,
+  MAX_CARDS,
   type PendingSend,
   resolvePendingSend,
 } from "./events";
@@ -148,7 +149,7 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
       commandCards: [
         ...state.commandCards,
         { ...card, id: card.id ?? `card-${Date.now()}-${Math.random().toString(36).slice(2)}` },
-      ].slice(-6),
+      ].slice(-MAX_CARDS),
     })),
   dismissCard: (id) =>
     set((state) => ({ commandCards: state.commandCards.filter((card) => card.id !== id) })),

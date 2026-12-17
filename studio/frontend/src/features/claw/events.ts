@@ -58,7 +58,7 @@ export type ClawEffect =
   | { kind: "browserAction"; event: ClawEvent }
   | { kind: "turnFinished"; threadId: string | null; status: string };
 
-const MAX_CARDS = 6;
+export const MAX_CARDS = 6;
 const MAX_SAVED_IDS = 100;
 
 function withStatus(
