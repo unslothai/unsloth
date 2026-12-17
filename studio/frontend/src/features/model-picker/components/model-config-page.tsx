@@ -594,7 +594,9 @@ function MaxSeqLengthSetting({
           max={inputMax}
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
-          displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          displayValue={
+            isMlx && windowUnknown && !dragging ? unknownLabel : (draft ?? value).toLocaleString()
+          }
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -725,7 +727,7 @@ function GgufContextLengthSetting({
         max={max}
         step={1}
         onChange={onChange}
-        displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        displayValue={isAuto ? t("modelConfigPage.common.auto") : shown.toLocaleString()}
         emptyOnFocus={isAuto && autoValue == null}
         placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
         ariaLabel={t("modelConfigPage.context.label")}
@@ -2854,7 +2856,7 @@ function LoraAdapterRow({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 w-[calc(180px*var(--ui-space-scale,1))] min-w-0 shrink truncate"
+                className="panel-field h-8 min-w-0 flex-1 truncate"
               />
               {pathDraft.trim() ? (
                 <Button
