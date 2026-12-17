@@ -545,6 +545,48 @@ def test_keyframe_canvas_and_fit():
     assert v25.prepare_ltx25_first_frame(same) is same
 
 
+def test_ltx25_start_frame_honors_display_p3(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.video import VideoBackend
+
+    cms = pytest.importorskip("PIL.ImageCms")
+    # Display P3 uses the sRGB transfer function. Substitute its three D50-adapted
+    # XYZ colorants (ICC s15Fixed16) in a local matrix profile, without a file download.
+    srgb = cms.ImageCmsProfile(cms.createProfile("sRGB")).tobytes()
+    p3 = bytearray(srgb)
+    xyz = {
+        b"rXYZ": (33759, 15807, -69),
+        b"gXYZ": (19135, 45367, 2745),
+        b"bXYZ": (10296, 4363, 51385),
+    }
+    for i in range(struct.unpack_from(">I", p3, 128)[0]):
+        tag, offset, _ = struct.unpack_from(">4sII", p3, 132 + 12 * i)
+        if tag in xyz:
+            struct.pack_into(">iii", p3, offset + 8, *xyz[tag])
+
+    fam = detect_video_family("", override = LTX25_FAMILY)
+    original = (85, 170, 120)
+
+    def pixel(profile):
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 180), original).save(buf, "PNG", icc_profile = profile)
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        first, _, w, h, _ = VideoBackend._resolve_keyframes(fam, None, url, None, None, None)
+        assert (w, h) == (1280, 704)
+        return first.getpixel((256, 128))
+
+    monkeypatch.delenv("UNSLOTH_LTX25_START_ICC", raising = False)
+    assert pixel(bytes(p3)) == pytest.approx((40, 172, 115), abs = 1)
+    for profile in (None, srgb, b"invalid profile"):
+        assert pixel(profile) == original
+    monkeypatch.setenv("UNSLOTH_LTX25_START_ICC", "0")
+    assert pixel(bytes(p3)) == original
+
+
 def test_status_canvas_rule_per_family():
     from core.inference.video import _keyframe_canvas
 
