@@ -187,9 +187,10 @@ def release_request(page, held: list) -> None:
 
 
 def mcp_preset(page, name: str = "Unsloth Docs"):
-    """An example server row; examples that are off sit under More."""
-    item = page.get_by_role("menuitem", name = name)
-    if not item.is_visible():
+    """An example server row, wherever it sits: the top list or the More submenu."""
+    # While a toggle moves the row, the old and new copies can both be in the DOM.
+    item = page.get_by_role("menuitem", name = name).locator("visible=true").first
+    if item.count() == 0:
         page.get_by_role("menuitem", name = "More").click()
     return item
 
