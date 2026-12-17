@@ -19,6 +19,11 @@ import math
 import functools
 from typing import Optional, Tuple, List, Union
 
+from ._accelerate_onload import (
+    install_accelerate_onload,
+    onload_offloaded,
+    release_offloaded,
+)
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
@@ -2067,6 +2072,8 @@ def _LlamaModel_fast_forward_inference(
         for idx, decoder_layer in enumerate(self.model.layers):
             if block_swap is not None:
                 block_swap.enter(idx)
+            # Direct reads of the layer's weights bypass accelerate's per-module offload hooks.
+            onloaded = onload_offloaded(decoder_layer)
             layer_device, device_index = per_layer_device(decoder_layer)
             X, residual, position_ids = move_to_device(layer_device, X, residual, position_ids)
             # self_attn is called directly, so no accelerate hook moves the mask to a split layer's device.
@@ -2105,6 +2112,7 @@ def _LlamaModel_fast_forward_inference(
                 temp_gate = temp_gates[device_index],
                 temp_up = temp_ups[device_index],
             )
+            release_offloaded(onloaded)
             if block_swap is not None:
                 block_swap.leave(idx)
 
@@ -5063,6 +5071,8 @@ class FastLlamaModel:
         mark_unsloth_fast_path(model)
         model, tokenizer = patch_tokenizer(model, tokenizer)
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
+        # A device_map offloading layers to cpu / disk: the fast kernels read weights the hooks left on meta.
+        install_accelerate_onload(model)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
         remember_offload_max_memory(
