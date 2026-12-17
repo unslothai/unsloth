@@ -621,6 +621,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
 
     src = textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model))
     tree = ast.parse(src)
+    line0 = inspect.getsourcelines(LlamaCppBackend.load_model)[1] - 1
 
     # The helper sizes from the emitted batch for a given slot count.
     helpers = [
@@ -777,7 +778,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
             ]
             ok = bool(paths) and all(_value_ok(value, parents[node], p) is True for p in paths)
         if not ok:
-            bad.append((node.lineno, ast.unparse(node)))
+            bad.append((line0 + node.lineno, ast.unparse(node)))
     assert len(sites) >= 2, "no micro-batch record sites found; the invariant check is vacuous"
     assert not bad, f"micro-batch recorded without deriving it from launched slots: {bad}"
     # the record must not reuse the sizing pass's value
