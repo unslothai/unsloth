@@ -1258,7 +1258,8 @@ def test_bash_exec_missing_path_hint_under_full_access():
     assert "in this sandbox" not in result
 
 
-def test_mangled_drive_hint_is_windows_only():
+def test_mangled_drive_hint_is_windows_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     err = "cat: a:b: No such file or directory"
     assert "backslashes" not in _missing_path_hint(err, full_access = True)
 
