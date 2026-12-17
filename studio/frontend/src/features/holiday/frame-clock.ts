@@ -10,9 +10,13 @@
 
 const FPS = 30;
 const FRAME_MS = 1000 / FPS;
-// Wake this far before a draw is due, so the frame requested then still lands on the vsync the
-// every-frame loop drew on.
-const EARLY_MS = 10;
+// Wake half a vsync before a draw is due, so the frame requested then lands on the vsync the
+// every-frame loop drew on. Starts at half a 60 Hz vsync; a wake-up that still came a vsync early
+// measures the real one (a flat 10 ms woke every 120 Hz draw twice).
+const MAX_VSYNC_MS = 20;
+let early = 8;
+let prevTick = 0;
+let wokeEarly = false;
 
 type Frame = (now: number) => void;
 
@@ -25,7 +29,7 @@ function schedule(now: number): void {
   if (raf || timer !== undefined || subscribers.size === 0) {
     return;
   }
-  const wait = FRAME_MS - 1 - (now - last) - EARLY_MS;
+  const wait = FRAME_MS - 1 - (now - last) - early;
   if (wait <= 0) {
     raf = requestAnimationFrame(tick);
     return;
@@ -40,11 +44,28 @@ function schedule(now: number): void {
 
 function tick(now: number): void {
   raf = 0;
-  if (now - last >= FRAME_MS - 1) {
+  const vsync = now - prevTick;
+  const chained = wokeEarly;
+  prevTick = now;
+  wokeEarly = now - last < FRAME_MS - 1;
+  if (!wokeEarly) {
+    if (chained && vsync < MAX_VSYNC_MS) {
+      early = vsync / 2;
+    }
     last = now;
     for (const frame of [...subscribers]) {
-      frame(now);
+      try {
+        frame(now);
+      } catch (err) {
+        // Reported, not thrown: one broken canvas must not stop the others or the clock.
+        setTimeout(() => {
+          throw err;
+        });
+      }
     }
+    // The draws' own time comes off the sleep.
+    schedule(performance.now());
+    return;
   }
   schedule(now);
 }
