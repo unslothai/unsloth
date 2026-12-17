@@ -4862,7 +4862,10 @@ def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generatio
 
 
 @pytest.mark.parametrize("started", [True, False])
-def test_recovered_preamble_requires_the_generations_successful_handoff(research_home, started):
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_recovered_preamble_requires_the_generations_successful_handoff(
+    research_home, started, status
+):
     conn = studio_db.get_connection()
     try:
         conn.execute(
@@ -4870,7 +4873,8 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(research
                (id, owner_subject, thread_id, user_message_id, assistant_message_id,
                 request_hash, request_json, worker_token, status, last_event_seq, created_at, updated_at)
                VALUES ('gen-1', 'alice', 'thread-1', 'user-1', 'assistant-1',
-                       'hash', '{}', 'token', 'completed', 3, 4, 4)"""
+                       'hash', '{}', 'token', ?, 3, 4, 4)""",
+            (status,),
         )
         event = {
             "type": "tool_end",
@@ -4910,7 +4914,7 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(research
         recovered_generation_id = "gen-1",
         config = {},
     )
-    if not started:
+    if not started or status == "cancelled":
         with pytest.raises(research_db.ResearchConflictError):
             research_db.create_run(**kwargs)
         assert not research_db.has_thread_claim("thread-1")
@@ -4918,6 +4922,7 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(research
     research_db.create_run(**kwargs)
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["generationSettled"] is True
+    assert metadata["generationStatus"] == status
     assert metadata["generationSeq"] == 3
     assert metadata["researchRunId"] == "run-1"
 
@@ -4933,6 +4938,25 @@ def test_delayed_stop_does_not_cancel_a_rebound_attempt(research_home):
     request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
     with pytest.raises(HTTPException) as stale:
         cancel_research_run("run-1", request, "alice", expected_attempt = 0)
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )
+
+
+def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    research_db.retry("run-1")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run(
+            "run-1", request, "alice", expected_attempt = 1, original_attempt_only = True
+        )
     assert stale.value.status_code == 409
     assert research_db.get_run("run-1")["status"] == "planning"
     assert (

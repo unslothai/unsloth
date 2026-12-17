@@ -537,7 +537,7 @@ def cancel_chat_generation_run(
     ):
         cancel_account_run(request, run_id, supervisor_name = "chat_generation_supervisor")
     if (
-        run["status"] == "completed"
+        run["status"] in {"completed", "failed"}
         and run["cancelRequested"]
         and run["requestPayload"].get("research_handoff")
     ):

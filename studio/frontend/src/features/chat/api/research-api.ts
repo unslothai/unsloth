@@ -134,6 +134,9 @@ export const approveResearchRun = (
 ) => mutate(id, "approve", { planRevision, planHash });
 export const cancelResearchRun = (id: string, expectedAttempt?: number) =>
   mutate(id, expectedAttempt === undefined ? "cancel" : `cancel?expected_attempt=${expectedAttempt}`);
+// An early Stop predates the create response, which could already be an adopted retry.
+export const cancelResearchHandoff = (id: string, attempt: number) =>
+  mutate(id, `cancel?expected_attempt=${attempt}&original_attempt_only=true`);
 export const retryResearchRun = (
   id: string,
   settings?: {

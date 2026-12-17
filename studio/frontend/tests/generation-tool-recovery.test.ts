@@ -1030,7 +1030,7 @@ test("a research handoff replayed after a reload starts its research run", async
         },
       },
     });
-    if (!["completed", "race"].includes(status)) {
+    if (!["completed", "race", "failed"].includes(status)) {
       assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
       assert.deepEqual(created, []);
       continue;
@@ -1046,6 +1046,7 @@ test("a research handoff replayed after a reload starts its research run", async
       },
     ]);
     assert.deepEqual(result.content, []);
+    assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, false);
     assert.equal(result.shownMetadata?.researchRunId, "research");
     assert.equal(result.shownMetadata?.generationSettled, true);
   }

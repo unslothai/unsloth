@@ -1786,7 +1786,7 @@ function scheduleGenerationRecovery(
       const settled = nextMetadata.generationSettled === true;
       // A completed snapshot can precede replay of the hidden tool events. Keep the
       // stored row replayable until research binds it or we know there is no handoff.
-      pendingHandoff = settled && status === "completed" &&
+      pendingHandoff = settled && (status === "completed" || status === "failed") &&
         !!run.requestPayload.research_handoff && !run.cancelRequested && !stopped;
       if (pendingHandoff) nextMetadata.generationSettled = false;
       await commit(
@@ -2051,7 +2051,8 @@ function scheduleGenerationRecovery(
       if (
         researchQuestion !== null &&
         !followStalled && !stopped &&
-        lastRun?.status === "completed" &&
+        // The successful tool marker precedes the model's acknowledgement, which can fail.
+        (lastRun?.status === "completed" || lastRun?.status === "failed") &&
         !lastRun.cancelRequested &&
         lastRun.id === runId && lastRun.threadId === threadId &&
         lastRun.assistantMessageId === storedMessage.id &&
@@ -2091,6 +2092,7 @@ function scheduleGenerationRecovery(
               {
                 ...currentMetadata,
                 generationSettled: true,
+                incomplete: undefined,
                 researchRunId: researchRun.id,
                 researchRun,
                 serverManaged: true,

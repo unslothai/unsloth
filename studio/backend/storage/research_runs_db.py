@@ -189,9 +189,9 @@ def _bind_assistant_locked(
     if recovered_generation_id is not None:
         # Recovery hides the tool card. Check the original event before treating text as a preamble.
         generation = conn.execute(
-            """SELECT last_event_seq FROM chat_generation_runs
+            """SELECT last_event_seq, status FROM chat_generation_runs
                WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
-                 AND status='completed' AND cancel_requested=0""",
+                 AND status IN ('completed','failed') AND cancel_requested=0""",
             (recovered_generation_id, thread_id, user_message_id, assistant_message_id),
         ).fetchone()
         stored = _loads(message["metadata_json"], {}) if message else {}
@@ -201,10 +201,10 @@ def _bind_assistant_locked(
             or stored.get("generationRunId") != recovered_generation_id
             or not _has_research_handoff(conn, recovered_generation_id)
         ):
-            raise ResearchConflictError("No matching completed research handoff")
+            raise ResearchConflictError("No matching successful research handoff")
         metadata.update(
             generationSettled = True,
-            generationStatus = "completed",
+            generationStatus = generation["status"],
             generationSeq = generation["last_event_seq"],
         )
     if message is None:
@@ -258,6 +258,9 @@ def _bind_assistant_locked(
     ):
         raise ResearchConflictError("Assistant message does not match this research run")
     merged_metadata = dict(existing_metadata) if isinstance(existing_metadata, dict) else {}
+    if recovered_generation_id is not None:
+        # A failed acknowledgement does not make the research reply incomplete.
+        merged_metadata.pop("incomplete", None)
     merged_metadata.update(metadata)
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
@@ -409,7 +412,7 @@ def rebind_cancelled(
             and not conn.execute(
                 """SELECT 1 FROM chat_generation_runs
                    WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
-                     AND status='completed' AND cancel_requested=0 AND created_at > ?""",
+                     AND status IN ('completed','failed') AND cancel_requested=0 AND created_at > ?""",
                 (
                     recovered_generation_id,
                     thread_id,

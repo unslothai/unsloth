@@ -16,7 +16,7 @@ register("./helpers/settings-api-resolver.mjs", import.meta.url);
 registerBundlerResolver();
 installLocalStorageFake();
 
-const { cancelResearchRun, createResearchRun, followResearchRun } = await import(
+const { cancelResearchHandoff, cancelResearchRun, createResearchRun, followResearchRun } = await import(
   "../src/features/chat/api/research-api.ts"
 );
 
@@ -195,6 +195,8 @@ test("Stop sends the selected research attempt, including the first one", async 
     };
     await cancelResearchRun(RUN_ID, 0);
     await cancelResearchRun(RUN_ID, 2);
+    await cancelResearchHandoff(RUN_ID, 1);
+    assert.match(calls[2], /cancel\?expected_attempt=1&original_attempt_only=true$/);
     assert.match(calls[0], /cancel\?expected_attempt=0$/);
     assert.match(calls[1], /cancel\?expected_attempt=2$/);
   } finally {

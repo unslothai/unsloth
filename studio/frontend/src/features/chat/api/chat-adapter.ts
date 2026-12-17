@@ -541,7 +541,7 @@ import {
   parseSourcesFromResult,
 } from "../utils/document-citation-source";
 import { mergeGoogleNativeParts } from "../utils/google-native-parts";
-import { cancelResearchRun, createResearchRun } from "./research-api";
+import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
 import type { CreateResearchRunInput } from "../types/research";
 import {
   cancelChatGenerationRun,
@@ -5364,7 +5364,7 @@ export function createOpenAIStreamAdapter(
           researchAttempt = createdRun.retryCount ?? 0;
           if (researchStopRequested) {
             // replay stop once creation supplies the missing run id.
-            void cancelResearchRun(createdRun.id, researchAttempt).catch(() => {});
+            void cancelResearchHandoff(createdRun.id, researchAttempt).catch(() => {});
             return;
           }
           releaseResearchFollow = beginExternalResearchFollow(
@@ -5378,7 +5378,7 @@ export function createOpenAIStreamAdapter(
             );
             if (!detached) {
               try {
-                ingestResearchUpdate(await cancelResearchRun(createdRun.id, researchAttempt));
+                ingestResearchUpdate(await cancelResearchHandoff(createdRun.id, researchAttempt));
               } catch {
                 // The durable run remains visible and can be stopped again after recovery.
               }
