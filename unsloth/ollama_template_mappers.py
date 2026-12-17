@@ -288,8 +288,7 @@ TEMPLATE """
 {{ end }}{{ .Prompt }} [/INST]
 {{- end }} {{ .Response }}
 {{- if .Response }}</s>
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "[INST]"
 PARAMETER stop "[/INST]"
 PARAMETER stop "[PREFIX]"
@@ -772,8 +771,7 @@ TEMPLATE """<|start_header_id|>system<|end_header_id|>
 
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<|start_header_id|>"
 PARAMETER stop "<|end_header_id|>"
 PARAMETER stop "<|eot_id|>"
@@ -1107,8 +1105,7 @@ TEMPLATE """{{- $systemPromptAdded := false }}
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<end_of_turn>"
 PARAMETER top_k 64
 PARAMETER top_p 0.95
@@ -1419,12 +1416,11 @@ TEMPLATE """
 {{- if eq $msg.Role "user" }}{{ $lastUserIdx = $idx }}{{ end -}}
 {{- end }}
 {{- if or .System .Tools }}<|im_start|>system
-{{ if .System }}
-{{ .System }}
+{{ if .System }}{{ .System }}
 {{- end }}
-{{- if .Tools }}
+{{- if .Tools }}{{ if .System }}
 
-# Tools
+{{ end }}# Tools
 
 You may call one or more functions to assist with the user query.
 
@@ -1463,8 +1459,7 @@ For each function call, return a json object with function name and arguments wi
 {{ end }}
 {{- if and (ne .Role "assistant") $last }}<|im_start|>assistant
 {{ end }}
-{{- end }}
-"""
+{{- end }}"""
 '''
 
 OLLAMA_TEMPLATES["qwen3-instruct"] = qwen3_ollama
