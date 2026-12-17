@@ -6340,6 +6340,7 @@ def _remember_start(base: str, entry: dict) -> None:
         "resident": None if model else entry["id"],
     }
     if agent == "hermes" and last["kept"]:
+        last["hermes_home"] = ctx.meta.get("hermes_home")
         last["hermes_source"] = ctx.meta.get("hermes_source")
         last["hermes_recipe"] = ctx.meta.get("hermes_recipe")
     try:
@@ -6386,6 +6387,7 @@ def _start_group(
     if agent == "hermes":
         if isinstance(last.get("hermes_source"), str):
             ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
+            ctx.meta["hermes_home"] = last.get("hermes_home")
             ctx.meta["hermes_recipe"] = last.get("hermes_recipe")
         else:
             # Older sessions always used agents/hermes. Their historical profile is unknown.
@@ -7249,6 +7251,10 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
     servers = _hermes_mcp_servers(source)
     if servers is None:
         return
+    if built is not None and _same_hermes_path(built, home):
+        # A derived recipe can import servers from its parent's local config.
+        parent = (_read_json_object(home / _HERMES_MCP_MANIFEST) or {}).get("recipe")
+        built = Path(parent) if isinstance(parent, str) and os.path.isabs(parent) else None
     if built is not None and not _same_hermes_path(built, home):
         # Servers added in that saved home (hermes mcp add in the recipe shell); the origin wins a clash.
         inherited = _hermes_mcp_manifest(built)[1]
@@ -7271,10 +7277,10 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
         config.pop("mcp_servers", None)
     sources = ((source, set()), (built, _hermes_mcp_manifest(built)[2] if built else set()))
     owned = _carry_hermes_mcp_env(home, config.get("mcp_servers", {}), sources)
-    _write_app_file(
-        home / _HERMES_MCP_MANIFEST,
-        json.dumps({"origin": configured, "servers": sorted(servers), "env": owned}) + "\n",
-    )
+    state = {"origin": configured, "servers": sorted(servers), "env": owned}
+    if built is not None:
+        state["recipe"] = str(built)
+    _write_app_file(home / _HERMES_MCP_MANIFEST, json.dumps(state) + "\n")
 
 
 def _rename_hermes_entry(src: Path, dst: Path) -> None:
@@ -7456,23 +7462,39 @@ def _hermes_saved_source(home: Path) -> Optional[Path]:
     return None
 
 
-def _hermes_session_home(home: Path, source: Path) -> Path:
+def _hermes_session_home(
+    home: Path,
+    source: Path,
+    pinned: Optional[str] = None,
+) -> Path:
+    # Distinct profile databases can outlive a change that aliases their sources.
+    if isinstance(pinned, str) and re.fullmatch(r"hermes(?:-[0-9a-f]{16})?", pinned):
+        saved = home.with_name(pinned)
+        if (
+            not saved.is_symlink()
+            and not _is_junction(saved)
+            and _same_hermes_path(_hermes_saved_source(saved), source)
+        ):
+            return saved
     # A previous recipe can still be running. Never retarget its links to another profile.
     previous = _hermes_saved_source(home)
-    if previous is None or _same_hermes_path(previous, source):
+    if previous is None or previous == source:
         return home
-    # A relocated profile retains its original hash. Check the recorded
-    # source even if the old path has since been reused by a new profile.
+    # Prefer the exact recorded name over an alias if both have a database.
+    alias = home if _same_hermes_path(previous, source) else None
     for candidate in sorted(home.parent.glob("hermes-*")):
         if not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
             continue
         with contextlib.suppress(OSError, RuntimeError):
-            if (
-                not candidate.is_symlink()
-                and not _is_junction(candidate)
-                and _same_hermes_path(_hermes_saved_source(candidate), source)
-            ):
+            if candidate.is_symlink() or _is_junction(candidate):
+                continue
+            recorded = _hermes_saved_source(candidate)
+            if recorded == source:
                 return candidate
+            if alias is None and _same_hermes_path(recorded, source):
+                alias = candidate
+    if alias is not None:
+        return alias
     digest = hashlib.sha256(os.fsencode(os.path.normcase(source)))
     while True:
         selected = home.with_name(f"hermes-{digest.hexdigest()[:16]}")
@@ -10160,7 +10182,15 @@ def hermes(
             if found is not None:
                 source, configured, built = found
                 source = source.resolve(strict = False)
-                selected = _hermes_session_home(home, source)
+                pinned = ctx.meta.get("hermes_home")
+                if (
+                    resume is not None
+                    and pinned is None
+                    and built is not None
+                    and _same_hermes_path(built.parent, home.parent)
+                ):
+                    pinned = built.name
+                selected = _hermes_session_home(home, source, pinned)
                 if ctx.meta.get("unsloth_resume_hermes"):
                     # A pinned source is for this resume only. Keep the recipe's root
                     # (including the implicit empty origin) for subsequent launches.
@@ -10187,6 +10217,7 @@ def hermes(
             )
             if found is not None:
                 _link_hermes_user_files(home, source)
+                ctx.meta["hermes_home"] = home.name
                 ctx.meta["hermes_source"] = str(source)
                 ctx.meta["hermes_recipe"] = str(built) if built is not None else None
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}

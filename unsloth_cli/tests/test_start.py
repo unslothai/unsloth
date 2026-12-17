@@ -9088,6 +9088,35 @@ def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_
     assert (saved / "memories").resolve() == (root / "memories").resolve()
 
 
+def test_hermes_continue_keeps_database_when_two_profiles_become_aliases(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    homes = _record_hermes_homes(monkeypatch)
+    first, second = tmp_path / "first", tmp_path / "second"
+    runner = CliRunner()
+    for profile in (first, second):
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        assert runner.invoke(start.start_app, ["hermes", "--persist"]).exit_code == 0
+        (homes[-1] / "state.db").write_text(profile.name)
+    first.rename(tmp_path / "previous")
+    try:
+        first.symlink_to(second, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    monkeypatch.setenv("HERMES_HOME", str(homes[-1]))
+    for args in (["--continue"], ["hermes", "--persist", "--resume", "second-id"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert (homes[-1] / "state.db").read_text() == "second"
+    monkeypatch.setenv("HERMES_HOME", str(second))
+    assert (
+        runner.invoke(start.start_app, ["hermes", "--persist", "--resume", "second-id"]).exit_code
+        == 0
+    )
+    assert (homes[-1] / "state.db").read_text() == "second"
+
+
 def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -9250,7 +9279,12 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
     for argv in (["hermes", "--persist"], ["--continue"]):
         result = runner.invoke(start.start_app, argv)
         assert result.exit_code == 0, result.output
-    assert seen == [config["mcp_servers"]] * 2
+    derived = next(recipe.parent.glob("hermes-*"))
+    monkeypatch.setenv("HERMES_HOME", str(derived))
+    for argv in (["hermes", "--persist", "--resume", "id"], ["--continue"]):
+        result = runner.invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+    assert seen == [config["mcp_servers"]] * 4
 
 
 def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
