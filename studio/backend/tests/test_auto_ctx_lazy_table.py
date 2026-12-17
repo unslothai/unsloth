@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto sizes a spilling MoE's context from what stays resident. DeepSeek-V4.1-Flash UD-IQ1_S (217 GB, of
-which a 103 GB Engram lookup table llama.cpp reads lazily from disk) on a unified-memory GPU got an 8192
-context: with no host-input discount on a shared-memory device, the whole table counted as dense weights,
-so nothing was left for context (AMD gfx1151 128 GB Vulkan, RTX Spark)."""
+"""A lazy Engram table must not count as dense on a unified-memory GPU (gfx1151, RTX Spark)."""
 
 from __future__ import annotations
 
@@ -30,7 +27,6 @@ _NAMED = {
     "token_embd.weight": int(0.51 * GIB),
     "output.weight": int(0.51 * GIB),
 }
-# Free MiB and RAM of the two reports: gfx1151 (Vulkan iGPU, 128 GB) and RTX Spark (integrated CUDA).
 GFX1151 = dict(vulkan = True, memory = [(0, 101_668, 0)], ram_gib = 120, integrated_cuda = False)
 SPARK = dict(vulkan = False, memory = [(0, 50_225, 65_536)], ram_gib = 64, integrated_cuda = True)
 
@@ -40,7 +36,6 @@ def _env(monkeypatch):
     monkeypatch.delenv("UNSLOTH_AUTO_CTX_EXCLUDE_LAZY", raising = False)
     monkeypatch.delenv("LLAMA_KV_HOST_FALLBACK", raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
-    # A llama.cpp with #502 (Vulkan K/V host fallback) unless a test says otherwise.
     monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
 
 
@@ -73,7 +68,6 @@ def _auto_ctx(tmp_path, *, vulkan, memory, ram_gib, integrated_cuda):
 def test_auto_context_is_sized_from_the_resident_part(tmp_path, box):
     ctx, backend = _auto_ctx(tmp_path, **box)
     assert ctx >= 32768, ctx
-    # The context it picked still fits: KV is a small share of the unified pool.
     assert backend._estimate_kv_cache_bytes(ctx) < 0.25 * box["memory"][0][1] * 1024 * 1024
 
 
@@ -106,8 +100,6 @@ def _no_kv_host_fallback(monkeypatch):
 
 
 def test_vulkan_without_the_kv_host_fallback_keeps_the_old_context(tmp_path, monkeypatch):
-    # Without llama.cpp#502 a 1M x4 Vulkan plan puts a K cache layer past one 4 GiB SET_ROWS and the
-    # load falls to the CPU, so the Vulkan plan stays where it was.
     _no_kv_host_fallback(monkeypatch)
     ctx, _backend = _auto_ctx(tmp_path, **GFX1151)
     assert ctx == 8192
@@ -136,10 +128,8 @@ def test_the_marker_is_read_from_the_build(tmp_path):
     assert real(with_502, env = {}) is True
     assert real(without, env = {}) is False
     assert real(None, env = {}) is False
-    # llama.cpp reads LLAMA_KV_HOST_FALLBACK with atoi: 0 turns the fallback off, so the load would abort.
     assert real(with_502, env = {"LLAMA_KV_HOST_FALLBACK": "0"}) is False
     assert real(with_502, env = {"LLAMA_KV_HOST_FALLBACK": "1"}) is True
-    # A shared-library build carries it in libllama beside the server.
     shared = tmp_path / "shared"
     shared.mkdir()
     (shared / "libllama.so").write_bytes(b"\x7fELF\0LLAMA_KV_HOST_FALLBACK\0")

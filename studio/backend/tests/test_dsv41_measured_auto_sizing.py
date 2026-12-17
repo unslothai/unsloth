@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-V4.1 Auto sizing from measured llama.cpp coefficients, and the unified-memory margin.
-
-Measured (llama.cpp, DSV4.1 graph, -fa on, --kv-unified, 1040768 context, ub 512):
-  compute buffer 5884 MiB at -np 1 and 11985 MiB at -np 4 (CPU sweep); 11997 MiB on CUDA0 for the
-  real UD-IQ1_S at 4 slots (RTX 3090); ub 64 at -np 1: 2515 MiB. So compute ~ n_ctx * (2049 B per
-  stream + 7.58 B per ubatch token).
-  compressed KV (CSA + HCA) 1270 + 1270 MiB per stream on the sweep model; 7623.75 + 5082.5 MiB for
-  4 streams on the real model (about 3.35 GB, 3200 B per token, per stream).
-"""
+"""DeepSeek-V4.1 Auto sizing from measured llama.cpp coefficients, and the unified-memory margin."""
 
 from __future__ import annotations
 
@@ -53,7 +45,6 @@ def _env(monkeypatch):
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
-    # The gfx1151 replays ran on a llama.cpp with #502 (Vulkan K/V host fallback).
     monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
 
 
@@ -75,18 +66,15 @@ def _compute_mib(
 def test_compute_covers_the_measured_four_slot_buffer():
     # 11997 MiB measured on the 3090 and 11985 MiB on the sweep, at 1M and 4 slots.
     assert _compute_mib(CTX_1M, 4) >= 11997
-    # Not wildly above it either: within the 2 GiB flat plus 5% headroom.
     assert _compute_mib(CTX_1M, 4) <= 11997 * 1.05 + 2048 + 64
 
 
 def test_compute_grows_with_the_streams():
     four, eight = _compute_mib(CTX_1M, 4), _compute_mib(CTX_1M, 8)
-    # Each extra stream adds 2049 B per token: about 2 GiB per slot at 1M.
     assert eight - four >= 4 * 2049 * CTX_1M / MIB
 
 
 def test_one_slot_keeps_the_measured_chord():
-    # The chord was measured at the default slots; one slot never prices below it.
     b = _dsv41(LlamaCppBackend.__new__(LlamaCppBackend))
     chord = b._DSV41_CTX_COMPUTE_FLAT_BYTES + b._DSV41_CTX_COMPUTE_BYTES_PER_TOK * CTX_1M
     assert b._compute_buffer_ctx_bytes(CTX_1M, 512, n_parallel = 1) == int(chord)
@@ -203,7 +191,6 @@ def test_auto_context_fits_measured_kv_and_compute_with_the_margin(tmp_path, box
     compute = backend._compute_buffer_ctx_bytes(ctx, None, n_parallel = slots)
     assert ctx >= 32768, ctx
     assert (dense + kv + compute) / MIB + margin <= free, (ctx, slots)
-    # The child's fitter keeps the same margin free.
     assert float(_flag(cmd, "--fit-target", "0")) >= margin
 
 
@@ -254,7 +241,6 @@ def test_gfx1151_plan_fits_the_gtt_heap_and_ram_with_the_margin(tmp_path, ram_gi
     projector = 0 if "--no-mmproj-offload" in cmd else MMPROJ
     assert ctx >= 32768, ctx
     assert (dense + kv + compute + projector) / MIB + margin <= cap, (ctx, slots)
-    # The child's fitter reads only the GTT heap: it keeps the margin plus what RAM cannot back.
     assert float(_flag(cmd, "--fit-target", "0")) >= margin + max(0, GTT_FREE_MIB - ram_gib * 1024)
 
 
@@ -268,14 +254,12 @@ def test_unreadable_ram_keeps_the_gtt_budget():
     assert lc._unified_ram_cap_mib(True, None, env = {}) is None
     assert lc._unified_ram_cap_mib(True, 0, env = {}) is None
     assert lc._unified_ram_cap_mib(False, 61440, env = {}) is None
-    # Less the host-side allowance (CPU compute buffer, server), and a CPU-pinned projector.
     assert lc._unified_ram_cap_mib(True, 61440, env = {}) == 61440 - 2560
     assert lc._unified_ram_cap_mib(True, 61440, env = {}, extra_host_mib = 1547) == 61440 - 2560 - 1547
     assert lc._unified_ram_cap_mib(True, 61440, env = {"UNSLOTH_UNIFIED_HOST_SIDE_MIB": "0"}) == 61440
 
 
 def test_gfx1151_gtt_replay_with_drafter_and_projector(tmp_path):
-    """The gfx1151 plan input: one Vulkan device, 101668 MiB free, total 0 (the GTT heap)."""
     cmd, backend = _auto(tmp_path, mmproj_bytes = MMPROJ, drafter = True, **GFX1151)
     ctx = int(_flag(cmd, "-c"))
     slots = int(_flag(cmd, "--parallel", "1"))
@@ -288,10 +272,8 @@ def test_gfx1151_gtt_replay_with_drafter_and_projector(tmp_path):
     assert ctx >= 32768, ctx
     assert total_mib <= GTT_FREE_MIB - max(reserve, 2048), (ctx, slots, total_mib)
     assert _flag(cmd, "--fit-target") == "2048"
-    # The drafter's reserve rides on top of the margin, the last --fit-target the child reads.
     last = [cmd[i + 1] for i, t in enumerate(cmd) if t == "--fit-target"][-1]
     assert "--model-draft" in cmd and float(last) >= 2048 + 8 * 1024
-    # Classified as the shared pool: the same free on a discrete Vulkan card keeps the old margin.
     discrete = dict(GFX1151, memory = [(0, GTT_FREE_MIB, 131_072)])
     (tmp_path / "discrete").mkdir()
     cmd_d, _b = _auto(tmp_path / "discrete", mmproj_bytes = MMPROJ, drafter = True, **discrete)

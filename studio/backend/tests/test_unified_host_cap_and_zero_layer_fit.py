@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared-memory GPUs are capped by what the host can still give (commit-aware on Windows), for
-every pool that shares system RAM; and a fit that chose 0 layers is not reported as a CPU-only load.
-
-Windows s05-d02 (gfx1151, Vulkan, 128 GB), DeepSeek-V4.1-Flash UD-IQ1_S, pre-load values the plan saw:
-GPU heap 99437 MiB free ("reserving 1024MiB host headroom (99437->98413MiB usable)"); typeperf at
-06:45:13, the last sample before llama-server started at 06:45:18: committed 16.46 GiB, available
-114.61 GiB; commit limit (TotalVirtualMemorySize) 152197956 KB. Peak for reference: committed 100.2 GiB,
-available 0.11 GiB (mapped weight pages), GPU shared usage 81.2 GiB.
-"""
+"""Shared-memory GPUs are capped by host memory (commit-aware on Windows); a 0-layer fit is not CPU-only."""
 
 from __future__ import annotations
 
@@ -44,7 +36,7 @@ def _env(monkeypatch):
 
 
 def _plan(tmp_path, monkeypatch, box, host_mib):
-    # raising=False: the base has no such reader, and its plan is the one under comparison.
+    # raising=False: the base has no such reader.
     monkeypatch.setattr(
         LlamaCppBackend, "_unified_host_available_mib", lambda self: host_mib, raising = False
     )
@@ -64,14 +56,13 @@ def test_windows_s05_d02_keeps_host_and_commit_headroom(tmp_path, monkeypatch):
     host = lc._unified_host_available_mib(AVAIL, COMMIT_HEADROOM, windows = True)
     box = dict(m.GFX1151, memory = [(0, HEAP, 0)], ram_gib = 128)
     cmd, fit_target = _plan(tmp_path, monkeypatch, box, host)
-    used = HEAP - fit_target  # what the fitter may fill on the shared heap
+    used = HEAP - fit_target
     assert fit_target >= 2048
     assert AVAIL - used >= 2048
     assert COMMIT_HEADROOM - used >= 2048
 
 
 def test_a_small_pagefile_binds_through_commit(tmp_path, monkeypatch):
-    # 64 GB box, small page file: commit headroom 40000 MiB below available physical 60000 MiB.
     host = lc._unified_host_available_mib(60_000, 40_000, windows = True)
     box = dict(m.GFX1151, memory = [(0, 50_000, 0)], ram_gib = 64)
     _cmd, fit_target = _plan(tmp_path, monkeypatch, box, host)
@@ -82,9 +73,7 @@ def test_a_small_pagefile_binds_through_commit(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "name, memory, host, ram_gib",
     [
-        # RTX Spark (Windows, integrated CUDA): 64 GB OS-visible, the host has less than the device says.
         ("spark-windows", [(0, 50_225, 65_536)], 40_000, 64),
-        # GB10 (Linux, integrated CUDA), discussion 214: 128 GB.
         ("gb10-linux", [(0, 115_747, 131_072)], 100_000, 128),
     ],
 )
@@ -99,7 +88,7 @@ def test_integrated_cuda_is_capped_by_the_host(tmp_path, monkeypatch, name, memo
 def test_integrated_cuda_with_room_keeps_the_plain_margin(tmp_path, monkeypatch):
     box = dict(m.SPARK, memory = [(0, 115_747, 131_072)], ram_gib = 128)
     _cmd, fit_target = _plan(tmp_path, monkeypatch, box, 125_000)
-    assert fit_target == int(lc._unified_fit_margin_mib(131_072, env = {}))  # 2% of 128 GiB
+    assert fit_target == int(lc._unified_fit_margin_mib(131_072, env = {}))
 
 
 # b_vast, RTX 3090, discussion-213 settings (pinned 1040768 context): the fit kept 0 layers.
@@ -120,7 +109,6 @@ ZERO_LAYER_LOG = [
     "I llama_kv_cache:      CUDA0 KV buffer size =     4.50 MiB",
     "I sched_reserve:      CUDA0 compute buffer size = 15396.50 MiB",
 ]
-# A prebuilt whose GPU backend did not load: only CPU buffers.
 CPU_ONLY_LOG = [
     "I load_tensors: offloaded 0/41 layers to GPU",
     "I load_tensors:   CPU_Mapped model buffer size =  3703.08 MiB",
@@ -207,23 +195,16 @@ def test_a_cpu_only_load_still_frees_the_gpu_for_training(tmp_path, monkeypatch)
 
 
 def test_spark_windows_0356_plan_is_not_floored_at_8192(tmp_path, monkeypatch):
-    """RTX Spark task 0356 (Windows ARM64, CUDA unified SoC, UD-IQ1_S, Auto): Studio sized the device
-    against the shared pool (71321 MiB free of a 112350 MiB pool) with about 52 GB of host memory
-    available, then logged "host RAM cannot hold a 32768-token spill of this reasoning model",
-    reduced the slots 4 -> 1 and auto-reduced 1048576 -> 8192. The same box served 32768 at 4 slots."""
+    """RTX Spark 0356: with 52 GB host RAM, Auto fell to 8192 where the same box served 32768."""
     box = dict(m.SPARK, memory = [(0, 71_321, 112_350)], ram_gib = 52)
     cmd, fit_target = _plan(tmp_path, monkeypatch, box, 52 * 1024)
     ctx = int(cmd[cmd.index("-c") + 1])
     assert ctx >= 32768, ctx
-    # The fitter keeps the margin plus what host memory cannot back of the device's free reading.
     assert 71_321 - fit_target <= 52 * 1024 - 2048
 
 
 def test_spark_windows_fitter_reads_the_driver_free_and_keeps_host_headroom(tmp_path, monkeypatch):
-    """0356 at plan time: llama.cpp's fitter reads the driver's 112148 MiB free; Studio capped the
-    row at commit (72343 MiB less its 1022 MiB reserve: 71321) and added the 39805 MiB gap to
-    --fit-target. Physical memory available was 57.6 GB (58950 MiB), below commit, so the fitter
-    could still fill 71.8 GB of a pool that had 57.6 GB: lowest available RAM 1.1 GB on base."""
+    """The fitter reads the driver's free: the commit gap goes into --fit-target, and host RAM caps it."""
     driver_free, commit_free, host = 112_148, 72_343, 58_950
     monkeypatch.setattr(
         LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {0: driver_free - commit_free}
@@ -234,6 +215,6 @@ def test_spark_windows_fitter_reads_the_driver_free_and_keeps_host_headroom(tmp_
     )
     box = dict(m.SPARK, memory = [(0, 71_321, 112_350)], ram_gib = host / 1024)
     cmd, fit_target = _plan(tmp_path, monkeypatch, box, host)
-    used = driver_free - fit_target  # what the fitter may fill
+    used = driver_free - fit_target
     assert used <= host - 2048, (fit_target, used)
     assert int(cmd[cmd.index("-c") + 1]) >= 32768

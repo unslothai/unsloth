@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama.cpp fit that refuses the asked context ("the model does not fit at this context size",
-then "not loading the model") exits at load with no GPU allocation error. A context Studio picked is
-halved and retried; a typed one is kept and the load fails with llama.cpp's reason."""
+"""A fit refusal of the asked -c is halved only for a context Studio picked; a typed one is kept."""
 
 from __future__ import annotations
 

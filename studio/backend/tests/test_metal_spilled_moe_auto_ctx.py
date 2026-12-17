@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-V4.1-Flash UD-IQ1_S (217 GB) on an M5 Max with 128 GB, llama.cpp b13171, Auto context.
-
-Studio's llama-fit-params probe failed every load ("n_gpu_layers already set by user to 999, abort",
-exit 1), although the fit prints the full-offload breakdown before it refuses. Then, with the 103 GB
-Engram table outside the working set, 115.72 GB of weights were still charged to 110100 MiB of Metal
-memory, so Auto fell to 8192 and a 12844-token prompt was rejected; the same load ran a 32768 context.
-The routed experts page from the file mapping, as on any unified-memory GPU: size the context from
-the dense part.
-"""
+"""M5 Max: a pinned-ngl fit refusal still measures, and spilled experts must not floor Auto at 8192."""
 
 from __future__ import annotations
 
@@ -28,7 +20,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 GIB = 1024**3
 MIB = 1024**2
-# The M5 Max fit-params run: initial full-offload breakdown, then the pinned -ngl refusal.
 PROBE_OUTPUT = """0.00.080.988 I common_params_fit_impl: getting device memory data for initial parameters:
 0.00.146.978 I common_memory_breakdown_print: | memory breakdown [MiB]  |  total     free      self    model   context   compute    unaccounted |
 0.00.146.982 I common_memory_breakdown_print: |   - MTL0 (Apple M5 Max) | 110100 = 110100 + (117296 = 116191 +     220 +     884) +     -117295 |
@@ -94,7 +85,6 @@ def _mac(
     backend = LlamaCppBackend()
     backend._n_experts = 256
     backend._gguf_tensor_scan = lambda _p: ("deepseek41", dict(_NAMED), int(106 * GIB))
-    # The Engram table and input embeddings stay in the CPU mapping (Studio already discounts them).
     backend._metal_demand_paged_embedding_bytes = lambda *a, **k: int(103.5 * GIB)
     backend._apple_lookup_table_discount = lambda embd, *a, **k: embd
     got = g._launch(

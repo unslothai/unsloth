@@ -1365,7 +1365,6 @@ _DEVICE_BUFFER_RE = re.compile(
 
 
 def llama_device_buffer_mib(lines: "list[str]") -> float:
-    """MiB of model, KV, compute or output buffers the child placed on a GPU (never _Host)."""
     total = 0.0
     for line in lines:
         match = _DEVICE_BUFFER_RE.search(line)
@@ -1375,7 +1374,6 @@ def llama_device_buffer_mib(lines: "list[str]") -> float:
 
 
 def gpu_backend_runtime_hint(platform: Optional[str] = None) -> str:
-    """Which GPU runtime libraries a prebuilt that came up CPU-only usually failed to resolve."""
     plat = sys.platform if platform is None else platform
     if plat == "win32":
         return (
@@ -7985,9 +7983,7 @@ def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
         return False
 
 
-# unslothai/llama.cpp#502: a K/V cache layer one SET_ROWS cannot write on the device (Vulkan past
-# its 4 GiB storage buffer range) stays in system memory instead of aborting the load. Its getenv
-# kill switch is the only trace, in libllama or a static server.
+# unslothai/llama.cpp#502: a Vulkan K/V layer past 4 GiB stays in host RAM; found by its env name.
 _KV_HOST_FALLBACK_ENV = "LLAMA_KV_HOST_FALLBACK"
 _KV_HOST_FALLBACK_RE = re.compile(re.escape(_KV_HOST_FALLBACK_ENV.encode()))
 
@@ -7995,8 +7991,6 @@ _KV_HOST_FALLBACK_RE = re.compile(re.escape(_KV_HOST_FALLBACK_ENV.encode()))
 def _kv_host_fallback_available(
     binary: Optional[str], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """Whether the server keeps a cache layer Vulkan cannot write in one op in system memory (#502);
-    fails closed."""
     if not binary:
         return False
     raw = str((os.environ if env is None else env).get(_KV_HOST_FALLBACK_ENV) or "").strip()
@@ -8578,8 +8572,7 @@ _CTX_HALVE_FLOOR = _FIT_MIN_CTX
 _CTX_HALVE_MAX = 8
 
 
-# llama.cpp builds whose fit refuses a load that cannot meet its target at the asked context
-# (common/fit.cpp, "not loading the model"): no GPU allocation fails, the server exits at load.
+# common/fit.cpp refuses an unfittable -c with no GPU allocation error: the server exits at load.
 _FIT_REFUSED_AT_CTX_MARKER = "the model does not fit at this context size"
 _FIT_REFUSAL_HALVES_CTX_ENV = "UNSLOTH_FIT_REFUSAL_HALVES_CTX"
 
@@ -8592,9 +8585,7 @@ def _fit_refused_at_ctx(output: str, env: Optional[Mapping[str, str]] = None) ->
 
 
 def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) -> Optional[int]:
-    """Half of the launched -c when the context could not be created for lack of GPU memory, or
-    the fit refused it; None when there is no -c, the failure is something else, or half drops
-    below the floor. Callers only pass a context Studio chose."""
+    """Half the -c after a memory or fit-refusal failure; callers pass only Studio-chosen contexts."""
     if "-c" not in cmd:
         return None
     if not _fit_refused_at_ctx(output) and (
@@ -9028,9 +9019,7 @@ _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
-    """Free memory kept on a GPU that shares system RAM (APU, iGPU, GB10), so the desktop and
-    page cache are not starved: max(2 GiB, 2% of the pool), max(1 GiB, 2%) under 48 GiB. UNSLOTH_UNIFIED_FIT_MARGIN_MIB sets
-    it in MiB; 0 turns it off. Small pools keep at most 10% of themselves."""
+    """Free MiB kept on a GPU sharing system RAM, so the desktop and page cache are not starved."""
     raw = (os.environ if env is None else env).get(_UNIFIED_FIT_MARGIN_ENV)
     if raw is not None and str(raw).strip():
         try:
@@ -9044,12 +9033,11 @@ def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = 
         else _UNIFIED_FIT_MARGIN_MIN_MIB
     )
     margin = max(floor, _UNIFIED_FIT_MARGIN_POOL_FRAC * pool)
-    # A small carve-out (an 8 GB APU, a 1.5 GB iGPU heap) cannot give up 2 GiB: at most 10% of it.
+    # A small carve-out (8 GB APU, 1.5 GB iGPU heap) cannot give up 2 GiB: capped at 10% of it.
     return min(margin, _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC * pool) if pool > 0 else margin
 
 
-# Host-side allocations of a load on a shared-memory GPU, from the same RAM: the CPU compute buffer
-# (about 1.8 GB for DeepSeek-V4.1 at 1M), the server process and staging.
+# Host RAM a load keeps beside a shared-memory GPU: CPU compute buffer (~1.8 GB at 1M), server, staging.
 _UNIFIED_HOST_SIDE_MIB = 2560.0
 
 
@@ -9060,11 +9048,6 @@ def _unified_ram_cap_mib(
     *,
     extra_host_mib: float = 0.0,
 ) -> Optional[float]:
-    """RAM a shared-memory GPU can still take: its heap is a separate cap from system RAM and both
-    must hold the load, so a budget is min(device free, RAM available less what the load keeps on
-    the host side). None when not a shared pool, RAM is unreadable, or UNSLOTH_UNIFIED_RAM_CAP=0.
-    UNSLOTH_UNIFIED_HOST_SIDE_MIB sets the host-side allowance; ``extra_host_mib`` adds a
-    CPU-pinned projector."""
     source = os.environ if env is None else env
     raw = str(source.get("UNSLOTH_UNIFIED_RAM_CAP", "1"))
     if not shared or raw.strip().lower() in ("0", "false", "no", "off"):
@@ -9088,9 +9071,7 @@ def _unified_host_available_mib(
     *,
     windows: Optional[bool] = None,
 ) -> Optional[float]:
-    """Memory a GPU sharing system RAM can still take from the host: available physical, and on
-    Windows also commit headroom (commit limit less committed), since shared GPU memory is
-    commit-charged there. None when neither is readable."""
+    """Host memory a shared GPU can take: available RAM, and on Windows also commit headroom (commit-charged)."""
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
     values = [v for v in (available_mib,) if v is not None and float(v) > 0]
     if is_windows and commit_headroom_mib is not None and float(commit_headroom_mib) >= 0:
@@ -9321,9 +9302,6 @@ _FIT_PARAMS_PINNED_NGL_ABORT = "n_gpu_layers already set by user"
 
 
 def _fit_params_measured_then_refused(output: str) -> bool:
-    """llama-fit-params exited non-zero only because the pinned -ngl could not be refitted; the
-    full-offload breakdown it printed first is still a measurement. UNSLOTH_METAL_PROBE_ACCEPT_ABORT=0
-    keeps treating it as a failure."""
     if str(os.environ.get("UNSLOTH_METAL_PROBE_ACCEPT_ABORT", "1")).strip().lower() in (
         "0",
         "false",
@@ -21018,10 +20996,7 @@ class LlamaCppBackend:
         need_bytes: Callable[[int], float],
         grow_bytes: Callable[[int], float],
     ) -> int:
-        """Auto context for a MoE whose weights exceed the Metal budget: the routed experts page
-        from the file mapping (llama.cpp's --fit keeps them on the CPU), so the context is sized
-        from the dense part, within the spilled-MoE share. 0 when it does not apply;
-        UNSLOTH_APPLE_SPILLED_MOE_CTX=0 keeps the floor."""
+        """Auto context for a spilled MoE: experts page from the file mapping, sized from the dense part."""
         if str(os.environ.get("UNSLOTH_APPLE_SPILLED_MOE_CTX", "1")).strip().lower() in (
             "0",
             "false",
@@ -21033,7 +21008,7 @@ class LlamaCppBackend:
             return 0
         try:
             scan = self._gguf_tensor_scan(model_path)
-        except Exception:  # noqa: BLE001 -- an unread header keeps the floor
+        except Exception:  # noqa: BLE001
             scan = None
         experts = int(scan[2]) if scan else 0
         dense = int(charged_bytes) - experts
@@ -21112,9 +21087,6 @@ class LlamaCppBackend:
                 failure = f"llama-fit-params exited with code {result.returncode}"
                 cacheable = False
             else:
-                # A model past free memory makes the fit refuse a pinned -ngl after it printed
-                # the full-offload breakdown for the initial parameters (common/fit.cpp): that
-                # first table is the measurement, the same one a model that fits returns.
                 measured = _parse_metal_memory_breakdown(output)
                 if measured is None:
                     failure = "llama-fit-params printed no Metal memory breakdown"
@@ -22806,10 +22778,9 @@ class LlamaCppBackend:
         return _host_memory.cgroup_limit_mib(LlamaCppBackend._cgroup_memory_budgets())
 
     def _unified_host_available_mib(self) -> Optional[float]:
-        """Host memory a shared-memory GPU can still take; commit-aware on Windows. None unread."""
         try:
             avail = self._available_system_memory_mib()
-        except Exception:  # noqa: BLE001 -- unreadable RAM keeps the device budget
+        except Exception:  # noqa: BLE001
             avail = None
         commit = None
         if sys.platform == "win32":
@@ -26688,8 +26659,7 @@ class LlamaCppBackend:
         launch_holds: Optional[Callable[[int], bool]] = None,
         lazy_bytes: int = 0,
     ) -> int:
-        """Auto context for a MoE whose routed experts spill: ``lazy_bytes`` are tables llama.cpp
-        reads lazily from disk (the DeepSeek-V4.1 Engram table), resident in neither VRAM nor RAM."""
+        """Auto context when experts spill; ``lazy_bytes`` are tables read from disk, resident in neither."""
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
         try:
@@ -27552,10 +27522,7 @@ class LlamaCppBackend:
     # point, so it stays above every measurement (convex curve; 1M is the trained maximum).
     _DSV41_CTX_COMPUTE_FLAT_BYTES = 2 * 1024**3
     _DSV41_CTX_COMPUTE_BYTES_PER_TOK = 9600  # per token at ub=512 (~11.4 GiB at 1M)
-    # Per-stream model (llama.cpp sweep, DSV4.1 graph, -fa on, --kv-unified): compute ~ n_ctx *
-    # (2049 B per stream + 7.58 B per ubatch token). 1M ub512: 5884 MiB at -np 1, 11985 MiB at
-    # -np 4 (CUDA0 on a 3090, real UD-IQ1_S, 4 slots: 11997 MiB); ub64 2515 MiB at -np 1. The
-    # chord above was measured at the default slots, so it stays the floor: this only raises it.
+    # Per-stream compute, DSV4.1 (--kv-unified): n_ctx * 1.05 * (2049 B per stream + 7.58 B per ubatch token).
     _DSV41_CTX_COMPUTE_STREAM_BYTES_PER_TOK = 2049
     _DSV41_CTX_COMPUTE_UB_BYTES_PER_TOK = 7.58
     _DSV41_CTX_COMPUTE_STREAM_HEADROOM = 1.05
@@ -28125,8 +28092,7 @@ class LlamaCppBackend:
                 per_tok += score_rate + ub * 2
                 flat += score_rate * window_cells
             if _dsv41_stream_compute_enabled():
-                # Each --kv-unified stream keeps its own compressed caches and indexer rows, so
-                # the buffer grows with the slots; the chord stays the floor at few slots.
+                # Each --kv-unified stream keeps its own compressed caches; the chord floors few slots.
                 streams = max(1, int(n_parallel or 1))
                 per_tok = max(
                     per_tok,
@@ -35635,9 +35601,7 @@ class LlamaCppBackend:
                 _flashnext_ctx_cap = 0
                 # Probed GPUs reporting total 0: a pool shared with host RAM (APU, iGPU, SoC).
                 _shared_pool_gpus: set[int] = set()
-                # Probed totals, for the unified-memory --fit-target floor at spawn.
                 _probed_total_by_idx: dict[int, int] = {}
-                # Windows integrated CUDA: the commit gap already added to the --fit-target delta.
                 _windows_commit_gap_mib = 0
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
                 # A path that never prices the launch must not commit the previous one's plan.
@@ -35984,12 +35948,10 @@ class LlamaCppBackend:
                         return bool(subset) and all(g[0] in _shared_gpu_ids for g in subset)
 
                     def _auto_ctx_lazy_bytes() -> int:
-                        # Lazily read tables the resident size still counts: on a unified-memory
-                        # GPU the host-input discount is 0, so the whole table was "dense".
+                        # Unified memory has no host-input discount: a lazy table was counted as dense.
                         if not _auto_ctx_excludes_lazy_enabled():
                             return 0
-                        # The larger Vulkan context puts a cache layer past one 4 GiB write; without
-                        # llama.cpp#502 that layer aborts the load, so keep the old sizing there.
+                        # Without llama.cpp#502 a Vulkan context past one 4 GiB write aborts: keep old sizing.
                         if is_vulkan_backend and not _kv_host_fallback_available(binary):
                             return 0
                         try:
@@ -35999,7 +35961,7 @@ class LlamaCppBackend:
                                 extra_args = extra_args,
                                 env = os.environ,
                             )
-                        except Exception:  # noqa: BLE001 -- an unread header discounts nothing
+                        except Exception:  # noqa: BLE001
                             return 0
                         return max(0, int(lazy) - max(0, int(_host_input_embd or 0)))
 
@@ -36285,7 +36247,6 @@ class LlamaCppBackend:
 
                     _sysmem_fallback = self._sysmem_fallback_risk(binary)
 
-                    # GPUs sharing system RAM keep a desktop margin (max of it and the reserve).
                     try:
                         # Vulkan ordinals are not CUDA / HIP ones: its shared pools are the total-0 rows.
                         _unified_margin_ids = frozenset(
@@ -36295,10 +36256,8 @@ class LlamaCppBackend:
                             | self._rocm_unified_memory_gpu_ids()
                             | self._integrated_cuda_gpu_ids()
                         )
-                    except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old reserve
+                    except Exception:  # noqa: BLE001
                         _unified_margin_ids = frozenset(_shared_pool_gpus)
-                    # A pool that shares system RAM (GTT heap, APU, integrated CUDA) is also
-                    # capped by what the host can still give it.
                     _unified_ram_mib = (
                         self._unified_host_available_mib() if _unified_margin_ids else None
                     )
@@ -38679,8 +38638,6 @@ class LlamaCppBackend:
                                                 if _nextn_unloaded
                                                 else 0
                                             ),
-                                            # The Engram-style table streams from disk: not resident
-                                            # anywhere, so it cannot size the context (discussion 213).
                                             lazy_bytes = _auto_ctx_lazy_bytes(),
                                             # The launch keeps every GPU, so each must hold its compute reserve.
                                             launch_holds = lambda c, _g = tuple(ranked): (
@@ -39867,8 +39824,6 @@ class LlamaCppBackend:
                                     else 0
                                 )
                                 if _apple_spill_ctx:
-                                    # Routed experts stream from the file mapping like on any
-                                    # unified-memory GPU: size the context from what stays resident.
                                     max_available_ctx = _apple_spill_ctx
                                 elif _weights_over_budget:
                                     # Weights over budget: floor UI, refuse only if vouched
@@ -43981,7 +43936,6 @@ class LlamaCppBackend:
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
-                # A GPU that shares system RAM keeps a desktop margin free under --fit too.
                 _unified_fit_floor_mib = 0.0
                 if use_fit and gpus and not _caller_owns_budget and not _metal_fit_target_floor_mib:
                     try:
@@ -43992,11 +43946,10 @@ class LlamaCppBackend:
                             | self._rocm_unified_memory_gpu_ids()
                             | self._integrated_cuda_gpu_ids()
                         )
-                    except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old margin
+                    except Exception:  # noqa: BLE001
                         _unified_ids = set(_shared_pool_gpus)
                     if all(_idx in _unified_ids for _idx, _free in gpus):
                         _ram_now = self._unified_host_available_mib()
-                        # A CPU-pinned projector and its encode buffer live in the same RAM.
                         _pinned_host_mib = (
                             (_mmproj_pinned_bytes / (1024 * 1024) + _MMPROJ_FIT_COMPUTE_MIB)
                             if _mmproj_pinned_bytes
@@ -44018,10 +43971,7 @@ class LlamaCppBackend:
                             for _idx, _free in gpus
                         )
                         if _windows_commit_gap_mib and _unified_fit_floor_mib:
-                            # The fitter reads the driver's free memory, which sits the commit gap
-                            # above this row: the floor is measured from the row, so it adds to the
-                            # gap already in the delta instead of competing with it in a max().
-                            # The gap ends at the commit the row was read against, not the row.
+                            # The floor adds to the commit gap: the driver free sits that gap above this row.
                             _host_cap = _unified_ram_cap_mib(
                                 True, _ram_now, extra_host_mib = _pinned_host_mib
                             )
@@ -49747,9 +49697,7 @@ class LlamaCppBackend:
                     else 0.0
                 )
                 if _device_buffer_mib > 0:
-                    # The fit chose 0 layers (a pinned long context): the GPU backend loaded and
-                    # holds the compute and KV buffers, so this is not a CPU-only fallback, and
-                    # training must not treat that GPU as free.
+                    # 0 layers but GPU buffers loaded: not CPU-only; training must not treat the GPU as free.
                     self._gpu_offload_active = True
                     logger.warning(
                         "The fit placed 0 model layers on the GPU at this context; "
