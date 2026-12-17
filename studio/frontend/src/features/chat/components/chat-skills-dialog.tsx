@@ -184,6 +184,7 @@ export function ChatSkillsDialog({
   }, [open]);
   useEffect(() => {
     if (!open || !startNew) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening on the New form is a one-shot request
     setDraft(null);
     setView({ kind: "new" });
   }, [open, startNew]);
