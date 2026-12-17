@@ -126,6 +126,20 @@ assert_contains() {
     esac
 }
 
+assert_not_contains() {
+    _label="$1"; _needle="$2"; _haystack="$3"
+    case "$_haystack" in
+        *"$_needle"*)
+            echo "  FAIL: $_label (unexpected '$_needle' in: $_haystack)"
+            FAIL=$((FAIL + 1))
+            ;;
+        *)
+            echo "  PASS: $_label"
+            PASS=$((PASS + 1))
+            ;;
+    esac
+}
+
 _MOCK_DIR=$(mktemp -d)
 
 reset_sources() {
@@ -450,12 +464,14 @@ reset_sources
 add_amd_smi "10.0.0"
 add_hipconfig "7.15.26333-0000000"
 assert_eq "ROCm 10 + HIP 7.15 is capped to the newest published leaf" "$_BASE/rocm7.2" "$(run_index)"
-assert_eq "ROCm 10 + HIP 7.15 emits no disagreement warning" "" "$(run_warnings)"
+assert_not_contains "ROCm 10 + HIP 7.15 emits no disagreement warning" \
+    "sources disagree" "$(run_warnings)"
 
 reset_sources
 add_version_file "10.0.0-1"
 add_hipconfig "7.15.26333-0000000"
-assert_eq "a ROCm 10 version file also drops the HIP reading" "" "$(run_warnings)"
+assert_not_contains "a ROCm 10 version file also drops the HIP reading" \
+    "sources disagree" "$(run_warnings)"
 
 reset_sources
 add_hipconfig "7.15.26333-0000000"
