@@ -1137,6 +1137,7 @@ def list_local_mcp_servers(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
+    """Servers set up in Claude, Cursor or Codex on this computer that Studio does not have yet."""
     if not _may_read_this_computer(via_api_key, no_credential):
         return []
     saved = {row["url"] for row in mcp_servers_db.list_servers()}

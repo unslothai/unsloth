@@ -15623,6 +15623,8 @@ _mcp_tool_refreshes: dict[tuple, asyncio.Task] = {}
 
 
 def _refresh_stale_mcp_tools(servers: list[dict]) -> None:
+    """Re-read an old remote tool list in the background: this send keeps the cached one, the next sees what
+    the provider added or removed. Local commands and managed apps are left to their own checks."""
     for server in servers:
         url = (server.get("url") or "").strip().lower()
         if (

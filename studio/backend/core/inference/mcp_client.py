@@ -689,6 +689,7 @@ def _error_chain(error: BaseException) -> list[BaseException]:
 
 
 def _registration_status(error: BaseException) -> Optional[int]:
+    """HTTP status of a refused dynamic client registration; 0 when the SDK gave none."""
     for item in _error_chain(error):
         found = re.search(r"Registration failed: (\d{3})\b", str(item))
         if found:
@@ -699,7 +700,9 @@ def _registration_status(error: BaseException) -> Optional[int]:
 
 
 def registration_refused(error: BaseException) -> bool:
+    """The authorization server has no dynamic client registration, so sign-in needs a client the user created."""
     status = _registration_status(error)
+    # A rate limit or an outage says nothing about whether registration exists.
     return status is not None and status != 429 and status < 500
 
 
@@ -720,6 +723,7 @@ def connection_error_detail(
     url: str,
     fallback: str = "Could not connect. Try again.",
 ) -> str:
+    """One readable sentence for a failed connection instead of the HTTP client's raw text."""
     from fastapi import HTTPException
     from utils.utils import safe_curated_detail
 
@@ -1835,7 +1839,8 @@ def _abort_future(future) -> None:
 
 
 def _poolable_oauth(oauth: Optional[dict]) -> bool:
-    """A web sign-in never opens a browser mid-call, so it pools like a header-auth session; scoped connectors reconnect per call."""
+    """A web sign-in never opens a browser mid-call, so its session can be kept like a header-auth one.
+    Scoped connectors (Slack, Google) check their grant and ask for approval per call, so they reconnect."""
     oauth = oauth or {}
     return bool(
         oauth.get("oauth_flow") == OAUTH_FLOW_WEB
@@ -3479,6 +3484,8 @@ def call_tool_sync(
     google_approval = None,
     **oauth,
 ) -> str:
+    """Never raises: failures return as Error strings; scope-less HTTP and sign-ins that cannot be pooled connect once per call."""
+
     if is_studio_tools(url):
         if config_check is not None and not config_check():
             return f"Error: MCP tool '{name}' failed: MCP server was updated or removed"

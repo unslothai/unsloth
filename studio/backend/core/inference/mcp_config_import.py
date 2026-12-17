@@ -28,6 +28,7 @@ class _Unresolved(ValueError):
 
 
 def _expand(value: object, env: Mapping[str, str]) -> object:
+    """Fill environment references from ``env``; anything else in ${...} cannot be imported."""
     if isinstance(value, str):
 
         def fill(match: re.Match) -> str:
@@ -183,7 +184,8 @@ def _parse_entry(
 def parse_mcp_config(
     config: object, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
-    """``env`` fills ${NAME} references; pass it only for a caller allowed to read this machine's environment."""
+    """Accepts the mcpServers key or the servers VS Code alias; bad entries are reported, not raised.
+    ``env`` fills ${NAME} references and is passed only for a caller allowed to read this machine's environment."""
     if not isinstance(config, dict):
         return [], ["Config must be a JSON object."]
     servers_key = "mcpServers" if "mcpServers" in config else "servers"

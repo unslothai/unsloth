@@ -24,6 +24,8 @@ _TELEGRAM_TOKEN_IN_URL = re.compile(r"(api\.telegram\.org/bot)[^/\s'\"]+")
 
 
 class _HideTelegramToken(logging.Filter):
+    """Telegram puts the bot token in the request path, which HTTP clients log."""
+
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
@@ -169,7 +171,9 @@ class _Telegram:
         return f"@{bot['username']}" if bot.get("username") else None
 
     async def messages(self):
-        """Recent messages, newest first. Never pass an offset (it confirms and deletes earlier updates) or allowed_updates (Telegram keeps it as the subscription)."""
+        """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
+        earlier updates, while without one it returns only the oldest 100 still waiting. No
+        allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
         updates = await self.request("getUpdates", limit = 100)
         self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
