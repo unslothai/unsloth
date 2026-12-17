@@ -49,12 +49,11 @@ def cell_text(value):
     return str(value)
 
 
-# Column names that hold a row's system prompt, first one present wins.
 _SYSTEM_COLUMNS = ("system", "system_prompt", "system_instruction")
 
 
 def system_cells(examples, rows):
-    """The batch's system-prompt column, or a None per row when it has none."""
+    """The first system-prompt column present, else a None per row."""
     return next((examples[name] for name in _SYSTEM_COLUMNS if name in examples), [None] * rows)
 
 
