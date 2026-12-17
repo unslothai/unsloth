@@ -227,7 +227,7 @@ const PNG_LOGO_IDS = new Set([
 const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
-const LOGO_VERSION = 2;
+const LOGO_VERSION = 3;
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
