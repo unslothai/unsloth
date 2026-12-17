@@ -1372,6 +1372,49 @@ def _truncate_dead_tail(tokenizer: Any, model: Any) -> dict:
     return truncate_text_encoders(_Probe())
 
 
+# ``0``: tokenize as Diffusers' LTX-2 pipelines do, where Gemma 4 prompts start without ``<bos>``.
+BOS_ENV = "UNSLOTH_LTX25_TE_BOS"
+
+
+def _bos_enabled() -> bool:
+    return (os.environ.get(BOS_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def tokenize_prompts(tokenizer: Any, texts: list, max_len: int) -> Any:
+    """Left-padded ``max_len`` ids and mask for ``texts``, each prompt starting with ``<bos>`` as ltx-core's
+    ``LTXGemmaTokenizer`` does: Gemma 3's tokenizer adds it, Gemma 4's (LTX-2.5) does not, and without it every
+    prompt token sits one position off the one the DiT was trained on. A tokenizer that already starts each prompt
+    with ``<bos>`` gets the stock call (same ids)."""
+    texts = [str(p).strip() for p in texts]
+
+    def stock() -> Any:
+        return tokenizer(
+            texts,
+            padding = "max_length",
+            max_length = int(max_len),
+            truncation = True,
+            add_special_tokens = True,
+            return_tensors = "pt",
+        )
+
+    bos = getattr(tokenizer, "bos_token_id", None)
+    if not _bos_enabled() or bos is None:
+        return stock()
+    rows = tokenizer(
+        texts, padding = False, truncation = True, max_length = int(max_len), add_special_tokens = True
+    )["input_ids"]
+    ids = [list(row) if row and row[0] == bos else [bos, *row][: int(max_len)] for row in rows]
+    if all(list(a) == b for a, b in zip(rows, ids)):
+        return stock()
+    return tokenizer.pad(
+        {"input_ids": ids},
+        padding = "max_length",
+        max_length = int(max_len),
+        return_tensors = "pt",
+        return_attention_mask = True,
+    )
+
+
 def _encode(
     tokenizer: Any, model: Any, config: dict, prompts: list, max_len: int
 ) -> tuple[Any, Any]:
@@ -1396,14 +1439,7 @@ def _encode_on(
         tokenizer.pad_token = tokenizer.eos_token
 
     def _tokenize(texts: list) -> Any:
-        return tokenizer(
-            [str(p).strip() for p in texts],
-            padding = "max_length",
-            max_length = int(max_len),
-            truncation = True,
-            add_special_tokens = True,
-            return_tensors = "pt",
-        )
+        return tokenize_prompts(tokenizer, texts, max_len)
 
     inputs = [_tokenize([p]) for p in prompts] if rows else _tokenize(prompts)
     config["_streamed"] = stream is not None
