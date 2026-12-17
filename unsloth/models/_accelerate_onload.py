@@ -14,6 +14,7 @@ __all__ = [
 
 _MODULES = "_unsloth_accelerate_onload"
 _HELD = "_unsloth_accelerate_onload_held"
+_OPEN = "_unsloth_accelerate_onload_open"
 
 
 def _hooks_of(module):
@@ -44,10 +45,7 @@ def _offloaded_modules(root, skip = ()):
     return tuple(found)
 
 
-def onload_offloaded(owner):
-    modules = owner.__dict__.get(_MODULES)
-    if not modules:
-        return None
+def _onload(modules):
     held = []
     try:
         for module in modules:
@@ -68,6 +66,22 @@ def onload_offloaded(owner):
     return held
 
 
+def _close_stale(owner):
+    # A decode step that raised (e.g. OOM) before release_offloaded left its window open.
+    stale = owner.__dict__.get(_OPEN)
+    if stale:
+        release_offloaded(stale)
+
+
+def onload_offloaded(owner):
+    modules = owner.__dict__.get(_MODULES)
+    if not modules:
+        return None
+    _close_stale(owner)
+    held = owner.__dict__[_OPEN] = _onload(modules)
+    return held
+
+
 def release_offloaded(held):
     if not held:
         return
@@ -77,10 +91,12 @@ def release_offloaded(held):
             hook._offload_weights(module)
         else:
             hook.post_forward(module, None)
+    held.clear()
 
 
 def _pre_hook(owner, args):
-    owner.__dict__.setdefault(_HELD, []).append(onload_offloaded(owner))
+    _close_stale(owner)
+    owner.__dict__.setdefault(_HELD, []).append(_onload(owner.__dict__[_MODULES]))
 
 
 def _post_hook(owner, args, output):

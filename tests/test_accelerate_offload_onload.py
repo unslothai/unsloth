@@ -152,6 +152,24 @@ def test_onload_release_pair_for_decode_loops():
     assert onload.onload_offloaded(model.layers[0]) is None
 
 
+def test_decode_window_left_open_by_an_exception_is_closed_next_time():
+    onload = _load_onload()
+    model, x, ref = _reference_and_offloaded(["layers.2"])
+    onload.install_accelerate_onload(model)
+    layer = model.layers[2]
+    onload.onload_offloaded(layer)
+    # The decode step raised here, so release_offloaded never ran.
+    held = onload.onload_offloaded(layer)
+    assert held and layer.input_layernorm.weight.device.type == "cpu"
+    onload.release_offloaded(held)
+    assert layer.input_layernorm.weight.device.type == "meta"
+    assert layer.input_layernorm._hf_hook.offload is True
+    out, err = _forward_or_error(model, x)
+    assert err is None, err
+    torch.testing.assert_close(out, ref)
+    assert layer.input_layernorm.weight.device.type == "meta"
+
+
 def test_no_offload_installs_nothing():
     onload = _load_onload()
     model = _Model()
