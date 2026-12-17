@@ -147,7 +147,7 @@ export function Workspace({
                     <p>{t("settings.connectors.personalAccount")}</p>
                   </SetupStep>
                 ) : (
-                  <SetupStep n={1} title="Microsoft Entra" link={{ label: t("settings.connectors.create"), url: "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" }}>
+                  <SetupStep n={1} title="Microsoft Entra" link={{ label: openLabel, url: "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" }}>
                     {webMicrosoft ? (
                       <>
                         <p>{t("settings.connectors.microsoftWeb")}</p>

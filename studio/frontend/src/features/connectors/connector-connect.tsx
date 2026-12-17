@@ -337,7 +337,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             {dropbox && needsClient && (
               <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
                 <SetupStep n={1} title="Dropbox App Console"
-                  link={{ label: t("settings.connectors.create"), url: "https://www.dropbox.com/developers/apps/create" }}>
+                  link={{ label: t("shell.search.footer.open"), url: "https://www.dropbox.com/developers/apps/create" }}>
                   <p>{entry.client_hint}</p>
                 </SetupStep>
                 <SetupStep n={2} title="Dropbox App key">
@@ -353,7 +353,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             {guidedToken && entry.token_url && (
               <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
                 <SetupStep n={1} title={entry.id === "discord" ? "Discord Developer Portal" : "GitHub · Fine-grained token"}
-                  link={{ label: t("shell.search.footer.open"), url: entry.token_url }}>
+                  link={{ label: t(entry.id === "github" ? "settings.connectors.create" : "shell.search.footer.open"), url: entry.token_url }}>
                   <p>{entry.token_hint}</p>
                 </SetupStep>
                 <SetupStep n={2} title={tokenLabel}>
