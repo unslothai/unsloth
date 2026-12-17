@@ -37,8 +37,8 @@ def describe_file(relative: str, data: bytes, mime: Optional[str]) -> dict:
         extra = f" Its text is in {text_path}." if text_path else ""
         info["note"] = (
             f"[PDF received, saved as {relative} ({pages or '?'} pages, {human}).{extra} It is not "
-            "inlined: read the parts you need with terminal or python (for example grep, head, or a "
-            "page range).]"
+            "inlined: read the parts you need with terminal or python (for example grep, head, "
+            "or a page range).]"
         )
     elif _is_text(name, data, mime) and size <= TEXT_INLINE_BYTES:
         info["kind"] = "text"

@@ -232,7 +232,8 @@ def remove_queued(inbound_id: str) -> bool:
     with connect() as conn:
         return (
             conn.execute(
-                "DELETE FROM claw_inbound WHERE id = ? AND status = 'queued' AND channel = 'studio'",
+                "DELETE FROM claw_inbound"
+                " WHERE id = ? AND status = 'queued' AND channel = 'studio'",
                 (inbound_id,),
             ).rowcount
             > 0
@@ -579,8 +580,8 @@ def finish_run(
 ) -> None:
     """Record the run's result and, when it has a message for the owner, queue it for each push
     channel in `deliver` in the same transaction; `delivered` records that the owner got it (in
-    the conversation, if no push channel took it). Old runs past the history limit are dropped, except the latest
-    delivered one, which the repeat check compares against."""
+    the conversation, if no push channel took it). Old runs past the history limit are dropped,
+    except the latest delivered one, which the repeat check compares against."""
     with connect() as conn:
         conn.execute(
             "UPDATE claw_job_runs SET status = ?, finished_at = ?, outcome = ?, message = ?,"

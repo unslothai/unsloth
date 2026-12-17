@@ -882,7 +882,9 @@ def _bytes_response(data: bytes, name: str) -> Response:
             "Cache-Control": "private, max-age=3600",
             "X-Content-Type-Options": "nosniff",
             # Never run what the owner sent (an HTML or SVG file) as a page of Studio.
-            "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+            "Content-Security-Policy": (
+                "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+            ),
         },
     )
 

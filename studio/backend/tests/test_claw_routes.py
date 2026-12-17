@@ -180,7 +180,8 @@ def test_memory_files_refuse_a_stale_save_and_an_oversized_one(client):
     opened = client.get("/api/claw/files/USER.md").json()
     assert opened["text"].startswith("# User") and opened["cap"] == 2048
     saved = client.put(
-        "/api/claw/files/USER.md", json = {"text": "# User\n\n- Name: Ana\n", "etag": opened["etag"]}
+        "/api/claw/files/USER.md",
+        json = {"text": "# User\n\n- Name: Ana\n", "etag": opened["etag"]},
     )
     assert saved.status_code == 200
     stale = client.put("/api/claw/files/USER.md", json = {"text": "other", "etag": opened["etag"]})
@@ -203,7 +204,8 @@ def test_settings_validate_and_full_access_needs_permission(client, monkeypatch)
     assert "api_base" not in settings["telegram"]
     patched = client.patch("/api/claw/settings", json = {"approvals": {"timeout_minutes": 45}})
     assert patched.status_code == 200 and patched.json()["approvals"]["timeout_minutes"] == 45
-    assert client.patch("/api/claw/settings", json = {"approvals": {"mode": "x"}}).status_code == 422
+    bad_mode = client.patch("/api/claw/settings", json = {"approvals": {"mode": "x"}})
+    assert bad_mode.status_code == 422
     assert client.patch("/api/claw/settings", json = {"timezone": "Mars/Base"}).status_code == 422
     assert client.patch("/api/claw/settings", json = {"nope": 1}).status_code == 422
     paired = client.patch("/api/claw/settings", json = {"telegram": {"owner_user_id": 5}})
@@ -227,7 +229,8 @@ def telegram(tmp_path):
 
 def test_the_token_is_never_returned_or_logged(client, telegram, caplog):
     caplog.set_level(logging.DEBUG)
-    assert client.put("/api/claw/telegram/token", json = {"token": "12345:short"}).status_code == 400
+    short = client.put("/api/claw/telegram/token", json = {"token": "12345:short"})
+    assert short.status_code == 400
     wrong = client.put("/api/claw/telegram/token", json = {"token": "999:" + "w" * 35})
     assert wrong.status_code == 400 and "w" * 35 not in wrong.text
     saved = client.put("/api/claw/telegram/token", json = {"token": TOKEN})

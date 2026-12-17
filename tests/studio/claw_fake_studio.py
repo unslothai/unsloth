@@ -198,7 +198,9 @@ def _write_workspace_file(relative: str, image, text) -> None:
         draw = ImageDraw.Draw(canvas)
         for x in range(0, width, max(1, width // 12)):
             draw.line(
-                [(x, height), (x + width // 12, height - (x * 7) % height)], fill = "white", width = 4
+                [(x, height), (x + width // 12, height - (x * 7) % height)],
+                fill = "white",
+                width = 4,
             )
         canvas.save(target)
     else:

@@ -68,7 +68,14 @@ def _tg(
     thread = None,
 ):
     return store.add_inbound(
-        "telegram", key, text, [], sent_at = sent_at, thread_id = thread, bot_id = bot, chat_id = chat
+        "telegram",
+        key,
+        text,
+        [],
+        sent_at = sent_at,
+        thread_id = thread,
+        bot_id = bot,
+        chat_id = chat,
     )
 
 

@@ -187,7 +187,8 @@ class ChatLane:
                 await self._discard(failure.message)
                 await asyncio.to_thread(store.mark_inbound, ids, "failed")
                 await claw.delivery.notify(
-                    f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. Send /retry to try again.",
+                    f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. "
+                    "Send /retry to try again.",
                     origins = origins,
                     durable = True,
                     kind = "turn",
@@ -272,7 +273,8 @@ class ChatLane:
                     )
                     continue
                 if failure.code == "failed" and with_tools:
-                    # A replayed tool call the chat template rejects must not break the chat for good.
+                    # A replayed tool call the chat template rejects must not break the chat for
+                    # good.
                     with_tools = False
                     claw.emit("notice", "Turn failed; retrying with text-only history.")
                     continue
@@ -350,7 +352,8 @@ class ChatLane:
             sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
             extra_fields = {
                 "thread_id": thread_id,
-                # With thread_id it keys Studio's file history, so Rewind restores what tools changed.
+                # With thread_id it keys Studio's file history, so Rewind restores what tools
+                # changed.
                 "user_message_id": queued[-1]["id"],
                 "max_tool_calls_per_message": self.chat_tool_calls(),
                 "session_id": workspace.session_id(),

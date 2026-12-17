@@ -28,7 +28,8 @@ class ModelKeeper:
         self.claw = claw
         self.notice_sent = False
         self.loading_task: Optional[asyncio.Task] = None
-        # (identity, launch) of the last llama.cpp model the claw answered with, as Studio launched it.
+        # (identity, launch) of the last llama.cpp model the claw answered with, as Studio
+        # launched it.
         self.launch: Optional[tuple] = None
 
     def internal_request(self, path: str) -> Any:
