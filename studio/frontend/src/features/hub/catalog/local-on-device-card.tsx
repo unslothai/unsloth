@@ -61,7 +61,12 @@ import {
 import { ggufVariantsMatch } from "../lib/model-identity";
 import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteWithUsersCopy,
+  useDeleteImpact,
+  useDeleteWithUsers,
+} from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
 import {
@@ -302,7 +307,21 @@ export function LocalOnDeviceCard({
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
   );
-  const { deleting, runDelete } = useCardDelete({
+  const deleteWithUsers = useDeleteWithUsers(deleteImpact);
+  const { deleting: deletingWithUsers, runDelete: runDeleteWithUsers } = useCardDelete({
+    action: async () => {
+      if (!repoId || !deleteWithUsers) return;
+      await deleteWithUsers.run();
+      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+    },
+    resourceName: "model",
+    successMessage: () => `Deleted ${repoId}`,
+    onSuccess: () => {
+      setDeleteOpen(false);
+      onChange?.();
+    },
+  });
+  const { deleting: deletingSelf, runDelete } = useCardDelete({
     action: async () => {
       if (!isCacheRow) {
         await deleteLocalModel(path, modelId);
@@ -319,6 +338,7 @@ export function LocalOnDeviceCard({
       onChange?.();
     },
   });
+  const deleting = deletingSelf || deletingWithUsers;
   const localGgufPath = path.trim();
   const needsVariantSelection =
     isGguf && requiresVariant && !localGgufPath.toLowerCase().endsWith(".gguf");
@@ -858,6 +878,14 @@ export function LocalOnDeviceCard({
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
         blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
         onConfirm={() => void runDelete()}
+        alternate={
+          isCacheRow && deleteWithUsers
+            ? {
+                ...deleteWithUsersCopy(deleteWithUsers),
+                onConfirm: () => void runDeleteWithUsers(),
+              }
+            : null
+        }
         description={
           isCacheRow ? (
             <>

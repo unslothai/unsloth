@@ -8984,6 +8984,8 @@ export const en = {
       reclaimed: "Frees {size} of disk space.",
       retained: "{size} of shared assets stay on disk: {assets} is still needed by {models}.",
       freeable: "This also leaves {size} of shared assets ({assets}) that nothing else needs. Remove them with Free up space on the On Device tab.",
+      deleteWithUsersHint: "Or delete {models} too. That removes the model and its shared assets together and frees {size}.",
+      deleteWithUsersButton: "Delete {models} too",
     },
     transport: {
       title: "Different transport mode",

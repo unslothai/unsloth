@@ -9155,6 +9155,8 @@ export const cs = {
       reclaimed: "Uvolní {size} místa na disku.",
       retained: "{size} sdílených prostředků zůstane na disku: {assets} stále potřebuje {models}.",
       freeable: "Tím také zůstane {size} sdílených prostředků ({assets}), které nic jiného nepotřebuje. Odstraníte je pomocí Uvolnit místo na kartě V zařízení.",
+      deleteWithUsersHint: "Nebo smažte také {models}. Tím se odstraní model i jeho sdílené prostředky najednou a uvolní se {size}.",
+      deleteWithUsersButton: "Smazat také {models}",
     },
     transport: {
       title: "Jiný režim přenosu",

@@ -17,8 +17,10 @@ import {
   DeleteImpactSummary,
   UpdateConfirmDialog,
   ggufVariantsMatch,
+  deleteWithUsersCopy,
   subscribeJobListeners,
   useDeleteImpact,
+  useDeleteWithUsers,
 } from "@/features/hub";
 import { useRevealLabel } from "@/features/library";
 import { useT } from "@/i18n";
@@ -131,6 +133,7 @@ export function ModelRowMenu({
     del?.impact?.variant,
     del?.impact?.cachePath,
   );
+  const deleteWithUsers = useDeleteWithUsers(deleteImpact);
   const [updateOpen, setUpdateOpen] = useState(false);
 
   const onUpdatedRef = useRef(update?.onUpdated);
@@ -154,10 +157,12 @@ export function ModelRowMenu({
   const onDeleteConfirm = del?.onConfirm;
   const onDeleted = del?.onDeleted;
   const deleteSuccessMessage = del?.successMessage;
-  const handleDeleteConfirm = useCallback(async () => {
+  const runDeleteWithUsers = deleteWithUsers?.run;
+  const handleDeleteConfirm = useCallback(async (withUsers = false) => {
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
+      if (withUsers && runDeleteWithUsers) await runDeleteWithUsers();
       await onDeleteConfirm();
       if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
       onDeleted?.();
@@ -169,7 +174,7 @@ export function ModelRowMenu({
     } finally {
       setDeleting(false);
     }
-  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
+  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage, runDeleteWithUsers, t]);
 
   const onUpdateConfirm = update?.onConfirm;
   const handleUpdateConfirm = useCallback(() => {
@@ -399,6 +404,14 @@ export function ModelRowMenu({
           deleting={deleting}
           blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
           onConfirm={() => void handleDeleteConfirm()}
+          alternate={
+            deleteWithUsers
+              ? {
+                  ...deleteWithUsersCopy(deleteWithUsers),
+                  onConfirm: () => void handleDeleteConfirm(true),
+                }
+              : null
+          }
         />
       )}
 

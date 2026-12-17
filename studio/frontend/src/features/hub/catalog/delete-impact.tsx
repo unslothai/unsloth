@@ -2,10 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { usePinnedModelsStore } from "@/features/model-picker/components/model-selector/pinned-models";
 import { formatBytes } from "@/features/hub/lib/format";
 import { translate, useT } from "@/i18n";
-import { fetchDeleteImpact, type DeleteImpact } from "../inventory";
+import { deleteCachedModel, fetchDeleteImpact, type DeleteImpact } from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
 /** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
@@ -36,6 +37,83 @@ export function useDeleteImpact(
     };
   }, [open, repoId, variant, cachePath, hfToken]);
   return impact;
+}
+
+export interface DeleteWithUsers {
+  /** Installed models that need these shared assets; deleting them is what unblocks this one. */
+  users: string[];
+  /** Everything the combined delete frees: the users, this repo, and assets they leave orphaned. */
+  bytes: number;
+  /** Deletes the users and their other orphaned assets; the caller then deletes this repo. */
+  run: () => Promise<void>;
+}
+
+/** For a blocked delete, the one-click way through: delete the models using these files too. */
+export function useDeleteWithUsers(impact: DeleteImpact | null): DeleteWithUsers | null {
+  const hfToken = useHfTokenStore((state) => state.token);
+  const [plan, setPlan] = useState<{ users: string[]; bytes: number; extra: string[] } | null>(
+    null,
+  );
+  const users = impact?.blocked_by ?? [];
+  const usersKey = users.join("\u0001");
+  useEffect(() => {
+    setPlan(null);
+    if (!impact || users.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      users.map((id) => fetchDeleteImpact(id, undefined, undefined, hfToken || undefined)),
+    ).then((userImpacts) => {
+      // Offer it only when every user deletes cleanly on its own, so nothing cascades past this list.
+      if (cancelled || userImpacts.some((u) => !u || u.blocked_by.length > 0)) return;
+      const self = impact.repo_id.toLowerCase();
+      const extra = new Map<string, number>();
+      for (const u of userImpacts) {
+        for (const c of u!.freeable_companions) {
+          if (c.repo_id.toLowerCase() !== self) extra.set(c.repo_id, c.size_bytes);
+        }
+      }
+      const bytes =
+        impact.reclaimed_bytes +
+        userImpacts.reduce((sum, u) => sum + u!.reclaimed_bytes, 0) +
+        Array.from(extra.values()).reduce((sum, n) => sum + n, 0);
+      setPlan({ users, bytes, extra: Array.from(extra.keys()) });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // usersKey stands in for the users array, which is a fresh object per render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [impact, usersKey, hfToken]);
+  const run = useCallback(async () => {
+    if (!plan) return;
+    const token = hfToken || undefined;
+    for (const id of plan.users) {
+      await deleteCachedModel(id, undefined, token);
+      usePinnedModelsStore.getState().unpinRepo(id);
+    }
+    // only_if_orphan: the server refuses any of these that something still needs.
+    for (const id of plan.extra) {
+      await deleteCachedModel(id, undefined, token, undefined, true);
+    }
+  }, [plan, hfToken]);
+  if (!plan) return null;
+  return { users: plan.users, bytes: plan.bytes, run };
+}
+
+function shortName(repoId: string): string {
+  return repoId.includes("/") ? repoId.slice(repoId.indexOf("/") + 1) : repoId;
+}
+
+/** Button text and the line explaining it, for a blocked delete that can take its users along. */
+export function deleteWithUsersCopy(withUsers: DeleteWithUsers): { button: string; hint: string } {
+  const models = joinNames(withUsers.users.map(shortName));
+  return {
+    button: translate("composerModelPicker.deleteImpact.deleteWithUsersButton", { models }),
+    hint: translate("composerModelPicker.deleteImpact.deleteWithUsersHint", {
+      models,
+      size: formatBytes(withUsers.bytes),
+    }),
+  };
 }
 
 function joinNames(names: string[]): string {

@@ -8673,6 +8673,8 @@ export const ko = {
       reclaimed: "디스크 공간 {size}을(를) 확보합니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",
       freeable: "다른 곳에서 필요하지 않은 공유 자산 {size}({assets})도 남습니다. 기기 탭의 공간 확보로 제거하세요.",
+      deleteWithUsersHint: "또는 {models}도 함께 삭제하세요. 모델과 공유 자산이 함께 제거되어 {size}가 확보됩니다.",
+      deleteWithUsersButton: "{models}도 삭제",
     },
     transport: {
       title: "다른 전송 모드",

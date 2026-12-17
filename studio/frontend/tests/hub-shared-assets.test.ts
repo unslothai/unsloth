@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  nestSharedAssets,
+  sharedAssetsLabel,
+} from "../src/features/hub/catalog/shared-assets.ts";
+import type { InventoryItem } from "../src/features/hub/catalog/inventory-sort.ts";
+
+const GGUF = "unsloth/Qwen-Image-2.1-Turbo-GGUF";
+
+function cached(repoId: string, extra: Record<string, unknown> = {}): InventoryItem {
+  return { variant: "cached", row: { kind: "cache", id: repoId, repoId, ...extra } } as unknown as InventoryItem;
+}
+
+function ids(items: { row: { repoId: string | null }; nested?: boolean }[]) {
+  return items.map((i) => `${i.nested ? "  " : ""}${i.row.repoId}`);
+}
+
+test("shared-assets rows sit right under the model that uses them", () => {
+  const items = [
+    cached("unsloth/Qwen-Image-2.1-Turbo-FP8", { companionPrefetch: true, sharedBy: [GGUF] }),
+    cached("unsloth/Qwen3-VL-8B-Instruct-GGUF"),
+    cached("unsloth/Qwen-Image-2.1-FP8", { companionPrefetch: true, sharedBy: [GGUF] }),
+    cached(GGUF),
+    cached("unsloth/gemma-3-270m-it-GGUF"),
+  ];
+  assert.deepEqual(ids(nestSharedAssets(items)), [
+    "unsloth/Qwen3-VL-8B-Instruct-GGUF",
+    GGUF,
+    "  unsloth/Qwen-Image-2.1-Turbo-FP8",
+    "  unsloth/Qwen-Image-2.1-FP8",
+    "unsloth/gemma-3-270m-it-GGUF",
+  ]);
+});
+
+test("a shared-assets row whose model is not listed keeps its place", () => {
+  const items = [
+    cached("unsloth/Qwen-Image-2.1-Turbo-FP8", { companionPrefetch: true, sharedBy: [GGUF] }),
+    cached("unsloth/gemma-3-270m-it-GGUF"),
+  ];
+  assert.deepEqual(nestSharedAssets(items), items);
+});
+
+test("only shared-assets rows nest, never a real model", () => {
+  const items = [cached("a/model", { sharedBy: [GGUF] }), cached(GGUF)];
+  assert.deepEqual(ids(nestSharedAssets(items)), ["a/model", GGUF]);
+});
+
+test("the subtitle names the models by repo name", () => {
+  assert.equal(sharedAssetsLabel([GGUF]), "Shared assets · used by Qwen-Image-2.1-Turbo-GGUF");
+  assert.equal(sharedAssetsLabel(["a/x", "b/y"]), "Shared assets · used by x and y");
+  assert.equal(sharedAssetsLabel(["a/x", "b/y", "c/z"]), "Shared assets · used by x, y and 1 more");
+});

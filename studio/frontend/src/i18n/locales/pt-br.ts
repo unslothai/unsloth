@@ -8769,6 +8769,8 @@ export const ptBR = {
       reclaimed: "Libera {size} de espaço em disco.",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
+      deleteWithUsersHint: "Ou exclua {models} também. Isso remove o modelo e seus recursos compartilhados juntos e libera {size}.",
+      deleteWithUsersButton: "Excluir {models} também",
     },
     transport: {
       title: "Modo de transferência diferente",

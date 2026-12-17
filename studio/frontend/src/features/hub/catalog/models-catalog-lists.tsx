@@ -46,6 +46,7 @@ import {
 } from "./catalog-states";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
+import { type NestableInventoryItem, nestSharedAssets } from "./shared-assets";
 import {
   CATALOG_COLUMN_GAP_PX,
   InventoryRow,
@@ -371,8 +372,14 @@ export function DownloadedList({
       }).length,
     [inventoryItems, pinnedIds, isDataset],
   );
-  const pinnedItems = inventoryItems.slice(0, pinnedCount);
-  const unpinnedItems = inventoryItems.slice(pinnedCount);
+  const pinnedItems = useMemo(
+    () => nestSharedAssets(inventoryItems.slice(0, pinnedCount)),
+    [inventoryItems, pinnedCount],
+  );
+  const unpinnedItems = useMemo(
+    () => nestSharedAssets(inventoryItems.slice(pinnedCount)),
+    [inventoryItems, pinnedCount],
+  );
   const [virtualRowsWrapper, setVirtualRowsWrapper] =
     useState<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
@@ -403,8 +410,9 @@ export function DownloadedList({
   const pinnedRowHeightPx = Math.round(rowHeightPx * pinnedScale);
   const pinnedCellHeightPx = Math.round(cellHeightPx * pinnedScale);
   const pinnedColumnGapPx = Math.round(CATALOG_COLUMN_GAP_PX * pinnedScale);
-  const renderInventoryRow = (item: InventoryItem) => (
+  const renderInventoryRow = (item: NestableInventoryItem) => (
     <InventoryRow
+      nested={item.nested === true}
       row={item.row}
       selected={selectedId === item.row.id}
       isDataset={isDataset}

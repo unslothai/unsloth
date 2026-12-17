@@ -9137,6 +9137,8 @@ export const vi = {
       reclaimed: "Giải phóng {size} dung lượng ổ đĩa.",
       retained: "{size} tài nguyên dùng chung vẫn ở trên ổ đĩa: {assets} vẫn được {models} cần đến.",
       freeable: "Thao tác này cũng để lại {size} tài nguyên dùng chung ({assets}) không còn gì cần đến. Hãy xóa chúng bằng Giải phóng dung lượng trong thẻ Trên thiết bị.",
+      deleteWithUsersHint: "Hoặc xóa luôn {models}. Thao tác này xóa cả mô hình và tài nguyên dùng chung của nó, giải phóng {size}.",
+      deleteWithUsersButton: "Xóa luôn {models}",
     },
     transport: {
       title: "Chế độ truyền tải khác",

@@ -8982,6 +8982,8 @@ export const sv = {
       reclaimed: "Frigör {size} diskutrymme.",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",
       freeable: "Detta lämnar också kvar {size} delade resurser ({assets}) som inget annat behöver. Ta bort dem med Frigör utrymme på fliken På enheten.",
+      deleteWithUsersHint: "Eller ta bort {models} också. Då tas modellen och dess delade resurser bort tillsammans och {size} frigörs.",
+      deleteWithUsersButton: "Ta bort {models} också",
     },
     transport: {
       title: "Annat överföringsläge",

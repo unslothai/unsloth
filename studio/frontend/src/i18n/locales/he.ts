@@ -8807,6 +8807,8 @@ export const he = {
       reclaimed: "משחרר {size} של שטח דיסק.",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
+      deleteWithUsersHint: "או מחק גם את {models}. כך המודל והנכסים המשותפים שלו יוסרו יחד ויתפנו {size}.",
+      deleteWithUsersButton: "מחק גם את {models}",
     },
     transport: {
       title: "מצב העברה שונה",

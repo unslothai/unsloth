@@ -9195,6 +9195,8 @@ export const pl = {
       reclaimed: "Zwalnia {size} miejsca na dysku.",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",
       freeable: "Pozostawia to również {size} zasobów współdzielonych ({assets}), których nic innego nie potrzebuje. Usuń je za pomocą opcji Zwolnij miejsce na karcie Na urządzeniu.",
+      deleteWithUsersHint: "Albo usuń też {models}. Model i jego zasoby współdzielone zostaną usunięte razem, co zwolni {size}.",
+      deleteWithUsersButton: "Usuń też {models}",
     },
     transport: {
       title: "Inny tryb transferu",

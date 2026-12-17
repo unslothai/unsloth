@@ -8570,6 +8570,8 @@ export const zhCN = {
       reclaimed: "将释放 {size} 磁盘空间。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",
       freeable: "这还会留下 {size} 不再被其他内容需要的共享资源（{assets}）。可在“本机”标签页中使用“释放空间”将其删除。",
+      deleteWithUsersHint: "也可以一并删除 {models}。这样会同时移除该模型及其共享资源，释放 {size}。",
+      deleteWithUsersButton: "同时删除 {models}",
     },
     transport: {
       title: "传输模式不同",

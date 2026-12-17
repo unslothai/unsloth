@@ -8722,6 +8722,8 @@ export const ar = {
       reclaimed: "يحرّر {size} من مساحة القرص.",
       retained: "تبقى {size} من الأصول المشتركة على القرص: لا يزال {models} يحتاج إلى {assets}.",
       freeable: "يترك هذا أيضًا {size} من الأصول المشتركة ({assets}) لا يحتاج إليها أي شيء آخر. أزلها باستخدام «تحرير المساحة» في علامة تبويب «على الجهاز».",
+      deleteWithUsersHint: "أو احذف {models} أيضًا. يؤدي ذلك إلى إزالة النموذج وأصوله المشتركة معًا ويحرّر {size}.",
+      deleteWithUsersButton: "احذف {models} أيضًا",
     },
     transport: {
       title: "وضع نقل مختلف",

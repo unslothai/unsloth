@@ -174,7 +174,9 @@ export {
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
+  deleteWithUsersCopy,
   useDeleteImpact,
+  useDeleteWithUsers,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";
 export { DotTag } from "./catalog/dot-tag";

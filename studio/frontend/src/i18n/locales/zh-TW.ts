@@ -8746,6 +8746,8 @@ export const zhTW = {
       reclaimed: "將釋放 {size} 的磁碟空間。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
+      deleteWithUsersHint: "也可以一併刪除 {models}。這樣會同時移除該模型及其共用資源，釋放 {size}。",
+      deleteWithUsersButton: "同時刪除 {models}",
     },
     transport: {
       title: "傳輸模式不同",

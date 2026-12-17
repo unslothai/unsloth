@@ -2071,6 +2071,20 @@ async def list_local_models_response(
                         }
                     )
                 )
+            if any(model.companion_prefetch for model in models):
+                from hub.services.models import companion_cleanup
+
+                index = companion_cleanup.shared_by_index()
+                models = [
+                    model.model_copy(
+                        update = {
+                            "shared_by": companion_cleanup.shared_by_for(index, model.model_id)
+                        }
+                    )
+                    if model.companion_prefetch
+                    else model
+                    for model in models
+                ]
             return response.model_copy(update = {"models": models})
         except Exception as e:  # noqa: BLE001 -- classification never breaks the listing
             logger.warning("Could not classify local model tasks: %s", scrub_paths(e))

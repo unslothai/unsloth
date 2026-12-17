@@ -8839,6 +8839,8 @@ export const fr = {
       reclaimed: "Libère {size} d'espace disque.",
       retained: "{size} de ressources partagées restent sur le disque : {assets} est encore nécessaire à {models}.",
       freeable: "Il reste aussi {size} de ressources partagées ({assets}) dont plus rien n'a besoin. Supprimez-les avec Libérer de l'espace dans l'onglet Sur l'appareil.",
+      deleteWithUsersHint: "Ou supprimez aussi {models}. Le modèle et ses ressources partagées sont alors supprimés ensemble, ce qui libère {size}.",
+      deleteWithUsersButton: "Supprimer aussi {models}",
     },
     transport: {
       title: "Mode de transfert différent",

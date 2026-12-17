@@ -158,6 +158,22 @@ def companion_dependents(
     return sorted(required.get((base_repo_id or "").strip().lower(), set()))
 
 
+def shared_by_index(cache_scans = None) -> dict[str, list[str]]:
+    """``{repo_id_lower: installed models that need it}``, the same dependents the delete guard checks."""
+    try:
+        scans = cache_scans if cache_scans is not None else _account_scans()
+        required = companion_assets.required_companion_bases(scans)
+    except Exception as exc:  # noqa: BLE001 -- the label is a hint, never a reason to fail the listing
+        logger.debug(f"Could not resolve shared-asset dependents: {exc}")
+        return {}
+    return {key: sorted(holders) for key, holders in required.items() if holders}
+
+
+def shared_by_for(index: dict[str, list[str]], repo_id: Optional[str]) -> list[str]:
+    key = (repo_id or "").strip().lower()
+    return [h for h in index.get(key, []) if h.strip().lower() != key]
+
+
 def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     """share the deletion guard so preview and refusal agree."""
     from hub.services.models.deletion import _variant_is_a_required_companion_asset as _impl
