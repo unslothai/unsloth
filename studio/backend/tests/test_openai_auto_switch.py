@@ -6197,6 +6197,7 @@ def test_chat_audio_input_guards_target_before_switch(monkeypatch):
         tool_images_only = False,
         serves_npu = False,
         npu_request_check = None,
+        cancel_id = None,
     ):
         captured.update(
             require_vision = require_vision,
@@ -12039,6 +12040,7 @@ def test_a_video_request_labels_the_switch_refusal_video(monkeypatch):
         tool_images_only = False,
         serves_npu = False,
         npu_request_check = None,
+        cancel_id = None,
     ):
         captured.update(
             require_vision = require_vision,
