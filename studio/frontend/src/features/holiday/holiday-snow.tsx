@@ -158,7 +158,8 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
-      {embers && (
+      {/* Not on sign-in: it has no ember switch, only the snow pill. */}
+      {embers && !login && (
         <HolidayEmberWindow
           testId="holiday-embers-window"
           className="pointer-events-none fixed inset-0 z-[45]"
