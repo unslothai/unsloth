@@ -2230,6 +2230,7 @@ html[data-chat-font] .aui-root {
 	--text-ui-17: calc(1.0625rem * var(--ui-font-scale, 1));
 	--text-ui-18: calc(1.125rem * var(--ui-font-scale, 1));
 	--text-ui-19: calc(1.1875rem * var(--ui-font-scale, 1));
+	--text-ui-20: calc(1.25rem * var(--ui-font-scale, 1));
 	--text-ui-21: calc(1.3125rem * var(--ui-font-scale, 1));
 	--text-ui-25: calc(1.5625rem * var(--ui-font-scale, 1));
 	--text-ui-28: calc(1.75rem * var(--ui-font-scale, 1));
@@ -2242,6 +2243,7 @@ html[data-chat-font] .aui-root {
 	--leading-ui-17: calc(1.0625rem * var(--ui-font-scale, 1));
 	--leading-ui-18: calc(1.125rem * var(--ui-font-scale, 1));
 	--leading-ui-19: calc(1.1875rem * var(--ui-font-scale, 1));
+	--leading-ui-20: calc(1.25rem * var(--ui-font-scale, 1));
 	--leading-ui-24: calc(1.5rem * var(--ui-font-scale, 1));
 	--leading-ui-31: calc(1.9375rem * var(--ui-font-scale, 1));
 	/* Numeric leading would otherwise pin through --spacing. */

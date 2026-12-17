@@ -198,7 +198,7 @@ test("Slack app creation includes only the selected user scopes and current Stud
     assert.equal(link.origin, "https://api.slack.com");
     assert.equal(link.searchParams.get("new_app"), "1");
     assert.deepEqual(JSON.parse(link.searchParams.get("manifest_json")!), {
-      display_information: { name: "Unsloth Studio", description: "Search and read Slack channels in Unsloth Studio" },
+      display_information: { name: "Unsloth", description: "Search and read Slack channels in Unsloth" },
       oauth_config: { redirect_urls: [callback], scopes: { user: groups.public } },
       settings: { is_mcp_enabled: true },
     });

@@ -23,8 +23,8 @@ function Tile({ id, label, description, onClick }: {
     <button type="button" onClick={onClick} data-connector-tile={id} className={APP_ROW_CLASS}>
       <AppIcon connectorId={id} name={label} />
       <span className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
-        <span className="truncate text-[15px] leading-[20px] font-medium text-foreground">{label}</span>
-        <span className="truncate text-sm leading-[20px] text-muted-foreground">{description}</span>
+        <span className="truncate text-ui-15 leading-ui-20 font-medium text-foreground">{label}</span>
+        <span className="truncate text-sm leading-ui-20 text-muted-foreground">{description}</span>
       </span>
       <HugeiconsIcon
         icon={id === GOOGLE_WORKSPACE_ID ? ChevronRightStandardIcon : PlusSignIcon}
