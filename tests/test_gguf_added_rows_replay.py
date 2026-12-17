@@ -107,7 +107,7 @@ def _reopen(pristine, adapter, tied, gguf, ids):
         model, gguf_load = gguf
     )
     loader._grow_vocab_for_adapter(model, str(adapter))
-    reopened = peft.PeftModel.from_pretrained(model, adapter).eval()
+    reopened = peft.PeftModel.from_pretrained(model, adapter, torch_device = "cpu").eval()
     with torch.no_grad():
         return rebuilt, tok, reopened(input_ids = ids).logits
 
@@ -115,7 +115,7 @@ def _reopen(pristine, adapter, tied, gguf, ids):
 @pytest.mark.parametrize("tied", [False, True])
 def test_gguf_reopen_rebuilds_untrained_added_rows(tmp_path, tied):
     pristine, adapter, ids, logits = _train_and_save(tmp_path, tied, gguf = True)
-    weights = peft.utils.load_peft_weights(str(adapter))
+    weights = peft.utils.load_peft_weights(str(adapter), device = "cpu")
     assert not any(k.endswith(("embed_tokens.weight", "lm_head.weight")) for k in weights)
 
     rebuilt, tok, reopened = _reopen(pristine, adapter, tied, True, ids)
