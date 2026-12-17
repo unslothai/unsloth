@@ -188,9 +188,7 @@ class ModelKeeper:
                 # model loaded in Studio meanwhile is no longer "no model".
                 self.notice_state = waiting
                 await claw.studio.clear("model")
-                await claw.studio.notice(
-                    _window_model_notice(waiting, model, wait_s), kind = "model"
-                )
+                await claw.studio.notice(_window_model_notice(waiting, model, wait_s), kind = "model")
                 claw.emit("notice", "Waiting for the model.", model_state = waiting)
             if time.monotonic() > deadline:
                 raise TurnFailed(
@@ -385,12 +383,13 @@ class ModelKeeper:
 
 
 def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
-    """The window's model notice: the remedies the window has (Studio, Settings), not a command."""
+    """The window's model notice: the remedies the window has (Studio, Settings), not a command.
+    Empty while loading: the window's status line already says the model is loading."""
     from core.claw import workspace
 
-    name = workspace.identity_name() or "Claw"
     if waiting == "loading":
-        return f"{model_label(model)} is loading. {name} replies when it's ready."
+        return ""
+    name = workspace.identity_name() or "Claw"
     return (
         f"No model is loaded, so {name} can't reply yet. Load one in Studio, or choose one in "
         f"Settings › Model. Your message waits up to {int(wait_s // 60)} minutes."

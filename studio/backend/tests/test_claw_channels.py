@@ -195,8 +195,8 @@ async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(ba
 
 @pytest.mark.asyncio
 async def test_the_windows_model_notice_follows_the_model(claw, monkeypatch):
-    """No model, then one loading, then ready: the window's notice changes with it and goes, while
-    Telegram keeps its single notice."""
+    """No model, then one loading, then ready: the window's notice goes once a model loads (its
+    status line says so), while Telegram keeps its single notice."""
     import core.inference.llama_keepwarm as keepwarm
 
     service, script, fake = claw
@@ -223,9 +223,6 @@ async def test_the_windows_model_notice_follows_the_model(claw, monkeypatch):
 
     assert await _until(lambda: window_notice().startswith("No model is loaded"), 10)
     assert "Settings › Model" in window_notice()
-    assert await _until(
-        lambda: window_notice() == "Qwen4-8B is loading. Claw replies when it's ready.", 15
-    )
     assert await _until(lambda: window_notice() == "", 15)
     sent = [m.get("text") for m in fake.sent if m["method"] == "sendMessage"]
     assert (
