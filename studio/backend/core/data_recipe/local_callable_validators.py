@@ -211,41 +211,28 @@ def _build_oxc_validation_function(lang: str, validation_mode: str, code_shape: 
             return batch
 
         if len(df.columns) == 0:
-            return pd.DataFrame(_run_values(["" for _ in range(row_count)]))
-
-        columns = [str(col) for col in df.columns]
-        if len(columns) == 1:
-            code_values = ["" if value is None else str(value) for value in df.iloc[:, 0].tolist()]
-            return pd.DataFrame(_run_values(code_values))
+            return pd.DataFrame(_run_values([""] * row_count))
 
         # data_designer passes every target column in one frame; the first failure per row wins.
-        results: list[dict[str, Any] | None] = [None] * row_count
+        multi = len(df.columns) > 1
+        results: list[dict[str, Any]] = [{} for _ in range(row_count)]
         pending = list(range(row_count))
-        for col_idx, col_name in enumerate(columns):
+        for col_idx, col_name in enumerate(df.columns):
+            values = df.iloc[:, col_idx].tolist()
+            batch = _run_values(["" if values[i] is None else str(values[i]) for i in pending])
+            still_valid = []
+            for i, res in zip(pending, batch):
+                if res.get("is_valid"):
+                    still_valid.append(i)
+                    if results[i]:
+                        warnings = results[i]["warning_count"] + res["warning_count"]
+                        res = {**results[i], "warning_count": warnings}
+                elif multi:
+                    res = {**res, "error_message": f"{col_name}: {res['error_message']}"}
+                results[i] = res
+            pending = still_valid
             if not pending:
                 break
-            col_values = df.iloc[:, col_idx].tolist()
-            batch = _run_values(
-                ["" if col_values[row_i] is None else str(col_values[row_i]) for row_i in pending]
-            )
-            next_pending: list[int] = []
-            for row_i, res in zip(pending, batch):
-                if not res.get("is_valid"):
-                    failed = dict(res)
-                    msg = str(failed.get("error_message") or "")
-                    failed["error_message"] = f"{col_name}: {msg}" if msg else col_name
-                    results[row_i] = failed
-                else:
-                    if results[row_i] is None:
-                        results[row_i] = res
-                    else:
-                        merged = dict(results[row_i])
-                        merged["warning_count"] = int(merged.get("warning_count") or 0) + int(
-                            res.get("warning_count") or 0
-                        )
-                        results[row_i] = merged
-                    next_pending.append(row_i)
-            pending = next_pending
         return pd.DataFrame(results)
 
     _validator.__name__ = (
