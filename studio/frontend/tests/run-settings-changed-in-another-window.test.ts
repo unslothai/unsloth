@@ -889,3 +889,42 @@ test("remote MCP off retires a queued automatic lift but preserves a hand-picked
     assert.deepEqual(caps, manual ? [21] : []);
   }
 });
+
+test("an inactive model's newer edit cannot remove the current model's sampling hold", async () => {
+  const { mergeBackendRecommendedInference } = await import(
+    "../src/features/chat/presets/preset-policy.ts"
+  );
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  const publish = (checkpoint: string, revision: number) => fireWindowEvent("storage", {
+    key: CROSS_WINDOW_EDIT_KEY, newValue: JSON.stringify({
+      key: "inferenceParams", checkpoint, raw: '{"temperature":0.2}',
+      samplingHolds: { temperature: true }, revision, nonce: 0.5,
+    }),
+  });
+  publish("order/other", 10002);
+  publish(MODEL, 10001);
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.temperature, 0.2);
+  const refreshed = mergeBackendRecommendedInference({
+    current: state.params, response: { inference: { temperature: 0.6 }, is_gguf: true },
+    modelId: MODEL, presetSource: state.activePresetSource,
+    presetEditedKeys: state.presetEditedKeys, loadedContextLength: 8192,
+  });
+  assert.equal(refreshed.temperature, 0.2);
+});
+
+test("incognito suppresses Research locally without broadcasting a user edit", () => {
+  useChatRuntimeStore.setState({
+    incognito: false, supportsTools: true, permissionMode: "auto", deepResearchEnabled: true,
+  });
+  localStorageFake.set(CHAT_DEEP_RESEARCH_ENABLED_KEY, "true");
+  const last = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  useChatRuntimeStore.getState().setIncognito(true);
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
+  useChatRuntimeStore.getState().setIncognito(false);
+});

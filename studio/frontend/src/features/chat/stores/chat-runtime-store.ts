@@ -985,13 +985,15 @@ function flushPreHydrationSettings(): void {
   saveSettingsPatch(patch);
 }
 
-function persistGlobalSetting(key: string, raw: string, pillChanged = false): void {
+function persistGlobalSetting(
+  key: string, raw: string, pillChanged = false, publish = true,
+): void {
   const changed = pillChanged || readStorageValue(key) !== raw;
   if (!mirroredSettingsHydrated || changed) {
     mirrorSettingToBackend(key, raw);
   }
   writeStorageValue(key, raw);
-  if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
+  if (publish && changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
     writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, ...nextEditOrder([key]) }));
   }
 }
@@ -1002,7 +1004,9 @@ function persistSetting(key: string, raw: string): void {
   // Model memory can restore a different choice from the cached installation default.
   const pill = MODEL_PILL_BY_STORAGE_KEY.get(key);
   const pillChanged = pill !== undefined && useChatRuntimeStore.getState()[pill] !== (raw === "true");
-  const writeGlobal = () => persistGlobalSetting(key, raw, pillChanged);
+  // A held edit can run after the side-effect guard has been reset.
+  const publish = !savingSideEffect;
+  const writeGlobal = () => persistGlobalSetting(key, raw, pillChanged, publish);
   if (
     mirrored &&
     captureThreadScopedEdit(
@@ -4125,7 +4129,7 @@ function broadcastParamEdit(
       checkpoint,
       ...nextEditOrder([
         ...Object.keys(values).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
-        ...Object.keys(samplingHolds).map((key) => `hold:${key}`),
+        ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
         ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
         ...(defaults ? ["activePreset"] : []),
       ]),
@@ -7588,7 +7592,8 @@ function discardSupersededParams(
 ): void {
   const keys = new Set(Object.keys(received));
   const globalKeys = [...keys].filter((key) => acceptEdit(key, order));
-  const holds = Object.keys(samplingHolds ?? {});
+  // Only the saved policy is global. The live slider and its hold travel together per model.
+  const holds = Object.keys(samplingHolds ?? {}).filter((key) => acceptEdit(`hold:${key}`, order));
   const replaceSource = holds.length && acceptEdit("activePresetSource", order);
   for (const patch of queuedSettingsPatches()) {
     if (patch.inferenceParams && globalKeys.length) {
@@ -7835,7 +7840,7 @@ function adoptParamsFromAnotherWindow(
   }
   const holds = !stalePreset && isPlainObject(samplingHolds)
     ? Object.fromEntries(RECOMMENDED_SAMPLING_KEYS
-        .filter((key) => typeof samplingHolds[key] === "boolean" && acceptEdit(`hold:${key}`, order))
+        .filter((key) => typeof samplingHolds[key] === "boolean" && acceptEdit(`hold:${checkpoint}:${key}`, order))
         .map((key) => [key, samplingHolds[key]]))
     : undefined;
   if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
