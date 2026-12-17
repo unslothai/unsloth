@@ -254,14 +254,20 @@ def _oauth_client(
 _MASKED_TOKEN_CONNECTORS = ("discord", "github")
 
 
-def _masked_token_unchanged(row: dict, url: str, use_oauth: bool, headers: dict | None) -> bool:
-    # The MCP editor echoes the redacted header on both Test and Save.
-    return (
-        row.get("connector_id") in _MASKED_TOKEN_CONNECTORS
-        and url == row["url"]
-        and not use_oauth
-        and headers == {"Authorization": ""}
-    )
+def _restore_masked_token(row: dict, url: str, use_oauth: bool, headers: dict | None) -> dict | None:
+    # The MCP editor echoes the redacted Authorization, alone or beside other headers, on Test and Save.
+    if (
+        row.get("connector_id") not in _MASKED_TOKEN_CONNECTORS
+        or url != row["url"]
+        or use_oauth
+        or not headers
+        or headers.get("Authorization") != ""
+    ):
+        return None
+    # Merge over the saved headers: the editor only ever sees Authorization for these rows.
+    saved = parse_server_headers(row) or {}
+    token = saved.get("Authorization")
+    return {**saved, **headers, "Authorization": token} if token else None
 
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
@@ -774,13 +780,14 @@ async def update_mcp_server(
     if not old:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
     changes = _changes_from_payload(payload)
-    if _masked_token_unchanged(
+    restored = _restore_masked_token(
         old,
         changes.get("url", old["url"]),
         changes.get("use_oauth", old["use_oauth"]),
-        payload.headers,
-    ):
-        changes["headers_json"] = old.get("headers_json")
+        _normalize_headers(payload.headers),
+    )
+    if restored is not None:
+        changes["headers_json"] = json.dumps(restored)
     if old.get("builtin_id"):
         _require_managed_access(via_api_key, no_credential)
         if payload.model_fields_set != {"is_enabled"} or payload.is_enabled is not False:
@@ -1100,8 +1107,9 @@ async def test_mcp_server(
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
     saved = mcp_servers_db.get_server(payload.server_id) if payload.server_id else None
-    if saved and _masked_token_unchanged(saved, url, use_oauth, headers):
-        headers = parse_server_headers(saved)
+    restored = _restore_masked_token(saved, url, use_oauth, headers) if saved else None
+    if restored is not None:
+        headers = restored
     if not use_oauth or not saved or saved.get("url") != url:
         saved = {}
     if client_id and not client_secret and saved.get("oauth_client_id") == client_id:

@@ -1166,6 +1166,19 @@ def test_editing_a_connector_keeps_its_masked_token(studio, connector_id):
     assert not mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id))
 
 
+@pytest.mark.parametrize("connector_id", ["github", "discord"])
+def test_adding_a_header_keeps_the_masked_token(studio, connector_id):
+    entry = mcp_connectors.get_connector(connector_id)
+    original = {"Authorization": entry.token_prefix + "original"}
+    row = _add(display_name = entry.name, url = entry.url, connector_id = entry.id, headers = original)
+    _update(row.id, url = row.url, use_oauth = False, headers = {"Authorization": "", "X-Extra": "1"})
+    expected = {**original, "X-Extra": "1"}
+    assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == expected
+    edited = _update(row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = {"Authorization": ""})
+    assert edited.headers == {"Authorization": ""}
+    assert mcp_client.parse_server_headers(mcp_servers_db.get_server(row.id)) == expected
+
+
 @pytest.mark.parametrize("edit", [{"url": "https://example.org/mcp"}, {"use_oauth": True}])
 def test_masked_token_does_not_follow_a_changed_connection(studio, edit):
     row = _add(
