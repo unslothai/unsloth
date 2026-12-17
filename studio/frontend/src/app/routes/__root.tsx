@@ -11,6 +11,7 @@ import { useAppShellReadySignal } from "@/components/app-readiness";
 import { LazyImportFailure } from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
+import { HolidaySnow } from "@/features/holiday";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -747,6 +748,9 @@ function RootLayout() {
       {stopRunningChatsDialog}
       {imageViewer}
       {!hideNavbar && commandPalette}
+      <HolidaySnow
+        page={pathname === "/login" ? "login" : isChatRoute ? "chat" : null}
+      />
       {hideNavbar ? (
         <main className="h-dvh flex-1 overflow-y-auto pt-[var(--studio-hidden-route-top-inset,0px)] [--studio-titlebar-height:var(--studio-hidden-route-top-inset,0px)]">
           <RouteBoundary readyWhenCommitted={!routeOwnsReloadReadiness}>

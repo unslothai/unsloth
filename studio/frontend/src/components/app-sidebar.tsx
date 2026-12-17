@@ -110,6 +110,8 @@ import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
 import {
   ArchiveIcon,
   Cancel01Icon,
+  GiftIcon,
+  SnowflakeIcon,
   BadgeInfoIcon,
   ChefHatIcon,
   CloudIcon,
@@ -159,6 +161,14 @@ import {
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import {
+  hideHolidayRow,
+  useHolidayDecor,
+  useHolidayRowVisible,
+  useHolidaySeason,
+  HolidayFireside,
+  HolidayLights,
+} from "@/features/holiday";
 import { ProjectIcon } from "@/lib/project-icon";
 import { ArrowRightIcon, GitBranchIcon } from "lucide-react";
 import { SortIcon } from "@/lib/sort-icon";
@@ -1383,6 +1393,12 @@ function AudioRailFlyout(props: RailFlyoutProps<AudioWorkflowId>) {
   );
 }
 
+const HolidayDialog = lazy(() =>
+  import("@/features/holiday/holiday-dialog").then((m) => ({
+    default: m.HolidayDialog,
+  })),
+);
+
 export function AppSidebar() {
   const t = useT();
   const { isDark, toggleTheme, anchorRef } = useAnimatedThemeToggle();
@@ -1402,6 +1418,10 @@ export function AppSidebar() {
   const settingsShortcutLabel = useShortcutLabel("openSettings");
   const keyboardShortcutsLabel = useShortcutLabel("openKeyboardShortcuts");
   const isOwner = useIsAccountOwner();
+  const holidayPhase = useHolidaySeason();
+  const showHolidayRow = useHolidayRowVisible(holidayPhase);
+  const { lights: holidayLights } = useHolidayDecor();
+  const [holidayOpen, setHolidayOpen] = useState<boolean | null>(null);
   const { pathname, search, href } = useRouterState({
     select: (s) => ({
       pathname: s.location.pathname,
@@ -6381,9 +6401,11 @@ export function AppSidebar() {
           "[&_[data-sidebar=sidebar]]:border-r [&_[data-sidebar=sidebar]]:border-sidebar-edge dark:[&_[data-sidebar=sidebar]]:border-r-0",
       )}
     >
+      <HolidayFireside />
       <SidebarHeader
         className={cn(
           "relative",
+          holidayLights && "mb-[calc(6px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:mb-0",
           usesCustomTitlebar
             ? "shrink-0 p-0 pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-padding-top,11px))]"
             : usesNativeMacTitlebar
@@ -6425,7 +6447,7 @@ export function AppSidebar() {
                   onPointerEnter={prefetchChatPage}
                   onFocus={prefetchChatPage}
                   className={cn(
-                    "flex min-w-0 items-center gap-[calc(6px*var(--ui-space-scale,1))] select-none transition-opacity",
+                    "relative flex min-w-0 items-center gap-[calc(6px*var(--ui-space-scale,1))] select-none transition-opacity",
                     chatDisabled && "pointer-events-none",
                   )}
                   aria-label={t("shell.aria.home")}
@@ -6451,6 +6473,7 @@ export function AppSidebar() {
                   <span className="nav-badge ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full border border-nav-beta-border px-[calc(5px*var(--ui-space-scale,1))] pt-[calc(3px*var(--ui-space-scale,1))] pb-[calc(2px*var(--ui-space-scale,1))] text-[calc(0.5rem*var(--ui-font-scale,1))] font-medium leading-none tracking-[0.04em] text-nav-fg-muted antialiased subpixel-antialiased shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_var(--background)]">
                     {t("shell.beta")}
                   </span>
+                  {holidayLights && <HolidayLights />}
                 </Link>
               <div className="flex shrink-0 items-center gap-0.25">
                 <Tooltip>
@@ -6733,6 +6756,42 @@ export function AppSidebar() {
                   </NavItem>
                 );
               })}
+              {showHolidayRow && holidayPhase && (
+                <NavItem
+                  icon={holidayPhase === "christmas" ? GiftIcon : SnowflakeIcon}
+                  label={t(
+                    holidayPhase === "christmas"
+                      ? "holiday.christmasNav"
+                      : "holiday.winterNav",
+                  )}
+                  active={holidayOpen === true}
+                  testId="nav-row-holiday"
+                  className={cn(
+                    "group/holiday-item relative",
+                    holidayPhase === "christmas" && "holiday-nav-christmas",
+                  )}
+                  onClick={() => setHolidayOpen(true)}
+                >
+                  <button
+                    type="button"
+                    aria-label={t("holiday.hideFromSidebar")}
+                    data-testid="nav-row-holiday-hide"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      hideHolidayRow();
+                    }}
+                    className="sidebar-row-action pr-2.5! group-hover/holiday-item:opacity-100 group-hover/holiday-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
+                  >
+                    <span className="sidebar-row-action-glyph">
+                      <HugeiconsIcon
+                        icon={Cancel01Icon}
+                        strokeWidth={1.75}
+                        className="size-4"
+                      />
+                    </span>
+                  </button>
+                </NavItem>
+              )}
               {/* Unpinned destinations, behind one row. */}
               {overflowNavIds.length > 0 && (
                 <SidebarMenuItem>
@@ -6899,6 +6958,15 @@ export function AppSidebar() {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+        {holidayOpen !== null && holidayPhase && (
+          <Suspense fallback={null}>
+            <HolidayDialog
+              open={holidayOpen}
+              onOpenChange={setHolidayOpen}
+              phase={holidayPhase}
+            />
+          </Suspense>
+        )}
 
         {/* Pinned, the user's sections and Projects, in the order they were dragged into.
             Recents stays last, under them all. */}

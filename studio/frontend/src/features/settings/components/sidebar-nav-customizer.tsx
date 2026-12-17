@@ -33,6 +33,7 @@ import {
 } from "../stores/appearance-custom-store";
 import { useChatProjects } from "@/features/chat";
 import { useSidebarOrganizationStore } from "@/features/chat";
+import { HolidayNavSettingsRow } from "@/features/holiday";
 
 const ITEM_META: Record<
   SidebarNavItemPref["id"],
@@ -178,6 +179,7 @@ export function SidebarNavCustomizer() {
           />
         ))}
       </Reorder.Group>
+      <HolidayNavSettingsRow />
       {unpinnedCount > 1 && (
         <>
           <div className="mx-2 my-1 border-t border-border/70" />
